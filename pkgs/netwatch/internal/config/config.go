@@ -35,6 +35,8 @@ type Config struct {
 	DigestWeekday          time.Weekday
 	DigestHour             int
 	SMTP                   notify.Config
+	MatrixWebhookURL       string
+	MatrixWebhookToken     string
 }
 
 // Load reads settings from envFile (or $CREDENTIALS_DIRECTORY/netwatch_env if present),
@@ -149,6 +151,8 @@ func Load(envFile string) (Config, error) {
 			From:     get("NETWATCH_MAIL_FROM", "faragao.net netwatch <ops@alerts.faragao.net>"),
 			To:       recipients,
 		},
+		MatrixWebhookURL:   get("NETWATCH_MATRIX_WEBHOOK_URL", ""),
+		MatrixWebhookToken: get("NETWATCH_MATRIX_WEBHOOK_TOKEN", ""),
 	}, nil
 }
 

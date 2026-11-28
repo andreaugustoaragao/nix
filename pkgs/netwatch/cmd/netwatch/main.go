@@ -197,6 +197,17 @@ func (e *engine) dispatchUrgentAndResolutions(ctx context.Context, rec state.Rec
 		}
 		log.Printf("sent urgent email for %s", tf.ID)
 		sentCount++
+		mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
+			Kind:      "urgent",
+			Severity:  tf.Severity,
+			Host:      "tala",
+			Title:     tf.Title,
+			Summary:   body,
+			FindingID: tf.ID,
+			Device:    tf.Device,
+			Synthetic: tf.Synthetic,
+			Timestamp: now.UTC().Format(time.RFC3339),
+		})
 	}
 	if len(rec.ResolvedToSend) > 0 {
 		subj, body := notify.FormatResolution(rec.ResolvedToSend, now)
@@ -204,6 +215,19 @@ func (e *engine) dispatchUrgentAndResolutions(ctx context.Context, rec state.Rec
 			log.Printf("error sending resolution email: %v", err)
 		} else {
 			log.Printf("sent resolution email for %d finding(s)", len(rec.ResolvedToSend))
+		}
+		for _, tf := range rec.ResolvedToSend {
+			mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
+				Kind:      "resolution",
+				Severity:  tf.Severity,
+				Host:      "tala",
+				Title:     tf.Title,
+				Summary:   subj,
+				FindingID: tf.ID,
+				Device:    tf.Device,
+				Synthetic: tf.Synthetic,
+				Timestamp: now.UTC().Format(time.RFC3339),
+			})
 		}
 	}
 	return sentCount
@@ -229,6 +253,14 @@ func (e *engine) maybeSendScheduledEmails(ctx context.Context, rec state.Reconci
 			_ = e.store.MarkSent(ids, now.UTC())
 			_ = e.store.MarkDailySent(now.UTC())
 			log.Printf("sent daily security action email (%d items)", len(rec.DailyCandidates))
+			mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
+				Kind:      "daily",
+				Severity:  "daily",
+				Host:      "tala",
+				Title:     subj,
+				Summary:   body,
+				Timestamp: now.UTC().Format(time.RFC3339),
+			})
 		}
 	}
 
@@ -244,9 +276,26 @@ func (e *engine) maybeSendScheduledEmails(ctx context.Context, rec state.Reconci
 			}
 			_ = e.store.MarkDigestSent(now.UTC())
 			log.Printf("sent weekly digest email")
+			mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
+				Kind:      "weekly",
+				Severity:  "digest",
+				Host:      "tala",
+				Title:     subj,
+				Summary:   body,
+				Timestamp: now.UTC().Format(time.RFC3339),
+			})
 		}
 	}
 	return nil
+}
+
+func mirrorMatrixWebhook(ctx context.Context, cfg config.Config, payload notify.WebhookPayload) {
+	if strings.TrimSpace(cfg.MatrixWebhookURL) == "" {
+		return
+	}
+	if err := notify.SendWebhook(ctx, cfg.MatrixWebhookURL, cfg.MatrixWebhookToken, payload); err != nil {
+		log.Printf("warn: matrix webhook (%s) failed (email unaffected): %v", payload.Kind, err)
+	}
 }
 
 func cmdServe(args []string) error {
@@ -329,6 +378,17 @@ func cmdServe(args []string) error {
 			}
 			_ = st.MarkSent([]string{tf.ID}, now)
 			log.Printf("sent urgent syslog email for %s (synthetic=%v)", tf.ID, tf.Synthetic)
+			mirrorMatrixWebhook(ctx, cfg, notify.WebhookPayload{
+				Kind:      "urgent",
+				Severity:  tf.Severity,
+				Host:      "tala",
+				Title:     tf.Title,
+				Summary:   body,
+				FindingID: tf.ID,
+				Device:    tf.Device,
+				Synthetic: tf.Synthetic,
+				Timestamp: now.UTC().Format(time.RFC3339),
+			})
 		})
 		if err != nil {
 			return fmt.Errorf("listen syslog %s: %w", cfg.SyslogAddr, err)
@@ -418,6 +478,56 @@ func cmdServe(args []string) error {
 			return formatPrometheusMetrics(cp, eng.currentFleet(cp, now), st.IsMaintenanceActive(now))
 		},
 		Admin: adminHandlers,
+		APIStatus: func(_ context.Context) (any, error) {
+			now := time.Now().UTC()
+			cp := st.SnapshotCopy()
+			type openFindingSummary struct {
+				ID       string `json:"id"`
+				Category string `json:"category"`
+				Severity string `json:"severity"`
+				Device   string `json:"device"`
+				Status   string `json:"status"`
+				Title    string `json:"title"`
+				Summary  string `json:"summary"`
+			}
+			openFindings := make([]openFindingSummary, 0)
+			for _, tf := range cp.Findings {
+				if tf.Synthetic || tf.Status == model.StatusResolved {
+					continue
+				}
+				openFindings = append(openFindings, openFindingSummary{
+					ID:       tf.ID,
+					Category: tf.Category,
+					Severity: tf.Severity,
+					Device:   tf.Device,
+					Status:   tf.Status,
+					Title:    tf.Title,
+					Summary:  tf.Summary,
+				})
+			}
+			sort.Slice(openFindings, func(i, j int) bool { return openFindings[i].ID < openFindings[j].ID })
+			out := map[string]any{
+				"service":            "netwatch",
+				"open_count":         len(openFindings),
+				"open_findings":      openFindings,
+				"fleet_devices":      len(eng.currentFleet(cp, now)),
+				"maintenance_active": st.IsMaintenanceActive(now),
+				"maintenance_note":   cp.MaintenanceNote,
+				"last_heartbeat_err": cp.LastHeartbeatErr,
+			}
+			if cp.MaintenanceUntil != nil {
+				out["maintenance_until"] = cp.MaintenanceUntil.UTC().Format(time.RFC3339)
+			}
+			if !cp.LastHeartbeatOK.IsZero() {
+				out["last_heartbeat_ok"] = cp.LastHeartbeatOK.UTC().Format(time.RFC3339)
+			}
+			if cp.LatestSnapshot != nil {
+				out["last_snapshot"] = cp.LatestSnapshot.CollectedAt.UTC().Format(time.RFC3339)
+				out["opnsense_version"] = cp.LatestSnapshot.ProductVersion
+			}
+			return out, nil
+		},
+		APIMaintenance: adminHandlers.Maintenance,
 	})
 
 	srv := &http.Server{
@@ -1136,6 +1246,17 @@ func cmdAlertUnit(args []string) error {
 	if err := notify.Send(ctx, cfg.SMTP, subj, body); err != nil {
 		return err
 	}
+	mirrorMatrixWebhook(ctx, cfg, notify.WebhookPayload{
+		Kind:      "unit_alert",
+		Severity:  "urgent",
+		Host:      host,
+		Device:    host,
+		Unit:      unitName,
+		Title:     subj,
+		Summary:   fmt.Sprintf("result=%s exit=%s\n%s", result, exitCode, strings.Join(journalLines, "\n")),
+		Synthetic: *synthetic,
+		Timestamp: now.UTC().Format(time.RFC3339),
+	})
 	fmt.Printf("sent direct email alert for failed unit %s (%s)\n", unitName, host)
 	return nil
 }

@@ -1,0 +1,104 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  matrixOpsPkg = pkgs.callPackage ../../pkgs/matrix-ops.nix { };
+  allowedWebhookCIDRs = [ "192.168.40.10/32" ]; # tala netwatch only
+in
+{
+  users.users.matrix-ops = {
+    isSystemUser = true;
+    group = "matrix-ops";
+    description = "faragao.net Matrix Ops webhook, briefing, and ChatOps daemon";
+  };
+  users.groups.matrix-ops = { };
+
+  systemd.services = {
+    faragao-matrix-ops = {
+      description = "faragao.net Matrix Ops Webhook, Briefing, Change Watcher & ChatOps Daemon";
+      after = [
+        "continuwuity.service"
+        "prometheus.service"
+        "alertmanager.service"
+        "network-online.target"
+      ];
+      wants = [
+        "continuwuity.service"
+        "prometheus.service"
+        "alertmanager.service"
+        "network-online.target"
+      ];
+      wantedBy = [ "multi-user.target" ];
+      onFailure = [ "matrix-alert@faragao-matrix-ops.service" ];
+
+      environment = {
+        TZ = "America/Denver";
+        MATRIX_OPS_LISTEN_ADDR = "0.0.0.0:9099";
+        MATRIX_OPS_STATE_FILE = "/var/lib/matrix-ops/state.json";
+      };
+
+      serviceConfig = {
+        Type = "simple";
+        User = "matrix-ops";
+        Group = "matrix-ops";
+        ExecStart = "${lib.getExe matrixOpsPkg} serve";
+        LoadCredential = [
+          "matrix_bot_token:${config.sops.secrets.matrix_bot_token.path}"
+          "matrix_ops_env:${config.sops.secrets.matrix_ops_env.path}"
+          "loki_query_env:${config.sops.secrets.loki_query_env.path}"
+          "fleet_reporter_env:${config.sops.secrets.fleet_reporter_env.path}"
+        ];
+        StateDirectory = "matrix-ops";
+        StateDirectoryMode = "0700";
+        Restart = "on-failure";
+        RestartSec = "10s";
+
+        # Hardening boundaries
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        ProtectControlGroups = true;
+        ProtectKernelModules = true;
+        ProtectKernelTunables = true;
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+        ];
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+      };
+    };
+
+    maui-matrix-briefing = {
+      description = "Post daily 08:00 fleet health briefing into Matrix #ops-briefings";
+      after = [ "faragao-matrix-ops.service" ];
+      wants = [ "faragao-matrix-ops.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.curl}/bin/curl -fsS --max-time 30 -X POST http://127.0.0.1:9099/internal/briefing";
+      };
+    };
+  };
+
+  systemd.timers.maui-matrix-briefing = {
+    description = "Daily 08:00 fleet health scorecard in Matrix #ops-briefings";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 08:00:00";
+      Persistent = true;
+    };
+  };
+
+  networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (cidr: ''
+    iptables -w -A nixos-fw -s ${cidr} -p tcp --dport 9099 -j nixos-fw-accept
+  '') allowedWebhookCIDRs;
+
+  networking.firewall.extraStopCommands = lib.concatMapStringsSep "\n" (cidr: ''
+    iptables -w -D nixos-fw -s ${cidr} -p tcp --dport 9099 -j nixos-fw-accept 2>/dev/null || true
+  '') allowedWebhookCIDRs;
+}

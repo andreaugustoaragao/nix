@@ -12,10 +12,13 @@
     ./nginx.nix
     ./certs.nix
     ./smb.nix
+    ./immich.nix
     ./monitoring.nix
+    ./logging.nix
     ./snmp.nix
     ./vaultwarden.nix
     ./matrix.nix
+    ./matrix-ops.nix
     ./upgrade.nix
     ./tmux.nix
     ./verify.nix
@@ -150,6 +153,7 @@
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "no";
+      AllowUsers = [ "adm" ];
     };
   };
 

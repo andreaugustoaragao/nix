@@ -62,12 +62,20 @@ _: {
         owner = "root";
         group = "root";
         mode = "0400";
+        restartUnits = [ "faragao-matrix-ops.service" ];
       };
 
       "matrix_alert_room_id" = {
         owner = "root";
         group = "root";
         mode = "0400";
+      };
+
+      "matrix_ops_env" = {
+        owner = "root";
+        group = "root";
+        mode = "0400";
+        restartUnits = [ "faragao-matrix-ops.service" ];
       };
 
       "healthchecks_upgrade_url" = {
@@ -108,6 +116,20 @@ _: {
         owner = "root";
         group = "root";
         mode = "0400";
+      };
+
+      "loki_push_env" = {
+        owner = "root";
+        group = "root";
+        mode = "0400";
+        restartUnits = [ "alloy.service" ];
+      };
+
+      "loki_query_env" = {
+        owner = "grafana";
+        group = "grafana";
+        mode = "0400";
+        restartUnits = [ "grafana.service" ];
       };
     };
   };

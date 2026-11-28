@@ -5,6 +5,7 @@
   ...
 }:
 let
+  cloudflare = import ./cloudflare-ips.nix;
   # Hits continuwuity directly on localhost rather than going through
   # matrix.faragao.net -> Cloudflare -> nginx -> continuwuity. That
   # means alerts can still fire when nginx or
@@ -14,7 +15,26 @@ let
 
     unit="''${1:-unknown}"
     host=$(${pkgs.nettools}/bin/hostname)
-    msg="$unit failed on $host"
+    result=$(${pkgs.systemd}/bin/systemctl show "$unit" -p Result --value 2>/dev/null || echo "unknown")
+    exit_code=$(${pkgs.systemd}/bin/systemctl show "$unit" -p ExecMainStatus --value 2>/dev/null || echo "unknown")
+    journal=$(${pkgs.systemd}/bin/journalctl -u "$unit" -n 20 --no-pager -o short-iso 2>/dev/null | ${pkgs.coreutils}/bin/head -c 1500 || true)
+
+    wh_payload=$(${pkgs.jq}/bin/jq -n \
+      --arg host "$host" \
+      --arg unit "$unit" \
+      --arg result "$result" \
+      --arg exit_code "$exit_code" \
+      --arg journal "$journal" \
+      '{host:$host,unit:$unit,result:$result,exit_code:$exit_code,journal:$journal}')
+
+    if ${pkgs.curl}/bin/curl -fsS --max-time 5 -X POST \
+      "http://127.0.0.1:9099/webhook/unit-alert" \
+      -H "Content-Type: application/json" \
+      -d "$wh_payload" >/dev/null 2>&1; then
+      exit 0
+    fi
+
+    msg="[UNIT FAILED] $unit failed on $host (result=$result exit=$exit_code)"
 
     token=$(cat ${config.sops.secrets.matrix_bot_token.path})
     room=$(cat ${config.sops.secrets.matrix_alert_room_id.path})
@@ -39,7 +59,9 @@ let
     "acme-faragao.net"
     "samba-smbd"
     "prometheus"
+    "alertmanager"
     "grafana"
+    "alloy"
   ];
 in
 {
@@ -127,21 +149,7 @@ in
         allow 192.168.50.0/24;
         allow 192.168.60.0/24;
         # Cloudflare IPv4 ranges (https://www.cloudflare.com/ips-v4)
-        allow 173.245.48.0/20;
-        allow 103.21.244.0/22;
-        allow 103.22.200.0/22;
-        allow 103.31.4.0/22;
-        allow 141.101.64.0/18;
-        allow 108.162.192.0/18;
-        allow 190.93.240.0/20;
-        allow 188.114.96.0/20;
-        allow 197.234.240.0/22;
-        allow 198.41.128.0/17;
-        allow 162.158.0.0/15;
-        allow 104.16.0.0/13;
-        allow 104.24.0.0/14;
-        allow 172.64.0.0/13;
-        allow 131.0.72.0/22;
+        ${cloudflare.nginxAllowBlock}
         deny all;
       '';
       familySite = builtins.path {

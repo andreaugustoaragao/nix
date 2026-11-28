@@ -8,12 +8,15 @@ let
     config.sops.secrets.acme_cloudflare_env.path
     config.sops.secrets.matrix_bot_token.path
     config.sops.secrets.matrix_alert_room_id.path
+    config.sops.secrets.matrix_ops_env.path
     config.sops.secrets.healthchecks_upgrade_url.path
     config.sops.secrets.nginx_origin_cert.path
     config.sops.secrets.nginx_origin_key.path
     config.sops.secrets.alertmanager_env.path
     config.sops.secrets.snmp_exporter_env.path
     config.sops.secrets.fleet_reporter_env.path
+    config.sops.secrets.loki_push_env.path
+    config.sops.secrets.loki_query_env.path
   ];
 
   mauiVerify = pkgs.writeShellApplication {
@@ -34,6 +37,7 @@ let
 
       services=(
         continuwuity
+        faragao-matrix-ops
         vaultwarden
         grafana
         prometheus
@@ -44,6 +48,7 @@ let
         nginx
         sshd
         prometheus-node-exporter
+        alloy
       )
 
       for name in "''${services[@]}"; do
@@ -85,11 +90,13 @@ let
       printf 'PASS host DNS example.com -> %s\n' "$ext_ip"
 
       curl -fsS --max-time 20 http://127.0.0.1:6167/_matrix/client/versions | jq -e '.versions | length > 0' >/dev/null
+      curl -fsS --max-time 20 http://127.0.0.1:9099/healthz | jq -e '.ok == true' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:8000/alive >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:2342/api/health | jq -e '.database == "ok"' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9090/-/ready >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9093/-/ready >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9116/metrics >/dev/null
+      curl -fsS --max-time 20 http://127.0.0.1:12345/-/ready >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9090/api/v1/targets | jq -e '
         .status == "success" and (.data.activeTargets | length > 0)
         and all(.data.activeTargets[]; .health == "up")' >/dev/null
