@@ -18,6 +18,7 @@
     ./snmp.nix
     ./vaultwarden.nix
     ./matrix.nix
+    ./matrix-ops.nix
     ./upgrade.nix
     ./tmux.nix
     ./verify.nix

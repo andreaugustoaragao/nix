@@ -214,3 +214,66 @@ func TestFleetIngestTokenSeparation(t *testing.T) {
 			rec.Code, seenReporter, seenDevices, rec.Body.String())
 	}
 }
+
+func TestFleetAPIStatusAndMaintenance(t *testing.T) {
+	var setMinutes int
+	h := NewMuxFull(MuxOptions{
+		IngestToken: "opn-token-only",
+		FleetToken:  "maui-fleet-token",
+		APIStatus: func(_ context.Context) (any, error) {
+			return map[string]any{"service": "netwatch", "open_count": 0}, nil
+		},
+		APIMaintenance: func(_ context.Context, minutes int, note string) (any, error) {
+			setMinutes = minutes
+			return map[string]any{"ok": true, "maintenance_active": minutes > 0, "note": note}, nil
+		},
+	})
+
+	// OPNsense IngestToken rejected on /api/status and /api/maintenance.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/status", ""},
+		{http.MethodPost, "/api/maintenance", `{"minutes":30,"note":"test"}`},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.RemoteAddr = "192.168.40.3:50000"
+		req.Header.Set("Authorization", "Bearer opn-token-only")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on %s with ingest token, got %d", tc.path, rec.Code)
+		}
+	}
+
+	// Exceeding 480m hard cap -> 400.
+	req := httptest.NewRequest(http.MethodPost, "/api/maintenance", strings.NewReader(`{"minutes":600,"note":"too long"}`))
+	req.RemoteAddr = "192.168.40.3:50000"
+	req.Header.Set("Authorization", "Bearer maui-fleet-token")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when minutes > 480, got %d", rec.Code)
+	}
+
+	// Valid remote call from maui succeeds.
+	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req.RemoteAddr = "192.168.40.3:50001"
+	req.Header.Set("Authorization", "Bearer maui-fleet-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "open_count") {
+		t.Fatalf("GET /api/status got %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/maintenance", strings.NewReader(`{"minutes":45,"note":"chatops"}`))
+	req.RemoteAddr = "192.168.40.3:50002"
+	req.Header.Set("Authorization", "Bearer maui-fleet-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || setMinutes != 45 {
+		t.Fatalf("POST /api/maintenance got %d minutes=%d body=%s", rec.Code, setMinutes, rec.Body.String())
+	}
+}

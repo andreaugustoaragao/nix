@@ -159,7 +159,7 @@ in
       rule {
         source_labels = ["__journal__systemd_unit", "__journal_syslog_identifier"]
         separator     = ";"
-        regex         = "^(nginx\\.service|grafana\\.service|prometheus\\.service|alertmanager\\.service|continuwuity\\.service|vaultwarden\\.service|samba-smbd\\.service|sshd\\.service|nixos-upgrade\\.service|acme-faragao\\.net\\.service|maui-storage-metrics\\.service|maui-external-probe\\.service|maui-fleet-versions\\.service|maui-loki-canary\\.service|alloy\\.service|faragao-log-canary\\.service);.*|.*;(faragao-log-canary|sudo|sshd)$"
+        regex         = "^(nginx\\.service|grafana\\.service|prometheus\\.service|alertmanager\\.service|continuwuity\\.service|faragao-matrix-ops\\.service|maui-matrix-briefing\\.service|vaultwarden\\.service|samba-smbd\\.service|sshd\\.service|nixos-upgrade\\.service|acme-faragao\\.net\\.service|maui-storage-metrics\\.service|maui-external-probe\\.service|maui-fleet-versions\\.service|maui-loki-canary\\.service|alloy\\.service|faragao-log-canary\\.service);.*|.*;(faragao-log-canary|sudo|sshd)$"
         action        = "keep"
       }
 

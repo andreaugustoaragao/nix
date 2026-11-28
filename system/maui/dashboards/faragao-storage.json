@@ -1,0 +1,1072 @@
+{
+  "uid": "faragao-storage",
+  "title": "04 · Storage, Btrfs & Synology NAS (maui, tala, teka)",
+  "tags": [
+    "faragao",
+    "storage",
+    "nas"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "editable": false,
+  "links": [
+    {
+      "title": "faragao.net Dashboards",
+      "type": "dashboards",
+      "tags": [
+        "faragao"
+      ],
+      "keepTime": true,
+      "icon": "dashboard"
+    }
+  ],
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "1. Storage Capacity & Data-Safety KPIs",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false
+    },
+    {
+      "id": 101,
+      "type": "gauge",
+      "title": "maui /data Btrfs Free %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * btrfs_filesystem_free_estimated_bytes{mount=\"/data\"} / btrfs_filesystem_size_bytes{mount=\"/data\"}",
+          "legendFormat": "maui /data"
+        }
+      ],
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 10
+              },
+              {
+                "color": "green",
+                "value": 20
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 102,
+      "type": "gauge",
+      "title": "teka /volume1 SHR Free %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * synoRaidFreeSizeBytes{device=\"teka\"} / synoRaidTotalSizeBytes{device=\"teka\"}",
+          "legendFormat": "teka /volume1"
+        }
+      ],
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 10
+              },
+              {
+                "color": "green",
+                "value": 20
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 103,
+      "type": "gauge",
+      "title": "tala Root SSD Free %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * node_filesystem_avail_bytes{device=\"tala\",mountpoint=\"/\"} / node_filesystem_size_bytes{device=\"tala\",mountpoint=\"/\"}",
+          "legendFormat": "tala /"
+        }
+      ],
+      "options": {
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 10
+              },
+              {
+                "color": "green",
+                "value": 20
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 104,
+      "type": "stat",
+      "title": "Btrfs Device Errors",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(btrfs_device_errors_total{mount=\"/data\"})",
+          "legendFormat": "device_errors"
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 105,
+      "type": "stat",
+      "title": "Btrfs Missing Devices",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 15,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "btrfs_device_missing{mount=\"/data\"}",
+          "legendFormat": "missing"
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 106,
+      "type": "stat",
+      "title": "teka RAID Pool Status",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "synoRaidStatus{device=\"teka\"}",
+          "legendFormat": "{{raidName}}"
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "color": "green",
+                  "text": "NORMAL"
+                },
+                "11": {
+                  "color": "red",
+                  "text": "DEGRADED"
+                },
+                "12": {
+                  "color": "red",
+                  "text": "CRASHED"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 107,
+      "type": "stat",
+      "title": "SMART Failed Drives",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 21,
+        "y": 1,
+        "w": 3,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(smart_device_healthy == 0) or vector(0)",
+          "legendFormat": "smart_failed"
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 200,
+      "type": "row",
+      "title": "2. maui Btrfs (/data) & tala SSD — Capacity, SMART & I/O",
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false
+    },
+    {
+      "id": 201,
+      "type": "timeseries",
+      "title": "Capacity & Free Space (maui /data Btrfs + tala /srv/immich + Root)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "btrfs_filesystem_free_estimated_bytes{mount=\"/data\"}",
+          "legendFormat": "maui /data est_free"
+        },
+        {
+          "refId": "B",
+          "expr": "btrfs_filesystem_unallocated_bytes{mount=\"/data\"}",
+          "legendFormat": "maui /data unallocated"
+        },
+        {
+          "refId": "C",
+          "expr": "btrfs_filesystem_size_bytes{mount=\"/data\"}",
+          "legendFormat": "maui /data raw_size"
+        },
+        {
+          "refId": "D",
+          "expr": "node_filesystem_avail_bytes{device=\"tala\",mountpoint=~\"/|/srv/immich\"}",
+          "legendFormat": "tala avail {{mountpoint}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 202,
+      "type": "timeseries",
+      "title": "All-Fleet Physical Drive Temperatures (°C)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "smart_device_temperature_celsius",
+          "legendFormat": "{{device}} {{exported_device}}"
+        },
+        {
+          "refId": "B",
+          "expr": "synoDiskTemperature{device=\"teka\"}",
+          "legendFormat": "teka {{diskID}} ({{diskModel}})"
+        }
+      ],
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 203,
+      "type": "stat",
+      "title": "SMART Drive Health & Wear / Bad-Sector Counters",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "smart_device_healthy",
+          "legendFormat": "ok {{device}} {{exported_device}} ({{model}})"
+        },
+        {
+          "refId": "B",
+          "expr": "smart_device_reallocated_sectors",
+          "legendFormat": "realloc {{device}} {{exported_device}}"
+        },
+        {
+          "refId": "C",
+          "expr": "smart_device_pending_sectors",
+          "legendFormat": "pending {{device}} {{exported_device}}"
+        },
+        {
+          "refId": "D",
+          "expr": "smart_device_uncorrectable_sectors",
+          "legendFormat": "uncorr {{device}} {{exported_device}}"
+        },
+        {
+          "refId": "E",
+          "expr": "smart_device_percentage_used",
+          "legendFormat": "wear% {{device}} {{exported_device}}"
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 204,
+      "type": "timeseries",
+      "title": "Block Disk I/O Utilization % & Throughput",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(node_disk_read_bytes_total{exported_device=~\"sd.*|mmcblk0\"}[$__rate_interval])",
+          "legendFormat": "read {{device}} {{exported_device}}"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(node_disk_written_bytes_total{exported_device=~\"sd.*|mmcblk0\"}[$__rate_interval])",
+          "legendFormat": "write {{device}} {{exported_device}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 300,
+      "type": "row",
+      "title": "3. Synology NAS (teka DS218+) Hardware, Memory & Storage Logs",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false
+    },
+    {
+      "id": 301,
+      "type": "stat",
+      "title": "teka Chassis, Fan, Power, Disk & DSM Update Sensors",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 8,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "synoSystemStatus{device=\"teka\"}",
+          "legendFormat": "system"
+        },
+        {
+          "refId": "B",
+          "expr": "synoPowerStatus{device=\"teka\"}",
+          "legendFormat": "power"
+        },
+        {
+          "refId": "C",
+          "expr": "synoSystemFanStatus{device=\"teka\"}",
+          "legendFormat": "sys_fan"
+        },
+        {
+          "refId": "D",
+          "expr": "synoCpuFanStatus{device=\"teka\"}",
+          "legendFormat": "cpu_fan"
+        },
+        {
+          "refId": "E",
+          "expr": "synoDiskStatus{device=\"teka\"}",
+          "legendFormat": "part:{{diskID}}"
+        },
+        {
+          "refId": "F",
+          "expr": "synoDiskHealthStatus{device=\"teka\"}",
+          "legendFormat": "smart:{{diskID}}"
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "color": "green",
+                  "text": "NORMAL"
+                },
+                "11": {
+                  "color": "red",
+                  "text": "DEGRADED"
+                },
+                "12": {
+                  "color": "red",
+                  "text": "CRASHED"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 302,
+      "type": "stat",
+      "title": "teka DSM Update Status & Uptime",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 4,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "synoUpgradeAvailable{device=\"teka\"}",
+          "legendFormat": "dsm_update"
+        },
+        {
+          "refId": "B",
+          "expr": "sysUpTime{device=\"teka\"} / 8640000",
+          "legendFormat": "uptime_days"
+        }
+      ],
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "color": "yellow",
+                  "text": "UPDATE AVAIL"
+                },
+                "2": {
+                  "color": "green",
+                  "text": "CURRENT"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "yellow",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 2
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 303,
+      "type": "timeseries",
+      "title": "teka Chassis & Drive Temperatures (°C)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "synoSystemTemperature{device=\"teka\"}",
+          "legendFormat": "chassis"
+        },
+        {
+          "refId": "B",
+          "expr": "synoDiskTemperature{device=\"teka\"}",
+          "legendFormat": "{{diskID}} ({{diskModel}})"
+        }
+      ],
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 304,
+      "type": "timeseries",
+      "title": "teka Storage & Memory Utilization (HOST-RESOURCES-MIB)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hrStorageUsed{device=\"teka\",hrStorageDescr=~\"/volume1|Physical memory|Available memory|Cached memory\"} * hrStorageAllocationUnits{device=\"teka\",hrStorageDescr=~\"/volume1|Physical memory|Available memory|Cached memory\"}",
+          "legendFormat": "used {{hrStorageDescr}}"
+        },
+        {
+          "refId": "B",
+          "expr": "synoRaidFreeSizeBytes{device=\"teka\"}",
+          "legendFormat": "free {{raidName}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 305,
+      "type": "logs",
+      "title": "Storage, Samba, Immich & teka Synology Events",
+      "datasource": {
+        "type": "loki",
+        "uid": "faragao-loki"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{device=~\"teka|maui|tala\",service=~\"Connection|System|syslog|samba-smbd\\\\.service|immich-server\\\\.service|maui-storage-metrics\\\\.service|tala-storage-metrics\\\\.service\"}"
+        }
+      ],
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      }
+    }
+  ]
+}

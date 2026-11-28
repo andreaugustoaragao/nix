@@ -741,6 +741,16 @@ let
               description = "Loki storage on tala is above the 20 GiB soft threshold ({{ $value | humanize1024 }}B); inspect noisy inputs or compactor retention.";
             };
           }
+          {
+            alert = "MatrixOpsDown";
+            expr = ''up{job="matrix_ops"} == 0'';
+            "for" = "5m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "faragao-matrix-ops down on {{ $labels.device }}";
+              description = "Matrix webhook/briefing/ChatOps daemon has been unreachable for 5m; SMTP email alerting remains unaffected.";
+            };
+          }
         ];
       }
     ];
@@ -914,6 +924,12 @@ in
               };
             }
           ];
+          webhook_configs = [
+            {
+              url = "http://127.0.0.1:9099/webhook/alertmanager";
+              send_resolved = true;
+            }
+          ];
         }
       ];
     };
@@ -1039,6 +1055,19 @@ in
         static_configs = [
           {
             targets = [ "127.0.0.1:9093" ];
+            labels = {
+              device = "maui";
+              role = "server";
+            };
+          }
+        ];
+      }
+      {
+        job_name = "matrix_ops";
+        scrape_interval = "30s";
+        static_configs = [
+          {
+            targets = [ "127.0.0.1:9099" ];
             labels = {
               device = "maui";
               role = "server";
@@ -1439,6 +1468,7 @@ in
     settings.security.secret_key = "$__file{${config.sops.secrets.grafana_secret_key.path}}";
     settings."auth.anonymous".enabled = false;
     settings.users.allow_sign_up = false;
+    settings.dashboards.default_home_dashboard_path = "${./dashboards}/faragao-fleet.json";
     settings."auth.generic_oauth" = {
       enabled = true;
       name = "faragao.net SSO";

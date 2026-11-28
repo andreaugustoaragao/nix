@@ -8,6 +8,7 @@ let
     config.sops.secrets.acme_cloudflare_env.path
     config.sops.secrets.matrix_bot_token.path
     config.sops.secrets.matrix_alert_room_id.path
+    config.sops.secrets.matrix_ops_env.path
     config.sops.secrets.healthchecks_upgrade_url.path
     config.sops.secrets.nginx_origin_cert.path
     config.sops.secrets.nginx_origin_key.path
@@ -36,6 +37,7 @@ let
 
       services=(
         continuwuity
+        faragao-matrix-ops
         vaultwarden
         grafana
         prometheus
@@ -88,6 +90,7 @@ let
       printf 'PASS host DNS example.com -> %s\n' "$ext_ip"
 
       curl -fsS --max-time 20 http://127.0.0.1:6167/_matrix/client/versions | jq -e '.versions | length > 0' >/dev/null
+      curl -fsS --max-time 20 http://127.0.0.1:9099/healthz | jq -e '.ok == true' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:8000/alive >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:2342/api/health | jq -e '.database == "ok"' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9090/-/ready >/dev/null

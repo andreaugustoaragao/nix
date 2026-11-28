@@ -1,4 +1,5 @@
 {
+  config,
   hostName,
   lib,
   pkgs,
@@ -62,6 +63,9 @@ in
       ];
       requires = [ "redis-immich.service" ];
       unitConfig.AssertPathIsMountPoint = media;
+      onFailure = lib.mkIf config.services.faragao-netwatch.enable [
+        "netwatch-unit-alert@immich-server.service"
+      ];
     };
 
     networking.firewall.extraCommands = ''

@@ -43,13 +43,15 @@ type AdminHandlers struct {
 
 // MuxOptions configures all endpoints served by netwatch with separate OPNsense and fleet tokens.
 type MuxOptions struct {
-	IngestToken   string
-	FleetToken    string
-	OnIngest      IngestHandler
-	OnFleetIngest FleetIngestHandler
-	StatusFn      StatusProvider
-	MetricsFn     MetricsProvider
-	Admin         *AdminHandlers
+	IngestToken    string
+	FleetToken     string
+	OnIngest       IngestHandler
+	OnFleetIngest  FleetIngestHandler
+	StatusFn       StatusProvider
+	MetricsFn      MetricsProvider
+	Admin          *AdminHandlers
+	APIStatus      func(ctx context.Context) (any, error)
+	APIMaintenance func(ctx context.Context, minutes int, note string) (any, error)
 }
 
 // NewMux constructs the HTTP handler for firewall snapshot ingestion and local health checks.
@@ -234,7 +236,65 @@ func NewMuxFull(opts MuxOptions) http.Handler {
 		mountAdminRoutes(mux, expected, admin)
 	}
 
+	if opts.APIStatus != nil || opts.APIMaintenance != nil {
+		mountFleetAPIRoutes(mux, expectedFleet, opts.APIStatus, opts.APIMaintenance)
+	}
+
 	return mux
+}
+
+func mountFleetAPIRoutes(mux *http.ServeMux, expectedFleet []byte, statusFn func(context.Context) (any, error), maintFn func(context.Context, int, string) (any, error)) {
+	const maxAPIMaintMinutes = 480 // 8h hard bound
+
+	if statusFn != nil {
+		mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if len(expectedFleet) == 0 || !validBearer(r.Header.Get("Authorization"), expectedFleet) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			res, err := statusFn(r.Context())
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		})
+	}
+
+	if maintFn != nil {
+		mux.HandleFunc("/api/maintenance", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if len(expectedFleet) == 0 || !validBearer(r.Header.Get("Authorization"), expectedFleet) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			var req struct {
+				Minutes int    `json:"minutes"`
+				Note    string `json:"note"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+				http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
+				return
+			}
+			if req.Minutes > maxAPIMaintMinutes {
+				http.Error(w, fmt.Sprintf("minutes exceeds max allowed %d (8h)", maxAPIMaintMinutes), http.StatusBadRequest)
+				return
+			}
+			res, err := maintFn(r.Context(), req.Minutes, req.Note)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+		})
+	}
 }
 
 func mountAdminRoutes(mux *http.ServeMux, expected []byte, admin *AdminHandlers) {
