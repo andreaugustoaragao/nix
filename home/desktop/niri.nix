@@ -819,5 +819,10 @@ in
       include "dms/alttab.kdl"
       include "dms/wpblur.kdl"
     ''}
+    ${lib.optionalString hasVoxtype ''
+      // Managed dynamically by voxtype-cancel-bind.service: binds bare Escape
+      // only while dictation is actively recording and stays empty when idle.
+      include optional=true "voxtype-cancel.kdl"
+    ''}
   '';
 }

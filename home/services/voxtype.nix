@@ -48,6 +48,19 @@ let
     '';
   };
 
+  voxtypeCancelBind = pkgs.writeShellApplication {
+    name = "voxtype-cancel-bind";
+    runtimeInputs = [ pkgs.python3 ];
+    text = ''
+      exec python3 ${./voxtype-cancel-bind.py} \
+        --self-bin "$0" \
+        --voxtype-bin ${lib.getExe voxtypePkg} \
+        --hyprctl-bin ${pkgs.hyprland}/bin/hyprctl \
+        --niri-include ${lib.escapeShellArg "${config.xdg.configHome}/niri/voxtype-cancel.kdl"} \
+        "$@"
+    '';
+  };
+
   recordingIndicator = pkgs.stdenv.mkDerivation {
     pname = "voxtype-recording-indicator";
     version = "1.0";
@@ -255,6 +268,27 @@ in
       Service = {
         Environment = "GDK_BACKEND=wayland";
         ExecStart = "${lib.getExe recordingIndicator} %t/voxtype/state ${config.my.voxtype.scannerStyle}";
+        Restart = "on-failure";
+        RestartSec = 2;
+      };
+      Install.WantedBy = [
+        "graphical-session.target"
+        "voxtype.service"
+      ];
+    };
+
+    systemd.user.services.voxtype-cancel-bind = {
+      Unit = {
+        Description = "Voxtype conditional Escape cancel keybind watcher";
+        After = [ "voxtype.service" ];
+        BindsTo = [ "voxtype.service" ];
+        PartOf = [ "voxtype.service" ];
+        ConditionEnvironment = "WAYLAND_DISPLAY";
+      };
+      Service = {
+        ExecStartPre = "${lib.getExe voxtypeCancelBind} cleanup";
+        ExecStart = "${lib.getExe voxtypeCancelBind} watch";
+        ExecStopPost = "${lib.getExe voxtypeCancelBind} cleanup";
         Restart = "on-failure";
         RestartSec = 2;
       };
