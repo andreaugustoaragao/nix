@@ -10,7 +10,22 @@
 }:
 
 let
-  rustToolchain = pkgs.callPackage ../../pkgs/rust-toolchain.nix { };
+  rustToolchain =
+    if isBuildWorker then
+      let
+        tc = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain;
+      in
+      pkgs.rust-bin.stable.${tc.channel}.minimal.override {
+        extensions = lib.unique (
+          [
+            "rustfmt"
+            "clippy"
+          ]
+          ++ (tc.components or [ ])
+        );
+      }
+    else
+      pkgs.callPackage ../../pkgs/rust-toolchain.nix { };
   ubTools = pkgs.callPackage ../../pkgs/ub-tools.nix { };
 
   # Script to install goplay (Go Playground client) via go install
@@ -48,7 +63,6 @@ in
         gopls # Go LSP
         typescript-language-server # TypeScript LSP
         vscode-langservers-extracted # CSS/HTML/JSON LSP
-        jdt-language-server # Java LSP
 
         # Node.js/TypeScript Development
         nodejs_22 # Node.js runtime (includes npm)
@@ -68,12 +82,16 @@ in
 
         # Python Development
         (python3.withPackages (
-          ps: with ps; [
+          ps:
+          with ps;
+          [
             pylint # Python linter
             black # Python code formatter
             isort # Python import sorter
             flake8 # Python style checker
             pyyaml # YAML parsing for Python tools and skill validation
+          ]
+          ++ lib.optionals (!isBuildWorker) [
             python-pptx # PowerPoint file creation/manipulation
           ]
         ))
@@ -103,11 +121,6 @@ in
         cargo-criterion # Benchmarking
         sccache # Shared Rust/C/C++ compilation cache (opt-in via RUSTC_WRAPPER=sccache)
 
-        # Java Development
-        openjdk21 # Java runtime
-        maven # Java build tool
-        gradle # Alternative Java build tool
-
         # Shell & Docker Development
         shellcheck # Shell script analysis
         hadolint # Dockerfile linter
@@ -132,7 +145,6 @@ in
         docker-compose # Container orchestration
         # nerdctl is Linux-only (talks to containerd via runc); see the
         # `linuxOnly` block below where we re-add it via lib.optionals.
-        tilt # Local Kubernetes development tool
         sqlite # Database for development
 
         # Database tools
@@ -151,20 +163,24 @@ in
         websocat # WebSocket client (like curl for WebSockets)
 
         # Cloud & Networking
-        rclone # Mount Google Drive (and other cloud storage) as local filesystem
         cloudflared # Cloudflare Tunnel client for exposing local services
-
-        # Audio/Video Processing & Speech-to-Text
-        ffmpeg # Audio/video conversion (needed for voice message transcription)
-        whisper-cpp # Speech-to-text engine (Whisper.cpp - fast, local, ARM-native)
-
-        # Architecture Diagramming (C4 model)
-        plantuml-c4 # PlantUML with C4 model library (includes plantuml)
-        graphviz # Graph layout engine (required by PlantUML)
 
         # AI/ML Development
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).client
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).enroll
+      ]
+      ++ lib.optionals (!isBuildWorker) [
+        # Heavy Java / diagramming / media / cloud-mount tools omitted from worker VM image
+        jdt-language-server # Java LSP
+        openjdk21 # Java runtime
+        maven # Java build tool
+        gradle # Alternative Java build tool
+        tilt # Local Kubernetes development tool
+        rclone # Mount Google Drive (and other cloud storage) as local filesystem
+        ffmpeg # Audio/video conversion (needed for voice message transcription)
+        whisper-cpp # Speech-to-text engine (Whisper.cpp - fast, local, ARM-native)
+        plantuml-c4 # PlantUML with C4 model library (includes plantuml)
+        graphviz # Graph layout engine (required by PlantUML)
       ]
       ++
         lib.optionals

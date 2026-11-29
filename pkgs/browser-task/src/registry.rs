@@ -140,7 +140,20 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub viewports: BTreeMap<String, Viewport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistance: Option<Handoff>,
+}
+
+#[derive(Default)]
+pub struct StartOptions<'a> {
+    pub url: Option<&'a str>,
+    pub viewport: Option<Viewport>,
+    pub locale: Option<&'a str>,
+    pub timezone: Option<&'a str>,
+    pub wait_for_browser: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -394,6 +407,14 @@ impl Registry {
                     || handoff.token.len() != 64
                     || !handoff.token.bytes().all(|b| b.is_ascii_hexdigit())
             })
+            || task.viewports.values().any(|viewport| {
+                !(320..=4096).contains(&viewport.width) || !(320..=4096).contains(&viewport.height)
+            })
+            || task.locale.as_deref().is_some_and(|value| !valid_locale(value))
+            || task
+                .timezone
+                .as_deref()
+                .is_some_and(|value| !valid_timezone(value))
             || [task.finished_at, task.resume_after]
                 .into_iter()
                 .flatten()
@@ -555,6 +576,7 @@ impl Registry {
         browser: &mut Cdp,
         name: &str,
         url: Option<&str>,
+        initial_viewport: Option<Viewport>,
         deadline: Instant,
         cancel: &AtomicBool,
     ) -> Result<String, String> {
@@ -593,9 +615,22 @@ impl Registry {
                 PageName::new(name.to_owned())?,
                 TargetId::new(target.clone())?,
             );
+            if let Some(vp) = initial_viewport.clone() {
+                task.viewports.insert(name.to_owned(), vp);
+            }
             self.save(task)?;
             TargetId::new(target)?
         };
+        if let Some(vp) = initial_viewport {
+            if task
+                .viewports
+                .get(name)
+                .is_none_or(|existing| existing.width != vp.width || existing.height != vp.height)
+            {
+                task.viewports.insert(name.to_owned(), vp);
+                self.save(task)?;
+            }
+        }
         if let Some(url) = url {
             let directory = self.directory(&task.task)?;
             let refs_path = directory.join(format!("refs-{name}.json"));
@@ -612,9 +647,15 @@ impl Registry {
             let navigation = (|| {
                 let session = browser.attach(&target, deadline, cancel)?;
                 let mut viewport = task.viewports.get(name).cloned();
-                if let Some(current) = &viewport {
-                    browser.call("Emulation.setDeviceMetricsOverride", json!({"width":current.width,"height":current.height,"deviceScaleFactor":1,"mobile":false}), Some(&session), deadline, cancel)?;
-                }
+                apply_page_emulation(
+                    browser,
+                    &session,
+                    viewport.as_ref(),
+                    task.locale.as_deref(),
+                    task.timezone.as_deref(),
+                    deadline,
+                    cancel,
+                )?;
                 actions::execute(
                     browser,
                     &session,
@@ -659,7 +700,7 @@ impl Registry {
         &self,
         profile: &str,
         label: &str,
-        url: Option<&str>,
+        options: StartOptions<'_>,
         deadline: Instant,
         cancel: &AtomicBool,
     ) -> Result<Value, String> {
@@ -669,10 +710,25 @@ impl Registry {
         if label.len() > 512 {
             return Err("Task label is too long".to_owned());
         }
-        if let Some(url) = url {
+        if let Some(url) = options.url {
             validate_url(url)?;
         }
-        let browser = Cdp::connect(self.profiles[profile].port, deadline)?;
+        if let Some(locale) = options.locale {
+            if !valid_locale(locale) {
+                return Err("Invalid locale tag (for example: en-US)".to_owned());
+            }
+        }
+        if let Some(timezone) = options.timezone {
+            if !valid_timezone(timezone) {
+                return Err("Invalid IANA timezone identifier (for example: America/Denver)".to_owned());
+            }
+        }
+        let port = self.profiles[profile].port;
+        let browser = if options.wait_for_browser {
+            connect_with_retry(port, deadline, cancel)?
+        } else {
+            Cdp::connect(port, deadline)?
+        };
         let id = uuid()?;
         let directory = self.directory(&id)?;
         fs::DirBuilder::new()
@@ -690,16 +746,26 @@ impl Registry {
             finished_at: None,
             resume_after: None,
             viewports: BTreeMap::new(),
+            locale: options.locale.map(str::to_owned),
+            timezone: options.timezone.map(str::to_owned),
             assistance: None,
         };
         self.save(&task)?;
-        self.ensure_page(&mut task, &mut { browser }, "main", url, deadline, cancel)
-            .map_err(|error| {
-                format!(
-                    "{error}; task {} remains available for inspection",
-                    task.task
-                )
-            })?;
+        self.ensure_page(
+            &mut task,
+            &mut { browser },
+            "main",
+            options.url,
+            options.viewport,
+            deadline,
+            cancel,
+        )
+        .map_err(|error| {
+            format!(
+                "{error}; task {} remains available for inspection",
+                task.task
+            )
+        })?;
         Ok(self.view(&task))
     }
 
@@ -708,6 +774,7 @@ impl Registry {
         id: &str,
         name: &str,
         url: Option<&str>,
+        viewport: Option<Viewport>,
         deadline: Instant,
         cancel: &AtomicBool,
     ) -> Result<Value, String> {
@@ -715,7 +782,15 @@ impl Registry {
         let mut task = self.load(&guard)?;
         require_active(&task)?;
         let mut browser = self.connect(&task, deadline)?;
-        self.ensure_page(&mut task, &mut browser, name, url, deadline, cancel)?;
+        self.ensure_page(
+            &mut task,
+            &mut browser,
+            name,
+            url,
+            viewport,
+            deadline,
+            cancel,
+        )?;
         Ok(self.view(&task))
     }
 
@@ -921,9 +996,15 @@ impl Registry {
             BTreeMap::new()
         };
         let mut viewport = task.viewports.get(page).cloned();
-        if let Some(current) = &viewport {
-            browser.call("Emulation.setDeviceMetricsOverride",json!({"width":current.width,"height":current.height,"deviceScaleFactor":1,"mobile":false}),Some(&session),deadline,cancel)?;
-        }
+        apply_page_emulation(
+            &mut browser,
+            &session,
+            viewport.as_ref(),
+            task.locale.as_deref(),
+            task.timezone.as_deref(),
+            deadline,
+            cancel,
+        )?;
         let kind = action.kind();
         if matches!(kind, "snapshot" | "navigate") {
             refs.clear();
@@ -1331,6 +1412,116 @@ pub fn validate_url(url: &str) -> Result<(), String> {
     }
 }
 
+pub fn parse_viewport(value: &str) -> Result<Viewport, String> {
+    let (width, height) = value
+        .split_once('x')
+        .or_else(|| value.split_once('X'))
+        .ok_or("Viewport must be WIDTHxHEIGHT with 320..4096")?;
+    if width.is_empty()
+        || height.is_empty()
+        || !width.bytes().all(|byte| byte.is_ascii_digit())
+        || !height.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("Viewport must be WIDTHxHEIGHT with 320..4096".to_owned());
+    }
+    let width = width
+        .parse::<u16>()
+        .map_err(|_| "Viewport must be WIDTHxHEIGHT with 320..4096")?;
+    let height = height
+        .parse::<u16>()
+        .map_err(|_| "Viewport must be WIDTHxHEIGHT with 320..4096")?;
+    if !(320..=4096).contains(&width) || !(320..=4096).contains(&height) {
+        return Err("Viewport width and height must be 320..4096".to_owned());
+    }
+    Ok(Viewport { width, height })
+}
+
+pub fn valid_locale(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (2..=35).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && !bytes
+            .windows(2)
+            .any(|pair| matches!(pair[0], b'-' | b'_') && matches!(pair[1], b'-' | b'_'))
+}
+
+pub fn valid_timezone(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'+'))
+        && !value.contains("..")
+        && !value.contains("//")
+}
+
+fn connect_with_retry(port: u16, deadline: Instant, cancel: &AtomicBool) -> Result<Cdp, String> {
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed)
+            || crate::INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err("Browser operation cancelled".to_owned());
+        }
+        match Cdp::connect(port, deadline) {
+            Ok(browser) => return Ok(browser),
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                thread::sleep(
+                    Duration::from_millis(100)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+        }
+    }
+}
+
+fn apply_page_emulation(
+    browser: &mut Cdp,
+    session: &str,
+    viewport: Option<&Viewport>,
+    locale: Option<&str>,
+    timezone: Option<&str>,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if let Some(current) = viewport {
+        browser.call(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":current.width,"height":current.height,"deviceScaleFactor":1,"mobile":false}),
+            Some(session),
+            deadline,
+            cancel,
+        )?;
+    }
+    if let Some(locale) = locale {
+        browser.call(
+            "Emulation.setLocaleOverride",
+            json!({"locale":locale}),
+            Some(session),
+            deadline,
+            cancel,
+        )?;
+    }
+    if let Some(timezone) = timezone {
+        browser.call(
+            "Emulation.setTimezoneOverride",
+            json!({"timezoneId":timezone}),
+            Some(session),
+            deadline,
+            cancel,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1393,6 +1584,8 @@ mod tests {
             finished_at: None,
             resume_after: Some(now() - 3600.0),
             viewports: BTreeMap::new(),
+            locale: None,
+            timezone: None,
             assistance: None,
         };
         registry.save(&task).unwrap();
@@ -1445,6 +1638,8 @@ mod tests {
             finished_at: Some(1793117612.8829427),
             resume_after: None,
             viewports: BTreeMap::new(),
+            locale: None,
+            timezone: None,
             assistance: None,
         };
         registry.save(&task).unwrap();
@@ -1478,6 +1673,8 @@ mod tests {
             finished_at: None,
             resume_after: None,
             viewports: BTreeMap::new(),
+            locale: None,
+            timezone: None,
             assistance: None,
         };
         registry.save(&task).unwrap();
@@ -1529,6 +1726,8 @@ mod tests {
                 finished_at,
                 resume_after: None,
                 viewports: BTreeMap::new(),
+                locale: None,
+                timezone: None,
                 assistance: None,
             };
             registry.save(&task).unwrap();
@@ -1545,6 +1744,79 @@ mod tests {
             assert!(error.contains("screenshot action"), "{error}");
             assert_eq!(fs::read(&record).unwrap(), before);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn viewport_locale_and_timezone_validators() {
+        let vp = parse_viewport("1440x900").unwrap();
+        assert_eq!((vp.width, vp.height), (1440, 900));
+        let vp_upper = parse_viewport("1920X1080").unwrap();
+        assert_eq!((vp_upper.width, vp_upper.height), (1920, 1080));
+        for bad in ["319x900", "1440x4097", "1440", "1440x", "x900", "1440x900x1", "-1x900"] {
+            assert!(parse_viewport(bad).is_err(), "expected error for {bad}");
+        }
+
+        for good in ["en", "en-US", "pt_BR", "zh-Hant-TW"] {
+            assert!(valid_locale(good), "expected valid locale {good}");
+        }
+        for bad in ["", "e", "-en", "en-", "en--US", "en US", "en/US"] {
+            assert!(!valid_locale(bad), "expected invalid locale {bad}");
+        }
+
+        for good in ["UTC", "America/Denver", "Etc/GMT+7", "America/Argentina/Buenos_Aires"] {
+            assert!(valid_timezone(good), "expected valid timezone {good}");
+        }
+        for bad in ["", "/UTC", "UTC/", "America//Denver", "../UTC", "America Denver"] {
+            assert!(!valid_timezone(bad), "expected invalid timezone {bad}");
+        }
+    }
+
+    #[test]
+    fn locale_and_timezone_round_trip_and_reject_corrupt_values() {
+        let (registry, root) = test_registry();
+        let id = uuid().unwrap();
+        fs::create_dir(root.join(&id)).unwrap();
+        let mut task = Task {
+            task: TaskId::new(id.clone()).unwrap(),
+            profile: "accounts".to_owned(),
+            instance: BrowserInstance::new("fixture-instance".to_owned()).unwrap(),
+            label: "Travel task".to_owned(),
+            state: TaskState::Active,
+            pages: BTreeMap::new(),
+            finished_at: None,
+            resume_after: None,
+            viewports: BTreeMap::from([(
+                "main".to_owned(),
+                Viewport {
+                    width: 1440,
+                    height: 900,
+                },
+            )]),
+            locale: Some("en-US".to_owned()),
+            timezone: Some("America/Denver".to_owned()),
+            assistance: None,
+        };
+        registry.save(&task).unwrap();
+        let guard = registry
+            .lock(&id, Instant::now() + Duration::from_secs(1), true)
+            .unwrap();
+        let reloaded = registry.load(&guard).unwrap();
+        assert_eq!(reloaded.locale.as_deref(), Some("en-US"));
+        assert_eq!(reloaded.timezone.as_deref(), Some("America/Denver"));
+        assert_eq!(reloaded.viewports["main"].width, 1440);
+        assert_eq!(reloaded.viewports["main"].height, 900);
+
+        task.locale = Some("bad locale".to_owned());
+        registry.save(&task).unwrap();
+        assert!(registry.load(&guard).is_err());
+
+        task.locale = Some("en-US".to_owned());
+        task.timezone = Some("../escape".to_owned());
+        registry.save(&task).unwrap();
+        assert!(registry.load(&guard).is_err());
+
+        drop(guard);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -18,27 +18,27 @@ Check the services:
 systemctl --user status agent-browser-accounts agent-browser-development agent-browser-cleanup.timer
 ```
 
-Both browsers run headless by default. When you ask to see a browser for sign-in, the agent temporarily switches that profile to a real Chromium window:
+Both browsers run headless by default. For sign-in, interactive checkout, or any workflow where you want a real Chromium window, pass `--visible` to `browser-task start` (with optional `--viewport`, `--locale`, and `--timezone` defaults):
 
 ```sh
-agent-browser-mode accounts visible
+browser-task start accounts --visible --viewport 1440x900 --label "Book travel" --url https://example.com
 ```
 
-The command returns JSON with a `config` path and a `restarted` flag. A mode change restarts that profile's browser with the same cookies and storage, starting a clean window without restoring previous tabs. After a restart, the agent starts a new task at the application's URL because old task IDs are stale.
+You can also switch modes directly with `browser-task mode accounts visible` (or `agent-browser-mode accounts visible`). Switching modes applies a temporary override under `$XDG_RUNTIME_DIR`, restarts that profile's browser with the same cookies and storage, and starts a clean window without restoring previous tabs. Repeating the current mode does not restart an already running browser. After a restart, old task IDs are stale; `browser-task start --visible` waits for the restarted browser automatically before opening the new task.
 
-The agent focuses the sign-in page with the returned configuration:
+`browser-task` automatically detects the active runtime mode, so handing control to the visible window no longer requires passing `--config`:
 
 ```sh
-browser-task --config CONFIG_PATH show TASK --page main
+browser-task show TASK --page main
 ```
 
-Sign in directly in Chromium, then tell the agent to continue. The agent restores headless operation with:
+Complete sign-in, verification, or checkout directly in Chromium, then tell the agent to resume (`browser-task resume TASK`). Restore headless background operation when finished:
 
 ```sh
-agent-browser-mode accounts headless
+browser-task mode accounts headless
 ```
 
-Both modes use temporary overrides under `$XDG_RUNTIME_DIR`. The Nix defaults stay headless. Repeating the current mode does not restart an already running browser. Use `development` instead of `accounts` for test applications.
+Both modes use temporary overrides under `$XDG_RUNTIME_DIR`. The Nix defaults stay headless. Use `development` instead of `accounts` for test applications.
 
 If you explicitly request **Browser assistance**, the agent can open the native screenshot app instead:
 
@@ -116,7 +116,7 @@ printf '%s\n' '{"type":"screenshot","full_page":true}' \
   | browser-task action TASK --page main --timeout 30
 ```
 
-Capture the screenshot before keeping the task. Run `browser-task keep TASK` to protect it indefinitely. Kept tasks block further automation until resumed. To see a real browser window, ask the agent to switch that profile temporarily with `agent-browser-mode`, then use `browser-task --config CONFIG_PATH show TASK --page main`.
+Capture the screenshot before keeping the task. Run `browser-task keep TASK` to protect it indefinitely. Kept tasks block further automation until resumed. To see a real browser window, start the task with `browser-task start ROLE --visible` (or switch the profile with `browser-task mode ROLE visible`), then run `browser-task show TASK --page main`.
 
 To continue the agent's work or start a new cleanup deadline:
 

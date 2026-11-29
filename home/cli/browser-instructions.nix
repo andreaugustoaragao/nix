@@ -8,10 +8,11 @@
   services are configured on Linux; their presence on macOS is not assumed.
 
   Start with `browser-task start ROLE --label "short task description"`
-  (optionally `--url URL`) and retain the returned task UUID. Reuse that task
-  while working. `browser-task list` and `browser-task info TASK` inspect
+  (optionally `--url URL`, `--visible` or `--headless`, `--viewport WIDTHxHEIGHT`,
+  `--locale TAG`, `--timezone ID`) and retain the returned task UUID. Reuse that
+  task while working. `browser-task list` and `browser-task info TASK` inspect
   ownership and state. Create additional pages with
-  `browser-task open TASK --page NAME [--url URL]`.
+  `browser-task open TASK --page NAME [--url URL] [--viewport WIDTHxHEIGHT]`.
 
   For browser navigation, reading, clicking, filling, and screenshots, use
   the `dev_browser` tool in Codex and Pi with `task`, `action`, optional
@@ -47,18 +48,20 @@
   registered pages. An action ending, idle time, and an agent turn ending
   do not mean the task is complete. Active tasks have no expiry.
 
-  Both profiles run headless by default. When the user asks to see a browser
-  for login or other input, run `agent-browser-mode ROLE visible`.
-  This applies a temporary desktop-session override to that profile's service.
-  It preserves the profile data and starts a clean window. Its JSON result reports
-  `restarted` and a `config` path for browser-task. If it restarted the browser,
-  start a new task at the requested application's URL; old task IDs are stale.
-  Capture a screenshot, then run
-  `browser-task --config CONFIG_PATH show TASK --page main` with the returned path.
-  This keeps the task and focuses the real browser window.
-  Wait for the user to finish signing in and return control in chat.
-  Then run `agent-browser-mode ROLE headless` to restore background operation.
-  Start a new task after that restart and verify the login before continuing.
+  Both profiles run headless by default. For interactive workflows (such as
+  sign-in, CAPTCHAs, checkout, or user review in a real window), start directly
+  with `browser-task start ROLE --visible --label "..." [--url URL]` or switch
+  modes with `browser-task mode ROLE visible` (equivalent to
+  `agent-browser-mode ROLE visible`). Switching modes applies a temporary
+  desktop-session override to that profile's service, preserving cookies and
+  storage and starting a clean window without restoring previous tabs.
+  `browser-task` automatically picks up the live runtime mode, so
+  `browser-task show TASK --page main` focuses the visible window and marks the
+  task `kept` without requiring `--config`. If a mode switch restarted the
+  browser, old task IDs are stale; start a new task at the requested URL.
+  Wait for the user to finish interacting and return control in chat, then
+  resume with `browser-task resume TASK` (or restore headless background
+  operation with `browser-task mode ROLE headless` when done).
   Do not ask for passwords or codes in chat or pass them through agent tools.
 
   Use the Browser assistance app only when the user requests it. Run
@@ -75,7 +78,7 @@
 
   For user review without interaction, capture a screenshot, then run
   `browser-task keep TASK` to protect the task indefinitely. `show` requires
-  a visible browser and the config returned by `agent-browser-mode`.
+  a visible browser (started with `--visible` or switched via `browser-task mode`).
   Use `browser-task resume TASK` before further automation or `finish` on
   a kept task. Resume completed tasks before continuing them as well.
 

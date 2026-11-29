@@ -1,18 +1,28 @@
 {
   config,
-  inputs,
   lib,
   pkgs,
+  owner,
   ...
 }:
 let
-  image = inputs.self.nixosConfigurations.workstation-worker.config.system.build.workerImage;
   state = "/var/lib/workstation-worker";
   runtime = "/run/workstation-worker";
   updateRoot = pkgs.writeShellScript "workstation-worker-update-root" ''
     set -eu
     test "$(id -u)" = 0
     test "$(hostname)" = workstation
+    test $# -eq 1
+    image_file=$1
+    case "$image_file" in
+      /nix/store/*/nixos.qcow2) ;;
+      *) echo "Expected a /nix/store/.../nixos.qcow2 image path." >&2; exit 2 ;;
+    esac
+    case "$image_file" in
+      *..*|*$'\n'*) echo "Invalid image path." >&2; exit 2 ;;
+    esac
+    test ! -L "$image_file"
+    test -f "$image_file"
     test ! -L ${state}
     test ! -L ${state}/root.qcow2
     test -f ${state}/jobs.raw
@@ -21,7 +31,7 @@ let
     flock -n 9
     systemctl stop workstation-worker.service
     rm -f /var/lib/workstation-worker-update/root.qcow2.new
-    cp --reflink=auto --sparse=always --no-preserve=mode ${image}/nixos.qcow2 /var/lib/workstation-worker-update/root.qcow2.new
+    cp --reflink=auto --sparse=always --no-preserve=mode "$image_file" /var/lib/workstation-worker-update/root.qcow2.new
     qemu-img resize /var/lib/workstation-worker-update/root.qcow2.new 160G
     chown build-worker-vm:build-worker-vm /var/lib/workstation-worker-update/root.qcow2.new
     chmod 0600 /var/lib/workstation-worker-update/root.qcow2.new
@@ -34,6 +44,7 @@ let
   update = pkgs.writeShellApplication {
     name = "workstation-worker-update";
     runtimeInputs = [
+      config.nix.package
       pkgs.systemd
       pkgs.polkit
     ];
@@ -42,7 +53,15 @@ let
       allowSubstitutes = false;
     };
     text = ''
-      echo 'Authenticate to restart the worker VM with the installed Nix image. Persistent home and jobs stay on their separate disk.'
+      repo="''${1:-/home/${owner.name}/projects/personal/nix}"
+      echo "Building workstation-worker image on demand from $repo..."
+      image_dir="$(nix build --no-link --print-out-paths "$repo#nixosConfigurations.workstation-worker.config.system.build.workerImage")"
+      image_file="$image_dir/nixos.qcow2"
+      if [ ! -f "$image_file" ]; then
+        echo "Built worker image is missing nixos.qcow2: $image_file" >&2
+        exit 1
+      fi
+      echo 'Authenticate to restart the worker VM with the built Nix image. Persistent home and jobs stay on their separate disk.'
       systemd-run --user --unit=workstation-worker-update --property=Type=exec \
         /run/wrappers/bin/pkexec --disable-internal-agent ${pkgs.writeShellScript "workstation-worker-update" ''
           export PATH=${
@@ -54,8 +73,8 @@ let
               pkgs.systemd
             ]
           }
-          exec ${updateRoot}
-        ''}
+          exec ${updateRoot} "$@"
+        ''} "$image_file"
     '';
   };
 in
@@ -123,17 +142,15 @@ in
     preStart = ''
       set -eu
       umask 077
-      if [ ! -e root.qcow2 ]; then
-        rm -f root.qcow2.new
-        cp --reflink=auto --sparse=always --no-preserve=mode ${image}/nixos.qcow2 root.qcow2.new
-        qemu-img resize root.qcow2.new 160G
-        mv root.qcow2.new root.qcow2
-      fi
       if [ ! -e jobs.raw ]; then
         truncate -s 0 jobs.raw.new
         truncate -s 512G jobs.raw.new
         mkfs.ext4 -F -q -m 0 -L worker-jobs -E root_owner=0:0 jobs.raw.new
         mv jobs.raw.new jobs.raw
+      fi
+      if [ ! -e root.qcow2 ]; then
+        echo "Missing ${state}/root.qcow2. Run workstation-worker-update to build and install the worker image." >&2
+        exit 1
       fi
     '';
     serviceConfig = {

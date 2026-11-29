@@ -27,5 +27,10 @@
     ];
   };
   programs.home-manager.enable = true;
+  manual = {
+    manpages.enable = false;
+    html.enable = false;
+    json.enable = false;
+  };
   _module.args.wallpapers = lib.mkDefault null;
 }

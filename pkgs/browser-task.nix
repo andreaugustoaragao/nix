@@ -53,6 +53,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
             [
               "--config"
               profiles
+              "--runtime-mode"
             ]
             ++ desktopArgs
           )

@@ -114,6 +114,10 @@ in
   };
   services.resolved.enable = true;
   services.timesyncd.enable = true;
+  services.fstrim = {
+    enable = true;
+    interval = "daily";
+  };
   boot.binfmt.emulatedSystems = [ "aarch64-linux" ];
   nix = {
     settings = {
@@ -247,6 +251,20 @@ in
     ../../certs/netskope-root.pem
   ];
   time.timeZone = "America/Denver";
+  i18n = {
+    defaultLocale = "en_US.UTF-8";
+    supportedLocales = [
+      "en_US.UTF-8/UTF-8"
+      "C.UTF-8/UTF-8"
+    ];
+  };
+  documentation = {
+    enable = false;
+    man.enable = false;
+    doc.enable = false;
+    info.enable = false;
+    nixos.enable = false;
+  };
   assertions = [
     {
       assertion =

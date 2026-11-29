@@ -43,7 +43,6 @@ in
     ./agents.nix
     ./omp.nix
     ./docker.nix
-    ./k9s.nix
     ./fzf.nix
     # pi-opus.nix retired — Opus is now one stop in the Ctrl+P cycle
     # managed by home/services/pi-models.nix + home/cli/pi.nix.
@@ -52,6 +51,7 @@ in
     # files. Loaded on Linux and macOS; agent/askpass wiring stays
     # platform-specific (see gpg.nix on Linux).
   ]
+  ++ lib.optionals (!isBuildWorker) [ ./k9s.nix ]
   ++
     lib.optionals
       (
@@ -152,32 +152,12 @@ in
       file
       fzf
 
-      # Cloud packages
-      azure-cli
-      databricks-cli
-      (google-cloud-sdk.withExtraComponents [
-        google-cloud-sdk.components.gke-gcloud-auth-plugin
-      ])
-      kubectl
-      kubelogin
-      kubernetes-helm
-      kubectx
-      stern
-      ansible
-      # terraform, terragrunt and packer are deliberately absent. HashiCorp
-      # relicensed all three to BSL in 2023, so nixpkgs marks them unfree
-      # and cache.nixos.org carries no substitutes on any platform — every
-      # bump compiles from source, and packer's module graph (GCP SDK,
-      # containerd, syft) makes that a long, network-flaky Go build. Get
-      # them per-project through a devShell + direnv instead.
-
       # General tools
       code2prompt # CLI tool with token counting functionality
       curlie
       xh
       wget
       aria2
-      ddgr # DuckDuckGo search from the terminal
       rsync
       mosh
       tmux
@@ -190,15 +170,6 @@ in
       whois
       mtr
       iperf
-      speedtest-cli
-      # fastfetch is provided by ./fastfetch.nix (random-logo wrapper on the
-      # unstable build); don't add it here or buildEnv sees two copies.
-      lolcat
-      figlet
-      toilet
-      cowsay
-      fortune
-      cmatrix
       tree
       ncdu
       gdu
@@ -234,28 +205,59 @@ in
       tealdeer
       just
       watchexec
-      onefetch
       difftastic
       jless
       qsv
       csvlens
-      viu
       pastel
       ouch
       unzip
       zip
-      inkscape
-      imagemagick # provides convert command
-
-      # Snacks.image inline-render dependency (`gs` for embedded PDF
-      # rendering; `mermaid-cli` stays Linux-only below to avoid pulling
-      # a nixpkgs Chromium closure onto Darwin).
-      ghostscript
 
       # Development tools that moved to development.nix:
       # - All language servers, compilers, and dev tools
       # - cargo-*, gitui, jq, httpie moved to development.nix
       # - direnv moved to development.nix as a program
+    ]
+    ++ lib.optionals (!isBuildWorker) [
+      # Cloud / cluster packages (not used inside the isolated build worker)
+      azure-cli
+      databricks-cli
+      (google-cloud-sdk.withExtraComponents [
+        google-cloud-sdk.components.gke-gcloud-auth-plugin
+      ])
+      kubectl
+      kubelogin
+      kubernetes-helm
+      kubectx
+      stern
+      ansible
+      # terraform, terragrunt and packer are deliberately absent. HashiCorp
+      # relicensed all three to BSL in 2023, so nixpkgs marks them unfree
+      # and cache.nixos.org carries no substitutes on any platform — every
+      # bump compiles from source, and packer's module graph (GCP SDK,
+      # containerd, syft) makes that a long, network-flaky Go build. Get
+      # them per-project through a devShell + direnv instead.
+
+      # Desktop / interactive extras omitted from the worker VM image
+      ddgr # DuckDuckGo search from the terminal
+      speedtest-cli
+      # fastfetch is provided by ./fastfetch.nix (random-logo wrapper on the
+      # unstable build); don't add it here or buildEnv sees two copies.
+      lolcat
+      figlet
+      toilet
+      cowsay
+      fortune
+      cmatrix
+      onefetch
+      viu
+      inkscape
+      imagemagick # provides convert command
+      # Snacks.image inline-render dependency (`gs` for embedded PDF
+      # rendering; `mermaid-cli` stays Linux-only below to avoid pulling
+      # a nixpkgs Chromium closure onto Darwin).
+      ghostscript
     ]
     ++
       lib.optionals
@@ -305,23 +307,25 @@ in
         iotop
         nethogs
         iftop
-        wireshark-cli
-        sl
         dfc
         inotify-tools
-        mesa-demos # glxinfo for OpenGL debugging
         # macOS ships traceroute in /usr/sbin/traceroute; the nixpkgs
         # build is Linux-only.
         traceroute
-        # Bitwarden CLI is Linux-only (mac-work uses Bitwarden Desktop
-        # without local CLI credentials).
-        bitwarden-cli
-        # Snacks.image Mermaid renderer (`mmdc`, pulls Chromium).
-        mermaid-cli
         # macOS ships Apple-signed OpenSSH in /usr/bin/ssh; an unsigned Nix
         # ssh binary gets blocked by macOS Local Network Privacy (EHOSTUNREACH)
         # when connecting to local VM/LAN IPs.
         openssh
+      ]
+      ++ lib.optionals (!isBuildWorker) [
+        wireshark-cli
+        sl
+        mesa-demos # glxinfo for OpenGL debugging
+        # Bitwarden CLI is Linux-only (mac-work uses Bitwarden Desktop
+        # without local CLI credentials).
+        bitwarden-cli
+        # Snacks.image Mermaid renderer (`mmdc`, pulls a second Chromium).
+        mermaid-cli
       ]
     )
     ++ lib.optionals (hostName == "workstation") [

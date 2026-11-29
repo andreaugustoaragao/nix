@@ -100,9 +100,10 @@ files or forwarded SSH agent.
 
 ## Update the worker image
 
-A workstation rebuild builds the guest image but preserves the running worker.
-Run `workstation-worker-update` on the workstation to restart it with that image,
-using GUI authentication. Finish active jobs first. Home directories, job copies,
+Workstation rebuilds do not build or pin the worker guest image. Run
+`workstation-worker-update` on the workstation when you want to build a fresh
+compressed worker image on demand and restart the VM with it, using GUI
+authentication. Finish active jobs first. Home directories, job copies,
 compiler cache, SSH host identity, and cache signing identity stay on the separate
 persistent disk. Neither this operation nor normal host updates touch the
 Kubernetes guest. The root disk and Nix store are replaced by this updater;

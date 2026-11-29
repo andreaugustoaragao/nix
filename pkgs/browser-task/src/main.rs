@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use actions::Action;
-use registry::{Profile, Registry};
+use registry::{parse_viewport, valid_locale, valid_timezone, validate_url, Profile, Registry, StartOptions};
 
 pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -54,11 +54,13 @@ fn default_timeout() -> u16 {
 #[derive(Default)]
 struct Options {
     config: Option<PathBuf>,
+    runtime_mode: bool,
     state_dir: Option<PathBuf>,
     niri: Option<String>,
     hyprctl: Option<String>,
     swaymsg: Option<String>,
     fuzzel: Option<String>,
+    mode_helper: Option<String>,
     positional: Vec<String>,
 }
 
@@ -67,13 +69,19 @@ fn schema() -> Value {
 }
 
 fn parse_args() -> Result<Options, String> {
+    parse_args_from(env::args().skip(1))
+}
+
+fn parse_args_from<I: IntoIterator<Item = String>>(iter: I) -> Result<Options, String> {
     let mut options = Options::default();
-    let mut args = env::args().skip(1);
+    let mut args = iter.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
-                options.config = Some(PathBuf::from(args.next().ok_or("--config needs a path")?))
+                options.config = Some(PathBuf::from(args.next().ok_or("--config needs a path")?));
+                options.runtime_mode = false;
             }
+            "--runtime-mode" => options.runtime_mode = true,
             "--state-dir" => {
                 options.state_dir = Some(PathBuf::from(
                     args.next().ok_or("--state-dir needs a path")?,
@@ -83,6 +91,9 @@ fn parse_args() -> Result<Options, String> {
             "--hyprctl" => options.hyprctl = Some(args.next().ok_or("--hyprctl needs a command")?),
             "--swaymsg" => options.swaymsg = Some(args.next().ok_or("--swaymsg needs a command")?),
             "--fuzzel" => options.fuzzel = Some(args.next().ok_or("--fuzzel needs a command")?),
+            "--mode-helper" => {
+                options.mode_helper = Some(args.next().ok_or("--mode-helper needs a command")?)
+            }
             "--dev-browser" => {
                 return Err(
                     "--dev-browser is no longer supported; use browser-task action".to_owned(),
@@ -100,6 +111,99 @@ fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(|pair| pair[1].as_str())
 }
 
+fn option_strict<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == name {
+            return iter
+                .next()
+                .map(|value| Some(value.as_str()))
+                .ok_or_else(|| format!("{name} requires a value"));
+        }
+    }
+    Ok(None)
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|arg| arg == name)
+}
+
+fn apply_runtime_modes(profiles: &mut BTreeMap<String, Profile>) {
+    let Some(runtime_dir) = env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    apply_runtime_modes_from(&PathBuf::from(runtime_dir), profiles);
+}
+
+fn apply_runtime_modes_from(runtime_dir: &std::path::Path, profiles: &mut BTreeMap<String, Profile>) {
+    let mode_root = runtime_dir.join("agent-browser-mode");
+    for (role, profile) in profiles.iter_mut() {
+        let path = mode_root.join(role).join("profiles.json");
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if bytes.len() > 65536 {
+            continue;
+        }
+        let Ok(overlay) = serde_json::from_slice::<BTreeMap<String, Profile>>(&bytes) else {
+            continue;
+        };
+        if let Some(live) = overlay.get(role) {
+            if live.port == profile.port && live.app_id == profile.app_id {
+                profile.headless = live.headless;
+            }
+        }
+    }
+}
+
+fn switch_profile_mode(options: &Options, profile: &str, mode: &str) -> Result<Value, String> {
+    if !matches!(mode, "visible" | "headless") {
+        return Err("Mode must be visible or headless".to_owned());
+    }
+    let command = options
+        .mode_helper
+        .as_deref()
+        .unwrap_or("agent-browser-mode");
+    let mut child = Command::new(command)
+        .args([profile, mode])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            format!("Cannot run {command} to switch {profile} to {mode}: {error}")
+        })?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            if let Some(out) = child.stdout.take() {
+                let _ = out.take(65536).read_to_string(&mut stdout);
+            }
+            if let Some(err) = child.stderr.take() {
+                let _ = err.take(4096).read_to_string(&mut stderr);
+            }
+            if !status.success() {
+                let detail = stderr.trim();
+                return Err(if detail.is_empty() {
+                    format!("Browser mode switch failed ({profile} -> {mode})")
+                } else {
+                    format!("Browser mode switch failed ({profile} -> {mode}): {detail}")
+                });
+            }
+            return serde_json::from_str::<Value>(stdout.trim())
+                .map_err(|error| format!("Invalid mode helper response: {error}"));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Browser mode switch timed out ({profile} -> {mode})"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn state_dir() -> PathBuf {
     if let Some(state) = env::var_os("XDG_STATE_HOME") {
         PathBuf::from(state).join("browser-tasks")
@@ -115,8 +219,11 @@ fn registry(options: &Options) -> Result<Registry, String> {
     if bytes.len() > 65536 {
         return Err("Managed browser config is too large".to_owned());
     }
-    let profiles: BTreeMap<String, Profile> = serde_json::from_slice(&bytes)
+    let mut profiles: BTreeMap<String, Profile> = serde_json::from_slice(&bytes)
         .map_err(|error| format!("Invalid managed browser config: {error}"))?;
+    if options.runtime_mode {
+        apply_runtime_modes(&mut profiles);
+    }
     Registry::new(
         options.state_dir.clone().unwrap_or_else(state_dir),
         profiles,
@@ -173,7 +280,7 @@ fn execute(
     )
 }
 
-fn cli(options: &Options, registry: &Registry) -> Result<Option<Value>, String> {
+fn cli(options: &Options, registry: &mut Registry) -> Result<Option<Value>, String> {
     let args = &options.positional;
     let command = args
         .first()
@@ -188,22 +295,87 @@ fn cli(options: &Options, registry: &Registry) -> Result<Option<Value>, String> 
     let result = match command {
         "start" => {
             let profile = id()?;
+            if !registry.profiles.contains_key(profile) {
+                return Err("Choose accounts or development".to_owned());
+            }
             let label = option(args, "--label").ok_or("--label is required")?;
+            if label.len() > 512 {
+                return Err("Task label is too long".to_owned());
+            }
+            let url = option(args, "--url");
+            if let Some(url) = url {
+                validate_url(url)?;
+            }
+            let viewport = option_strict(args, "--viewport")?
+                .map(parse_viewport)
+                .transpose()?;
+            let locale = option_strict(args, "--locale")?;
+            if let Some(value) = locale {
+                if !valid_locale(value) {
+                    return Err("Invalid locale tag (for example: en-US)".to_owned());
+                }
+            }
+            let timezone = option_strict(args, "--timezone")?;
+            if let Some(value) = timezone {
+                if !valid_timezone(value) {
+                    return Err(
+                        "Invalid IANA timezone identifier (for example: America/Denver)".to_owned(),
+                    );
+                }
+            }
+            let visible = has_flag(args, "--visible");
+            let headless = has_flag(args, "--headless");
+            if visible && headless {
+                return Err("Choose either --visible or --headless, not both".to_owned());
+            }
+            let wait_for_browser = if visible || headless {
+                let target_mode = if visible { "visible" } else { "headless" };
+                let reply = switch_profile_mode(options, profile, target_mode)?;
+                if let Some(entry) = registry.profiles.get_mut(profile) {
+                    entry.headless = !visible;
+                }
+                reply["restarted"].as_bool().unwrap_or(true)
+            } else {
+                false
+            };
             registry.start(
                 profile,
                 label,
-                option(args, "--url"),
+                StartOptions {
+                    url,
+                    viewport,
+                    locale,
+                    timezone,
+                    wait_for_browser,
+                },
                 deadline,
                 &INTERRUPTED,
             )?
         }
-        "open" => registry.open(
-            id()?,
-            option(args, "--page").unwrap_or("main"),
-            option(args, "--url"),
-            deadline,
-            &INTERRUPTED,
-        )?,
+        "mode" => {
+            let profile = id()?;
+            if !registry.profiles.contains_key(profile) {
+                return Err("Choose accounts or development".to_owned());
+            }
+            let target_mode = args
+                .get(2)
+                .map(String::as_str)
+                .ok_or("Expected visible or headless")?;
+            switch_profile_mode(options, profile, target_mode)?
+        }
+        "open" => {
+            let viewport = option_strict(args, "--viewport")?
+                .map(parse_viewport)
+                .transpose()?;
+            registry.open(
+                id()?,
+                option(args, "--page").unwrap_or("main"),
+                option(args, "--url"),
+                viewport,
+                deadline,
+                &INTERRUPTED,
+            )?
+        }
         "info" => registry.info(id()?, deadline)?,
         "list" => registry.list(),
         "keep" | "resume" | "finish" => {
@@ -223,10 +395,20 @@ fn cli(options: &Options, registry: &Registry) -> Result<Option<Value>, String> 
                 deadline,
             )?;
             let launched = (|| -> Result<(), String> {
-                let mut child = Command::new("browser-assist")
-                    .process_group(0)
-                    .arg("--request")
-                    .args(["--config", options.config.as_ref().unwrap().to_str().ok_or("Invalid config path")?])
+                let mut command = Command::new("browser-assist");
+                command.process_group(0).arg("--request");
+                if !options.runtime_mode {
+                    command.args([
+                        "--config",
+                        options
+                            .config
+                            .as_ref()
+                            .unwrap()
+                            .to_str()
+                            .ok_or("Invalid config path")?,
+                    ]);
+                }
+                let mut child = command
                     .arg("--state-dir").arg(&registry.root)
                     .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
                     .spawn().map_err(|_| "Cannot launch browser-assist; install the desktop package or run browser-task assist-cancel TASK".to_owned())?;
@@ -808,7 +990,7 @@ fn main() {
             .iter()
             .any(|argument| argument == "--help" || argument == "-h")
         {
-            println!("browser-task [--config FILE] [--state-dir DIR] COMMAND\n\nCommands: start PROFILE --label LABEL [--url URL], open TASK [--page NAME] [--url URL], info TASK, list, keep TASK, resume TASK, finish TASK, cleanup, assist TASK [--page NAME] [--prompt TEXT], assist-cancel TASK, show [TASK] [--page NAME] [--profile PROFILE], action TASK [--page NAME] [--timeout SECONDS], schema, mcp\n\nThe action command reads one typed JSON action from stdin. Use schema to inspect accepted action types and fields. Timeout is 1..300 seconds.");
+            println!("browser-task [--config FILE] [--state-dir DIR] COMMAND\n\nCommands: start PROFILE --label LABEL [--url URL] [--visible|--headless] [--viewport WIDTHxHEIGHT] [--locale TAG] [--timezone ID], open TASK [--page NAME] [--url URL] [--viewport WIDTHxHEIGHT], mode PROFILE visible|headless, info TASK, list, keep TASK, resume TASK, finish TASK, cleanup, assist TASK [--page NAME] [--prompt TEXT], assist-cancel TASK, show [TASK] [--page NAME] [--profile PROFILE], action TASK [--page NAME] [--timeout SECONDS], schema, mcp\n\nThe action command reads one typed JSON action from stdin. Use schema to inspect accepted action types and fields. Timeout is 1..300 seconds.");
             return Ok::<(), String>(());
         }
         if options
@@ -819,14 +1001,14 @@ fn main() {
             println!("{}", schema());
             return Ok::<(), String>(());
         }
-        let registry = registry(&options)?;
+        let mut registry = registry(&options)?;
         if options
             .positional
             .first()
             .is_some_and(|command| command == "mcp")
         {
             mcp(registry)?;
-        } else if let Some(result) = cli(&options, &registry)? {
+        } else if let Some(result) = cli(&options, &mut registry)? {
             println!("{result}");
         }
         Ok(())
@@ -872,5 +1054,81 @@ mod desktop_tests {
             "Same",
         );
         assert_eq!(windows.len(), 2);
+    }
+
+    #[test]
+    fn explicit_config_disables_runtime_mode_overlay() {
+        let default_opts = parse_args_from(
+            ["--config", "/nix/store/default.json", "--runtime-mode", "list"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(default_opts.runtime_mode);
+
+        let override_opts = parse_args_from(
+            [
+                "--config",
+                "/nix/store/default.json",
+                "--runtime-mode",
+                "--config",
+                "/tmp/custom.json",
+                "list",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .unwrap();
+        assert!(!override_opts.runtime_mode);
+        assert_eq!(
+            override_opts.config,
+            Some(PathBuf::from("/tmp/custom.json"))
+        );
+    }
+
+    #[test]
+    fn runtime_mode_overlay_tracks_profiles_independently_and_checks_identity() {
+        let root = std::env::temp_dir().join(format!(
+            "browser-task-runtime-mode-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("agent-browser-mode/accounts")).unwrap();
+        fs::create_dir_all(root.join("agent-browser-mode/development")).unwrap();
+        fs::write(
+            root.join("agent-browser-mode/accounts/profiles.json"),
+            r#"{"accounts":{"port":9331,"appId":"agent-browser-accounts","headless":false},"development":{"port":9332,"appId":"agent-browser-development","headless":true}}"#,
+        )
+        .unwrap();
+        // Mismatched port on development overlay must be ignored.
+        fs::write(
+            root.join("agent-browser-mode/development/profiles.json"),
+            r#"{"accounts":{"port":9331,"appId":"agent-browser-accounts","headless":true},"development":{"port":9999,"appId":"agent-browser-development","headless":false}}"#,
+        )
+        .unwrap();
+
+        let mut profiles = BTreeMap::from([
+            (
+                "accounts".to_owned(),
+                Profile {
+                    port: 9331,
+                    app_id: "agent-browser-accounts".to_owned(),
+                    headless: true,
+                },
+            ),
+            (
+                "development".to_owned(),
+                Profile {
+                    port: 9332,
+                    app_id: "agent-browser-development".to_owned(),
+                    headless: true,
+                },
+            ),
+        ]);
+        apply_runtime_modes_from(&root, &mut profiles);
+        assert!(!profiles["accounts"].headless);
+        assert!(profiles["development"].headless);
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

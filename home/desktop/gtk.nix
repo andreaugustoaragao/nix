@@ -4,6 +4,7 @@
   lib,
   hostName,
   appearance,
+  isBuildWorker ? false,
   useDms ? false,
   useNoctalia ? false,
   ...
@@ -66,7 +67,7 @@ in
       name = iconTheme;
       package = iconPkg;
     };
-    cursorTheme = {
+    cursorTheme = lib.mkIf (!isBuildWorker) {
       name = "Bibata-Modern-Classic";
       package = pkgs.bibata-cursors;
       size = 24;
@@ -112,7 +113,7 @@ in
     "org/gnome/desktop/interface" = {
       gtk-theme = lib.mkIf (!appearance.isGruvbox) "Adwaita";
       icon-theme = lib.mkIf (!appearance.isGruvbox) iconTheme;
-      cursor-theme = "Bibata-Modern-Classic";
+      cursor-theme = lib.mkIf (!isBuildWorker) "Bibata-Modern-Classic";
       # In DMS mode the portal owns the color-scheme; don't pin it here.
       color-scheme = lib.mkIf (!integratedShell) "prefer-dark";
     };

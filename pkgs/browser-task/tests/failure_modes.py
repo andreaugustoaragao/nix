@@ -376,6 +376,82 @@ def check(launcher):
             assert live_kept in swept["stale"], swept
             assert not (root / "tasks" / live_kept).exists()
             assert "manual" in peer.targets
+
+            # Visible/headless mode helper, initial viewport/locale/timezone overrides,
+            # and retry while waiting for a restarted browser to open CDP.
+            mode_log = root / "mode-calls.jsonl"
+            helper = root / "mock-mode-helper"
+            helper.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                f"with open({str(mode_log)!r}, 'a') as f:\n"
+                "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "profile, mode = sys.argv[1], sys.argv[2]\n"
+                "print(json.dumps({'profile': profile, 'mode': mode, 'config': 'unused', 'restarted': mode == 'visible'}))\n"
+            )
+            helper.chmod(0o755)
+            helper_cmd = [launcher, "--config", str(config), "--state-dir", str(root / "tasks"), "--mode-helper", str(helper)]
+
+            def run_with_helper(*args, action=None, ok=True):
+                result = subprocess.run(helper_cmd + list(args), input=json.dumps(action) if action else None,
+                                        capture_output=True, text=True, timeout=15)
+                if ok:
+                    assert result.returncode == 0, (args, result.stderr, result.stdout)
+                    return json.loads(result.stdout)
+                assert result.returncode != 0, (args, result.stdout)
+                return result.stderr + result.stdout
+
+            assert "not both" in run_with_helper(
+                "start", "development", "--label", "Conflicting flags", "--visible", "--headless", ok=False
+            )
+            assert not mode_log.exists(), "Conflicting flags must fail before invoking mode helper"
+            assert "Viewport" in run_with_helper(
+                "start", "development", "--label", "Bad viewport", "--visible", "--viewport", "100x200", ok=False
+            )
+            assert not mode_log.exists(), "Invalid viewport must fail before invoking mode helper"
+
+            before_calls = len(peer.calls)
+            configured = run_with_helper(
+                "start", "development",
+                "--label", "Travel checkout",
+                "--visible",
+                "--viewport", "1440x900",
+                "--locale", "en-US",
+                "--timezone", "America/Denver",
+                "--url", "https://example.test/flights",
+            )
+            configured_id = configured["task"]
+            assert configured["locale"] == "en-US", configured
+            assert configured["timezone"] == "America/Denver", configured
+            assert configured["viewports"]["main"] == {"width": 1440, "height": 900}, configured
+            assert [json.loads(line) for line in mode_log.read_text().splitlines()] == [["development", "visible"]]
+
+            start_methods = [call["method"] for call in peer.calls[before_calls:]]
+            assert "Emulation.setDeviceMetricsOverride" in start_methods, start_methods
+            assert "Emulation.setLocaleOverride" in start_methods, start_methods
+            assert "Emulation.setTimezoneOverride" in start_methods, start_methods
+            assert start_methods.index("Emulation.setDeviceMetricsOverride") < start_methods.index("Page.navigate")
+            assert start_methods.index("Emulation.setLocaleOverride") < start_methods.index("Page.navigate")
+            assert start_methods.index("Emulation.setTimezoneOverride") < start_methods.index("Page.navigate")
+
+            action_start = len(peer.calls)
+            assert run_with_helper("action", configured_id, action={"type": "evaluate", "expression": "40+2"})["value"] == 42
+            action_methods = [call["method"] for call in peer.calls[action_start:]]
+            assert "Emulation.setDeviceMetricsOverride" in action_methods, action_methods
+            assert "Emulation.setLocaleOverride" in action_methods, action_methods
+            assert "Emulation.setTimezoneOverride" in action_methods, action_methods
+
+            opened = run_with_helper(
+                "open", configured_id, "--page", "checkout", "--viewport", "1280x800", "--url", "https://example.test/checkout"
+            )
+            assert opened["viewports"]["checkout"] == {"width": 1280, "height": 800}, opened
+
+            mode_reply = run_with_helper("mode", "development", "headless")
+            assert mode_reply["mode"] == "headless" and mode_reply["profile"] == "development", mode_reply
+            assert [json.loads(line) for line in mode_log.read_text().splitlines()] == [
+                ["development", "visible"],
+                ["development", "headless"],
+            ]
     finally:
         peer.close()
     print("Native CDP cancellation, crash recovery, screenshot timeout, closed-page and restart ownership passed")

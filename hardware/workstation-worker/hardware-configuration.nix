@@ -37,7 +37,7 @@
           lkl = pkgs.callPackage ../../pkgs/lkl-cptofs.nix { };
         };
         name = "workstation-worker-image";
-        format = "qcow2";
+        format = "qcow2-compressed";
         partitionTableType = "legacy";
         diskSize = "auto";
         additionalSpace = "2G";
