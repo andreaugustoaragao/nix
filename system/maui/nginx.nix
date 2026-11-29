@@ -31,6 +31,7 @@ in
             allow 192.168.40.0/24;
             allow 192.168.50.0/24;
             allow 192.168.60.0/24;
+            allow 192.168.61.2;
             # Cloudflare IPv4 ranges (https://www.cloudflare.com/ips-v4)
             ${cloudflare.nginxAllowBlock}
             deny all;

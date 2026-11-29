@@ -60,10 +60,11 @@ in
       proxyWebsockets = true;
       recommendedProxySettings = true;
       extraConfig = ''
-        # Work and Home VLANs, plus Andre's iPhone over WireGuard.
+        # Work and Home VLANs and the two enrolled iPhones.
         allow 192.168.10.0/24;
         allow 192.168.20.0/24;
         allow 192.168.60.2;
+        allow 192.168.61.2;
         deny all;
         client_max_body_size 50000m;
         proxy_request_buffering off;
