@@ -21,6 +21,7 @@ import (
 const (
 	maxEventsPerPoll = 10
 	dedupeTTL        = 10 * time.Minute
+	pollOverlap      = 15 * time.Second
 )
 
 var changeQueries = []struct {
@@ -37,7 +38,7 @@ var changeQueries = []struct {
 	},
 	{
 		Name:  "teka-system",
-		LogQL: `{device="teka"} |~ "(?i)(User .* changed|System .* updated|Package .* (installed|updated|started|stopped)|DSM .* updated|Hyper Backup|backup)" !~ "CANARY_OK"`,
+		LogQL: `{device="teka",service!="Connection"} |~ "(?i)(User .* changed|System .* updated|Package .* (installed|updated|started|stopped)|DSM .* updated|Hyper Backup|Snapshot Replication)" !~ "CANARY_OK"`,
 	},
 	{
 		Name:  "nixos-upgrade",
@@ -103,8 +104,8 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 		return nil
 	}
 
-	// Small 15s overlap covers slightly delayed syslog arrival; recent map dedupes repeats.
-	startNS := lastNS - int64(15*time.Second)
+	// Small overlap covers slightly delayed syslog arrival; stale watermark Guard + recent map dedupe repeats.
+	startNS := lastNS - int64(pollOverlap)
 	if startNS < 0 {
 		startNS = 0
 	}
@@ -115,10 +116,13 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 
 	var collected []clients.LogEntry
 	maxSeenNS := lastNS
+	allOK := true
+	batchSeen := make(map[string]struct{})
 
 	for _, q := range changeQueries {
 		entries, err := w.Backend.QueryLokiRange(ctx, q.LogQL, startNS, endNS, maxEventsPerPoll, "forward")
 		if err != nil {
+			allOK = false
 			log.Printf("warn loki change query (%s): %v", q.Name, err)
 			continue
 		}
@@ -126,20 +130,39 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 			if e.UnixNS > maxSeenNS {
 				maxSeenNS = e.UnixNS
 			}
-			if w.seenRecently(e, now) {
+			// Ignore entries older than the persisted watermark once the overlap window has aged out,
+			// so a stationary Loki window can never replay after dedupeTTL expires or across restarts.
+			if e.UnixNS < lastNS && now.Sub(e.Timestamp) > 2*pollOverlap {
 				continue
 			}
+			key := dedupeKey(e)
+			if _, dup := batchSeen[key]; dup {
+				continue
+			}
+			if w.isSeenRecently(key, now) {
+				continue
+			}
+			batchSeen[key] = struct{}{}
 			collected = append(collected, e)
 		}
 	}
 
-	if w.Store != nil && maxSeenNS > lastNS {
-		if err := w.Store.SetLastChangeNS(maxSeenNS + 1); err != nil {
-			log.Printf("warn saving change cursor: %v", err)
+	nextCursor := lastNS
+	if maxSeenNS >= lastNS {
+		nextCursor = maxSeenNS + 1
+	}
+	if allOK {
+		if safeFloor := now.Add(-pollOverlap).UnixNano(); safeFloor > nextCursor {
+			nextCursor = safeFloor
 		}
 	}
 
 	if len(collected) == 0 {
+		if w.Store != nil && nextCursor > lastNS {
+			if err := w.Store.SetLastChangeNS(nextCursor); err != nil {
+				log.Printf("warn saving change cursor: %v", err)
+			}
+		}
 		return nil
 	}
 
@@ -180,6 +203,12 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 	if _, err := w.Sender.SendMessage(ctx, w.ChangesRoomID, "m.notice", strings.Join(plainLines, "\n"), h.String(), ""); err != nil {
 		return fmt.Errorf("send changes room: %w", err)
 	}
+	w.markSeen(collected, now)
+	if w.Store != nil && nextCursor > lastNS {
+		if err := w.Store.SetLastChangeNS(nextCursor); err != nil {
+			log.Printf("warn saving change cursor: %v", err)
+		}
+	}
 	if w.Metrics != nil {
 		w.Metrics.IncMessageSent("changes")
 		w.Metrics.AddChangesPosted(len(collected))
@@ -187,21 +216,33 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (w *Watcher) seenRecently(e clients.LogEntry, now time.Time) bool {
+func dedupeKey(e clients.LogEntry) string {
+	return e.Stream["device"] + "\x00" + e.Stream["service"] + "\x00" + strings.TrimSpace(e.Line)
+}
+
+func (w *Watcher) isSeenRecently(key string, now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.recent == nil {
-		w.recent = make(map[string]time.Time)
+		return false
 	}
 	for k, exp := range w.recent {
 		if now.After(exp) {
 			delete(w.recent, k)
 		}
 	}
-	key := e.Stream["device"] + "\x00" + e.Stream["service"] + "\x00" + strings.TrimSpace(e.Line)
-	if exp, ok := w.recent[key]; ok && now.Before(exp) {
-		return true
+	exp, ok := w.recent[key]
+	return ok && now.Before(exp)
+}
+
+func (w *Watcher) markSeen(entries []clients.LogEntry, now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.recent == nil {
+		w.recent = make(map[string]time.Time)
 	}
-	w.recent[key] = now.Add(dedupeTTL)
-	return false
+	exp := now.Add(dedupeTTL)
+	for _, e := range entries {
+		w.recent[dedupeKey(e)] = exp
+	}
 }

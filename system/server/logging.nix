@@ -248,7 +248,30 @@ let
         }
       }
       relabel_rules = loki.relabel.syslog_udp_rules.rules
-      forward_to    = [loki.process.redact_secrets.receiver]
+      forward_to    = [loki.process.ruckus_normalize.receiver]
+    }
+
+    // Drop high-volume periodic AP housekeeping noise and demote Ruckus informational events
+    // emitted at error/warning severity so Dashboard 07 error/warning panels highlight real faults.
+    loki.process "ruckus_normalize" {
+      stage.match {
+        selector = "{device=~\"ruckus.*\"}"
+        stage.drop {
+          expression          = `(Send Echo Request message to|Receive Echo Response\([0-9]+\) message|doJobEx\(\):worker: action:\[cleanup-response\], Done\.|TrouSerS TPM I/O:.*rc 0x0|wlan_util_scan_entry_set_nbrparam:|Failed to get enforce_domain_check from RSM in housekeeping)`
+          drop_counter_reason = "ruckus_periodic_noise"
+        }
+      }
+
+      stage.match {
+        selector = `{device=~"ruckus.*",severity=~"error|err|warning|warn"} |~ "(Set\\s+sta (AUTHORIZED|is AUTHORIZED|vlan:[0-9]+ success!)|^to key index$|sta_info_detection_msg_handler\\([0-9]+\\): (Sending device-info to RUDB|Not finding the device info|Sending hostname IOCTL)|handle_assoc\\(\\):VAP|avpd_process_roam_from:.*error rc =0|get_avc_entry_for_rflow:.*Failed to find corresponding avc entry|channel set by the user is [0-9]+ \\(best channel chosen by channelfly|RADAR-CLEARED\\.indication:|wlan: \\[0:E:CMN_MLME\\] mlme_(vdev_multivdev_restart_fw_send_cb|multivdev_restart|vdev_is_newchan_no_cac_cb|vdev_restart_is_allowed)|^wifi[0-9]+:\\s*[^A-Za-z0-9])"`
+        stage.static_labels {
+          values = {
+            severity = "info",
+          }
+        }
+      }
+
+      forward_to = [loki.process.redact_secrets.receiver]
     }
 
     // Scrub bearer tokens, auth headers, credentials, and secret query params before storage.
@@ -563,6 +586,11 @@ in
         };
 
         alloy = {
+          # Grafana Alloy 1.16.0 deadlocks its controller loader and /metrics HTTP
+          # server when SIGHUP hot-reloads loki.source.syslog forward_to changes.
+          # Restart cleanly on config changes instead of sending SIGHUP.
+          reloadTriggers = lib.mkForce [ ];
+          restartTriggers = [ config.environment.etc."alloy/config.alloy".source ];
           after = [
             "loki.service"
             "network-online.target"

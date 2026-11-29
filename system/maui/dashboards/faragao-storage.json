@@ -1098,7 +1098,7 @@
         {
           "refId": "A",
           "expr": "netwatch_backup_last_ok",
-          "legendFormat": "{{job}} -> {{target}}"
+          "legendFormat": "{{exported_job}} -> {{target}}"
         }
       ],
       "options": {
@@ -1166,7 +1166,7 @@
         {
           "refId": "A",
           "expr": "(time() - (netwatch_backup_last_success_seconds > 0)) / 3600",
-          "legendFormat": "{{job}} ({{target}})"
+          "legendFormat": "{{exported_job}} ({{target}})"
         }
       ],
       "options": {
@@ -1225,12 +1225,12 @@
         {
           "refId": "A",
           "expr": "netwatch_appliance_backup_verified",
-          "legendFormat": "ok:{{device}}"
+          "legendFormat": "ok:{{exported_device}}"
         },
         {
           "refId": "B",
           "expr": "netwatch_appliance_config_drift",
-          "legendFormat": "drift:{{device}}"
+          "legendFormat": "drift:{{exported_device}}"
         }
       ],
       "options": {
@@ -1280,7 +1280,7 @@
         {
           "refId": "A",
           "expr": "(time() - netwatch_appliance_backup_timestamp_seconds) / 86400",
-          "legendFormat": "{{device}}"
+          "legendFormat": "{{exported_device}}"
         }
       ],
       "options": {
@@ -1339,7 +1339,7 @@
         {
           "refId": "A",
           "expr": "netwatch_backup_last_bytes",
-          "legendFormat": "{{job}} ({{target}})"
+          "legendFormat": "{{exported_job}} ({{target}})"
         }
       ],
       "options": {
@@ -1395,7 +1395,7 @@
         {
           "refId": "A",
           "expr": "(time() - (netwatch_backup_last_verify_seconds > 0)) / 86400",
-          "legendFormat": "verify {{job}} ({{target}})"
+          "legendFormat": "verify {{exported_job}} ({{target}})"
         }
       ],
       "options": {
@@ -1454,7 +1454,7 @@
         {
           "refId": "A",
           "expr": "netwatch_backup_last_duration_seconds",
-          "legendFormat": "{{job}} ({{target}})"
+          "legendFormat": "{{exported_job}} ({{target}})"
         }
       ],
       "options": {
