@@ -60,8 +60,9 @@ in
       proxyWebsockets = true;
       recommendedProxySettings = true;
       extraConfig = ''
-        # Private pilot clients: Andre's workstation and his iPhone over WireGuard.
-        allow 192.168.10.75;
+        # Work and Home VLANs, plus Andre's iPhone over WireGuard.
+        allow 192.168.10.0/24;
+        allow 192.168.20.0/24;
         allow 192.168.60.2;
         deny all;
         client_max_body_size 50000m;

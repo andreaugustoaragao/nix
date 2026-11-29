@@ -13,6 +13,8 @@
     ./certs.nix
     ./smb.nix
     ./immich.nix
+    ./immich-backup.nix
+    ./backup.nix
     ./monitoring.nix
     ./logging.nix
     ./snmp.nix

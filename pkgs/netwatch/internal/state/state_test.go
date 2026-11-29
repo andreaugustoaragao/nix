@@ -197,3 +197,82 @@ func TestEventFindingsBaselineAndManualResolve(t *testing.T) {
 		t.Fatalf("expected AcceptBaseline to promote 3 rules, got %d", got)
 	}
 }
+
+func TestRecordBackupsPreservesLastSuccessAndAutoResolvesWithoutOPNsenseCleanRecheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 11, 28, 2, 30, 0, 0, time.UTC)
+
+	if err := st.RecordBackups([]model.BackupJobStatus{{
+		Job:        "maui-services",
+		Target:     "r2",
+		Host:       "maui",
+		LastRunAt:  t0,
+		LastOK:     true,
+		SnapshotID: "snap1234",
+		RepoBytes:  1024,
+	}}, []model.ApplianceBackupStatus{{
+		Device:     "chief-tui-opn",
+		LatestFile: "2026-11-28/opnsense.xml",
+		CapturedAt: t0,
+		SizeBytes:  158966,
+		SHA256:     "abc",
+		VerifiedOK: true,
+	}}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Subsequent failed run omitting LastSuccessAt must preserve t0.
+	t1 := t0.Add(24 * time.Hour)
+	if err := st.RecordBackups([]model.BackupJobStatus{{
+		Job:       "maui-services",
+		Target:    "r2",
+		Host:      "maui",
+		LastRunAt: t1,
+		LastOK:    false,
+		LastError: "network timeout",
+	}}, nil, t1); err != nil {
+		t.Fatal(err)
+	}
+	got := st.SnapshotCopy().BackupJobs["maui-services:r2"]
+	if got.LastOK || !got.LastSuccessAt.Equal(t0) || got.SnapshotID != "snap1234" {
+		t.Fatalf("expected preserved LastSuccessAt & SnapshotID across failure, got %+v", got)
+	}
+
+	// Verify-only update preserves failed LastOK/LastRunAt while updating LastVerifyAt.
+	t2 := t1.Add(time.Hour)
+	if err := st.RecordBackups([]model.BackupJobStatus{{
+		Job:          "maui-services",
+		Target:       "r2",
+		LastVerifyAt: t2,
+		LastVerifyOK: true,
+	}}, nil, t2); err != nil {
+		t.Fatal(err)
+	}
+	got = st.SnapshotCopy().BackupJobs["maui-services:r2"]
+	if got.LastOK || !got.LastRunAt.Equal(t1) || !got.LastVerifyOK || !got.LastVerifyAt.Equal(t2) {
+		t.Fatalf("expected verify-only update to preserve backup run state, got %+v", got)
+	}
+
+	// CategoryBackup finding must auto-resolve when cleared even if OPNsense cleanRecheck=false.
+	backupFail := model.Finding{
+		ID:       "backup:job:maui-services:r2:failed",
+		Category: model.CategoryBackup,
+		Severity: model.SeverityUrgent,
+		Device:   "maui",
+		Title:    "Backup failed",
+	}
+	res, err := st.Reconcile([]model.Finding{backupFail}, false, t1, DefaultUrgentReminder)
+	if err != nil || len(res.UrgentToSend) != 1 {
+		t.Fatalf("expected 1 urgent backup finding, got %+v err=%v", res, err)
+	}
+	_ = st.MarkSent([]string{backupFail.ID}, t1)
+
+	res, err = st.Reconcile(nil, false, t1.Add(30*time.Minute), DefaultUrgentReminder)
+	if err != nil || len(res.ResolvedToSend) != 1 {
+		t.Fatalf("expected immediate CategoryBackup auto-resolution even when cleanRecheck=false, got %+v err=%v", res, err)
+	}
+}

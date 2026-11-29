@@ -59,6 +59,12 @@ func Load(path string) (*Store, error) {
 	if st.FleetDevices == nil {
 		st.FleetDevices = make(map[string]model.FleetDevicePosture)
 	}
+	if st.BackupJobs == nil {
+		st.BackupJobs = make(map[string]model.BackupJobStatus)
+	}
+	if st.ApplianceBackups == nil {
+		st.ApplianceBackups = make(map[string]model.ApplianceBackupStatus)
+	}
 	if st.Findings == nil {
 		st.Findings = make(map[string]*model.TrackedFinding)
 	}
@@ -71,7 +77,9 @@ func Load(path string) (*Store, error) {
 
 func emptyState() model.State {
 	return model.State{
-		FleetDevices: make(map[string]model.FleetDevicePosture),
+		FleetDevices:     make(map[string]model.FleetDevicePosture),
+		BackupJobs:       make(map[string]model.BackupJobStatus),
+		ApplianceBackups: make(map[string]model.ApplianceBackupStatus),
 		Syslog: model.SyslogStats{
 			TopBlockedPorts: make(map[string]int64),
 		},
@@ -144,6 +152,12 @@ func (s *Store) SnapshotCopy() model.State {
 	if cp.FleetDevices == nil {
 		cp.FleetDevices = make(map[string]model.FleetDevicePosture)
 	}
+	if cp.BackupJobs == nil {
+		cp.BackupJobs = make(map[string]model.BackupJobStatus)
+	}
+	if cp.ApplianceBackups == nil {
+		cp.ApplianceBackups = make(map[string]model.ApplianceBackupStatus)
+	}
 	if cp.Findings == nil {
 		cp.Findings = make(map[string]*model.TrackedFinding)
 	}
@@ -210,6 +224,88 @@ func (s *Store) RecordFleetDevices(devices []model.FleetDevicePosture, now time.
 		}
 		s.data.FleetDevices[id] = cur
 	}
+	s.data.LastUpdated = now
+	return s.saveLocked()
+}
+
+// RecordBackups merges backup job execution/verify statuses and offline appliance backup manifests,
+// preserving prior LastSuccessAt and LastVerifyAt timestamps across failed runs.
+func (s *Store) RecordBackups(jobs []model.BackupJobStatus, appliances []model.ApplianceBackupStatus, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.BackupJobs == nil {
+		s.data.BackupJobs = make(map[string]model.BackupJobStatus)
+	}
+	if s.data.ApplianceBackups == nil {
+		s.data.ApplianceBackups = make(map[string]model.ApplianceBackupStatus)
+	}
+
+	for _, incoming := range jobs {
+		job := strings.TrimSpace(incoming.Job)
+		target := strings.TrimSpace(incoming.Target)
+		if job == "" || target == "" {
+			continue
+		}
+		key := job + ":" + target
+		cur := s.data.BackupJobs[key]
+		cur.Job = job
+		cur.Target = target
+		if h := strings.TrimSpace(incoming.Host); h != "" {
+			cur.Host = h
+		}
+		if incoming.MaxAgeHours > 0 {
+			cur.MaxAgeHours = incoming.MaxAgeHours
+		}
+		if incoming.RepoBytes > 0 {
+			cur.RepoBytes = incoming.RepoBytes
+		}
+		if incoming.StagedBytes > 0 {
+			cur.StagedBytes = incoming.StagedBytes
+		}
+
+		// Verify-only updates omit LastRunAt so prior LastRunAt/LastOK/LastSuccessAt stay intact.
+		if !incoming.LastRunAt.IsZero() || incoming.LastVerifyAt.IsZero() {
+			runAt := incoming.LastRunAt
+			if runAt.IsZero() {
+				runAt = now
+			}
+			cur.LastRunAt = runAt
+			cur.LastOK = incoming.LastOK
+			cur.LastError = strings.TrimSpace(incoming.LastError)
+			if incoming.DurationSec > 0 {
+				cur.DurationSec = incoming.DurationSec
+			}
+			if !incoming.LastSuccessAt.IsZero() {
+				cur.LastSuccessAt = incoming.LastSuccessAt
+			} else if incoming.LastOK {
+				cur.LastSuccessAt = runAt
+			}
+			if sid := strings.TrimSpace(incoming.SnapshotID); sid != "" {
+				cur.SnapshotID = sid
+			}
+		}
+
+		if !incoming.LastVerifyAt.IsZero() {
+			cur.LastVerifyAt = incoming.LastVerifyAt
+			cur.LastVerifyOK = incoming.LastVerifyOK
+			cur.LastVerifyErr = strings.TrimSpace(incoming.LastVerifyErr)
+		}
+
+		s.data.BackupJobs[key] = cur
+	}
+
+	for _, app := range appliances {
+		dev := strings.TrimSpace(app.Device)
+		if dev == "" {
+			continue
+		}
+		app.Device = dev
+		if prev, ok := s.data.ApplianceBackups[dev]; ok && app.MaxAgeDays <= 0 && prev.MaxAgeDays > 0 {
+			app.MaxAgeDays = prev.MaxAgeDays
+		}
+		s.data.ApplianceBackups[dev] = app
+	}
+
 	s.data.LastUpdated = now
 	return s.saveLocked()
 }
@@ -500,7 +596,7 @@ func (s *Store) Reconcile(findings []model.Finding, cleanRecheck bool, now time.
 			}
 			continue
 		}
-		if !cleanRecheck {
+		if tf.Category != model.CategoryBackup && !cleanRecheck {
 			continue
 		}
 		if tf.Status != model.StatusOpen && tf.Status != model.StatusAcked {

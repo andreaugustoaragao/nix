@@ -8,7 +8,7 @@ keys:
   - &gcp_aragao_agent_wk_key age1mq37cg9dx6dp54s939ywyxavw7qnj7ady9mh68kmyehzkl32eg6sr9vjxv
 
 creation_rules:
-  - path_regex: secrets/maui\.yaml$
+  - path_regex: secrets/(maui|immich-backup-maui)\.yaml$
     key_groups:
       - age:
           - *admin_key

@@ -131,6 +131,18 @@ _: {
         mode = "0400";
         restartUnits = [ "grafana.service" ];
       };
+
+      "maui_backup_env" = {
+        owner = "root";
+        group = "root";
+        mode = "0400";
+      };
+
+      "maui_backup_rclone" = {
+        owner = "root";
+        group = "root";
+        mode = "0400";
+      };
     };
   };
 }

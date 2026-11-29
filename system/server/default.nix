@@ -7,8 +7,10 @@
   # token. Re-enable each module once its secret values are real.
   imports = [
     ./netwatch.nix
+    ./backup.nix
     ./authentik.nix
     ./immich.nix
+    ./immich-dump.nix
     ./immich-oidc.nix
     ./logging.nix
     ./monitoring.nix

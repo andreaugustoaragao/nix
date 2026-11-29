@@ -80,6 +80,7 @@ func FormatWeeklyDigest(st model.State, fleet []model.FleetDevicePosture, digest
 	}
 
 	writeFleetDigestSection(&b, fleet)
+	writeBackupDigestSection(&b, st, now)
 	writeFreshnessHeader(&b, st)
 
 	var openUrgent, openDaily, acked []model.TrackedFinding
@@ -300,6 +301,70 @@ func writeFleetDigestSection(b *strings.Builder, fleet []model.FleetDevicePostur
 		}
 		b.WriteString(fmt.Sprintf("  - %-18s [%-14s] status=%-16s | ver=%s | src=%s | checked=%s | chan=%s (auto=%v, cadence=%s)%s\n",
 			d.Device, d.Role, status, ver, d.VersionSource, checked, channel, d.AutoUpdate, d.Cadence, extra))
+	}
+	b.WriteString("\n")
+}
+
+func writeBackupDigestSection(b *strings.Builder, st model.State, now time.Time) {
+	b.WriteString(fmt.Sprintf("3-2-1 Service Backups & Appliance Config Freshness (%d job targets, %d appliances):\n",
+		len(st.BackupJobs), len(st.ApplianceBackups)))
+	if len(st.BackupJobs) == 0 && len(st.ApplianceBackups) == 0 {
+		b.WriteString("  - No backup status ingested yet.\n\n")
+		return
+	}
+
+	if len(st.BackupJobs) > 0 {
+		keys := make([]string, 0, len(st.BackupJobs))
+		for k := range st.BackupJobs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			j := st.BackupJobs[k]
+			lastOK := "never"
+			if !j.LastSuccessAt.IsZero() {
+				age := now.Sub(j.LastSuccessAt).Round(time.Minute)
+				lastOK = fmt.Sprintf("%s (%s ago)", j.LastSuccessAt.UTC().Format(time.RFC3339), age)
+			}
+			verifyStr := "unverified"
+			if !j.LastVerifyAt.IsZero() {
+				verifyStr = fmt.Sprintf("ok=%v@%s", j.LastVerifyOK, j.LastVerifyAt.UTC().Format("2006-01-02"))
+			}
+			snap := j.SnapshotID
+			if len(snap) > 8 {
+				snap = snap[:8]
+			}
+			if snap == "" {
+				snap = "-"
+			}
+			b.WriteString(fmt.Sprintf("  - %-22s ok=%-5v | last_ok=%s | repo=%.2f MiB | snap=%s | verify=%s\n",
+				k, j.LastOK, lastOK, float64(j.RepoBytes)/(1024*1024), snap, verifyStr))
+		}
+	}
+
+	if len(st.ApplianceBackups) > 0 {
+		devs := make([]string, 0, len(st.ApplianceBackups))
+		for k := range st.ApplianceBackups {
+			devs = append(devs, k)
+		}
+		sort.Strings(devs)
+		for _, dev := range devs {
+			a := st.ApplianceBackups[dev]
+			ageStr := "never"
+			if !a.CapturedAt.IsZero() {
+				ageStr = fmt.Sprintf("%dd ago (%s)", int(now.Sub(a.CapturedAt).Hours()/24), a.CapturedAt.UTC().Format("2006-01-02"))
+			}
+			driftStr := ""
+			if dev == "chief-tui-opn" && st.LatestSnapshot != nil && strings.TrimSpace(st.LatestSnapshot.ConfigSHA256) != "" {
+				if strings.EqualFold(strings.TrimSpace(a.SHA256), strings.TrimSpace(st.LatestSnapshot.ConfigSHA256)) {
+					driftStr = " | config_drift=no"
+				} else {
+					driftStr = " | config_drift=YES"
+				}
+			}
+			b.WriteString(fmt.Sprintf("  - appliance %-14s verified=%-5v | captured=%s | file=%s (%d B)%s\n",
+				a.Device, a.VerifiedOK, ageStr, a.LatestFile, a.SizeBytes, driftStr))
+		}
 	}
 	b.WriteString("\n")
 }

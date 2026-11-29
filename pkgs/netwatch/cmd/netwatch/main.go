@@ -93,7 +93,7 @@ Commands:
   accept-baseline   Promote current snapshot WAN exposure to the approved baseline
   maintenance       Set or clear a temporary maintenance window (--minutes N [--note ...])
   replay            Send labeled syslog/telemetry fixtures (--kind urgent|deny|duplicate|ids|syslog-silent)
-  synthetic         Run labeled advisory drills (--kind urgent|unaffected|duplicate|stale|resolve|digest)
+  synthetic         Run labeled advisory/backup drills (--kind urgent|unaffected|duplicate|stale|backup-stale|resolve|digest)
   heartbeat         Send a one-shot ping (or --fail) to Healthchecks.io
   alert-unit        Send urgent email alert for a failed local systemd unit (independent of Matrix)`)
 }
@@ -170,8 +170,10 @@ func (e *engine) evaluateAndNotify(ctx context.Context, snap *model.OPNsenseSnap
 	ev := correlate.Evaluate(stCopy.LatestSnapshot, bundle, stCopy.FeedStatus, now, e.cfg.StaleAfter)
 	extra := correlate.EvaluateTelemetryAndExposure(stCopy, now, strings.TrimSpace(e.cfg.SyslogAddr) != "", e.cfg.SyslogStaleAfter, e.startedAt)
 	fleetFindings := correlate.EvaluateFleetPosture(fleet, bundle, now)
+	backupFindings := correlate.EvaluateBackups(stCopy, now)
 	ev.Findings = append(ev.Findings, extra...)
 	ev.Findings = append(ev.Findings, fleetFindings...)
+	ev.Findings = append(ev.Findings, backupFindings...)
 	rec, err := e.store.Reconcile(ev.Findings, ev.CleanRecheck, now, e.cfg.UrgentReminder)
 	if err != nil {
 		return ev, rec, 0, err
@@ -451,6 +453,14 @@ func cmdServe(args []string) error {
 			_, _, _, _ = eng.evaluateAndNotify(c, nil, true)
 			return len(payload.Devices), nil
 		},
+		OnBackupIngest: func(c context.Context, payload *model.BackupIngestPayload) (int, int, error) {
+			now := time.Now().UTC()
+			if err := st.RecordBackups(payload.Jobs, payload.Appliances, now); err != nil {
+				return 0, 0, err
+			}
+			_, _, _, _ = eng.evaluateAndNotify(c, nil, true)
+			return len(payload.Jobs), len(payload.Appliances), nil
+		},
 		StatusFn: func() map[string]any {
 			cp := st.SnapshotCopy()
 			out := map[string]any{
@@ -458,6 +468,8 @@ func cmdServe(args []string) error {
 				"open_findings":      countOpen(cp.Findings),
 				"syslog_events":      cp.Syslog.TotalReceived,
 				"fleet_devices":      len(eng.currentFleet(cp, time.Now().UTC())),
+				"backup_jobs":        len(cp.BackupJobs),
+				"appliance_backups":  len(cp.ApplianceBackups),
 				"maintenance_active": st.IsMaintenanceActive(time.Now().UTC()),
 			}
 			if cp.LatestSnapshot != nil {
@@ -475,7 +487,7 @@ func cmdServe(args []string) error {
 		MetricsFn: func() string {
 			now := time.Now().UTC()
 			cp := st.SnapshotCopy()
-			return formatPrometheusMetrics(cp, eng.currentFleet(cp, now), st.IsMaintenanceActive(now))
+			return formatPrometheusMetrics(cp, eng.currentFleet(cp, now), st.IsMaintenanceActive(now), now)
 		},
 		Admin: adminHandlers,
 		APIStatus: func(_ context.Context) (any, error) {
@@ -511,6 +523,8 @@ func cmdServe(args []string) error {
 				"open_count":         len(openFindings),
 				"open_findings":      openFindings,
 				"fleet_devices":      len(eng.currentFleet(cp, now)),
+				"backup_jobs":        len(cp.BackupJobs),
+				"appliance_backups":  len(cp.ApplianceBackups),
 				"maintenance_active": st.IsMaintenanceActive(now),
 				"maintenance_note":   cp.MaintenanceNote,
 				"last_heartbeat_err": cp.LastHeartbeatErr,
@@ -691,6 +705,37 @@ func cmdStatus(args []string) error {
 	fmt.Printf("Fleet Update Posture (%d devices):\n", len(fleet))
 	for _, d := range fleet {
 		fmt.Printf("  - %-18s | %-16s | %-28s | %s\n", d.Device, d.UpdateStatus, d.RunningVersion, d.VersionSource)
+	}
+	if len(cp.BackupJobs) > 0 {
+		var bkeys []string
+		for k := range cp.BackupJobs {
+			bkeys = append(bkeys, k)
+		}
+		sort.Strings(bkeys)
+		fmt.Printf("Service Backups (%d targets):\n", len(bkeys))
+		for _, k := range bkeys {
+			j := cp.BackupJobs[k]
+			fmt.Printf("  - %-22s | ok=%-5v | last_ok=%s | verify_ok=%-5v | repo=%.2f MiB | snap=%s\n",
+				k, j.LastOK, formatTimeDash(j.LastSuccessAt), j.LastVerifyOK, float64(j.RepoBytes)/(1024*1024), j.SnapshotID)
+		}
+	}
+	if len(cp.ApplianceBackups) > 0 {
+		var akeys []string
+		for k := range cp.ApplianceBackups {
+			akeys = append(akeys, k)
+		}
+		sort.Strings(akeys)
+		drift := correlate.HasOPNsenseConfigDrift(cp, now)
+		fmt.Printf("Appliance Offline Backups (%d devices):\n", len(akeys))
+		for _, k := range akeys {
+			a := cp.ApplianceBackups[k]
+			extra := ""
+			if k == "chief-tui-opn" {
+				extra = fmt.Sprintf(" | drift=%v", drift)
+			}
+			fmt.Printf("  - %-18s | ok=%-5v | captured=%s | file=%s (%d B)%s\n",
+				a.Device, a.VerifiedOK, formatTimeDash(a.CapturedAt), a.LatestFile, a.SizeBytes, extra)
+		}
 	}
 	var ids []string
 	for id := range cp.Findings {
@@ -971,7 +1016,8 @@ func tryAdminRequest(cfg config.Config, method, path string, reqBody any, out an
 func cmdSynthetic(args []string) error {
 	fs := flag.NewFlagSet("synthetic", flag.ExitOnError)
 	envFile := fs.String("env-file", "", "Optional environment file path")
-	kind := fs.String("kind", "urgent", "Scenario: urgent|unaffected|duplicate|stale|resolve|digest")
+	kind := fs.String("kind", "urgent", "Scenario: urgent|unaffected|duplicate|stale|backup-stale|resolve|digest")
+	id := fs.String("id", "synthetic:advisory-kev", "Synthetic finding ID for --kind resolve")
 	send := fs.Bool("send", false, "Send labeled [SYNTHETIC TEST] email via configured SMTP")
 	cleanup := fs.Bool("cleanup", false, "Remove all synthetic test entries from state")
 	if err := fs.Parse(args); err != nil {
@@ -1136,8 +1182,33 @@ func cmdSynthetic(args []string) error {
 				return err
 			}
 		}
+	case "backup-stale":
+		tf, err := st.UpsertSynthetic(model.Finding{
+			ID:                "synthetic:backup-stale",
+			Category:          model.CategoryBackup,
+			Severity:          model.SeverityUrgent,
+			Device:            "maui",
+			Title:             "SYNTHETIC Backup Job maui-services (r2) stale (>36h)",
+			Summary:           "Simulated missed scheduled backup threshold exceeded while Matrix is unavailable.",
+			RunningVersion:    "last_ok=40h ago",
+			FixedVersion:      "Verify timer/service on maui & run synthetic --kind resolve --id synthetic:backup-stale",
+			Exposure:          "Off-site recovery point R2 gap",
+			RebootExpected:    "no",
+			RecommendedTiming: "SYNTHETIC DRILL — verify direct SMTP receipt with Matrix offline",
+			Sources:           []string{"netwatch-backup"},
+		}, now)
+		if err != nil {
+			return err
+		}
+		subj, body = notify.FormatUrgent(*tf, now)
+		if *send {
+			if err := notify.Send(context.Background(), cfg.SMTP, subj, body); err != nil {
+				return err
+			}
+			_ = st.MarkSent([]string{tf.ID}, now)
+		}
 	case "resolve":
-		tf, err := st.ResolveSynthetic("synthetic:advisory-kev", now)
+		tf, err := st.ResolveSynthetic(*id, now)
 		if err != nil {
 			return err
 		}
@@ -1309,6 +1380,13 @@ func collectLocalNixOSPosture(now time.Time) *model.FleetDevicePosture {
 	}
 }
 
+func formatTimeDash(t time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 func sameLocalDate(a, b time.Time) bool {
 	if a.IsZero() {
 		return false
@@ -1328,7 +1406,7 @@ func countOpen(m map[string]*model.TrackedFinding) int {
 	return n
 }
 
-func formatPrometheusMetrics(cp model.State, fleet []model.FleetDevicePosture, maintActive bool) string {
+func formatPrometheusMetrics(cp model.State, fleet []model.FleetDevicePosture, maintActive bool, now time.Time) string {
 
 	openBySev := map[string]int{
 		model.SeverityUrgent: 0,
@@ -1457,6 +1535,91 @@ func formatPrometheusMetrics(cp model.State, fleet []model.FleetDevicePosture, m
 			}
 			fmt.Fprintf(&b, "netwatch_fleet_device_last_checked_seconds{device=%q} %d\n", d.Device, ts)
 		}
+	}
+
+	if len(cp.BackupJobs) > 0 {
+		bkeys := make([]string, 0, len(cp.BackupJobs))
+		for k := range cp.BackupJobs {
+			bkeys = append(bkeys, k)
+		}
+		sort.Strings(bkeys)
+
+		b.WriteString("# HELP netwatch_backup_last_ok Whether the most recent scheduled backup run succeeded (1=ok, 0=failed).\n# TYPE netwatch_backup_last_ok gauge\n")
+		for _, k := range bkeys {
+			j := cp.BackupJobs[k]
+			okVal := 0
+			if j.LastOK {
+				okVal = 1
+			}
+			fmt.Fprintf(&b, "netwatch_backup_last_ok{job=%q,target=%q,host=%q} %d\n", j.Job, j.Target, j.Host, okVal)
+		}
+
+		b.WriteString("# HELP netwatch_backup_last_success_seconds Unix timestamp of the last successful backup run.\n# TYPE netwatch_backup_last_success_seconds gauge\n")
+		for _, k := range bkeys {
+			j := cp.BackupJobs[k]
+			var ts int64
+			if !j.LastSuccessAt.IsZero() {
+				ts = j.LastSuccessAt.Unix()
+			}
+			fmt.Fprintf(&b, "netwatch_backup_last_success_seconds{job=%q,target=%q,host=%q} %d\n", j.Job, j.Target, j.Host, ts)
+		}
+
+		b.WriteString("# HELP netwatch_backup_last_duration_seconds Duration in seconds of the most recent backup run.\n# TYPE netwatch_backup_last_duration_seconds gauge\n")
+		for _, k := range bkeys {
+			j := cp.BackupJobs[k]
+			fmt.Fprintf(&b, "netwatch_backup_last_duration_seconds{job=%q,target=%q,host=%q} %.2f\n", j.Job, j.Target, j.Host, j.DurationSec)
+		}
+
+		b.WriteString("# HELP netwatch_backup_last_bytes Stored repository bytes reported by backup destination.\n# TYPE netwatch_backup_last_bytes gauge\n")
+		for _, k := range bkeys {
+			j := cp.BackupJobs[k]
+			fmt.Fprintf(&b, "netwatch_backup_last_bytes{job=%q,target=%q,host=%q} %d\n", j.Job, j.Target, j.Host, j.RepoBytes)
+		}
+
+		b.WriteString("# HELP netwatch_backup_last_verify_seconds Unix timestamp of the last repository verification check.\n# TYPE netwatch_backup_last_verify_seconds gauge\n")
+		for _, k := range bkeys {
+			j := cp.BackupJobs[k]
+			var ts int64
+			if !j.LastVerifyAt.IsZero() {
+				ts = j.LastVerifyAt.Unix()
+			}
+			fmt.Fprintf(&b, "netwatch_backup_last_verify_seconds{job=%q,target=%q,host=%q} %d\n", j.Job, j.Target, j.Host, ts)
+		}
+	}
+
+	if len(cp.ApplianceBackups) > 0 {
+		akeys := make([]string, 0, len(cp.ApplianceBackups))
+		for k := range cp.ApplianceBackups {
+			akeys = append(akeys, k)
+		}
+		sort.Strings(akeys)
+
+		b.WriteString("# HELP netwatch_appliance_backup_timestamp_seconds Unix timestamp when the latest offline appliance backup was captured.\n# TYPE netwatch_appliance_backup_timestamp_seconds gauge\n")
+		for _, k := range akeys {
+			a := cp.ApplianceBackups[k]
+			var ts int64
+			if !a.CapturedAt.IsZero() {
+				ts = a.CapturedAt.Unix()
+			}
+			fmt.Fprintf(&b, "netwatch_appliance_backup_timestamp_seconds{device=%q} %d\n", a.Device, ts)
+		}
+
+		b.WriteString("# HELP netwatch_appliance_backup_verified Whether offline appliance backup validation passed (1=ok, 0=failed).\n# TYPE netwatch_appliance_backup_verified gauge\n")
+		for _, k := range akeys {
+			a := cp.ApplianceBackups[k]
+			okVal := 0
+			if a.VerifiedOK {
+				okVal = 1
+			}
+			fmt.Fprintf(&b, "netwatch_appliance_backup_verified{device=%q} %d\n", a.Device, okVal)
+		}
+
+		drift := 0
+		if correlate.HasOPNsenseConfigDrift(cp, now) {
+			drift = 1
+		}
+		b.WriteString("# HELP netwatch_appliance_config_drift Whether live OPNsense config.xml differs from the latest captured offline backup (1=drift, 0=synced).\n# TYPE netwatch_appliance_config_drift gauge\n")
+		fmt.Fprintf(&b, "netwatch_appliance_config_drift{device=%q} %d\n", "chief-tui-opn", drift)
 	}
 
 	return b.String()

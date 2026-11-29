@@ -432,6 +432,25 @@ let
         name = "faragao-fleet-alerts";
         rules = [
           {
+            alert = "ImmichBackupFailed";
+            expr = "immich_backup_last_run_ok == 0";
+            labels.severity = "warning";
+            annotations.summary = "Immich backup to teka failed; inspect immich-backup.service on maui.";
+          }
+          {
+            alert = "ImmichBackupStale";
+            expr = "time() - immich_backup_last_success_seconds > 36 * 3600 or absent(immich_backup_last_success_seconds)";
+            "for" = "10m";
+            labels.severity = "warning";
+            annotations.summary = "Immich has no verified local backup within 36 hours.";
+          }
+          {
+            alert = "ImmichBackupOverdue";
+            expr = "time() - immich_backup_last_success_seconds > 72 * 3600";
+            labels.severity = "critical";
+            annotations.summary = "Immich local backup is over 72 hours old.";
+          }
+          {
             alert = "TargetDown";
             expr = "up == 0";
             "for" = "3m";

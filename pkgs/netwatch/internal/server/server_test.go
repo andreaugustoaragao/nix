@@ -277,3 +277,45 @@ func TestFleetAPIStatusAndMaintenance(t *testing.T) {
 		t.Fatalf("POST /api/maintenance got %d minutes=%d body=%s", rec.Code, setMinutes, rec.Body.String())
 	}
 }
+
+func TestBackupStatusIngestAuthAndValidation(t *testing.T) {
+	var seenJobs, seenApps int
+	h := NewMuxFull(MuxOptions{
+		IngestToken: "opn-token-only",
+		FleetToken:  "maui-fleet-token",
+		OnBackupIngest: func(_ context.Context, p *model.BackupIngestPayload) (int, int, error) {
+			seenJobs = len(p.Jobs)
+			seenApps = len(p.Appliances)
+			return seenJobs, seenApps, nil
+		},
+	})
+
+	valid := `{"reporter":"maui","jobs":[{"job":"maui-services","target":"r2","host":"maui","last_ok":true,"repo_bytes":2048}],"appliances":[{"device":"chief-tui-opn","latest_file":"2026-11-28/opn.xml","verified_ok":true}]}`
+
+	// OPNsense ingest token rejected.
+	req := httptest.NewRequest(http.MethodPost, "/ingest/backup-status", strings.NewReader(valid))
+	req.Header.Set("Authorization", "Bearer opn-token-only")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for ingest token on /ingest/backup-status, got %d", rec.Code)
+	}
+
+	// Empty payload rejected.
+	req = httptest.NewRequest(http.MethodPost, "/ingest/backup-status", strings.NewReader(`{"reporter":"maui"}`))
+	req.Header.Set("Authorization", "Bearer maui-fleet-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty backup payload, got %d", rec.Code)
+	}
+
+	// Valid fleet token succeeds.
+	req = httptest.NewRequest(http.MethodPost, "/ingest/backup-status", strings.NewReader(valid))
+	req.Header.Set("Authorization", "Bearer maui-fleet-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || seenJobs != 1 || seenApps != 1 {
+		t.Fatalf("expected 200 & 1/1 counts, got %d jobs=%d apps=%d body=%s", rec.Code, seenJobs, seenApps, rec.Body.String())
+	}
+}

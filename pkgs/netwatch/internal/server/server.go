@@ -25,6 +25,9 @@ type IngestHandler func(ctx context.Context, snap *model.OPNsenseSnapshot) (find
 // FleetIngestHandler processes a validated fleet version posture batch pushed from maui.
 type FleetIngestHandler func(ctx context.Context, payload *model.FleetIngestPayload) (count int, err error)
 
+// BackupIngestHandler processes service backup job and appliance config freshness reports.
+type BackupIngestHandler func(ctx context.Context, payload *model.BackupIngestPayload) (jobs int, appliances int, err error)
+
 // StatusProvider supplies safe, secret-free runtime health for /healthz.
 type StatusProvider func() map[string]any
 
@@ -47,6 +50,7 @@ type MuxOptions struct {
 	FleetToken     string
 	OnIngest       IngestHandler
 	OnFleetIngest  FleetIngestHandler
+	OnBackupIngest BackupIngestHandler
 	StatusFn       StatusProvider
 	MetricsFn      MetricsProvider
 	Admin          *AdminHandlers
@@ -93,6 +97,7 @@ func NewMuxFull(opts MuxOptions) http.Handler {
 	metricsFn := opts.MetricsFn
 	onIngest := opts.OnIngest
 	onFleetIngest := opts.OnFleetIngest
+	onBackupIngest := opts.OnBackupIngest
 	admin := opts.Admin
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +234,68 @@ func NewMuxFull(opts MuxOptions) http.Handler {
 			"ok":       true,
 			"reporter": payload.Reporter,
 			"devices":  count,
+		})
+	})
+
+	mux.HandleFunc("/ingest/backup-status", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if len(expectedFleet) == 0 || !validBearer(r.Header.Get("Authorization"), expectedFleet) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, maxFleetIngestBytes)
+		defer r.Body.Close()
+
+		dec := json.NewDecoder(r.Body)
+		var payload model.BackupIngestPayload
+		if err := dec.Decode(&payload); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, fmt.Sprintf("invalid JSON: %v", err), http.StatusBadRequest)
+			return
+		}
+		if len(payload.Jobs) == 0 && len(payload.Appliances) == 0 {
+			http.Error(w, "missing required jobs or appliances list", http.StatusBadRequest)
+			return
+		}
+		for _, j := range payload.Jobs {
+			if strings.TrimSpace(j.Job) == "" || strings.TrimSpace(j.Target) == "" {
+				http.Error(w, "backup job entry missing job or target", http.StatusBadRequest)
+				return
+			}
+		}
+		for _, a := range payload.Appliances {
+			if strings.TrimSpace(a.Device) == "" {
+				http.Error(w, "appliance backup entry missing device", http.StatusBadRequest)
+				return
+			}
+		}
+		if payload.CollectedAt.IsZero() {
+			payload.CollectedAt = time.Now().UTC()
+		}
+
+		jobsCount, appsCount := len(payload.Jobs), len(payload.Appliances)
+		if onBackupIngest != nil {
+			var err error
+			jobsCount, appsCount, err = onBackupIngest(r.Context(), &payload)
+			if err != nil {
+				http.Error(w, "internal processing error", http.StatusInternalServerError)
+				return
+			}
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"reporter":   payload.Reporter,
+			"jobs":       jobsCount,
+			"appliances": appsCount,
 		})
 	})
 

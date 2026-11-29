@@ -13,31 +13,34 @@ const (
 
 	CategorySecurityEvent = "security_event"
 	CategoryExposureDrift = "exposure_drift"
+	CategoryBackup        = "backup"
 )
 
 // OPNsenseSnapshot is the read-only inventory, audit, and exposure payload pushed by the firewall.
 type OPNsenseSnapshot struct {
-	Host            string          `json:"host"`
-	CollectedAt     time.Time       `json:"collected_at"`
-	Edition         string          `json:"edition"`
-	ProductID       string          `json:"product_id"`
-	ProductVersion  string          `json:"product_version"`
-	ProductSeries   string          `json:"product_series"`
-	ProductABI      string          `json:"product_abi"`
-	ProductHash     string          `json:"product_hash"`
-	FreeBSDKernel   string          `json:"freebsd_kernel"`
-	FreeBSDUserland string          `json:"freebsd_userland"`
+	Host                   string          `json:"host"`
+	CollectedAt            time.Time       `json:"collected_at"`
+	Edition                string          `json:"edition"`
+	ProductID              string          `json:"product_id"`
+	ProductVersion         string          `json:"product_version"`
+	ProductSeries          string          `json:"product_series"`
+	ProductABI             string          `json:"product_abi"`
+	ProductHash            string          `json:"product_hash"`
+	FreeBSDKernel          string          `json:"freebsd_kernel"`
+	FreeBSDUserland        string          `json:"freebsd_userland"`
 	FreeBSDRunning         string          `json:"freebsd_running"`
 	PackageCount           int             `json:"package_count"`
 	AuditOK                bool            `json:"audit_ok"`
 	AuditError             string          `json:"audit_error"`
 	WebGUICertNotAfterUnix int64           `json:"webgui_cert_not_after_unix,omitempty"`
 	WebGUICertSubject      string          `json:"webgui_cert_subject,omitempty"`
+	ConfigSHA256           string          `json:"config_sha256,omitempty"`
+	ConfigMTimeUnix        int64           `json:"config_mtime_unix,omitempty"`
 	Plugins                []PackageInfo   `json:"plugins"`
-	PkgAudit        PkgAuditResult  `json:"pkg_audit"`
-	FirmwareCheck   FirmwareCheck   `json:"firmware_check"`
-	Services        []string        `json:"services"`
-	Exposure        ExposureSummary `json:"exposure"`
+	PkgAudit               PkgAuditResult  `json:"pkg_audit"`
+	FirmwareCheck          FirmwareCheck   `json:"firmware_check"`
+	Services               []string        `json:"services"`
+	Exposure               ExposureSummary `json:"exposure"`
 }
 
 // PackageInfo describes an installed OPNsense plugin package.
@@ -169,6 +172,8 @@ type State struct {
 	LatestSnapshot   *OPNsenseSnapshot             `json:"latest_snapshot,omitempty"`
 	BaselineExposure *ExposureSummary              `json:"baseline_exposure,omitempty"`
 	FleetDevices     map[string]FleetDevicePosture `json:"fleet_devices,omitempty"`
+	BackupJobs       map[string]BackupJobStatus    `json:"backup_jobs,omitempty"`
+	ApplianceBackups map[string]ApplianceBackupStatus `json:"appliance_backups,omitempty"`
 	Syslog           SyslogStats                   `json:"syslog"`
 	MaintenanceUntil *time.Time                    `json:"maintenance_until,omitempty"`
 	MaintenanceNote  string                        `json:"maintenance_note,omitempty"`
@@ -178,6 +183,45 @@ type State struct {
 	LastDigestSent   time.Time                     `json:"last_digest_sent,omitempty"`
 	LastHeartbeatOK  time.Time                     `json:"last_heartbeat_ok,omitempty"`
 	LastHeartbeatErr string                        `json:"last_heartbeat_err,omitempty"`
+}
+
+// BackupJobStatus records execution, freshness, size, and verification posture for one scheduled backup destination.
+type BackupJobStatus struct {
+	Job           string    `json:"job"`
+	Target        string    `json:"target"` // teka | r2
+	Host          string    `json:"host"`
+	LastRunAt     time.Time `json:"last_run_at"`
+	LastSuccessAt time.Time `json:"last_success_at,omitempty"`
+	LastOK        bool      `json:"last_ok"`
+	LastError     string    `json:"last_error,omitempty"`
+	SnapshotID    string    `json:"snapshot_id,omitempty"`
+	DurationSec   float64   `json:"duration_sec,omitempty"`
+	RepoBytes     int64     `json:"repo_bytes,omitempty"`
+	StagedBytes   int64     `json:"staged_bytes,omitempty"`
+	MaxAgeHours   int       `json:"max_age_hours,omitempty"`
+	LastVerifyAt  time.Time `json:"last_verify_at,omitempty"`
+	LastVerifyOK  bool      `json:"last_verify_ok,omitempty"`
+	LastVerifyErr string    `json:"last_verify_err,omitempty"`
+}
+
+// ApplianceBackupStatus captures freshness, integrity, and checksum metadata for an offline network appliance config backup.
+type ApplianceBackupStatus struct {
+	Device     string    `json:"device"`
+	LatestFile string    `json:"latest_file"`
+	CapturedAt time.Time `json:"captured_at"`
+	SizeBytes  int64     `json:"size_bytes"`
+	SHA256     string    `json:"sha256,omitempty"`
+	VerifiedOK bool      `json:"verified_ok"`
+	MaxAgeDays int       `json:"max_age_days,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+}
+
+// BackupIngestPayload is pushed by maui/tala backup runners to POST /ingest/backup-status.
+type BackupIngestPayload struct {
+	Reporter    string                  `json:"reporter"`
+	CollectedAt time.Time               `json:"collected_at"`
+	Jobs        []BackupJobStatus       `json:"jobs,omitempty"`
+	Appliances  []ApplianceBackupStatus `json:"appliances,omitempty"`
 }
 
 // FleetDevicePosture captures observed or inventoried software/firmware version and update status for one fleet device.

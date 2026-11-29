@@ -1,0 +1,143 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  rcloneWrapper = pkgs.writeShellApplication {
+    name = "maui-backup-restic";
+    runtimeInputs = [
+      pkgs.restic
+      pkgs.rclone
+    ];
+    text = ''
+      set -euo pipefail
+      if [[ -r /run/secrets/maui_backup_env ]]; then
+        # shellcheck source=/dev/null
+        source /run/secrets/maui_backup_env
+        # shellcheck disable=SC2154
+        export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RESTIC_PASSWORD
+        export AWS_DEFAULT_REGION="''${AWS_DEFAULT_REGION:-auto}"
+      fi
+      if [[ -r /run/secrets/maui_backup_rclone ]]; then
+        export RCLONE_CONFIG=/run/secrets/maui_backup_rclone
+      fi
+      exec restic "$@"
+    '';
+  };
+
+  backupScript = pkgs.writeShellApplication {
+    name = "maui-backup-run";
+    runtimeInputs = [
+      pkgs.btrfs-progs
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.findutils
+      pkgs.gawk
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.jq
+      pkgs.rclone
+      pkgs.restic
+      pkgs.rsync
+      pkgs.sqlite
+      pkgs.systemd
+      pkgs.util-linux
+    ];
+    text = ''
+      export VW_VERSION=${lib.escapeShellArg pkgs.vaultwarden.version}
+      export MATRIX_VERSION=${lib.escapeShellArg pkgs.matrix-continuwuity.version}
+      export GRAFANA_VERSION=${lib.escapeShellArg pkgs.grafana.version}
+      ${builtins.readFile ./backup.sh}
+    '';
+  };
+
+  maintScript = pkgs.writeShellApplication {
+    name = "maui-backup-maint";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.gawk
+      pkgs.jq
+      pkgs.rclone
+      pkgs.restic
+    ];
+    text = builtins.readFile ./backup-maint.sh;
+  };
+in
+{
+  environment.systemPackages = [ rcloneWrapper ];
+
+  systemd.services.maui-backup = {
+    description = "TRK-34 nightly Btrfs CoW + encrypted 3-2-1 backup of maui crown jewels";
+    environment.RESTIC_CACHE_DIR = "/var/cache/maui-backup";
+    after = [
+      "network-online.target"
+      "data.mount"
+      "vaultwarden.service"
+      "continuwuity.service"
+      "grafana.service"
+    ];
+    wants = [ "network-online.target" ];
+    requires = [ "data.mount" ];
+    serviceConfig = {
+      Type = "oneshot";
+      Restart = "no";
+      UMask = "0077";
+      CacheDirectory = "maui-backup";
+      CacheDirectoryMode = "0700";
+      StateDirectory = "maui-backup";
+      StateDirectoryMode = "0700";
+      LoadCredential = [
+        "maui_backup_env:${config.sops.secrets."maui_backup_env".path}"
+        "maui_backup_rclone:${config.sops.secrets."maui_backup_rclone".path}"
+        "fleet_env:${config.sops.secrets."fleet_reporter_env".path}"
+      ];
+      ExecStart = lib.getExe backupScript;
+    };
+  };
+
+  systemd.timers.maui-backup = {
+    description = "Nightly encrypted 3-2-1 backup of maui crown jewels";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 02:30:00 America/Denver";
+      Persistent = true;
+    };
+  };
+
+  systemd.services.maui-backup-maint = {
+    description = "TRK-34 weekly repository check and retention prune for maui backups";
+    environment.RESTIC_CACHE_DIR = "/var/cache/maui-backup";
+    after = [
+      "network-online.target"
+      "data.mount"
+    ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      Restart = "no";
+      UMask = "0077";
+      CacheDirectory = "maui-backup";
+      CacheDirectoryMode = "0700";
+      StateDirectory = "maui-backup";
+      StateDirectoryMode = "0700";
+      LoadCredential = [
+        "maui_backup_env:${config.sops.secrets."maui_backup_env".path}"
+        "maui_backup_rclone:${config.sops.secrets."maui_backup_rclone".path}"
+        "fleet_env:${config.sops.secrets."fleet_reporter_env".path}"
+      ];
+      ExecStart = lib.getExe maintScript;
+    };
+  };
+
+  systemd.timers.maui-backup-maint = {
+    description = "Weekly check & retention prune for maui restic repos";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "Sun *-*-* 04:00:00 America/Denver";
+      Persistent = true;
+    };
+  };
+}
