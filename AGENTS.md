@@ -25,6 +25,7 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 - **Automation language**: write all new automation, CLIs, and deterministic helper scripts in **Go** (see `docs/adr/0012-go-for-automation-scripts.md`). `checks.<system>.nix-hygiene` blocks new `.py` files outside the shrinking legacy baseline (`pkgs/nix-hygiene/legacy-python-baseline.txt`).
 - **Secrets**: encrypt with **sops-nix** (`secrets/*.yaml`, age keys in `.sops.yaml`) and pass decrypted runtime paths (`config.sops.secrets.<name>.path` → `/run/secrets/`). Never inline plaintext secrets in Nix expressions.
 - **Stage new flake files immediately**: Nix flakes evaluate only the Git index. Run `git add <path>` right after creating any new file the flake reads (modules, packages, patches, scripts, assets) before running checks or rebuilds — no need to commit. **Exception**: never stage `/.scratch/` (gitignored local tickets).
+- **Temporary worktrees & review clones**: create linked worktrees inside `.worktrees/` (gitignored) or throwaway clones in `/tmp` — never as sibling `~/projects/personal/nix-*` directories — and clean up with `worktree-clean` when done.
 - **Operational runbooks**: consult `docs/*.md` when modifying `maui`, `workstation` KVM guests (`workstation-worker`, `workstation-k8s-vm`), Polkit GUI elevation, `noctalia-nix-rebuild`, agent browsers, or Shared Vault recovery.
 
 ## Quality checks

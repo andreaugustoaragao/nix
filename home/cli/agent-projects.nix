@@ -8,16 +8,20 @@ let
   instructions = ''
     # Project locations
 
-    Keep the home directory clean. Always create personal projects under
-    `${config.home.homeDirectory}/projects/personal` and work-related projects
+    Keep the home directory clean. Always create new personal repositories under
+    `${config.home.homeDirectory}/projects/personal` and new work repositories
     under `${config.home.homeDirectory}/projects/work`.
 
-    This applies to new repositories, clones, scaffolds, and Git worktrees.
     Never create project directories directly in `${config.home.homeDirectory}`,
     even when the session starts there. Choose the category from the task's
     context; ask if it is unclear whether a new project is personal or work.
-    Keep project artifacts inside the project directory and use `/tmp` for
-    disposable scratch files.
+
+    Do **not** create disposable review clones, trial copies, or temporary Git
+    worktrees of an existing repo as sibling directories under
+    `${config.home.homeDirectory}/projects/{personal,work}`. Put temporary
+    worktrees inside the repo's gitignored `.worktrees/` directory (or `/tmp`
+    for throwaway scratch/review clones) and remove them when the task ends
+    (using `worktree-clean` for Git worktrees).
   '';
 in
 {
