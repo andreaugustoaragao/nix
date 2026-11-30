@@ -105,6 +105,22 @@ func TestCatchesSkillsLinksAndScratchIgnore(t *testing.T) {
 	}
 }
 
+func TestFrontmatterYamlEdgeCases(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	// Valid YAML block scalar must pass (matching PyYAML yaml.safe_load).
+	writeFixture(t, root, "home/cli/portable-skills/block/SKILL.md", "---\nname: block\ndescription: >\n  Multi-line folded description\n  with: a colon inside.\n---\n# Block\n")
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected block-scalar frontmatter to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+	// Unterminated quoted string must fail.
+	writeFixture(t, root, "home/cli/portable-skills/unterminated/SKILL.md", "---\nname: unterminated\ndescription: \"unterminated\n---\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "home/cli/portable-skills/unterminated/SKILL.md: [portable-skill-frontmatter]") {
+		t.Fatalf("expected unterminated quote to fail [portable-skill-frontmatter], got:\n%s", joined)
+	}
+}
+
 func TestCatchesNewPythonShebangInlineAndStaleBaseline(t *testing.T) {
 	root := t.TempDir()
 	seedCleanRepo(t, root)
