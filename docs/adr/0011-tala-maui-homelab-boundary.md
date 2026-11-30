@@ -1,0 +1,3 @@
+# Split homelab roles between `tala` (identity, netwatch, ingest) and `maui` (storage, family & ops apps)
+
+Tala runs the Authentik identity provider, `netwatch` firewall/syslog monitoring, centralized Loki log ingest, and the private Immich pilot, while Maui is the LAN-hosted home server running Vaultwarden, Continuwuity Matrix, Grafana/Prometheus, `matrix-ops`, Samba Time Machine, and Nginx/ACME TLS. Ingress is controlled per service — Vaultwarden and Matrix explicitly allow Cloudflare IP ranges alongside LAN subnets through Maui Nginx, while Samba and admin/monitoring surfaces stay LAN-scoped — and configured OIDC clients (Grafana, Continuwuity, Immich) federate back to Tala's Authentik.
