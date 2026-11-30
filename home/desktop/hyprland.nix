@@ -388,14 +388,14 @@ in
         hide_on_key_press = true;
       };
       # General settings (Omarchy + Catppuccin). Uses Hyprland's native
-      # dwindle (BSP tree) layout.
+      # master layout (1 main pane + secondary stack).
       general = {
         gaps_in = 5;
         gaps_out = 10; # Omarchy style smaller outer gaps
         border_size = 6;
         "col.active_border" = "rgb(cdd6f4)"; # Catppuccin Mocha text
         "col.inactive_border" = "rgba(595959aa)";
-        layout = "dwindle";
+        layout = "master";
         allow_tearing = true;
         resize_on_border = false;
       };
@@ -445,7 +445,9 @@ in
       };
 
       master = {
-        new_status = "master";
+        new_status = "slave";
+        mfact = 0.55;
+        smart_resizing = true;
       };
 
       # Match home/desktop/niri.nix: half-width columns, the same four width
@@ -692,9 +694,10 @@ in
         "$mainMod CTRL, F, fullscreen, 0"
         "$mainMod, F, fullscreen, 1"
         "$mainMod, V, togglefloating,"
-        "$mainMod, P, pseudo,"
-        "$mainMod, R, layoutmsg, togglesplit"
-        "$mainMod SHIFT, C, layoutmsg, swapsplit"
+        "$mainMod, R, layoutmsg, orientationcycle left top center"
+        "$mainMod SHIFT, C, layoutmsg, swapwithmaster"
+        "$mainMod ALT, equal, layoutmsg, addmaster"
+        "$mainMod ALT, minus, layoutmsg, removemaster"
         # Focus (arrows + hjkl).
         "$mainMod, left, movefocus, l"
         "$mainMod, right, movefocus, r"
@@ -711,7 +714,7 @@ in
         "$mainMod, bracketright, changegroupactive, f"
         "$mainMod SHIFT, bracketleft, moveoutofgroup,"
 
-        # Move windows across the BSP tree, into/out of groups, or across monitors.
+        # Move windows across the layout, into/out of groups, or across monitors.
         "$mainMod SHIFT, left, movewindow, l"
         "$mainMod SHIFT, right, movewindow, r"
         "$mainMod SHIFT, up, movewindow, u"
@@ -793,7 +796,7 @@ in
       ++ shellSurfaceBinds
       ++ lib.optional hasVoxtype ", F9, exec, ${voxtypeBin} record toggle";
 
-      # Repeatable resize binds for dwindle splits.
+      # Repeatable resize binds.
       binde = [
         "$mainMod, minus, resizeactive, -100 0"
         "$mainMod, equal, resizeactive, 100 0"
