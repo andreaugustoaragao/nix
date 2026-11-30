@@ -1,0 +1,133 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeFixture(t *testing.T, root, rel, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedCleanRepo(t *testing.T, root string) {
+	t.Helper()
+	writeFixture(t, root, ".gitignore", "/.scratch/\n")
+	writeFixture(t, root, "flake.nix", "{ inputs, ... }: let unstable-pkgs = import inputs.nixpkgs-unstable {}; in {}\n")
+	lock, _ := json.Marshal(map[string]any{
+		"nodes": map[string]any{
+			"root":    map[string]any{"inputs": map[string]any{"nixpkgs": "nixpkgs", "dep": "dep"}},
+			"nixpkgs": map[string]any{},
+			"dep":     map[string]any{"inputs": map[string]any{"nixpkgs": []string{"nixpkgs"}}},
+		},
+	})
+	writeFixture(t, root, "flake.lock", string(lock))
+	writeFixture(t, root, "home/example.nix", "# mentions <nixpkgs> only in comment\n{ pkgs, unstable-pkgs, ... }: {}\n")
+	writeFixture(t, root, "secrets/host.yaml", "key: ENC[AES256_GCM,data:abc]\nsops:\n  version: 3.9.0\n")
+	writeFixture(t, root, "home/cli/portable-skills/demo/SKILL.md", "---\nname: demo\ndescription: \"A skill: with colon\"\n---\n# Demo\n")
+	writeFixture(t, root, "system/GLOSSARY.md", "# System\n")
+	writeFixture(t, root, "GLOSSARY-MAP.md", "- [System](./system/GLOSSARY.md)\n")
+	writeFixture(t, root, "scripts/legacy.py", "print('ok')\n")
+	writeFixture(t, root, baselineRelPath, "scripts/legacy.py\n")
+}
+
+func TestCleanRepoPasses(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected clean repo to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+}
+
+func TestCatchesNixViolations(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, "home/bad.nix", "with pkgs;\nlet u = import inputs.nixpkgs-unstable {}; e = builtins.getEnv \"X\"; in <nixpkgs>\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, code := range []string{"[no-top-level-with]", "[no-local-unstable-import]", "[no-impure-nix]"} {
+		if !strings.Contains(joined, code) {
+			t.Errorf("expected %s in errors, got:\n%s", code, joined)
+		}
+	}
+}
+
+func TestCatchesMissingFlakeFollows(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	lock, _ := json.Marshal(map[string]any{
+		"nodes": map[string]any{
+			"root":      map[string]any{"inputs": map[string]any{"nixpkgs": "nixpkgs", "dep": "dep"}},
+			"nixpkgs":   map[string]any{},
+			"nixpkgs_2": map[string]any{},
+			"dep":       map[string]any{"inputs": map[string]any{"nixpkgs": "nixpkgs_2"}},
+		},
+	})
+	writeFixture(t, root, "flake.lock", string(lock))
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "[flake-nixpkgs-follows]") || !strings.Contains(joined, "dep") {
+		t.Fatalf("expected [flake-nixpkgs-follows] for dep, got:\n%s", joined)
+	}
+}
+
+func TestCatchesSecretsAndPrivateKeys(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, "secrets/plain.yaml", "api_key: supersecret\n")
+	writeFixture(t, root, "home/leak.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, code := range []string{"[sops-encrypted-secrets]", "[no-plaintext-private-key]"} {
+		if !strings.Contains(joined, code) {
+			t.Errorf("expected %s in errors, got:\n%s", code, joined)
+		}
+	}
+}
+
+func TestCatchesSkillsLinksAndScratchIgnore(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, ".gitignore", "result\n")
+	writeFixture(t, root, "home/cli/portable-skills/broken/SKILL.md", "---\nname: broken\ndescription: unquoted: colon breaks yaml\n---\n")
+	writeFixture(t, root, "GLOSSARY-MAP.md", "- [Missing](./missing/GLOSSARY.md)\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, code := range []string{"[scratch-gitignored]", "[portable-skill-frontmatter]", "[domain-doc-links]"} {
+		if !strings.Contains(joined, code) {
+			t.Errorf("expected %s in errors, got:\n%s", code, joined)
+		}
+	}
+}
+
+func TestCatchesNewPythonShebangInlineAndStaleBaseline(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, baselineRelPath, "scripts/legacy.py\ninline:home/existing.nix:1\ninline:home/retired.nix:1\n")
+	writeFixture(t, root, "home/existing.nix", "let a = ''\n  python3 - <<'PY'\n  print(1)\n  PY\n  ${lib.getExe python3} - <<'PY'\n  print(2)\n  PY\n''; in {}\n")
+	writeFixture(t, root, "home/retired.nix", "{ }: {}\n")
+	writeFixture(t, root, "scripts/new_tool.py", "print('forbidden')\n")
+	writeFixture(t, root, "scripts/no_ext_py", "#!/usr/bin/env python3\nprint('forbidden')\n")
+	writeFixture(t, root, "home/new_inline.nix", "let a = ''\n  python3 - <<'PY'\n  print(1)\n  PY\n''; in {}\n")
+	if err := os.Remove(filepath.Join(root, "scripts/legacy.py")); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, want := range []string{
+		"scripts/new_tool.py: [no-new-python-scripts]",
+		"scripts/no_ext_py: [no-new-python-scripts]",
+		"home/new_inline.nix: [no-new-python-scripts]",
+		"home/existing.nix: [no-new-python-scripts] Found 2 inline Python heredoc(s) (baseline allows 1",
+		"Remove retired Python file `scripts/legacy.py`",
+		"Ratchet down `inline:home/retired.nix:1` to 0",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+}

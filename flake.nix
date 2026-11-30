@@ -420,6 +420,7 @@
           herdr = pkgs.callPackage ./pkgs/herdr.nix { };
           herdr-core = pkgs.callPackage ./pkgs/herdr-core.nix { };
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
+          nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -1240,8 +1241,7 @@
             pkgs.runCommand "check-nix-hygiene"
               { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ]; }
               ''
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/nix-hygiene-check.test.py
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/nix-hygiene-check.py ${self.outPath}
+                nix-hygiene ${self.outPath}
                 touch "$out"
               '';
           fast = pkgs.runCommand "check-fast" {
