@@ -329,7 +329,8 @@ impl Cdp {
                         .map_err(|error| format!("Invalid browser reply: {error}"))?;
                     if reply["id"].as_u64() != Some(id) {
                         if self.capture_events
-                            && reply.get("method").and_then(Value::as_str).is_some()
+                            && (reply.get("method").and_then(Value::as_str).is_some()
+                                || reply.get("id").and_then(Value::as_u64).is_some())
                         {
                             if self.events.len() >= MAX_CAPTURED_EVENTS {
                                 self.events.pop_front();
