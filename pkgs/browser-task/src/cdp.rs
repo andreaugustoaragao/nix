@@ -9,8 +9,7 @@ use tungstenite::client::client_with_config;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
-const MAX_MESSAGE: usize = 24 * 1024 * 1024;
-
+const MAX_MESSAGE: usize = 40 * 1024 * 1024;
 const MAX_CAPTURED_EVENTS: usize = 256;
 
 pub struct Cdp {
@@ -162,6 +161,39 @@ impl Cdp {
         if !enabled {
             self.events.clear();
         }
+    }
+
+    pub fn send_async(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<u64, String> {
+        if cancel.load(Ordering::Relaxed) || crate::INTERRUPTED.load(Ordering::Relaxed) {
+            return Err("Browser operation cancelled".to_owned());
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        let command = if let Some(session) = session {
+            json!({"id":id,"method":method,"params":params,"sessionId":session})
+        } else {
+            json!({"id":id,"method":method,"params":params})
+        };
+        let text = command.to_string();
+        self.socket
+            .get_mut()
+            .set_write_timeout(Some(
+                remaining(deadline)
+                    .map_err(|_| format!("Browser timed out during {method}"))?
+                    .min(Duration::from_millis(200)),
+            ))
+            .map_err(|error| error.to_string())?;
+        self.socket
+            .send(Message::Text(text.into()))
+            .map_err(|error| format!("Browser connection failed during {method}: {error}"))?;
+        Ok(id)
     }
 
     pub fn next_event(
