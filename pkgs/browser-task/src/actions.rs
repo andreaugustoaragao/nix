@@ -20,6 +20,7 @@ const MAX_RESULT: usize = 100_000;
 const MAX_SCREENSHOT: usize = 16 * 1024 * 1024;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 26_214_400;
+const MAX_DOWNLOAD_BYTES: u64 = 26_214_400;
 
 struct BoundedCount(usize);
 
@@ -129,6 +130,12 @@ pub enum Action {
         target: UploadTarget,
         files: Vec<String>,
     },
+    Download {
+        url: String,
+        dest_dir: String,
+        max_bytes: Option<u64>,
+        allowed_hosts: Option<Vec<String>>,
+    },
 }
 
 impl Action {
@@ -146,6 +153,7 @@ impl Action {
             Self::Viewport { .. } => "viewport",
             Self::Screenshot { .. } => "screenshot",
             Self::Upload { .. } => "upload",
+            Self::Download { .. } => "download",
         }
     }
 }
@@ -1336,6 +1344,597 @@ pub fn execute(
         Action::Upload { target, files } => {
             upload(cdp, session, target, files, refs, deadline, cancel)
         }
+        Action::Download {
+            url,
+            dest_dir,
+            max_bytes,
+            allowed_hosts,
+        } => download(
+            cdp,
+            url,
+            dest_dir,
+            *max_bytes,
+            allowed_hosts.as_deref(),
+            deadline,
+            cancel,
+        ),
+    }
+}
+
+fn extract_url_host(url: &str, reject_non_default_port: bool) -> Result<(&str, String), String> {
+    let (scheme, rest) = if let Some(r) = url.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        ("http", r)
+    } else {
+        return Err("download requires an http or https URL".into());
+    };
+    if url.chars().any(char::is_whitespace) || url.chars().any(char::is_control) {
+        return Err("download URL contains invalid whitespace or control characters".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("download URL authority is invalid".into());
+    }
+    let (host_raw, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if reject_non_default_port {
+        if let Some(p) = port_opt {
+            if !(scheme == "https" && p == "443") {
+                return Err("download URL with non-default port is not allowed".into());
+            }
+        }
+    }
+    let host = host_raw.to_ascii_lowercase();
+    if host.is_empty() {
+        return Err("download URL has no host".into());
+    }
+    Ok((scheme, host))
+}
+
+fn url_allowed_by_hosts(url: &str, allowed_hosts: Option<&[String]>) -> Result<(), String> {
+    let has_allowlist = allowed_hosts.is_some_and(|l| !l.is_empty());
+    let (scheme, host) = extract_url_host(url, has_allowlist)?;
+    let Some(list) = allowed_hosts else {
+        return Ok(());
+    };
+    if list.is_empty() {
+        return Ok(());
+    }
+    if scheme != "https" {
+        return Err("download redirect/target requires https when allowed_hosts is set".into());
+    }
+    for entry in list {
+        let norm = entry.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            continue;
+        }
+        if let Some(suffix) = norm.strip_prefix('.') {
+            if host.ends_with(&format!(".{suffix}")) && host.len() > suffix.len() + 1 {
+                return Ok(());
+            }
+        } else if host == norm {
+            return Ok(());
+        }
+    }
+    Err(format!("download target host {host} is not in allowed_hosts"))
+}
+
+fn open_dest_dir_nofollow(dest_dir: &str) -> Result<(std::os::fd::OwnedFd, std::path::PathBuf), String> {
+    use std::ffi::CString;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::path::{Component, Path};
+    if dest_dir.is_empty() || dest_dir.contains('\0') {
+        return Err("download dest_dir must be non-empty".into());
+    }
+    let path = Path::new(dest_dir);
+    if !path.is_absolute() {
+        return Err("download dest_dir must be an absolute path".into());
+    }
+    for comp in path.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err("download dest_dir must not contain '..'".into());
+        }
+    }
+    let cpath = CString::new(dest_dir).map_err(|_| "download dest_dir contains NUL".to_string())?;
+    let fd = unsafe {
+        libc::open(
+            cpath.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "download dest_dir open failed (must be real directory, not symlink): {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(owned.as_raw_fd(), &mut st) } != 0 {
+        return Err(format!(
+            "download dest_dir fstat failed: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if st.st_uid != euid {
+        return Err("download dest_dir must be owned by current user".into());
+    }
+    if (st.st_mode & 0o022) != 0 {
+        return Err("download dest_dir must not be group- or world-writable".into());
+    }
+    let canonical = std::fs::read_link(format!("/proc/self/fd/{}", owned.as_raw_fd()))
+        .unwrap_or_else(|_| path.to_path_buf());
+    Ok((owned, canonical))
+}
+
+fn sanitize_download_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let mut out = String::with_capacity(base.len().min(180));
+    for ch in base.chars() {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{061C}'
+                    | ':'
+                    | '/'
+                    | '\\'
+                    | '\0'
+            )
+        {
+            continue;
+        }
+        out.push(ch);
+        if out.len() >= 160 {
+            break;
+        }
+    }
+    let trimmed = out.trim().trim_start_matches('.');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "download.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_content_disposition_filename(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("filename*=")
+            .or_else(|| trimmed.strip_prefix("FILENAME*="))
+        {
+            let val = rest.trim().trim_matches('"');
+            let encoded = val
+                .split_once("''")
+                .map(|(_, v)| v)
+                .unwrap_or(val);
+            if let Some(decoded) = percent_decode_utf8(encoded) {
+                if !decoded.trim().is_empty() {
+                    return Some(decoded);
+                }
+            }
+        }
+    }
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("filename=")
+            .or_else(|| trimmed.strip_prefix("FILENAME="))
+        {
+            let val = rest.trim().trim_matches('"').trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn write_file_excl_at(
+    dir_fd: i32,
+    safe_name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    let (stem, ext) = match safe_name.rfind('.') {
+        Some(idx) if idx > 0 => (&safe_name[..idx], &safe_name[idx..]),
+        _ => (safe_name, ""),
+    };
+    for attempt in 0..8 {
+        let candidate = if attempt == 0 {
+            safe_name.to_owned()
+        } else {
+            let suffix: u32 = rand::random();
+            format!("{stem}-{suffix:08x}{ext}")
+        };
+        let cname = CString::new(candidate.as_str())
+            .map_err(|_| "download filename contains NUL".to_string())?;
+        let fd = unsafe {
+            libc::openat(
+                dir_fd,
+                cname.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(format!("failed to create download file: {err}"));
+        }
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        if let Err(err) = file.write_all(bytes) {
+            let _ = unsafe { libc::unlinkat(dir_fd, cname.as_ptr(), 0) };
+            return Err(format!("failed to write downloaded bytes: {err}"));
+        }
+        return Ok(candidate);
+    }
+    Err("could not allocate unique filename in dest_dir".into())
+}
+
+fn response_header<'a>(headers: &'a [Value], want: &str) -> Option<&'a str> {
+    headers.iter().find_map(|h| {
+        let name = h["name"].as_str()?;
+        if name.eq_ignore_ascii_case(want) {
+            h["value"].as_str()
+        } else {
+            None
+        }
+    })
+}
+
+fn download(
+    cdp: &mut Cdp,
+    url: &str,
+    dest_dir: &str,
+    max_bytes: Option<u64>,
+    allowed_hosts: Option<&[String]>,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<ActionOutput, String> {
+    url_allowed_by_hosts(url, allowed_hosts)?;
+    let (dir_fd, canonical_dest) = open_dest_dir_nofollow(dest_dir)?;
+    let limit = max_bytes.unwrap_or(MAX_DOWNLOAD_BYTES);
+    if limit == 0 || limit > MAX_DOWNLOAD_BYTES {
+        return Err(format!(
+            "download max_bytes must be between 1 and {MAX_DOWNLOAD_BYTES}"
+        ));
+    }
+
+    let mut temp_target_id: Option<String> = None;
+
+    let result = (|| -> Result<ActionOutput, String> {
+        let created = cdp.call(
+            "Target.createTarget",
+            json!({ "url": "about:blank" }),
+            None,
+            deadline,
+            cancel,
+        )?;
+        let tid = created["targetId"]
+            .as_str()
+            .ok_or_else(|| "Target.createTarget did not return targetId".to_string())?
+            .to_owned();
+        temp_target_id = Some(tid.clone());
+
+        let dl_session = cdp.attach(&tid, deadline, cancel)?;
+        cdp.set_event_capture(true);
+        cdp.call(
+            "Fetch.enable",
+            json!({
+                "patterns": [
+                    { "urlPattern": "*", "requestStage": "Request" },
+                    { "urlPattern": "*", "requestStage": "Response" }
+                ]
+            }),
+            Some(&dl_session),
+            deadline,
+            cancel,
+        )?;
+        let _ = cdp.call("Page.enable", json!({}), Some(&dl_session), deadline, cancel);
+        let nav_id = cdp.send_async(
+            "Page.navigate",
+            json!({ "url": url }),
+            Some(&dl_session),
+            deadline,
+            cancel,
+        )?;
+
+        let mut redirects: u8 = 0;
+        while let Some(ev) = cdp.next_event(deadline, cancel)? {
+            if ev.get("id").and_then(Value::as_u64) == Some(nav_id) {
+                if !ev["error"].is_null() {
+                    let detail = ev["error"]["message"].as_str().unwrap_or("navigate rejected");
+                    return Err(format!("download navigation rejected: {detail}"));
+                }
+                if let Some(err_text) = ev["result"]["errorText"].as_str() {
+                    if !err_text.is_empty() && err_text != "net::ERR_ABORTED" {
+                        return Err(format!("download navigation failed: {err_text}"));
+                    }
+                }
+                continue;
+            }
+            if ev["sessionId"].as_str() != Some(dl_session.as_str()) {
+                continue;
+            }
+            let method = ev["method"].as_str().unwrap_or("");
+            if method == "Page.frameStoppedLoading" || method == "Page.loadEventFired" {
+                return Err("download navigation finished without file response".into());
+            }
+            if method != "Fetch.requestPaused" {
+                continue;
+            }
+            let params = &ev["params"];
+            let req_id = params["requestId"].as_str().unwrap_or("");
+            if req_id.is_empty() {
+                continue;
+            }
+            if let Some(err_reason) = params.get("responseErrorReason").and_then(Value::as_str) {
+                let _ = cdp.call(
+                    "Fetch.failRequest",
+                    json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                );
+                return Err(format!("download network error: {err_reason}"));
+            }
+            let req_url = params["request"]["url"].as_str().unwrap_or("");
+            let has_response = params.get("responseStatusCode").and_then(Value::as_i64);
+            if has_response.is_none() {
+                if let Err(reason) = url_allowed_by_hosts(req_url, allowed_hosts) {
+                    let _ = cdp.call(
+                        "Fetch.failRequest",
+                        json!({ "requestId": req_id, "errorReason": "BlockedByClient" }),
+                        Some(&dl_session),
+                        deadline,
+                        cancel,
+                    );
+                    return Err(reason);
+                }
+                cdp.call(
+                    "Fetch.continueRequest",
+                    json!({ "requestId": req_id }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                )?;
+                continue;
+            }
+
+            let status = has_response.unwrap_or(0);
+            let headers = params["responseHeaders"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if (300..400).contains(&status) {
+                redirects = redirects.saturating_add(1);
+                if redirects > 10 {
+                    let _ = cdp.call(
+                        "Fetch.failRequest",
+                        json!({ "requestId": req_id, "errorReason": "TooManyRedirects" }),
+                        Some(&dl_session),
+                        deadline,
+                        cancel,
+                    );
+                    return Err("download exceeded redirect limit".into());
+                }
+                if let Some(loc) = response_header(headers, "location") {
+                    if loc.starts_with("http://") || loc.starts_with("https://") {
+                        if let Err(reason) = url_allowed_by_hosts(loc, allowed_hosts) {
+                            let _ = cdp.call(
+                                "Fetch.failRequest",
+                                json!({ "requestId": req_id, "errorReason": "BlockedByClient" }),
+                                Some(&dl_session),
+                                deadline,
+                                cancel,
+                            );
+                            return Err(reason);
+                        }
+                    }
+                }
+                cdp.call(
+                    "Fetch.continueResponse",
+                    json!({ "requestId": req_id }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                )?;
+                continue;
+            }
+
+            if !(200..300).contains(&status) {
+                let _ = cdp.call(
+                    "Fetch.failRequest",
+                    json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                );
+                return Err(format!("download failed with HTTP {status}"));
+            }
+
+            let suggested = response_header(headers, "content-disposition")
+                .and_then(parse_content_disposition_filename)
+                .unwrap_or_default();
+            let content_type = response_header(headers, "content-type")
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let has_attachment_disp = response_header(headers, "content-disposition")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("attachment"));
+            let suggested_is_html = {
+                let low = suggested.to_ascii_lowercase();
+                low.ends_with(".html") || low.ends_with(".htm")
+            };
+            if content_type == "text/html" && !has_attachment_disp && !suggested_is_html {
+                let _ = cdp.call(
+                    "Fetch.failRequest",
+                    json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                );
+                return Err("download returned an unexpected inline HTML page".into());
+            }
+
+            if let Some(cl) = response_header(headers, "content-length") {
+                if let Ok(len) = cl.trim().parse::<u64>() {
+                    if len > limit {
+                        let _ = cdp.call(
+                            "Fetch.failRequest",
+                            json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                            Some(&dl_session),
+                            deadline,
+                            cancel,
+                        );
+                        return Err(format!("download exceeded max_bytes limit ({len} > {limit})"));
+                    }
+                }
+            }
+
+            let stream_resp = cdp.call(
+                "Fetch.takeResponseBodyAsStream",
+                json!({ "requestId": req_id }),
+                Some(&dl_session),
+                deadline,
+                cancel,
+            )?;
+            let stream_handle = stream_resp["stream"]
+                .as_str()
+                .ok_or_else(|| "Fetch.takeResponseBodyAsStream did not return stream handle".to_string())?
+                .to_owned();
+
+            let mut bytes: Vec<u8> = Vec::new();
+            let stream_res = (|| -> Result<(), String> {
+                loop {
+                    let chunk = cdp.call(
+                        "IO.read",
+                        json!({ "handle": stream_handle, "size": 65536 }),
+                        Some(&dl_session),
+                        deadline,
+                        cancel,
+                    )?;
+                    let data = chunk["data"].as_str().unwrap_or("");
+                    if !data.is_empty() {
+                        let decoded = if chunk["base64Encoded"].as_bool().unwrap_or(false) {
+                            base64::engine::general_purpose::STANDARD
+                                .decode(data)
+                                .map_err(|e| format!("failed to decode stream chunk: {e}"))?
+                        } else {
+                            data.as_bytes().to_vec()
+                        };
+                        if (bytes.len() as u64).saturating_add(decoded.len() as u64) > limit {
+                            return Err(format!("downloaded file exceeded max_bytes limit ({limit})"));
+                        }
+                        bytes.extend_from_slice(&decoded);
+                    }
+                    if chunk["eof"].as_bool().unwrap_or(false) {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
+            let _ = cdp.call(
+                "IO.close",
+                json!({ "handle": stream_handle }),
+                Some(&dl_session),
+                deadline,
+                cancel,
+            );
+            let _ = cdp.call(
+                "Fetch.failRequest",
+                json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                Some(&dl_session),
+                deadline,
+                cancel,
+            );
+            stream_res?;
+
+            let actual_bytes = bytes.len() as u64;
+            if actual_bytes == 0 {
+                return Err("downloaded file is empty".into());
+            }
+
+            let raw_name = if !suggested.trim().is_empty() {
+                suggested.clone()
+            } else {
+                default_filename_for_mime(&content_type).to_owned()
+            };
+            let safe_name = sanitize_download_filename(&raw_name);
+            let final_name = write_file_excl_at(dir_fd.as_raw_fd(), &safe_name, &bytes)?;
+            let final_path = canonical_dest.join(&final_name);
+
+            return Ok(ActionOutput::value(json!({
+                "path": final_path.to_string_lossy(),
+                "filename": final_name,
+                "suggested_filename": suggested,
+                "content_type": content_type,
+                "bytes": actual_bytes
+            })));
+        }
+
+        Err("download timed out before response".into())
+    })();
+
+    cdp.set_event_capture(false);
+    let cleanup_deadline = Instant::now() + Duration::from_secs(5);
+    if let Some(tid) = temp_target_id {
+        let _ = cdp.recovery_call(
+            "Target.closeTarget",
+            json!({ "targetId": tid }),
+            None,
+            cleanup_deadline,
+        );
+    }
+    result
+}
+
+fn default_filename_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "application/pdf" => "download.pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "download.docx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "download.pptx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "download.xlsx",
+        "text/csv" => "download.csv",
+        "text/plain" => "download.txt",
+        "text/html" => "download.html",
+        "image/png" => "download.png",
+        "image/jpeg" => "download.jpg",
+        "application/zip" => "download.zip",
+        _ => "download.bin",
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,13 +9,16 @@ use tungstenite::client::client_with_config;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
-const MAX_MESSAGE: usize = 24 * 1024 * 1024;
+const MAX_MESSAGE: usize = 40 * 1024 * 1024;
+const MAX_CAPTURED_EVENTS: usize = 256;
 
 pub struct Cdp {
     socket: WebSocket<TcpStream>,
     next_id: u64,
     pub instance: String,
     pending_command: bool,
+    capture_events: bool,
+    events: VecDeque<Value>,
 }
 
 fn remaining(deadline: Instant) -> Result<Duration, String> {
@@ -147,7 +151,93 @@ impl Cdp {
             next_id: 0,
             instance,
             pending_command: false,
+            capture_events: false,
+            events: VecDeque::new(),
         })
+    }
+
+    pub fn set_event_capture(&mut self, enabled: bool) {
+        self.capture_events = enabled;
+        if !enabled {
+            self.events.clear();
+        }
+    }
+
+    pub fn send_async(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<u64, String> {
+        if cancel.load(Ordering::Relaxed) || crate::INTERRUPTED.load(Ordering::Relaxed) {
+            return Err("Browser operation cancelled".to_owned());
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        let command = if let Some(session) = session {
+            json!({"id":id,"method":method,"params":params,"sessionId":session})
+        } else {
+            json!({"id":id,"method":method,"params":params})
+        };
+        let text = command.to_string();
+        self.socket
+            .get_mut()
+            .set_write_timeout(Some(
+                remaining(deadline)
+                    .map_err(|_| format!("Browser timed out during {method}"))?
+                    .min(Duration::from_millis(200)),
+            ))
+            .map_err(|error| error.to_string())?;
+        self.socket
+            .send(Message::Text(text.into()))
+            .map_err(|error| format!("Browser connection failed during {method}: {error}"))?;
+        Ok(id)
+    }
+
+    pub fn next_event(
+        &mut self,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Value>, String> {
+        if let Some(ev) = self.events.pop_front() {
+            return Ok(Some(ev));
+        }
+        loop {
+            if cancel.load(Ordering::Relaxed) || crate::INTERRUPTED.load(Ordering::Relaxed) {
+                return Err("Browser operation cancelled".to_owned());
+            }
+            let rem = match deadline.checked_duration_since(Instant::now()) {
+                Some(d) if !d.is_zero() => d,
+                _ => return Ok(None),
+            };
+            self.socket
+                .get_mut()
+                .set_read_timeout(Some(rem.min(Duration::from_millis(200))))
+                .map_err(|error| error.to_string())?;
+            match self.socket.read() {
+                Ok(message) if message.is_text() || message.is_binary() => {
+                    let reply: Value = serde_json::from_slice(&message.into_data())
+                        .map_err(|error| format!("Invalid browser event: {error}"))?;
+                    if reply.get("method").and_then(Value::as_str).is_some()
+                        || reply.get("id").and_then(Value::as_u64).is_some()
+                    {
+                        return Ok(Some(reply));
+                    }
+                }
+                Ok(_) => continue,
+                Err(tungstenite::Error::Io(error))
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        || error.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    return Err(format!("Browser connection failed reading event: {error}"));
+                }
+            }
+        }
     }
 
     pub fn has_unanswered_command(&self) -> bool {
@@ -238,6 +328,15 @@ impl Cdp {
                     let mut reply: Value = serde_json::from_slice(&message.into_data())
                         .map_err(|error| format!("Invalid browser reply: {error}"))?;
                     if reply["id"].as_u64() != Some(id) {
+                        if self.capture_events
+                            && (reply.get("method").and_then(Value::as_str).is_some()
+                                || reply.get("id").and_then(Value::as_u64).is_some())
+                        {
+                            if self.events.len() >= MAX_CAPTURED_EVENTS {
+                                self.events.pop_front();
+                            }
+                            self.events.push_back(reply);
+                        }
                         continue;
                     }
                     self.pending_command = false;
