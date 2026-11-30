@@ -1661,7 +1661,7 @@ fn download(
             cancel,
         )?;
         let _ = cdp.call("Page.enable", json!({}), Some(&dl_session), deadline, cancel);
-        cdp.send_async(
+        let nav_id = cdp.send_async(
             "Page.navigate",
             json!({ "url": url }),
             Some(&dl_session),
@@ -1671,6 +1671,18 @@ fn download(
 
         let mut redirects: u8 = 0;
         while let Some(ev) = cdp.next_event(deadline, cancel)? {
+            if ev.get("id").and_then(Value::as_u64) == Some(nav_id) {
+                if !ev["error"].is_null() {
+                    let detail = ev["error"]["message"].as_str().unwrap_or("navigate rejected");
+                    return Err(format!("download navigation rejected: {detail}"));
+                }
+                if let Some(err_text) = ev["result"]["errorText"].as_str() {
+                    if !err_text.is_empty() && err_text != "net::ERR_ABORTED" {
+                        return Err(format!("download navigation failed: {err_text}"));
+                    }
+                }
+                continue;
+            }
             if ev["sessionId"].as_str() != Some(dl_session.as_str()) {
                 continue;
             }

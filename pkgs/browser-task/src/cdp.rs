@@ -220,7 +220,9 @@ impl Cdp {
                 Ok(message) if message.is_text() || message.is_binary() => {
                     let reply: Value = serde_json::from_slice(&message.into_data())
                         .map_err(|error| format!("Invalid browser event: {error}"))?;
-                    if reply.get("method").and_then(Value::as_str).is_some() {
+                    if reply.get("method").and_then(Value::as_str).is_some()
+                        || reply.get("id").and_then(Value::as_u64).is_some()
+                    {
                         return Ok(Some(reply));
                     }
                 }
