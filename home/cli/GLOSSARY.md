@@ -1,0 +1,45 @@
+# Agent Harness & Workflows
+
+The shared coding-agent stack, skill distribution, parity contracts, automated browser profiles, Shared Vault, and Fulcrum/work-intake tooling.
+
+## Agent Stack
+
+**Agent Harness**:
+The unified set of coding-agent runtimes (`codex`, `pi`, `cursor-agent`, `omp`), their pinned binaries, model routing, hooks, and managed instructions shared across `prl-dev-vm`, `workstation`, and `workstation-worker`.
+_Avoid_: AI tools, CLI agents
+
+**Parity Contract**:
+The flake evaluation check (`agent-desktop-parity`) asserting that `prl-dev-vm`, `workstation`, and `workstation-worker` install identical managed skills, instructions, agent versions, model defaults, and Codex/Cursor configuration.
+_Avoid_: sync check, config match
+
+**Portable Skill**:
+A repo-authored skill under `home/cli/portable-skills/<name>/SKILL.md` transformed to explicit-only (`disable-model-invocation: true`, `allow_implicit_invocation: false`) and installed into both `~/.agents/skills/` and `~/.cursor/skills/` on every host.
+_Avoid_: custom skill, agent prompt
+
+**Pocock Skill**:
+An upstream skill fetched from `mattpocock/skills` in `home/cli/pocock.nix` (with `tdd`/`teach` renamed to `pocock-tdd`/`pocock-teach`) and exposed explicit-only alongside Portable Skills.
+_Avoid_: Matt skill, grill skill
+
+## Automated Browsers
+
+**Agent Browser**:
+A dedicated headless Chromium user service (`accounts` or `development` role) controlled via `browser-task` with separate cookies/storage — never the user's everyday Brave browser.
+_Avoid_: headless Chrome, dev browser
+
+**Browser Assistance**:
+The native Rune screenshot/input handoff window (`browser-task assist`) that pauses agent actions while a human signs in or solves a prompt, passing credentials only over local pipes.
+_Avoid_: manual browser mode, visible browser
+
+## Knowledge & Work Tooling
+
+**Shared Vault**:
+The `vault-v2` semantic/graph knowledge store and MCP server (`my.vaultV2`) shared across agents on Work Machines, separate from legacy notes sync.
+_Avoid_: notes repo, obsidian vault
+
+**Fulcrum**:
+The work-machine application suite (`fulcrum-src` flake input) providing `fulcrum-app`, `fulcrum-vault-v2`, and the `work-intake` Go CLI + Herdr mod.
+_Avoid_: work app, intake dashboard
+
+**Local Scratch**:
+The gitignored `.scratch/` directory at the repo root holding private local markdown specs, tickets, and wayfinder maps for this public repository.
+_Avoid_: issue dir, notes folder
