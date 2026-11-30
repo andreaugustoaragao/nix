@@ -12,7 +12,7 @@ buildGoModule {
     path = ./nix-hygiene;
   };
 
-  vendorHash = null;
+  vendorHash = "sha256-g+yaVIx4jxpAQ/+WrGKxhVeliYx7nLQe/zsGpxV4Fn4=";
 
   subPackages = [
     "cmd/nix-hygiene"
@@ -21,7 +21,7 @@ buildGoModule {
   doCheck = true;
 
   meta = {
-    description = "Zero-dependency repository hygiene linter for this NixOS + nix-darwin flake (Go)";
+    description = "Repository hygiene linter for this NixOS + nix-darwin flake (Go)";
     license = lib.licenses.mit;
     mainProgram = "nix-hygiene";
     platforms = lib.platforms.unix;

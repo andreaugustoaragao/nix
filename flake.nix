@@ -427,6 +427,7 @@
           herdr-core = pkgs.callPackage ./pkgs/herdr-core.nix { };
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
+          worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {

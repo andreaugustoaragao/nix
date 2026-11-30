@@ -168,6 +168,7 @@ in
         # AI/ML Development
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).client
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).enroll
+        (pkgs.callPackage ../../pkgs/worktree-clean.nix { })
       ]
       ++ lib.optionals (!isBuildWorker) [
         # Heavy Java / diagramming / media / cloud-mount tools omitted from worker VM image

@@ -1,0 +1,317 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
+}
+
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("*.ignored\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", ".")
+	mustGit(t, repo, "commit", "-m", "initial")
+	return repo
+}
+
+func TestDirtyWorktreeArchivesVerifiesAndRemoves(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-dirty")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/dirty", wt, "main")
+
+	// Staged edit, unstaged edit, untracked file, ignored file, and symlink.
+	if err := os.WriteFile(filepath.Join(wt, "file.txt"), []byte("staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", "file.txt")
+	if err := os.WriteFile(filepath.Join(wt, "file.txt"), []byte("unstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "untracked.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "secret.ignored"), []byte("ignored-data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("untracked.txt", filepath.Join(wt, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	// Dry-run must leave worktree untouched.
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, "--dry-run", wt}); rc != 0 {
+		t.Fatalf("dry-run failed with rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("dry-run removed worktree: %v", err)
+	}
+
+	// Real remove must archive, restore-verify, and remove.
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("remove failed with rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree %s to be removed", wt)
+	}
+
+	// Verify private backup directory contains restored files matching exact bytes.
+	entries, err := os.ReadDir(backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup dir in %s, got %v (err=%v)", backupDir, entries, err)
+	}
+	archiveDir := filepath.Join(backupDir, entries[0].Name())
+	restoreDir := t.TempDir()
+	if err := extractTar(filepath.Join(archiveDir, "worktree.tar"), restoreDir); err != nil {
+		t.Fatalf("extract backup failed: %v", err)
+	}
+	for rel, want := range map[string]string{
+		"file.txt":       "unstaged\n",
+		"untracked.txt":  "hello\n",
+		"secret.ignored": "ignored-data\n",
+	} {
+		got, err := os.ReadFile(filepath.Join(restoreDir, rel))
+		if err != nil || string(got) != want {
+			t.Errorf("restored %s: got %q (err=%v), want %q", rel, string(got), err, want)
+		}
+	}
+	target, err := os.Readlink(filepath.Join(restoreDir, "link.txt"))
+	if err != nil || target != "untracked.txt" {
+		t.Errorf("restored symlink: got %q (err=%v), want untracked.txt", target, err)
+	}
+	stagedPatch, _ := os.ReadFile(filepath.Join(archiveDir, "staged.patch"))
+	if !strings.Contains(string(stagedPatch), "+staged") {
+		t.Errorf("expected staged.patch to contain +staged, got:\n%s", string(stagedPatch))
+	}
+}
+
+func TestRefusesPrimaryAndActiveMergeHead(t *testing.T) {
+	repo := initTestRepo(t)
+	if rc := cmdRemove([]string{"--repo", repo, repo}); rc == 0 {
+		t.Fatalf("expected refusal when removing primary checkout")
+	}
+
+	wt := filepath.Join(t.TempDir(), "wt-merge")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/merge", wt, "main")
+	gitDir := strings.TrimSpace(mustGit(t, wt, "rev-parse", "--git-dir"))
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(wt, gitDir)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "MERGE_HEAD"), []byte("deadbeef\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc == 0 {
+		t.Fatalf("expected refusal when MERGE_HEAD is present")
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("worktree with MERGE_HEAD was unexpectedly removed")
+	}
+
+	// Active Git operations must remain refused unconditionally (no bypass flag).
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, "--always-archive", wt}); rc == 0 {
+		t.Fatalf("expected refusal even with --always-archive when MERGE_HEAD is present")
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("worktree with MERGE_HEAD was unexpectedly removed")
+	}
+}
+
+func TestFailsClosedWhenWorktreeAuditFails(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-broken")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/broken", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "unsaved.txt"), []byte("keep-me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the worktree's .git pointer so git status fails; remove must fail closed.
+	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: /nonexistent/path\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc == 0 {
+		t.Fatalf("expected fail-closed refusal when worktree git audit fails")
+	}
+	got, err := os.ReadFile(filepath.Join(wt, "unsaved.txt"))
+	if err != nil || string(got) != "keep-me\n" {
+		t.Fatalf("expected unsaved.txt preserved after failed audit, got %q (err=%v)", string(got), err)
+	}
+}
+
+func TestCleanMergedWorktreeRemovesWithoutArchive(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-clean")
+	mustGit(t, repo, "worktree", "add", "--detach", wt, "main")
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("expected clean merged remove to succeed, got rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("expected clean worktree to be removed")
+	}
+	if _, err := os.Stat(backupDir); !os.IsNotExist(err) {
+		t.Fatalf("expected no archive dir created for clean merged worktree")
+	}
+}
+
+func TestUnmergedDetachedHeadPinsDurableRef(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-detached")
+	mustGit(t, repo, "worktree", "add", "--detach", wt, "main")
+
+	// Create two unmerged commits on detached HEAD.
+	if err := os.WriteFile(filepath.Join(wt, "c1.txt"), []byte("commit-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", "c1.txt")
+	mustGit(t, wt, "commit", "-m", "detached commit 1")
+	c1 := strings.TrimSpace(mustGit(t, wt, "rev-parse", "HEAD"))
+
+	if err := os.WriteFile(filepath.Join(wt, "c2.txt"), []byte("commit-2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", "c2.txt")
+	mustGit(t, wt, "commit", "-m", "detached commit 2")
+	c2 := strings.TrimSpace(mustGit(t, wt, "rev-parse", "HEAD"))
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("expected detached remove with archive+pin to succeed, got rc=%d", rc)
+	}
+
+	entries, err := os.ReadDir(backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup dir, got %v (err=%v)", entries, err)
+	}
+	pinBytes, err := os.ReadFile(filepath.Join(backupDir, entries[0].Name(), "pinned-ref.txt"))
+	if err != nil {
+		t.Fatalf("missing pinned-ref.txt: %v", err)
+	}
+	pinRef := strings.TrimSpace(string(pinBytes))
+	if got := strings.TrimSpace(mustGit(t, repo, "rev-parse", "--verify", pinRef)); got != c2 {
+		t.Fatalf("pinned ref %s resolved to %s, want %s", pinRef, got, c2)
+	}
+	// Confirm intermediate commit c1 is still reachable from the pinned ref.
+	mustGit(t, repo, "merge-base", "--is-ancestor", c1, pinRef)
+}
+
+func TestRemoveDoesNotPruneUnrelatedMissingWorktree(t *testing.T) {
+	repo := initTestRepo(t)
+	wtRemove := filepath.Join(t.TempDir(), "wt-remove")
+	wtAside := filepath.Join(t.TempDir(), "wt-aside")
+	wtMoved := filepath.Join(t.TempDir(), "wt-moved")
+	mustGit(t, repo, "worktree", "add", "--detach", wtRemove, "main")
+	mustGit(t, repo, "worktree", "add", "--detach", wtAside, "main")
+
+	// Temporarily move an unrelated linked checkout aside so its path is missing.
+	if err := os.Rename(wtAside, wtMoved); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wtRemove}); rc != 0 {
+		t.Fatalf("expected clean remove of wtRemove to succeed, got rc=%d", rc)
+	}
+
+	entries, err := listWorktrees(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundAside := false
+	for _, e := range entries {
+		if e.Path == wtAside {
+			foundAside = true
+		}
+	}
+	if !foundAside {
+		t.Fatalf("unrelated missing worktree %s was unexpectedly pruned; entries=%+v", wtAside, entries)
+	}
+}
+
+func TestRefusesMissingTargetEvenWithAlwaysArchive(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-missing")
+	wtMoved := filepath.Join(t.TempDir(), "wt-moved")
+	mustGit(t, repo, "worktree", "add", "--detach", wt, "main")
+
+	if err := os.Rename(wt, wtMoved); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	for _, extra := range [][]string{{}, {"--always-archive"}} {
+		args := append([]string{"--repo", repo, "--backup-dir", backupDir}, extra...)
+		args = append(args, wt)
+		if rc := cmdRemove(args); rc == 0 {
+			t.Fatalf("expected refusal for missing target with args %v", extra)
+		}
+	}
+
+	entries, err := listWorktrees(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Path == wt {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing target %s registration was unexpectedly removed; entries=%+v", wt, entries)
+	}
+}
+
+func TestAbortsOnConcurrentEditBeforeRemove(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-race")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/race", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "work.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	beforeFinalVerifyHook = func(wtPath string) {
+		_ = os.WriteFile(filepath.Join(wtPath, "work.txt"), []byte("v2-late-edit\n"), 0o644)
+	}
+	t.Cleanup(func() { beforeFinalVerifyHook = nil })
+
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc == 0 {
+		t.Fatalf("expected removal to abort after concurrent late edit")
+	}
+	got, err := os.ReadFile(filepath.Join(wt, "work.txt"))
+	if err != nil || string(got) != "v2-late-edit\n" {
+		t.Fatalf("expected late edit preserved on disk, got %q (err=%v)", string(got), err)
+	}
+}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -10,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -17,9 +18,7 @@ var (
 	impureNixRe      = regexp.MustCompile(`(<nixpkgs>|\bbuiltins\.getEnv\b|\bbuiltins\.currentSystem\b)`)
 	unstableImportRe = regexp.MustCompile(`\bimport\s+inputs\.nixpkgs-unstable\b`)
 	topLevelWithRe   = regexp.MustCompile(`^with\s+(pkgs|lib)\s*;`)
-	sopsKeyRe        = regexp.MustCompile(`(?m)^sops:\s*(#.*)?$`)
 	mdLinkRe         = regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)`)
-	yamlKVRe         = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:\s*(.*)$`)
 	pythonShebangRe  = regexp.MustCompile(`^#!.*\bpython[0-9.]*\b`)
 	inlinePythonRe   = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
 
@@ -232,7 +231,12 @@ func checkSecrets(root string) []string {
 				errs = append(errs, fmt.Sprintf("%s: [sops-encrypted-secrets] unreadable (%v)", rel, err))
 				return nil
 			}
-			if !sopsKeyRe.Match(data) {
+			var doc map[string]any
+			if err := yaml.Unmarshal(data, &doc); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: [sops-encrypted-secrets] invalid YAML (%v).", rel, err))
+				return nil
+			}
+			if _, hasSops := doc["sops"]; !hasSops {
 				errs = append(errs, fmt.Sprintf(
 					"%s: [sops-encrypted-secrets] Missing top-level `sops:` metadata; encrypt this file with `sops -e -i %s` before staging.",
 					rel, rel,
@@ -264,7 +268,7 @@ func checkSecrets(root string) []string {
 	return errs
 }
 
-func parseSimpleFrontmatter(text string) (map[string]string, error) {
+func parseFrontmatter(text string) (map[string]any, error) {
 	if !strings.HasPrefix(text, "---\n") {
 		return nil, fmt.Errorf("missing YAML frontmatter (`--- ... ---`)")
 	}
@@ -277,32 +281,12 @@ func parseSimpleFrontmatter(text string) (map[string]string, error) {
 	if after != "" && !strings.HasPrefix(after, "\n") {
 		return nil, fmt.Errorf("malformed YAML frontmatter delimiter")
 	}
-	block := rest[:end]
-	fields := map[string]string{}
-	scanner := bufio.NewScanner(strings.NewReader(block))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		m := yamlKVRe.FindStringSubmatch(line)
-		if m == nil {
-			return nil, fmt.Errorf("unexpected frontmatter line %q", line)
-		}
-		key, val := m[1], strings.TrimSpace(m[2])
-		if val == "" {
-			fields[key] = ""
-			continue
-		}
-		if (strings.HasPrefix(val, "\"") && strings.HasSuffix(val, "\"") && len(val) >= 2) ||
-			(strings.HasPrefix(val, "'") && strings.HasSuffix(val, "'") && len(val) >= 2) {
-			fields[key] = val[1 : len(val)-1]
-			continue
-		}
-		if strings.Contains(val, ": ") {
-			return nil, fmt.Errorf("unquoted `: ` in %q value; quote the YAML string", key)
-		}
-		fields[key] = val
+	var fields map[string]any
+	if err := yaml.Unmarshal([]byte(rest[:end]), &fields); err != nil {
+		return nil, fmt.Errorf("invalid YAML frontmatter (%v)", err)
+	}
+	if fields == nil {
+		return nil, fmt.Errorf("frontmatter must be a YAML mapping")
 	}
 	return fields, nil
 }
@@ -325,12 +309,14 @@ func checkPortableSkills(root string) []string {
 			errs = append(errs, fmt.Sprintf("%s: [portable-skill-frontmatter] Missing `SKILL.md` in portable skill directory `%s`.", rel, entry.Name()))
 			continue
 		}
-		fields, err := parseSimpleFrontmatter(string(data))
+		fields, err := parseFrontmatter(string(data))
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: [portable-skill-frontmatter] %v.", rel, err))
 			continue
 		}
-		if strings.TrimSpace(fields["name"]) == "" || strings.TrimSpace(fields["description"]) == "" {
+		name, _ := fields["name"].(string)
+		desc, _ := fields["description"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(desc) == "" {
 			errs = append(errs, fmt.Sprintf("%s: [portable-skill-frontmatter] Frontmatter must define non-empty `name` and `description`.", rel))
 		}
 	}
