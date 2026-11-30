@@ -39,10 +39,8 @@ After requested changes that require Nix activation, automatically start or join
 
 ## Post-task retro
 
-After every non-trivial task (multi-file change, debugging/incident, new workflow, or any task that hit rework — skip for trivial edits and pure Q&A), close with a compact 3-bullet retro (or run `/retro` for deep sessions):
+After every non-trivial task (multi-file change, debugging/incident, new workflow, or any task that hit rework — skip for trivial edits and pure Q&A), close with a compact retro (or run `/retro` for deep sessions) clearly separated from work already executed:
 
-1. **Determinism**: identify any manual step, prose rule, or LLM judgment that belongs in `pkgs/nix-hygiene`, a Nix assertion, or a deterministic Go CLI.
-2. **Automation & cost**: identify any repeated lookup, rebuild wait, or context bloat to eliminate.
-3. **Guardrail**: propose one concrete follow-up guardrail — or explicitly write `None` when nothing warrants one.
-
-Prefix each entry with one flag for its primary benefit. Use `[Time]` for less waiting or manual work, `[Cost]` for lower spend or resource use, and `[Other]` for benefits such as correctness or reliability. Use `[Other]` for `None`.
+- Label unexecuted proposals under **Suggested follow-ups (not executed)** so done work and proposals are never conflated.
+- Prefix each entry with one primary-benefit flag: `[Time]` (less waiting/manual work), `[Cost]` (lower spend/resource use), or `[Other]` (correctness/reliability; also use `[Other]` for `None`).
+- Cover **Determinism** (`pkgs/nix-hygiene`, Nix assertions, Go CLIs), **Automation & cost** (repeated lookups, waits, context bloat), and concrete **Guardrail** proposals — for each proposal, state the concrete benefit and ask explicitly whether the user wants it implemented (or write `[Other] None` when nothing warrants one).

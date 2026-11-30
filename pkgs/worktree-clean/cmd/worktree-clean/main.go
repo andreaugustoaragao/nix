@@ -515,6 +515,10 @@ func archiveAndVerify(repo string, audit worktreeAudit, backupRoot string) (veri
 	}, nil
 }
 
+func isUnbornHead(head string) bool {
+	return head == "" || strings.Trim(head, "0") == ""
+}
+
 func verifyQuiescentBeforeRemove(wtPath string, snap verifiedSnapshot) error {
 	ops, err := activeGitOps(wtPath)
 	if err != nil {
@@ -523,12 +527,18 @@ func verifyQuiescentBeforeRemove(wtPath string, snap verifiedSnapshot) error {
 	if len(ops) > 0 {
 		return fmt.Errorf("active git ops started during backup: %s", strings.Join(ops, ","))
 	}
-	headOut, err := runGit(wtPath, "rev-parse", "HEAD")
-	if err != nil {
-		return fmt.Errorf("recheck HEAD: %w", err)
-	}
-	if strings.TrimSpace(headOut) != snap.Head {
-		return fmt.Errorf("HEAD changed during backup (%s -> %s)", snap.Head, strings.TrimSpace(headOut))
+	if isUnbornHead(snap.Head) {
+		if headOut, err := runGit(wtPath, "rev-parse", "--verify", "HEAD"); err == nil {
+			return fmt.Errorf("unborn HEAD received a commit during backup (%s)", strings.TrimSpace(headOut))
+		}
+	} else {
+		headOut, err := runGit(wtPath, "rev-parse", "HEAD")
+		if err != nil {
+			return fmt.Errorf("recheck HEAD: %w", err)
+		}
+		if strings.TrimSpace(headOut) != snap.Head {
+			return fmt.Errorf("HEAD changed during backup (%s -> %s)", snap.Head, strings.TrimSpace(headOut))
+		}
 	}
 	stagedNow, err := runGit(wtPath, "diff", "--binary", "--cached")
 	if err != nil {

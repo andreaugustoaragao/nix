@@ -315,3 +315,37 @@ func TestAbortsOnConcurrentEditBeforeRemove(t *testing.T) {
 		t.Fatalf("expected late edit preserved on disk, got %q (err=%v)", string(got), err)
 	}
 }
+
+func TestUnbornHeadWorktreeArchivesAndRemoves(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "unborn-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "init", "-b", "main")
+
+	wt := filepath.Join(t.TempDir(), "wt-orphan")
+	mustGit(t, repo, "worktree", "add", "--orphan", "-b", "chief/orphan", wt)
+	if err := os.WriteFile(filepath.Join(wt, "draft.txt"), []byte("unborn-work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("expected unborn-HEAD archive+remove to succeed, got rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("expected unborn-HEAD worktree to be removed")
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup dir in %s, got %v (err=%v)", backupDir, entries, err)
+	}
+	restoreDir := t.TempDir()
+	if err := extractTar(filepath.Join(backupDir, entries[0].Name(), "worktree.tar"), restoreDir); err != nil {
+		t.Fatalf("extract backup failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(restoreDir, "draft.txt"))
+	if err != nil || string(got) != "unborn-work\n" {
+		t.Fatalf("restored draft.txt: got %q (err=%v), want unborn-work", string(got), err)
+	}
+}
