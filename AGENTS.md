@@ -43,3 +43,5 @@ After every non-trivial task (multi-file change, debugging/incident, new workflo
 1. **Determinism**: identify any manual step, prose rule, or LLM judgment that belongs in `pkgs/nix-hygiene`, a Nix assertion, or a deterministic Go CLI.
 2. **Automation & cost**: identify any repeated lookup, rebuild wait, or context bloat to eliminate.
 3. **Guardrail**: propose one concrete follow-up guardrail — or explicitly write `None` when nothing warrants one.
+
+Prefix each entry with one flag for its primary benefit. Use `[Time]` for less waiting or manual work, `[Cost]` for lower spend or resource use, and `[Other]` for benefits such as correctness or reliability. Use `[Other]` for `None`.
