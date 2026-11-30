@@ -127,11 +127,7 @@
         # `import inputs.nixpkgs-unstable { ... }` locally — each such
         # import re-evaluates the entire package set, and at one point
         # 15+ modules were paying that cost independently.
-        unstable-pkgs = import inputs.nixpkgs-unstable {
-          system = host.platform;
-          config.allowUnfree = true;
-          overlays = [ ];
-        };
+        unstable-pkgs = unstablePkgsBySystem.${host.platform};
         isWorkstation = host.profile == "workstation";
         isBuildWorker = host.profile == "worker";
         isCloudAgent = host.profile == "gcp-agent";
@@ -254,6 +250,14 @@
         "aarch64-linux"
       ];
       forEachAppSystem = nixpkgs.lib.genAttrs appSystems;
+      unstablePkgsBySystem = forEachAppSystem (
+        system:
+        import inputs.nixpkgs-unstable {
+          inherit system;
+          config.allowUnfree = true;
+          overlays = [ ];
+        }
+      );
       applicationPkgs = forEachAppSystem (
         system:
         import nixpkgs {
@@ -1232,6 +1236,22 @@
                 deadnix --fail ${self.outPath}
                 touch $out
               '';
+          nix-hygiene =
+            pkgs.runCommand "check-nix-hygiene"
+              { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ]; }
+              ''
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/nix-hygiene-check.test.py
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/nix-hygiene-check.py ${self.outPath}
+                touch "$out"
+              '';
+          fast = pkgs.runCommand "check-fast" {
+            checks = [
+              self.checks.${system}.format
+              self.checks.${system}.statix
+              self.checks.${system}.deadnix
+              self.checks.${system}.nix-hygiene
+            ];
+          } ''touch "$out"'';
         }
       );
     };
