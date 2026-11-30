@@ -2096,7 +2096,7 @@ const r17McpCases: [string, RegExp | null][] = [
   ["premature-init", /no initialize response.*exit code: 7.*fixture init exit/],
   ["premature-call", /no tools\/call response.*exit code: 9.*fixture call exit/],
   ["early-reply", /tools\/call response before initialize/],
-  ["timeout-init", /timed out after 150ms/], ["timeout-call", /timed out after 150ms/],
+  ["timeout-init", /timed out after 150ms/], ["timeout-call", /timed out after 500ms/],
 ];
 for (const [mode, expectedError] of r17McpCases) {
   test(`R17 actual MCP finite streaming consumer (${mode})`, async () => {
@@ -2104,7 +2104,7 @@ for (const [mode, expectedError] of r17McpCases) {
     let runner: InstanceType<typeof ExtensionRunner> | undefined;
     try {
       process.env.MCP_NIXOS_BIN = await r17McpPeer(f.dir, mode);
-      const native = await r17McpModule(f.dir, mode.startsWith("timeout-") ? 150 : 1500);
+      const native = await r17McpModule(f.dir, mode === "timeout-init" ? 150 : mode === "timeout-call" ? 500 : 1500);
       const harness = await runnerFor(native.default, f.dir); runner = harness.runner;
       const started = Date.now();
       const outcome = await toolCall("nixos", { tool: "nix", arguments: { action: "channels" } }, harness.tools);
