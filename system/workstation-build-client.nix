@@ -99,6 +99,8 @@ in
           HostKeyAlias workstation-worker
           StrictHostKeyChecking yes
           IdentitiesOnly yes
+          ConnectTimeout 2
+          ConnectionAttempts 1
       '';
     };
     home-manager.users.${owner.name}.programs.ssh.settings.workstation-worker = {

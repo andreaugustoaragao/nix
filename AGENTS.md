@@ -28,12 +28,17 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 
 ## Quality checks
 
-Before considering a Nix change complete:
-
-1. `nix build --no-link .#checks.<system>.format .#checks.<system>.statix .#checks.<system>.deadnix` (RFC 166 `nixfmt`, `statix`, `deadnix`)
-2. `nix flake check --no-build` (evaluates all flake outputs, hosts, and parity assertions)
-3. Relevant unit/integration checks (e.g. `.#checks.<system>.<check>` or `python3 <file>.test.py`) and `nix build .#nixosConfigurations.<host>.config.system.build.toplevel` when appropriate
+1. **Inner edit loop (~1.1s + targeted check)**: run `nix build --builders '' --no-link .#checks.<system>.fast` (`nixfmt`, `statix`, `deadnix`, `nix-hygiene`) plus only the unit test or single-host eval for the files touched.
+2. **Pre-push / cross-host gate**: run both `nix build --builders '' --no-link .#checks.<system>.fast` and `nix flake check --no-build` once before pushing or after shared-module / `flake.nix` changes (and `nix build .#nixosConfigurations.<host>.config.system.build.toplevel` when verifying a full closure).
 
 ## Activation
 
 After requested changes that require Nix activation, automatically start or join the desktop rebuild flow using [`.agents/skills/nix-apply/SKILL.md`](.agents/skills/nix-apply/SKILL.md) (standing authorization — do not re-ask). Let the native GUI authentication dialog collect credentials, then verify `/run/current-system` and live services before reporting changes as applied.
+
+## Post-task retro
+
+After every non-trivial task (multi-file change, debugging/incident, new workflow, or any task that hit rework — skip for trivial edits and pure Q&A), close with a compact 3-bullet retro (or run `/retro` for deep sessions):
+
+1. **Determinism**: identify any manual step, prose rule, or LLM judgment that belongs in `scripts/nix-hygiene-check.py`, a Nix assertion, or a deterministic script.
+2. **Automation & cost**: identify any repeated lookup, rebuild wait, or context bloat to eliminate.
+3. **Guardrail**: propose one concrete follow-up guardrail — or explicitly write `None` when nothing warrants one.
