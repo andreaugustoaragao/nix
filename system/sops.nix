@@ -150,10 +150,8 @@
         path = "/run/secrets/wifi_env";
       };
     }
-    // lib.optionalAttrs (!isServer) {
-      # Bitwarden + Google OAuth — only consumed by the user's
-      # graphical session (Bitwarden CLI/Google Workspace MCP).
-      # No client on a headless server, so don't materialize.
+    // lib.optionalAttrs (!isServer && hostName != "workstation") {
+      # Legacy graphical bw-query hosts. The workstation uses a separately unlocked broker.
       "bitwarden/master_password" = {
         sopsFile = ../secrets/bitwarden.yaml;
         owner = owner.name;
@@ -172,6 +170,8 @@
         group = "users";
         mode = "0400";
       };
+    }
+    // lib.optionalAttrs (!isServer) {
       # Corporate LiteLLM gateway bearer token — exported as
       # LITELLM_API_KEY by home/cli/fish.nix and consumed by codex
       # (configured in home/cli/codex.nix).

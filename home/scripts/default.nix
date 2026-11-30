@@ -41,12 +41,17 @@ in
     ./browser-default.nix
   ]
   ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation") [ ./eww.nix ]
+  ++ lib.optionals (!personalOnly && hostName != "workstation") [ ./bw-query.nix ]
   ++ lib.optionals (!personalOnly) [
-    ./bw-query.nix
     ./bookmarks.nix
     ./fulcrum-logs.nix
     ./record-call.nix
   ];
+
+  # Retire the legacy plaintext session cache, including on machines migrating off bw-query.
+  home.activation.retireBitwardenSessionCache = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    run ${pkgs.coreutils}/bin/rm -f -- "$HOME/.cache/bw_session"
+  '';
 
   # Screensaver — terminal-based animated branding display.
   # On non-DMS hosts (hp-laptop) this is wired into swayidle timeouts.

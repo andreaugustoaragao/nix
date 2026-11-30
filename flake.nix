@@ -444,6 +444,7 @@
           graphify = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/graphify.nix { };
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          vaultctl = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/vaultctl.nix { };
           workstation-build-client-identity =
             (pkgs.callPackage ./pkgs/workstation-build-client-identity.nix { }).client;
           noctalia = pkgs.callPackage ./pkgs/noctalia.nix {
@@ -1263,6 +1264,9 @@
               self.checks.${system}.nix-hygiene
             ];
           } ''touch "$out"'';
+        }
+        // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          vaultctl = self.packages.${system}.vaultctl;
         }
       );
     };

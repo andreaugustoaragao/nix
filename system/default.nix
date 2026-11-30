@@ -21,6 +21,7 @@
   ]
   ++ lib.optionals (hostName == "workstation") [
     ./workstation-security.nix
+    ./vaultctl.nix
     ./workstation-kubernetes.nix
     ./workstation-worker.nix
     ./howdy.nix
