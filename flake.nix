@@ -1238,8 +1238,7 @@
                 touch $out
               '';
           nix-hygiene =
-            pkgs.runCommand "check-nix-hygiene"
-              { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ]; }
+            pkgs.runCommand "check-nix-hygiene" { nativeBuildInputs = [ self.packages.${system}.nix-hygiene ]; }
               ''
                 nix-hygiene ${self.outPath}
                 touch "$out"
