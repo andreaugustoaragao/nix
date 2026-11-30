@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,9 +29,13 @@ const (
 
 var (
 	TokenRe        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$`)
-	ChatURLRe      = regexp.MustCompile(`^https://chat\.google\.com/(?:u/[0-9]+/)?app/(?:chat|space)/[a-zA-Z0-9_-]+$`)
-	ChatURLStripRe = regexp.MustCompile(`^https://chat\.google\.com/(?:u/[0-9]+/)?`)
+	ChatURLRe         = regexp.MustCompile(`^https://chat\.google\.com/(?:u/[0-9]+/)?app/(?:chat|space)/[a-zA-Z0-9_-]+$`)
+	ChatURLStripRe    = regexp.MustCompile(`^https://chat\.google\.com/(?:u/[0-9]+/)?`)
+	chatURLIDRe       = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	chatURLUserIdxRe  = regexp.MustCompile(`^[0-9]+$`)
+	ExternalDigestRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	EmailRe        = regexp.MustCompile(`^[^\s()@]+@[^\s()@]+$`)
+	StrictEmailRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$`)
 	LangRe         = regexp.MustCompile(`^[a-zA-Z0-9_+.-]{0,24}$`)
 	QueryRe        = regexp.MustCompile(`^[a-zA-Z0-9]{2,24}$`)
 	WhitespaceRe   = regexp.MustCompile(`\s+`)
@@ -61,7 +66,7 @@ func Stop(reason string, outcomes ...string) *StopError {
 
 func ExitCode(outcome string) int {
 	switch outcome {
-	case "preview", "sent":
+	case "ok", "preview", "sent":
 		return 0
 	case "needs_attention":
 		return 2
@@ -106,6 +111,74 @@ func Digest(v any) (string, error) {
 func RouteKey(rawURL string) (string, error) {
 	stripped := ChatURLStripRe.ReplaceAllString(rawURL, "")
 	return Digest(stripped)
+}
+
+// CanonicalChatURL normalizes chat.google.com conversation URLs.
+func CanonicalChatURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, "..") {
+		return "", false
+	}
+	if !strings.HasPrefix(raw, "http") {
+		if strings.HasPrefix(raw, "/") {
+			raw = "https://chat.google.com" + raw
+		} else {
+			return "", false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil {
+		return "", false
+	}
+	if u.Scheme != "https" || strings.ToLower(u.Hostname()) != "chat.google.com" {
+		return "", false
+	}
+	if u.Port() != "" || u.User != nil {
+		return "", false
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	path := strings.TrimSuffix(u.EscapedPath(), "/")
+	if path == "" {
+		path = strings.TrimSuffix(u.Path, "/")
+	}
+	trimmed := strings.Trim(path, "/")
+	if trimmed == "" {
+		return "", false
+	}
+	segs := strings.Split(trimmed, "/")
+	var kind, id string
+	switch len(segs) {
+	case 3:
+		if segs[0] != "app" {
+			return "", false
+		}
+		kind, id = segs[1], segs[2]
+	case 5:
+		if segs[0] != "u" || !chatURLUserIdxRe.MatchString(segs[1]) || segs[2] != "app" {
+			return "", false
+		}
+		kind, id = segs[3], segs[4]
+	default:
+		return "", false
+	}
+	if !chatURLIDRe.MatchString(id) {
+		return "", false
+	}
+	switch kind {
+	case "chat", "dm":
+		kind = "chat"
+	case "space", "room":
+		kind = "space"
+	default:
+		return "", false
+	}
+	canon := "https://chat.google.com/app/" + kind + "/" + id
+	if !regexp.MustCompile(`^https://chat\.google\.com/app/(?:chat|space)/[a-zA-Z0-9_-]+$`).MatchString(canon) {
+		return "", false
+	}
+	return canon, true
 }
 
 func NormalizeSpace(s string) string {

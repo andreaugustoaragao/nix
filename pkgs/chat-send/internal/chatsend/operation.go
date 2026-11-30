@@ -6,22 +6,31 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
 
 type Options struct {
-	Mode       string // "", "status", "cancel"
+	Mode       string // "", "status", "cancel", "list-targets", "resolve-target", "read-recent"
 	Route      string
+	DM         string
+	Space      string
 	Message    string
 	Send       bool
 	Operation  string
 	Attach     []string
 	RoutesFile string
 	StateDir   string
-	Runner     BrowserRunner
-	ProbeJS    string
-	FastTests  bool
+	Account    string
+	VaultRoot  string
+	LockDir    string
+	Limit          int
+	ExpectedURL    string
+	ExternalDigest string
+	Runner         BrowserRunner
+	ProbeJS        string
+	FastTests      bool
 }
 
 type Operation struct {
@@ -235,7 +244,11 @@ func (o *Operation) Checked() (map[string]any, error) {
 	}
 	req, _ := asMap(o.Record["request"])
 	route, _ := asMap(req["route"])
-	if dom["url"] != route["url"] || dom["title"] != route["title"] {
+	domURL, _ := asString(dom["url"])
+	routeURL, _ := asString(route["url"])
+	domCanon, domOK := CanonicalChatURL(domURL)
+	routeCanon, routeOK := CanonicalChatURL(routeURL)
+	if !domOK || !routeOK || domCanon != routeCanon || dom["title"] != route["title"] {
 		return nil, Stop("route_or_title_changed")
 	}
 	rawAccounts, _ := asSlice(dom["accounts"])
@@ -1267,7 +1280,7 @@ func Summary(o *Operation) map[string]any {
 	ac, _ := asInt64(o.Record["action_count"])
 	am, _ := asInt64(o.Record["action_ms"])
 	sa, _ := asBool(o.Record["send_attempted"])
-	return map[string]any{
+	out := map[string]any{
 		"outcome":        outcome,
 		"reason":         reason,
 		"operation_id":   o.Record["operation_id"],
@@ -1277,6 +1290,46 @@ func Summary(o *Operation) map[string]any {
 		"action_ms":      am,
 		"send_attempted": sa,
 	}
+	if ed, ok := asString(o.Record["external_digest"]); ok && ed != "" {
+		out["external_digest"] = ed
+	}
+	return out
+}
+
+func operationHasBinding(rec map[string]any) bool {
+	if _, ok := asMap(rec["request"]); ok {
+		return true
+	}
+	out, _ := asString(rec["outcome"])
+	switch out {
+	case "sent", "uncertain", "cancelled":
+		return true
+	}
+	return false
+}
+
+func enforceExternalDigest(opts Options, rec map[string]any) error {
+	if opts.Mode == "status" || opts.Mode == "cancel" {
+		return nil
+	}
+	if !operationHasBinding(rec) {
+		return nil
+	}
+	existing, _ := asString(rec["external_digest"])
+	incoming := strings.TrimSpace(opts.ExternalDigest)
+	if incoming != "" {
+		if existing == "" {
+			return Stop("operation_id_payload_or_route_changed")
+		}
+		if existing != incoming {
+			return Stop("operation_id_payload_or_route_changed")
+		}
+		return nil
+	}
+	if existing != "" {
+		return Stop("operation_id_payload_or_route_changed")
+	}
+	return nil
 }
 
 func Run(opts Options) map[string]any {
@@ -1289,21 +1342,56 @@ func Run(opts Options) map[string]any {
 		return map[string]any{"outcome": outcome, "reason": reason, "operation_id": id}
 	}
 
+	if err := discoveryForbidden(opts); err != nil {
+		return failTop(err, nullableOp(opts.Operation))
+	}
+
+	switch opts.Mode {
+	case "list-targets":
+		return ListTargets(opts)
+	case "resolve-target":
+		return ResolveTarget(opts)
+	case "read-recent":
+		return ReadRecent(opts)
+	}
+
 	if opts.Mode != "" {
-		if opts.Operation == "" || opts.Route != "" || opts.Message != "" || opts.Send || len(opts.Attach) > 0 {
+		if opts.Operation == "" || opts.Route != "" || opts.DM != "" || opts.Space != "" || opts.Message != "" || opts.Send || len(opts.Attach) > 0 {
 			return failTop(Stop("status_cancel_require_only_operation"), nullableOp(opts.Operation))
 		}
 		opID = opts.Operation
 	} else {
-		if opts.Route == "" || opts.Message == "" {
+		if opts.Message == "" {
+			return failTop(Stop("route_and_message_required"), nullableOp(opts.Operation))
+		}
+		if opts.Route != "" && (opts.DM != "" || opts.Space != "") {
+			return failTop(Stop("route_dm_space_mutually_exclusive"), nullableOp(opts.Operation))
+		}
+		if opts.Route == "" && opts.DM == "" && opts.Space == "" {
 			return failTop(Stop("route_and_message_required"), nullableOp(opts.Operation))
 		}
 		if len(opts.Attach) > 1 {
 			return failTop(Stop("invalid_attachments", "failed"), nullableOp(opts.Operation))
 		}
-		route, err := RouteConfig(opts.RoutesFile, opts.Route)
+		alias, route, err := resolveRouteForSend(opts)
 		if err != nil {
 			return failTop(err, nullableOp(opts.Operation))
+		}
+		if opts.ExpectedURL != "" {
+			want, ok := CanonicalChatURL(opts.ExpectedURL)
+			if !ok {
+				return failTop(Stop("target_url_mismatch"), nullableOp(opts.Operation))
+			}
+			got, ok := CanonicalChatURL(stringVal(route["url"]))
+			if !ok || got != want {
+				return failTop(Stop("target_url_mismatch"), nullableOp(opts.Operation))
+			}
+		}
+		if opts.ExternalDigest != "" && !ExternalDigestRe.MatchString(opts.ExternalDigest) {
+			return failTop(Stop("invalid_digest"), nullableOp(opts.Operation))
+		}
+		if opts.Route == "" {
+			opts.Route = alias
 		}
 		payload, rendered, expected, srcs, err := PayloadParts(opts.Message, opts.Attach)
 		if err != nil {
@@ -1339,7 +1427,7 @@ func Run(opts Options) map[string]any {
 		delete(payload, "operation_id")
 		delete(payload, "attachments")
 		request = map[string]any{
-			"alias":    opts.Route,
+			"alias":    alias,
 			"route":    route,
 			"payload":  payload,
 			"rendered": rendered,
@@ -1357,7 +1445,8 @@ func Run(opts Options) map[string]any {
 	}
 
 	var result map[string]any
-	lockErr := WithLock(filepath.Join(root, opID+".lock"), func() error {
+	runLocked := func() error {
+		return WithLock(filepath.Join(root, opID+".lock"), func() error {
 		var op *Operation
 		handleErr := func(e error) {
 			outcome, reason := fmtErr(e)
@@ -1396,6 +1485,13 @@ func Run(opts Options) map[string]any {
 			return nil
 		}
 		if request != nil {
+			if err := enforceExternalDigest(opts, op.Record); err != nil {
+				handleErr(err)
+				return nil
+			}
+			if opts.ExternalDigest != "" && !operationHasBinding(op.Record) {
+				op.Record["external_digest"] = opts.ExternalDigest
+			}
 			if berr := op.Bind(request, sources); berr != nil {
 				handleErr(berr)
 				return nil
@@ -1409,20 +1505,28 @@ func Run(opts Options) map[string]any {
 			handleErr(kerr)
 			return nil
 		}
-		rlerr := WithLock(filepath.Join(root, "route-"+rkey+".lock"), func() error {
+		execFn := func() error {
 			mode := opts.Mode
 			if mode == "" {
 				mode = "prepare"
 			}
 			return op.Execute(mode, opts.Send)
-		})
+		}
+		rlerr := WithLock(filepath.Join(root, "route-"+rkey+".lock"), execFn)
 		if rlerr != nil {
 			handleErr(rlerr)
 			return nil
 		}
 		result = Summary(op)
 		return nil
-	})
+		})
+	}
+	var lockErr error
+	if opts.Runner == nil || opts.LockDir != "" {
+		lockErr = WithAccountsLock(opts.LockDir, runLocked)
+	} else {
+		lockErr = runLocked()
+	}
 	if lockErr != nil {
 		var se *StopError
 		if errors.As(lockErr, &se) {

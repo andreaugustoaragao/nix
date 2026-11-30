@@ -43,8 +43,12 @@ func RouteConfig(path, alias string) (map[string]any, error) {
 			return nil, Stop("route_missing_or_invalid")
 		}
 	}
+	allowed := map[string]bool{
+		"url": true, "title": true, "account": true, "account_label": true,
+		"kind": true, "peer_email": true, "recipient_email": true,
+	}
 	for k, v := range route {
-		if k != "url" && k != "title" && k != "account" && k != "account_label" && k != "kind" {
+		if !allowed[k] {
 			return nil, Stop("route_missing_or_invalid")
 		}
 		s, sok := asString(v)
@@ -55,8 +59,23 @@ func RouteConfig(path, alias string) (map[string]any, error) {
 	rawURL, _ := asString(route["url"])
 	account, _ := asString(route["account"])
 	accountLabel, _ := asString(route["account_label"])
-	if !ChatURLRe.MatchString(rawURL) || !EmailRe.MatchString(account) {
+	urlOK := ChatURLRe.MatchString(rawURL)
+	if !urlOK {
+		if canon, ok := CanonicalChatURL(rawURL); ok {
+			rawURL = canon
+			urlOK = true
+		}
+	}
+	if !urlOK || !EmailRe.MatchString(account) {
 		return nil, Stop("noncanonical_route_or_account")
+	}
+	for _, key := range []string{"peer_email", "recipient_email"} {
+		if raw, exists := route[key]; exists {
+			em, ok := asString(raw)
+			if !ok || !StrictEmailRe.MatchString(strings.ToLower(strings.TrimSpace(em))) {
+				return nil, Stop("invalid_route_values")
+			}
+		}
 	}
 	if !strings.HasPrefix(accountLabel, "Google Account:") || !strings.HasSuffix(accountLabel, "("+account+")") {
 		return nil, Stop("invalid_account_label")

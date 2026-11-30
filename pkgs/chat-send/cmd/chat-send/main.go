@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"chat-send/internal/chatsend"
@@ -18,19 +19,35 @@ func defaultPath(envVar, fallbackRel, suffix string) string {
 	return filepath.Join(base, suffix)
 }
 
+func defaultVaultRoot() string {
+	if v := os.Getenv("FULCRUM_VAULT_DIR"); v != "" {
+		return v
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "projects", "work", "notes")
+}
+
 func parseArgs(argv []string) (chatsend.Options, error) {
 	opts := chatsend.Options{
 		RoutesFile: defaultPath("XDG_CONFIG_HOME", ".config", "chat-send/routes.json"),
 		StateDir:   defaultPath("XDG_STATE_HOME", ".local/state", "chat-send"),
+		Account:    "",
+		VaultRoot:  defaultVaultRoot(),
+		Limit:      20,
 		FastTests:  os.Getenv("CHAT_SEND_FAST_TESTS") == "1",
 	}
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
 		if !strings.HasPrefix(arg, "-") {
-			if opts.Mode != "" || (arg != "status" && arg != "cancel") {
+			switch arg {
+			case "status", "cancel", "list-targets", "resolve-target", "read-recent":
+				if opts.Mode != "" {
+					return opts, fmt.Errorf("unexpected argument: %s", arg)
+				}
+				opts.Mode = arg
+			default:
 				return opts, fmt.Errorf("unexpected argument: %s", arg)
 			}
-			opts.Mode = arg
 			continue
 		}
 		nextVal := func() (string, error) {
@@ -63,6 +80,64 @@ func parseArgs(argv []string) (chatsend.Options, error) {
 				}
 			}
 			opts.Route = val
+		case "--dm":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.DM = val
+		case "--space":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.Space = val
+		case "--account":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.Account = val
+		case "--vault-root":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.VaultRoot = val
+		case "--lock-dir":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.LockDir = val
+		case "--limit":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil {
+				return opts, fmt.Errorf("invalid --limit value: %s", val)
+			}
+			opts.Limit = n
 		case "--message":
 			if !hasEq {
 				var err error
@@ -108,8 +183,43 @@ func parseArgs(argv []string) (chatsend.Options, error) {
 				}
 			}
 			opts.StateDir = val
+		case "--expected-url":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.ExpectedURL = val
+		case "--digest":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.ExternalDigest = val
 		case "-h", "--help":
-			fmt.Fprintln(os.Stderr, "Usage: chat-send [status|cancel] [--route ALIAS] [--message FILE] [--attach FILE ...] [--send] [--operation ID] [--routes-file FILE] [--state-dir DIR]")
+			fmt.Fprintln(os.Stderr, `Usage: chat-send [status|cancel|list-targets|resolve-target|read-recent] [options]
+
+Discovery modes (read-only):
+  list-targets
+  resolve-target  (--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL)
+  read-recent     (--route | --dm | --space, --limit N default 20)
+
+Send:
+  chat-send [--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL] --message FILE [--attach FILE] [--send] [--operation ID]
+
+Options:
+  --account EMAIL      (default empty; discovery uses aragao@avaya.com)
+  --expected-url URL   optional canonical URL binding
+  --digest HEX         optional 64-char lowercase external digest
+  --vault-root DIR     (default $FULCRUM_VAULT_DIR or ~/projects/work/notes)
+  --lock-dir DIR
+  --routes-file FILE
+  --state-dir DIR`)
 			os.Exit(0)
 		default:
 			return opts, fmt.Errorf("unknown flag: %s", key)
