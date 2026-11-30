@@ -383,6 +383,12 @@
                 sops-nix.darwinModules.sops
                 home-manager.darwinModules.home-manager
                 (setHomeManagerTemplate host)
+                {
+                  home-manager.users.${metadata.user.name} = {
+                    imports = [ inputs.rex.homeManagerModules.default ];
+                    programs.rex.enable = true;
+                  };
+                }
               ];
             }
           ) darwinMachines;
