@@ -37,6 +37,7 @@ Use `--body-file <path>` (or `--body-file -` for stdin) instead of `--body` for 
 - `--to`, `--cc`, and `--bcc` are repeatable and accept comma-separated values.
 - Each entry may be a literal email address or a person name resolved from `~/projects/work/notes/people/*.md` (override with `--vault-root`; supports exact, prefix, and minor typo matching; fails closed on ambiguity).
 - `--account` defaults to `aragao@avaya.com` and fails closed if the managed `accounts` browser profile is signed into a different account or logged out.
+- When the managed `accounts` profile needs Google sign-in, run `agent-browser-mode accounts visible`, complete sign-in, then restore headless with `agent-browser-mode accounts headless` before retrying the CLI.
 - Before clicking Send, the CLI verifies exact subject, normalized body text, and exact per-field `To`/`Cc`/`Bcc` chip sets (preventing missing recipients, extra recipients, or `Bcc`→`To` leaks).
 
 ## Preview, Send Authorization & Idempotency

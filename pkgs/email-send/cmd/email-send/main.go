@@ -43,9 +43,14 @@ func main() {
 		cdpPort     int
 		send        bool
 		keepDraft   bool
-		operationID string
-		stateDir    string
-		timeout     time.Duration
+		operationID  string
+		stateDir     string
+		timeout      time.Duration
+		replyThread      string
+		replyAll         bool
+		exactRecipients  bool
+		digest           string
+		lockDir          string
 	)
 
 	flag.Var(&toFlags, "to", "Recipient email or vault person name (repeatable or comma-separated)")
@@ -64,6 +69,11 @@ func main() {
 	flag.StringVar(&operationID, "operation", "", "Optional idempotency key to prevent duplicate sends")
 	flag.StringVar(&stateDir, "state-dir", "", "Directory for operation receipts (default $XDG_STATE_HOME/email-send or ~/.local/state/email-send)")
 	flag.DurationVar(&timeout, "timeout", 90*time.Second, "Overall execution timeout")
+	flag.StringVar(&replyThread, "reply-thread", "", "Gmail thread ID for in-thread reply (optional)")
+	flag.BoolVar(&replyAll, "reply-all", false, "Reply all within --reply-thread")
+	flag.BoolVar(&exactRecipients, "exact-recipients", false, "Require inline reply To/CC/BCC to match --to/--cc/--bcc exactly (requires --reply-thread)")
+	flag.StringVar(&digest, "digest", "", "Optional 64-hex SHA-256 digest bound to --operation")
+	flag.StringVar(&lockDir, "lock-dir", "", "Directory for accounts-browser.lock (default fulcrum work-intake share)")
 	flag.Parse()
 
 	if err := run(runOpts{
@@ -83,6 +93,11 @@ func main() {
 		operationID: strings.TrimSpace(operationID),
 		stateDir:    stateDir,
 		timeout:     timeout,
+		replyThread:     strings.TrimSpace(replyThread),
+		replyAll:        replyAll,
+		exactRecipients: exactRecipients,
+		digest:          strings.TrimSpace(digest),
+		lockDir:     lockDir,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "email-send: %v\n", err)
 		os.Exit(1)
@@ -106,14 +121,36 @@ type runOpts struct {
 	operationID string
 	stateDir    string
 	timeout     time.Duration
+	replyThread     string
+	replyAll        bool
+	exactRecipients bool
+	digest          string
+	lockDir         string
 }
 
 func run(o runOpts) error {
-	if len(o.toRaw) == 0 {
-		return errors.New("at least one --to recipient is required")
+	if err := gmail.ValidateReplyFlags(o.replyThread, o.replyAll); err != nil {
+		return err
 	}
-	if strings.TrimSpace(o.subject) == "" {
-		return errors.New("--subject is required")
+	if err := gmail.ValidateExactRecipientsFlags(o.replyThread, o.exactRecipients); err != nil {
+		return err
+	}
+	if o.replyThread != "" {
+		if err := gmail.ValidateThreadID(o.replyThread); err != nil {
+			return err
+		}
+	} else {
+		if len(o.toRaw) == 0 {
+			return errors.New("at least one --to recipient is required")
+		}
+		if strings.TrimSpace(o.subject) == "" {
+			return errors.New("--subject is required")
+		}
+	}
+	if o.digest != "" {
+		if err := gmail.ValidateDigest(o.digest); err != nil {
+			return err
+		}
 	}
 
 	bodyText, err := loadBody(o.body, o.bodyFile)
@@ -186,7 +223,7 @@ func run(o runOpts) error {
 	// Reserve --operation atomically BEFORE launching the browser for a live send.
 	var dispatched bool
 	if store != nil && o.send {
-		existing, err := store.Reserve(o.operationID)
+		existing, err := store.ReserveWithDigest(o.operationID, o.digest)
 		if err != nil {
 			return err
 		}
@@ -212,20 +249,30 @@ func run(o runOpts) error {
 		}
 	}
 
-	receipt, err := gmail.Execute(ctx, client, gmail.SendRequest{
-		Account:     o.account,
-		To:          toAddrs,
-		CC:          ccAddrs,
-		BCC:         bccAddrs,
-		Subject:     o.subject,
-		Body:        bodyText,
-		Attachments: attachments,
-		Send:        o.send,
-		KeepDraft:   o.keepDraft,
-		CDPPort:     o.cdpPort,
-		OperationID: o.operationID,
-		BeforeSend:  beforeSend,
+	var receipt *gmail.Receipt
+	execErr := gmail.WithAccountsLock(ctx, o.lockDir, func() error {
+		var err error
+		receipt, err = gmail.Execute(ctx, client, gmail.SendRequest{
+			Account:       o.account,
+			To:            toAddrs,
+			CC:            ccAddrs,
+			BCC:           bccAddrs,
+			Subject:       o.subject,
+			Body:          bodyText,
+			Attachments:   attachments,
+			Send:          o.send,
+			KeepDraft:     o.keepDraft,
+			CDPPort:       o.cdpPort,
+			OperationID:   o.operationID,
+			BeforeSend:    beforeSend,
+			ReplyThreadID:   o.replyThread,
+			ReplyAll:        o.replyAll,
+			ExactRecipients: o.exactRecipients,
+			Digest:          o.digest,
+		})
+		return err
 	})
+	err = execErr
 	if err != nil {
 		if store != nil && o.send {
 			if dispatched {
