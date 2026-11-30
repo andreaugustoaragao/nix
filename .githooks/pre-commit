@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+set -eu
+
+# Run the fast deterministic checks (~1.1s cached/uncached) locally before commit.
+case "$(uname -s)-$(uname -m)" in
+  Linux-aarch64|Linux-arm64) system="aarch64-linux" ;;
+  Linux-x86_64) system="x86_64-linux" ;;
+  Darwin-arm64|Darwin-aarch64) system="aarch64-darwin" ;;
+  Darwin-x86_64) system="x86_64-darwin" ;;
+  *) exit 0 ;;
+esac
+
+exec nix build --builders '' --no-link ".#checks.${system}.fast"

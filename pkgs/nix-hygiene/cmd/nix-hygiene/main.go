@@ -1,0 +1,542 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+var (
+	pemKeyRe         = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	impureNixRe      = regexp.MustCompile(`(<nixpkgs>|\bbuiltins\.getEnv\b|\bbuiltins\.currentSystem\b)`)
+	unstableImportRe = regexp.MustCompile(`\bimport\s+inputs\.nixpkgs-unstable\b`)
+	topLevelWithRe   = regexp.MustCompile(`^with\s+(pkgs|lib)\s*;`)
+	sopsKeyRe        = regexp.MustCompile(`(?m)^sops:\s*(#.*)?$`)
+	mdLinkRe         = regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)`)
+	yamlKVRe         = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:\s*(.*)$`)
+	pythonShebangRe  = regexp.MustCompile(`^#!.*\bpython[0-9.]*\b`)
+	inlinePythonRe   = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
+
+	skipDirs = map[string]bool{
+		".git":         true,
+		".scratch":     true,
+		".worktrees":   true,
+		"node_modules": true,
+		"target":       true,
+		"result":       true,
+	}
+
+	binaryExts = map[string]bool{
+		".png":  true,
+		".jpg":  true,
+		".jpeg": true,
+		".webp": true,
+		".gif":  true,
+		".otf":  true,
+		".ttf":  true,
+		".gz":   true,
+		".crx":  true,
+		".ico":  true,
+		".pdf":  true,
+	}
+)
+
+const baselineRelPath = "pkgs/nix-hygiene/legacy-python-baseline.txt"
+
+func stripNixLineComment(line string) string {
+	inQuotes := false
+	escaped := false
+	for i := range len(line) {
+		ch := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inQuotes {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuotes = !inQuotes
+		} else if ch == '#' && !inQuotes {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func walkRepoFiles(root string, fn func(rel, full string) error) error {
+	return filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if full == root {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if skipDirs[name] || strings.HasPrefix(name, "result-") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(root, full)
+		if err != nil {
+			return err
+		}
+		return fn(filepath.ToSlash(rel), full)
+	})
+}
+
+func checkNixFiles(root string) []string {
+	var errs []string
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if filepath.Ext(rel) != ".nix" {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: unreadable (%v)", rel, err))
+			return nil
+		}
+		lines := strings.Split(string(data), "\n")
+		for i, raw := range lines {
+			lineno := i + 1
+			code := stripNixLineComment(raw)
+			if rel != "flake.nix" && unstableImportRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-local-unstable-import] Take `unstable-pkgs` as a module argument instead of importing `inputs.nixpkgs-unstable`.",
+					rel, lineno,
+				))
+			}
+			if topLevelWithRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-top-level-with] Remove top-level `with`; qualify references explicitly or scope `with` inside `home.packages`/`buildInputs`.",
+					rel, lineno,
+				))
+			}
+			if m := impureNixRe.FindString(code); m != "" {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-impure-nix] Found `%s`; use explicit flake inputs (`inputs.nixpkgs`) and host `system` from `machines.toml`.",
+					rel, lineno, m,
+				))
+			}
+		}
+		return nil
+	})
+	return errs
+}
+
+type flakeLock struct {
+	Nodes map[string]struct {
+		Inputs map[string]any `json:"inputs"`
+	} `json:"nodes"`
+}
+
+func resolveFlakeInput(lock *flakeLock, ref any) (string, bool) {
+	switch v := ref.(type) {
+	case string:
+		return v, true
+	case []any:
+		cur := "root"
+		for _, stepRaw := range v {
+			step, ok := stepRaw.(string)
+			if !ok {
+				return "", false
+			}
+			node, exists := lock.Nodes[cur]
+			if !exists {
+				return "", false
+			}
+			next, ok := node.Inputs[step]
+			if !ok {
+				return "", false
+			}
+			resolved, ok := resolveFlakeInput(lock, next)
+			if !ok {
+				return "", false
+			}
+			cur = resolved
+		}
+		return cur, true
+	default:
+		return "", false
+	}
+}
+
+func checkFlakeLockFollows(root string) []string {
+	lockPath := filepath.Join(root, "flake.lock")
+	data, err := os.ReadFile(lockPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return []string{fmt.Sprintf("flake.lock: unreadable (%v)", err)}
+	}
+	var lock flakeLock
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return []string{fmt.Sprintf("flake.lock: [flake-nixpkgs-follows] invalid JSON (%v)", err)}
+	}
+	rootNode, ok := lock.Nodes["root"]
+	if !ok {
+		return []string{"flake.lock: [flake-nixpkgs-follows] Missing root node."}
+	}
+	rootNixpkgs, ok := rootNode.Inputs["nixpkgs"].(string)
+	if !ok || rootNixpkgs == "" {
+		return []string{"flake.lock: [flake-nixpkgs-follows] Missing root `nixpkgs` input."}
+	}
+
+	names := make([]string, 0, len(lock.Nodes))
+	for name := range lock.Nodes {
+		if name != "root" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+
+	var errs []string
+	for _, name := range names {
+		ref, has := lock.Nodes[name].Inputs["nixpkgs"]
+		if !has {
+			continue
+		}
+		target, ok := resolveFlakeInput(&lock, ref)
+		if !ok || target != rootNixpkgs {
+			errs = append(errs, fmt.Sprintf(
+				"flake.lock: [flake-nixpkgs-follows] Input `%s` resolves `nixpkgs` to `%s` instead of `%s`. Add `inputs.nixpkgs.follows = \"nixpkgs\";` in `flake.nix` and relock.",
+				name, target, rootNixpkgs,
+			))
+		}
+	}
+	return errs
+}
+
+func checkSecrets(root string) []string {
+	var errs []string
+	secretsDir := filepath.Join(root, "secrets")
+	if info, err := os.Stat(secretsDir); err == nil && info.IsDir() {
+		_ = filepath.WalkDir(secretsDir, func(full string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(d.Name()) != ".yaml" {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, full)
+			rel = filepath.ToSlash(rel)
+			data, err := os.ReadFile(full)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("%s: [sops-encrypted-secrets] unreadable (%v)", rel, err))
+				return nil
+			}
+			if !sopsKeyRe.Match(data) {
+				errs = append(errs, fmt.Sprintf(
+					"%s: [sops-encrypted-secrets] Missing top-level `sops:` metadata; encrypt this file with `sops -e -i %s` before staging.",
+					rel, rel,
+				))
+			}
+			return nil
+		})
+	}
+
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if strings.HasPrefix(rel, "pkgs/nix-hygiene/cmd/nix-hygiene/") {
+			return nil
+		}
+		if binaryExts[strings.ToLower(filepath.Ext(rel))] {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		if pemKeyRe.Match(data) {
+			errs = append(errs, fmt.Sprintf(
+				"%s: [no-plaintext-private-key] Found unencrypted PEM private key header; encrypt with sops-nix and remove plaintext.",
+				rel,
+			))
+		}
+		return nil
+	})
+	return errs
+}
+
+func parseSimpleFrontmatter(text string) (map[string]string, error) {
+	if !strings.HasPrefix(text, "---\n") {
+		return nil, fmt.Errorf("missing YAML frontmatter (`--- ... ---`)")
+	}
+	rest := text[4:]
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
+		return nil, fmt.Errorf("unterminated YAML frontmatter")
+	}
+	after := rest[end+4:]
+	if after != "" && !strings.HasPrefix(after, "\n") {
+		return nil, fmt.Errorf("malformed YAML frontmatter delimiter")
+	}
+	block := rest[:end]
+	fields := map[string]string{}
+	scanner := bufio.NewScanner(strings.NewReader(block))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		m := yamlKVRe.FindStringSubmatch(line)
+		if m == nil {
+			return nil, fmt.Errorf("unexpected frontmatter line %q", line)
+		}
+		key, val := m[1], strings.TrimSpace(m[2])
+		if val == "" {
+			fields[key] = ""
+			continue
+		}
+		if (strings.HasPrefix(val, "\"") && strings.HasSuffix(val, "\"") && len(val) >= 2) ||
+			(strings.HasPrefix(val, "'") && strings.HasSuffix(val, "'") && len(val) >= 2) {
+			fields[key] = val[1 : len(val)-1]
+			continue
+		}
+		if strings.Contains(val, ": ") {
+			return nil, fmt.Errorf("unquoted `: ` in %q value; quote the YAML string", key)
+		}
+		fields[key] = val
+	}
+	return fields, nil
+}
+
+func checkPortableSkills(root string) []string {
+	skillsDir := filepath.Join(root, "home", "cli", "portable-skills")
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return nil
+	}
+	var errs []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		skillPath := filepath.Join(skillsDir, entry.Name(), "SKILL.md")
+		rel := filepath.ToSlash(filepath.Join("home", "cli", "portable-skills", entry.Name(), "SKILL.md"))
+		data, err := os.ReadFile(skillPath)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: [portable-skill-frontmatter] Missing `SKILL.md` in portable skill directory `%s`.", rel, entry.Name()))
+			continue
+		}
+		fields, err := parseSimpleFrontmatter(string(data))
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: [portable-skill-frontmatter] %v.", rel, err))
+			continue
+		}
+		if strings.TrimSpace(fields["name"]) == "" || strings.TrimSpace(fields["description"]) == "" {
+			errs = append(errs, fmt.Sprintf("%s: [portable-skill-frontmatter] Frontmatter must define non-empty `name` and `description`.", rel))
+		}
+	}
+	return errs
+}
+
+func checkDomainDocsAndScratch(root string) []string {
+	var errs []string
+	gitignorePath := filepath.Join(root, ".gitignore")
+	if data, err := os.ReadFile(gitignorePath); err == nil {
+		found := false
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.TrimSpace(line) == "/.scratch/" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			errs = append(errs, ".gitignore: [scratch-gitignored] Add `/.scratch/` to `.gitignore` so private local tickets are never staged.")
+		}
+	}
+
+	var docFiles []string
+	glossaryMap := filepath.Join(root, "GLOSSARY-MAP.md")
+	if _, err := os.Stat(glossaryMap); err == nil {
+		docFiles = append(docFiles, glossaryMap)
+	}
+	if matches, err := filepath.Glob(filepath.Join(root, "docs", "agents", "*.md")); err == nil {
+		slices.Sort(matches)
+		docFiles = append(docFiles, matches...)
+	}
+
+	for _, doc := range docFiles {
+		rel, _ := filepath.Rel(root, doc)
+		rel = filepath.ToSlash(rel)
+		data, err := os.ReadFile(doc)
+		if err != nil {
+			continue
+		}
+		for _, m := range mdLinkRe.FindAllStringSubmatch(string(data), -1) {
+			target := m[1]
+			if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") {
+				continue
+			}
+			resolved := filepath.Join(filepath.Dir(doc), target)
+			if _, err := os.Stat(resolved); err != nil {
+				errs = append(errs, fmt.Sprintf(
+					"%s: [domain-doc-links] Broken relative link `%s`; fix path or create target file.",
+					rel, target,
+				))
+			}
+		}
+	}
+	return errs
+}
+
+func hasPythonShebang(full string) bool {
+	f, err := os.Open(full)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 128)
+	n, _ := f.Read(buf)
+	if n == 0 {
+		return false
+	}
+	firstLine := string(buf[:n])
+	if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+		firstLine = firstLine[:idx]
+	}
+	return pythonShebangRe.MatchString(firstLine)
+}
+
+func countInlinePythonHeredocs(full string) int {
+	data, err := os.ReadFile(full)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, raw := range strings.Split(string(data), "\n") {
+		code := stripNixLineComment(raw)
+		if inlinePythonRe.MatchString(code) {
+			count++
+		}
+	}
+	return count
+}
+
+func checkNoNewPythonScripts(root string) []string {
+	baselinePath := filepath.Join(root, baselineRelPath)
+	allowedFiles := map[string]bool{}
+	allowedInline := map[string]int{}
+	if data, err := os.ReadFile(baselinePath); err == nil {
+		for _, raw := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(line, "inline:"); ok {
+				if sep := strings.LastIndex(rest, ":"); sep > 0 {
+					var count int
+					if _, err := fmt.Sscanf(rest[sep+1:], "%d", &count); err == nil && count > 0 {
+						allowedInline[rest[:sep]] = count
+						continue
+					}
+				}
+			}
+			allowedFiles[line] = true
+		}
+	} else if !os.IsNotExist(err) {
+		return []string{fmt.Sprintf("%s: unreadable (%v)", baselineRelPath, err)}
+	}
+
+	seenFiles := map[string]bool{}
+	seenInline := map[string]int{}
+	var errs []string
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if strings.HasPrefix(rel, "pkgs/nix-hygiene/") {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(rel))
+		if binaryExts[ext] {
+			return nil
+		}
+		if ext == ".py" || hasPythonShebang(full) {
+			seenFiles[rel] = true
+			if !allowedFiles[rel] {
+				errs = append(errs, fmt.Sprintf(
+					"%s: [no-new-python-scripts] New Python script is not allowed (ADR-0012). Write automation and helper scripts in Go instead.",
+					rel,
+				))
+			}
+			return nil
+		}
+		if ext == ".nix" || ext == ".sh" {
+			if n := countInlinePythonHeredocs(full); n > 0 {
+				seenInline[rel] = n
+				allowed := allowedInline[rel]
+				if n > allowed {
+					errs = append(errs, fmt.Sprintf(
+						"%s: [no-new-python-scripts] Found %d inline Python heredoc(s) (baseline allows %d, ADR-0012). Write automation and helper scripts in Go instead.",
+						rel, n, allowed,
+					))
+				}
+			}
+		}
+		return nil
+	})
+
+	var staleFiles []string
+	for path := range allowedFiles {
+		if !seenFiles[path] {
+			staleFiles = append(staleFiles, path)
+		}
+	}
+	slices.Sort(staleFiles)
+	for _, path := range staleFiles {
+		errs = append(errs, fmt.Sprintf(
+			"%s: [stale-python-baseline] Remove retired Python file `%s` from the baseline (ratchet down).",
+			baselineRelPath, path,
+		))
+	}
+
+	var staleInline []string
+	for path, allowed := range allowedInline {
+		if seenInline[path] < allowed {
+			staleInline = append(staleInline, path)
+		}
+	}
+	slices.Sort(staleInline)
+	for _, path := range staleInline {
+		errs = append(errs, fmt.Sprintf(
+			"%s: [stale-python-baseline] Ratchet down `inline:%s:%d` to %d in the baseline.",
+			baselineRelPath, path, allowedInline[path], seenInline[path],
+		))
+	}
+	return errs
+}
+
+func runAllChecks(root string) []string {
+	var errs []string
+	errs = append(errs, checkNixFiles(root)...)
+	errs = append(errs, checkFlakeLockFollows(root)...)
+	errs = append(errs, checkSecrets(root)...)
+	errs = append(errs, checkPortableSkills(root)...)
+	errs = append(errs, checkDomainDocsAndScratch(root)...)
+	errs = append(errs, checkNoNewPythonScripts(root)...)
+	return errs
+}
+
+func main() {
+	root := "."
+	if len(os.Args) > 1 {
+		root = os.Args[1]
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nix-hygiene: %v\n", err)
+		os.Exit(1)
+	}
+	errs := runAllChecks(absRoot)
+	if len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		os.Exit(1)
+	}
+}

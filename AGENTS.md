@@ -22,6 +22,7 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 - **Unstable packages**: take `unstable-pkgs` from module arguments (`flake.nix` instantiates one shared set per host). Never call `import inputs.nixpkgs-unstable` inside a module.
 - **Flake inputs**: pin transitive nixpkgs dependencies with `inputs.nixpkgs.follows = "nixpkgs"`, update selectively with `nix flake update <name>`, and keep `flake.lock` intact.
 - **Package scope**: add user apps/dotfiles under `home/` (`home.packages`) and system-wide tools/services under `system/` (`environment.systemPackages`). Use `.override` / `.overrideAttrs` before adding an overlay; inside overlays use `final` for dependencies and `prev` for the modified package.
+- **Automation language**: write all new automation, CLIs, and deterministic helper scripts in **Go** (see `docs/adr/0012-go-for-automation-scripts.md`). `checks.<system>.nix-hygiene` blocks new `.py` files outside the shrinking legacy baseline (`pkgs/nix-hygiene/legacy-python-baseline.txt`).
 - **Secrets**: encrypt with **sops-nix** (`secrets/*.yaml`, age keys in `.sops.yaml`) and pass decrypted runtime paths (`config.sops.secrets.<name>.path` → `/run/secrets/`). Never inline plaintext secrets in Nix expressions.
 - **Stage new flake files immediately**: Nix flakes evaluate only the Git index. Run `git add <path>` right after creating any new file the flake reads (modules, packages, patches, scripts, assets) before running checks or rebuilds — no need to commit. **Exception**: never stage `/.scratch/` (gitignored local tickets).
 - **Operational runbooks**: consult `docs/*.md` when modifying `maui`, `workstation` KVM guests (`workstation-worker`, `workstation-k8s-vm`), Polkit GUI elevation, `noctalia-nix-rebuild`, agent browsers, or Shared Vault recovery.
@@ -39,6 +40,6 @@ After requested changes that require Nix activation, automatically start or join
 
 After every non-trivial task (multi-file change, debugging/incident, new workflow, or any task that hit rework — skip for trivial edits and pure Q&A), close with a compact 3-bullet retro (or run `/retro` for deep sessions):
 
-1. **Determinism**: identify any manual step, prose rule, or LLM judgment that belongs in `scripts/nix-hygiene-check.py`, a Nix assertion, or a deterministic script.
+1. **Determinism**: identify any manual step, prose rule, or LLM judgment that belongs in `pkgs/nix-hygiene`, a Nix assertion, or a deterministic Go CLI.
 2. **Automation & cost**: identify any repeated lookup, rebuild wait, or context bloat to eliminate.
 3. **Guardrail**: propose one concrete follow-up guardrail — or explicitly write `None` when nothing warrants one.
