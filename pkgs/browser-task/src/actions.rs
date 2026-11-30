@@ -1361,7 +1361,7 @@ pub fn execute(
     }
 }
 
-fn extract_url_host(url: &str) -> Result<(&str, String), String> {
+fn extract_url_host(url: &str, reject_non_default_port: bool) -> Result<(&str, String), String> {
     let (scheme, rest) = if let Some(r) = url.strip_prefix("https://") {
         ("https", r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -1376,11 +1376,18 @@ fn extract_url_host(url: &str) -> Result<(&str, String), String> {
     if authority.is_empty() || authority.contains('@') {
         return Err("download URL authority is invalid".into());
     }
-    let host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let (host_raw, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if reject_non_default_port {
+        if let Some(p) = port_opt {
+            if !(scheme == "https" && p == "443") {
+                return Err("download URL with non-default port is not allowed".into());
+            }
+        }
+    }
+    let host = host_raw.to_ascii_lowercase();
     if host.is_empty() {
         return Err("download URL has no host".into());
     }
@@ -1388,7 +1395,8 @@ fn extract_url_host(url: &str) -> Result<(&str, String), String> {
 }
 
 fn url_allowed_by_hosts(url: &str, allowed_hosts: Option<&[String]>) -> Result<(), String> {
-    let (scheme, host) = extract_url_host(url)?;
+    let has_allowlist = allowed_hosts.is_some_and(|l| !l.is_empty());
+    let (scheme, host) = extract_url_host(url, has_allowlist)?;
     let Some(list) = allowed_hosts else {
         return Ok(());
     };
@@ -1666,13 +1674,27 @@ fn download(
             if ev["sessionId"].as_str() != Some(dl_session.as_str()) {
                 continue;
             }
-            if ev["method"].as_str() != Some("Fetch.requestPaused") {
+            let method = ev["method"].as_str().unwrap_or("");
+            if method == "Page.frameStoppedLoading" || method == "Page.loadEventFired" {
+                return Err("download navigation finished without file response".into());
+            }
+            if method != "Fetch.requestPaused" {
                 continue;
             }
             let params = &ev["params"];
             let req_id = params["requestId"].as_str().unwrap_or("");
             if req_id.is_empty() {
                 continue;
+            }
+            if let Some(err_reason) = params.get("responseErrorReason").and_then(Value::as_str) {
+                let _ = cdp.call(
+                    "Fetch.failRequest",
+                    json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                );
+                return Err(format!("download network error: {err_reason}"));
             }
             let req_url = params["request"]["url"].as_str().unwrap_or("");
             let has_response = params.get("responseStatusCode").and_then(Value::as_i64);
@@ -1749,6 +1771,33 @@ fn download(
                 return Err(format!("download failed with HTTP {status}"));
             }
 
+            let suggested = response_header(headers, "content-disposition")
+                .and_then(parse_content_disposition_filename)
+                .unwrap_or_default();
+            let content_type = response_header(headers, "content-type")
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let has_attachment_disp = response_header(headers, "content-disposition")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("attachment"));
+            let suggested_is_html = {
+                let low = suggested.to_ascii_lowercase();
+                low.ends_with(".html") || low.ends_with(".htm")
+            };
+            if content_type == "text/html" && !has_attachment_disp && !suggested_is_html {
+                let _ = cdp.call(
+                    "Fetch.failRequest",
+                    json!({ "requestId": req_id, "errorReason": "Aborted" }),
+                    Some(&dl_session),
+                    deadline,
+                    cancel,
+                );
+                return Err("download returned an unexpected inline HTML page".into());
+            }
+
             if let Some(cl) = response_header(headers, "content-length") {
                 if let Ok(len) = cl.trim().parse::<u64>() {
                     if len > limit {
@@ -1764,13 +1813,55 @@ fn download(
                 }
             }
 
-            let body_resp = cdp.call(
-                "Fetch.getResponseBody",
+            let stream_resp = cdp.call(
+                "Fetch.takeResponseBodyAsStream",
                 json!({ "requestId": req_id }),
                 Some(&dl_session),
                 deadline,
                 cancel,
             )?;
+            let stream_handle = stream_resp["stream"]
+                .as_str()
+                .ok_or_else(|| "Fetch.takeResponseBodyAsStream did not return stream handle".to_string())?
+                .to_owned();
+
+            let mut bytes: Vec<u8> = Vec::new();
+            let stream_res = (|| -> Result<(), String> {
+                loop {
+                    let chunk = cdp.call(
+                        "IO.read",
+                        json!({ "handle": stream_handle, "size": 65536 }),
+                        Some(&dl_session),
+                        deadline,
+                        cancel,
+                    )?;
+                    let data = chunk["data"].as_str().unwrap_or("");
+                    if !data.is_empty() {
+                        let decoded = if chunk["base64Encoded"].as_bool().unwrap_or(false) {
+                            base64::engine::general_purpose::STANDARD
+                                .decode(data)
+                                .map_err(|e| format!("failed to decode stream chunk: {e}"))?
+                        } else {
+                            data.as_bytes().to_vec()
+                        };
+                        if (bytes.len() as u64).saturating_add(decoded.len() as u64) > limit {
+                            return Err(format!("downloaded file exceeded max_bytes limit ({limit})"));
+                        }
+                        bytes.extend_from_slice(&decoded);
+                    }
+                    if chunk["eof"].as_bool().unwrap_or(false) {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
+            let _ = cdp.call(
+                "IO.close",
+                json!({ "handle": stream_handle }),
+                Some(&dl_session),
+                deadline,
+                cancel,
+            );
             let _ = cdp.call(
                 "Fetch.failRequest",
                 json!({ "requestId": req_id, "errorReason": "Aborted" }),
@@ -1778,36 +1869,19 @@ fn download(
                 deadline,
                 cancel,
             );
+            stream_res?;
 
-            let raw_body = body_resp["body"].as_str().unwrap_or("");
-            let bytes = if body_resp["base64Encoded"].as_bool().unwrap_or(false) {
-                base64::engine::general_purpose::STANDARD
-                    .decode(raw_body)
-                    .map_err(|e| format!("failed to decode downloaded response body: {e}"))?
-            } else {
-                raw_body.as_bytes().to_vec()
-            };
             let actual_bytes = bytes.len() as u64;
             if actual_bytes == 0 {
                 return Err("downloaded file is empty".into());
             }
-            if actual_bytes > limit {
-                return Err(format!(
-                    "downloaded file exceeded max_bytes ({actual_bytes} > {limit})"
-                ));
-            }
 
-            let suggested = response_header(headers, "content-disposition")
-                .and_then(parse_content_disposition_filename)
-                .unwrap_or_default();
-            let content_type = response_header(headers, "content-type")
-                .unwrap_or("")
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            let safe_name = sanitize_download_filename(&suggested);
+            let raw_name = if !suggested.trim().is_empty() {
+                suggested.clone()
+            } else {
+                default_filename_for_mime(&content_type).to_owned()
+            };
+            let safe_name = sanitize_download_filename(&raw_name);
             let final_name = write_file_excl_at(dir_fd.as_raw_fd(), &safe_name, &bytes)?;
             let final_path = canonical_dest.join(&final_name);
 
@@ -1834,6 +1908,22 @@ fn download(
         );
     }
     result
+}
+
+fn default_filename_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "application/pdf" => "download.pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "download.docx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "download.pptx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "download.xlsx",
+        "text/csv" => "download.csv",
+        "text/plain" => "download.txt",
+        "text/html" => "download.html",
+        "image/png" => "download.png",
+        "image/jpeg" => "download.jpg",
+        "application/zip" => "download.zip",
+        _ => "download.bin",
+    }
 }
 
 fn user_action(
