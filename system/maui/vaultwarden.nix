@@ -42,7 +42,7 @@ in
       recommendedProxySettings = true;
       extraConfig = ''
         allow 127.0.0.1;
-        allow 192.168.10.0/24;
+        allow 192.168.10.75;
         allow 192.168.50.0/24;
         allow 192.168.60.0/24;
         deny all;

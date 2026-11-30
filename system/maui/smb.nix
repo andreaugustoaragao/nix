@@ -16,7 +16,7 @@
         "min receivefile size" = 16384;
         #max protocol = smb2
         # note: localhost is the ipv6 localhost ::1
-        "hosts allow" = "192.168.10. 192.168.20. 127.0.0.1 localhost";
+        "hosts allow" = "192.168.10.75 192.168.20. 127.0.0.1 localhost";
         "hosts deny" = "0.0.0.0/0";
         "server min protocol" = "SMB3_11";
         "smb ports" = "445";
