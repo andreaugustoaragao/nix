@@ -389,6 +389,7 @@ type verifiedSnapshot struct {
 	RestoredManifest map[string]fileRecord
 	StagedPatch      string
 	Head             string
+	Branch           string
 }
 
 // Test seam invoked between archiveAndVerify and verifyQuiescentBeforeRemove.
@@ -512,6 +513,7 @@ func archiveAndVerify(repo string, audit worktreeAudit, backupRoot string) (veri
 		RestoredManifest: restoredManifest,
 		StagedPatch:      stagedOut,
 		Head:             audit.Entry.Head,
+		Branch:           audit.Entry.Branch,
 	}, nil
 }
 
@@ -528,8 +530,25 @@ func verifyQuiescentBeforeRemove(wtPath string, snap verifiedSnapshot) error {
 		return fmt.Errorf("active git ops started during backup: %s", strings.Join(ops, ","))
 	}
 	if isUnbornHead(snap.Head) {
-		if headOut, err := runGit(wtPath, "rev-parse", "--verify", "HEAD"); err == nil {
-			return fmt.Errorf("unborn HEAD received a commit during backup (%s)", strings.TrimSpace(headOut))
+		if snap.Branch == "" {
+			return fmt.Errorf("cannot verify unborn HEAD without symbolic branch")
+		}
+		symOut, err := runGit(wtPath, "symbolic-ref", "HEAD")
+		if err != nil {
+			return fmt.Errorf("recheck symbolic-ref HEAD: %w", err)
+		}
+		symRef := strings.TrimSpace(symOut)
+		if symRef != snap.Branch {
+			return fmt.Errorf("symbolic HEAD changed during backup (%s -> %s)", snap.Branch, symRef)
+		}
+		cmd := exec.Command("git", "-C", wtPath, "show-ref", "--exists", symRef)
+		err = cmd.Run()
+		if err == nil {
+			return fmt.Errorf("unborn branch %s received a commit during backup", symRef)
+		}
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+			return fmt.Errorf("recheck unborn branch %s: %w", symRef, err)
 		}
 	} else {
 		headOut, err := runGit(wtPath, "rev-parse", "HEAD")

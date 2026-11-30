@@ -349,3 +349,31 @@ func TestUnbornHeadWorktreeArchivesAndRemoves(t *testing.T) {
 		t.Fatalf("restored draft.txt: got %q (err=%v), want unborn-work", string(got), err)
 	}
 }
+
+func TestUnbornHeadAbortsWhenSymbolicBranchSwitches(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "unborn-switch-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "init", "-b", "main")
+
+	wt := filepath.Join(t.TempDir(), "wt-orphan-switch")
+	mustGit(t, repo, "worktree", "add", "--orphan", "-b", "chief/orphan-a", wt)
+	if err := os.WriteFile(filepath.Join(wt, "draft.txt"), []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	beforeFinalVerifyHook = func(wtPath string) {
+		_ = exec.Command("git", "-C", wtPath, "symbolic-ref", "HEAD", "refs/heads/chief/orphan-b").Run()
+	}
+	t.Cleanup(func() { beforeFinalVerifyHook = nil })
+
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc == 0 {
+		t.Fatalf("expected abort when unborn symbolic HEAD switched during backup")
+	}
+	got, err := os.ReadFile(filepath.Join(wt, "draft.txt"))
+	if err != nil || string(got) != "keep\n" {
+		t.Fatalf("expected checkout preserved after symbolic HEAD switch, got %q (err=%v)", string(got), err)
+	}
+}
