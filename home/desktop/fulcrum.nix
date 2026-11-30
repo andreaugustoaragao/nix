@@ -7,10 +7,12 @@
 }:
 let
   pin = builtins.fromJSON (builtins.readFile ./fulcrum-source.json);
-  source = pkgs.fetchzip {
+  # Use builtins.fetchTarball instead of pkgs.fetchzip so calling
+  # `${source}/desktop/package.nix` does not require IFD during evaluation.
+  source = builtins.fetchTarball {
     name = "fulcrum-desktop-source";
     url = "https://github.com/andrearagao/fulcrum/archive/${pin.revision}.tar.gz";
-    inherit (pin) hash;
+    sha256 = pin.hash;
   };
   cfg = config.my.fulcrum.desktop;
 in

@@ -28,38 +28,44 @@ let
       exec record-call "$@"
     '';
   };
+  settings = import ./noctalia-settings.nix {
+    inherit
+      lib
+      pkgs
+      wallpapers
+      personalOnly
+      lockScreen
+      appearance
+      ;
+    inherit (config.home) homeDirectory;
+    inherit (config.my) displays;
+    showTemperatures = !isVm;
+    allowEmptyPassword = hostName == "workstation";
+  };
+  rawConfig = (pkgs.formats.toml { }).generate "config.toml" settings;
+  validatedConfig = pkgs.runCommand "noctalia-config.toml" { } ''
+    ${lib.getExe package} config validate ${rawConfig}
+    cp ${rawConfig} $out
+  '';
 in
 {
-  imports = lib.optionals useNoctalia [ (package.src + "/nix/home-module.nix") ];
-
+  # Manage Noctalia directly here instead of importing `package.src + "/nix/home-module.nix"`
+  # (an IFD that forces realizing Linux fetchFromGitHub derivations during `nix flake check --no-build`
+  # on Darwin hosts). Preserves build-time `noctalia config validate` and the exact upstream unit.
   config = lib.optionalAttrs useNoctalia {
-    programs.noctalia = {
-      enable = true;
-      inherit package;
-      systemd.enable = true;
-      settings = import ./noctalia-settings.nix {
-        inherit
-          lib
-          pkgs
-          wallpapers
-          personalOnly
-          lockScreen
-          appearance
-          ;
-        inherit (config.home) homeDirectory;
-        inherit (config.my) displays;
-        showTemperatures = !isVm;
-        allowEmptyPassword = hostName == "workstation";
-      };
-    };
+    xdg.configFile."noctalia/config.toml".source = validatedConfig;
 
     home.packages = [
+      package
       recorder
       rebuild
     ];
 
     systemd.user.services.noctalia = {
       Unit = {
+        Description = "Noctalia - A lightweight Wayland shell and bar";
+        Documentation = "https://docs.noctalia.dev/noctalia/";
+        PartOf = [ config.wayland.systemd.target ];
         ConditionEnvironment = "WAYLAND_DISPLAY";
         Conflicts = [
           "dms.service"
@@ -69,9 +75,17 @@ in
           "wl-hyprpaper.service"
           "wl-eww.service"
         ];
-        After = [ "dms.service" ];
+        After = [
+          config.wayland.systemd.target
+          "dms.service"
+        ];
+        Before = lib.remove config.wayland.systemd.target [ "graphical-session.target" ];
+        X-Restart-Triggers = [ "${config.xdg.configFile."noctalia/config.toml".source}" ];
       };
       Service = {
+        Type = "notify";
+        ExecStart = lib.getExe package;
+        Restart = "on-failure";
         Slice = "session.slice";
         CPUWeight = 1000;
         IOWeight = 1000;
@@ -92,6 +106,7 @@ in
           }:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
         ];
       };
+      Install.WantedBy = [ config.wayland.systemd.target ];
     };
   };
 }

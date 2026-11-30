@@ -1155,16 +1155,21 @@
                 touch "$out"
               '';
           herdr-layout-adoption =
+            let
+              hasWorkIntake = self.packages.${system} ? fulcrum-work-intake;
+            in
             pkgs.runCommand "check-herdr-layout-adoption"
               {
                 nativeBuildInputs = [
                   pkgs.python3
-                  self.packages.${system}.fulcrum-work-intake
-                ];
+                ]
+                ++ pkgs.lib.optional hasWorkIntake self.packages.${system}.fulcrum-work-intake;
               }
               ''
-                WORK_INTAKE_BIN=${pkgs.lib.getExe' self.packages.${system}.fulcrum-work-intake "work-intake"} \
-                  PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/herdr-configure.test.py
+                ${pkgs.lib.optionalString hasWorkIntake ''
+                  export WORK_INTAKE_BIN=${pkgs.lib.getExe' self.packages.${system}.fulcrum-work-intake "work-intake"}
+                ''}
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/herdr-configure.test.py
                 touch "$out"
               '';
           agent-desktop-parity = import ./home/cli/agent-parity-check.nix {
