@@ -76,6 +76,11 @@
       url = "git+ssh://git@github-work/andrearagao/fulcrum.git?ref=main";
       flake = false;
     };
+    # Release the workstation independently of the Parallels VM.
+    fulcrum-workstation-src = {
+      url = "git+ssh://git@github-work/andrearagao/fulcrum.git?ref=main";
+      flake = false;
+    };
 
   };
 
@@ -91,6 +96,8 @@
     }@inputs:
     let
       metadata = builtins.fromTOML (builtins.readFile ./machines.toml);
+      fulcrumInputFor =
+        system: if system == "x86_64-linux" then "fulcrum-workstation-src" else "fulcrum-src";
 
       # Get username for the platform
       getUserName = user: _host: user.name;
@@ -170,6 +177,8 @@
         # hyprpolkitagent) are not autostarted so DMS owns the screen.
         useDms = desktopShellFor host == "dms";
         useNoctalia = desktopShellFor host == "noctalia";
+        useFulcrumV2 = host.useFulcrumV2 or false;
+        fulcrumSourceInput = fulcrumInputFor host.platform;
         # Per-host connector name map. The DMS config (and anywhere else
         # this flake references monitor outputs by name) thinks in
         # canonical dp1/dp2 slots — landscape primary on the right,
@@ -406,6 +415,7 @@
           agents = pkgs.callPackage ./pkgs/agent-binaries { };
           ubTools = pkgs.callPackage ./pkgs/ub-tools.nix { };
           umlViewer = pkgs.callPackage ./pkgs/uml-viewer.nix { };
+          fulcrumSource = inputs.${fulcrumInputFor system};
         in
         {
           inherit (agents) codex pi cursor-agent;
@@ -469,21 +479,21 @@
           vereda = pkgs.callPackage ./pkgs/vereda.nix { };
           vitals = pkgs.callPackage ./pkgs/vitals.nix { };
           fulcrum-vault-v2 = pkgs.callPackage ./pkgs/vault-v2.nix {
-            src = inputs.fulcrum-src;
+            src = fulcrumSource;
           };
           fulcrum-work-intake = pkgs.callPackage ./pkgs/fulcrum-work-intake.nix {
-            src = inputs.fulcrum-src;
+            src = fulcrumSource;
           };
           fulcrum-activate = pkgs.callPackage ./pkgs/fulcrum-activate.nix { };
           fulcrum-node-modules = pkgs.callPackage ./pkgs/fulcrum-node-modules.nix {
-            src = inputs.fulcrum-src;
+            src = fulcrumSource;
           };
           fulcrum-v2-web-node-modules = pkgs.callPackage ./pkgs/fulcrum-v2-web-node-modules.nix {
-            src = inputs.fulcrum-src;
+            src = fulcrumSource;
           };
           fulcrum-app = pkgs.callPackage ./pkgs/fulcrum-app.nix {
-            src = inputs.fulcrum-src;
-            sourceRevision = inputs.fulcrum-src.rev;
+            src = fulcrumSource;
+            sourceRevision = fulcrumSource.rev;
             fulcrumNodeModules = self.packages.${system}.fulcrum-node-modules;
             fulcrumV2WebNodeModules = self.packages.${system}.fulcrum-v2-web-node-modules;
           };
@@ -1126,6 +1136,7 @@
               '';
           fulcrum-packaged-runtime = import ./home/services/fulcrum-release-check.nix {
             inherit pkgs home-manager;
+            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
           };
           notes-sync =
             pkgs.runCommand "check-notes-sync"
@@ -1278,14 +1289,15 @@
               inc = vaultPkg.includesRelPath;
               wiPkg = self.packages.${system}.fulcrum-work-intake;
               wiInc = wiPkg.includesRelPath;
+              fulcrumSource = inputs.${fulcrumInputFor system};
               appA = pkgs.callPackage ./pkgs/fulcrum-app.nix {
-                src = inputs.fulcrum-src;
+                src = fulcrumSource;
                 sourceRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
                 fulcrumNodeModules = self.packages.${system}.fulcrum-node-modules;
                 fulcrumV2WebNodeModules = self.packages.${system}.fulcrum-v2-web-node-modules;
               };
               appB = pkgs.callPackage ./pkgs/fulcrum-app.nix {
-                src = inputs.fulcrum-src;
+                src = fulcrumSource;
                 sourceRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
                 fulcrumNodeModules = self.packages.${system}.fulcrum-node-modules;
                 fulcrumV2WebNodeModules = self.packages.${system}.fulcrum-v2-web-node-modules;

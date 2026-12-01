@@ -24,6 +24,24 @@ Fulcrum Desktop has a separate source revision and unpacked SHA256 in
 `home/desktop/fulcrum-source.json`. Its Nix derivation fetches that fixed source
 archive. It does not read a development checkout or the runtime's Git history.
 
+## Workstation installation
+
+The workstation's Fulcrum web app shortcut opens `https://localhost:3102`.
+Both HTTPS listeners (3100 and 3102) bind to loopback. Home Manager pins the
+workstation's existing Fulcrum server certificate in the browser NSS database.
+Fulcrum uses the existing local notes checkout. Fulcrum, the scheduler and the
+Vault index keep separate local state under `~/.local/share/fulcrum-v2`. The optional v2
+integrations load their environment from `~/.local/share/fulcrum-v2/app/.env`.
+The workstation provisions the pinned MiniLM model through Nix. To populate
+vectors in an existing keyword-only index, run
+`shared-vault reindex --socket "$XDG_RUNTIME_DIR/shared-vault-v2/api.sock" --force`.
+
+The x86_64 packages use the `fulcrum-workstation-src` input. Update that input
+and build `fulcrum-app`, `fulcrum-vault-v2` and `fulcrum-work-intake` before
+activating with the desktop rebuild flow. If Nix reports a fixed-output hash
+mismatch, record the new x86_64 hash in the corresponding dependency hash file
+and rebuild. The `fulcrum-src` and desktop pins track the Parallels VM.
+
 ## Restore code and configuration
 
 Use the `prl-dev-vm` NixOS host configuration on `aarch64-linux`. Other hosts still

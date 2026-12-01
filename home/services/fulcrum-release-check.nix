@@ -1,4 +1,8 @@
-{ pkgs, home-manager }:
+{
+  pkgs,
+  home-manager,
+  workstationHome,
+}:
 let
   inherit (pkgs) lib;
   fixtureHome = "/home/fulcrum-release-fixture";
@@ -44,8 +48,14 @@ let
     }).config.systemd.user.services.fulcrum;
   packagedV2 = evaluate "v2";
   source = evaluate "source";
+  workstationV2 = workstationHome.systemd.user.services.fulcrum;
+  shortcutPort = builtins.head (
+    builtins.match ''.*"https://localhost:([0-9]+)"'' workstationHome.xdg.desktopEntries.web-fulcrum.exec
+  );
   runtimeRoot = "${appPkg}/share/vault-services";
 in
+assert builtins.elem "FULCRUM_HOST=127.0.0.1" workstationV2.Service.Environment;
+assert builtins.elem "FULCRUM_LOCAL_PORT=${shortcutPort}" workstationV2.Service.Environment;
 assert packagedV2.Service.WorkingDirectory == fixtureHome;
 assert !(packagedV2.Unit ? ConditionPathExists);
 assert source.Service.WorkingDirectory == "${fixtureHome}/projects/work/fulcrum";

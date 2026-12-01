@@ -5,6 +5,7 @@
   unstable-pkgs,
   lib,
   hostName,
+  fulcrumSourceInput ? "fulcrum-src",
   ...
 }:
 
@@ -13,6 +14,7 @@ let
   vaultV2 = config.my.vaultV2 or { enable = false; };
   vaultV2Fulcrum = vaultV2.fulcrumRelease or null;
   packagedRelease = if vaultV2.enable && vaultV2Fulcrum != null then vaultV2Fulcrum else null;
+  workstationRelease = hostName == "workstation" && packagedRelease != null;
   projectRoot =
     if packagedRelease != null then "${packagedRelease}/share/vault-services" else sourceRoot;
   activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
@@ -79,10 +81,12 @@ let
     if localTls.enable then
       "fulcrum-local-https-prl-dev-vm-ca-v1"
     else
-      "fulcrum-local-https-prl-dev-vm";
+      "fulcrum-local-https-${hostName}";
   browserFingerprint =
     if localTls.enable then
       localTls.serverSha256
+    else if workstationRelease then
+      "5E34EDF75EBD84D019D257BD955B95F5A5536AA15570C5389A87B9AD83DAF845"
     else
       "8FD6E07212A5002ECF9973027FBB5678181F81216343EA6D9727E8E6C82BE399";
   localTlsDesktop = pkgs.callPackage ../../pkgs/fulcrum-desktop-local-tls.nix {
@@ -130,7 +134,7 @@ let
     }
     trap cleanup EXIT
     out_path="$(${pkgs.nix}/bin/nix build --out-link "$gc_root" --print-out-paths \
-      --override-input fulcrum-src "git+file://$repo" \
+      --override-input ${lib.escapeShellArg fulcrumSourceInput} "git+file://$repo" \
       "$flake_dir#fulcrum-work-intake")"
     case "$out_path" in
       /nix/store/*) ;;
@@ -181,7 +185,7 @@ in
   ];
   home.packages = lib.optionals localTls.enable [ localTlsDesktop ];
 
-  home.activation.fulcrumBrowserTrust = lib.mkIf (hostName == "prl-dev-vm") (
+  home.activation.fulcrumBrowserTrust = lib.mkIf (hostName == "prl-dev-vm" || workstationRelease) (
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       # Chromium 154 uses the legacy NSS directory when present, otherwise XDG.
       fulcrum_nss_database=${lib.escapeShellArg "${config.xdg.dataHome}/pki/nssdb"}
@@ -212,8 +216,8 @@ in
     ''
   );
 
-  # The existing runtime.conf selects the managed Node/Bun launcher and PATH.
-  # Sort after it and override only PATH; preserve its ExecStart and other settings.
+  # On the VM, sort after the existing runtime.conf to preserve its ExecStart
+  # and give packaged and source-mode services the managed runtime tools.
   xdg.configFile."systemd/user/fulcrum.service.d/zz-fulcrum-runtime-tools.conf" =
     lib.mkIf (hostName == "prl-dev-vm")
       {
@@ -257,11 +261,13 @@ in
         if packagedRelease != null then "0700" else lib.mkIf (hostName == "prl-dev-vm") "0700";
       WorkingDirectory = if packagedRelease != null then config.home.homeDirectory else projectRoot;
       Environment = [
-        "PATH=${binPath}:/run/current-system/sw/bin"
+        "PATH=${
+          if workstationRelease then effectiveRuntimePath else "${binPath}:/run/current-system/sw/bin"
+        }"
         "LD_LIBRARY_PATH=${fulcrumLibs}"
         "NODE_OPTIONS=--max-old-space-size=4096"
         "FULCRUM_PORT=3100"
-        "FULCRUM_HOST=0.0.0.0"
+        "FULCRUM_HOST=${if workstationRelease then "127.0.0.1" else "0.0.0.0"}"
       ]
       ++ lib.optionals (packagedRelease != null) [
         "FULCRUM_V2_STATE_DIR=${config.xdg.dataHome}/fulcrum-v2/app"
