@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -236,6 +236,8 @@ fn validate_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+static EVAL_OBJECT_GROUP_SEQ: AtomicU64 = AtomicU64::new(1);
+
 fn evaluate_internal(
     cdp: &mut Cdp,
     session: &str,
@@ -250,12 +252,36 @@ fn evaluate_internal(
         .saturating_duration_since(Instant::now())
         .as_millis()
         .clamp(1, 300_000) as u64;
+    let group = format!(
+        "browser-task-eval-{}",
+        EVAL_OBJECT_GROUP_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let outcome = evaluate_in_group(cdp, session, expression, &group, millis, deadline, cancel);
+    let _ = cdp.recovery_call(
+        "Runtime.releaseObjectGroup",
+        json!({ "objectGroup": group }),
+        Some(session),
+        Instant::now() + Duration::from_secs(2),
+    );
+    outcome
+}
+
+fn evaluate_in_group(
+    cdp: &mut Cdp,
+    session: &str,
+    expression: &str,
+    group: &str,
+    millis: u64,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<Value, String> {
     let mut response = checked_call(
         cdp,
         "Runtime.evaluate",
         json!({
             "expression": expression,
-            "returnByValue": true,
+            "objectGroup": group,
+            "returnByValue": false,
             "awaitPromise": false,
             "timeout": millis,
             "generatePreview": false
@@ -276,15 +302,83 @@ fn evaluate_internal(
         .as_object_mut()
         .and_then(|map| map.remove("result"))
         .ok_or_else(|| "evaluate returned no result".to_string())?;
-    if object.get("className").and_then(Value::as_str) == Some("Promise")
-        || object.get("subtype").and_then(Value::as_str) == Some("promise")
-    {
-        return Err("evaluate returned a Promise; asynchronous evaluation is unsupported".into());
+    if object.get("subtype").and_then(Value::as_str) == Some("promise") {
+        return Err(
+            "evaluate returned a Promise; wrap async work in a pollable state variable".into(),
+        );
     }
-    let value = object
-        .as_object_mut()
-        .and_then(|map| map.remove("value"))
-        .unwrap_or(Value::Null);
+    let object_id = object
+        .get("objectId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let value = if let Some(oid) = object_id {
+        let serializer = format!(
+            "function() {{ const s = JSON.stringify(this); if (s === undefined) return {{ kind: 'null' }}; if (new TextEncoder().encode(s).length > {MAX_RESULT}) return {{ kind: 'too_large' }}; return {{ kind: 'json', text: s }}; }}"
+        );
+        let serialized = checked_call(
+            cdp,
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": oid,
+                "objectGroup": group,
+                "functionDeclaration": serializer,
+                "returnByValue": true,
+                "awaitPromise": false,
+                "generatePreview": false
+            }),
+            session,
+            deadline,
+            cancel,
+        );
+        let mut serialized = match serialized {
+            Ok(resp) => resp,
+            Err(err) => {
+                if err.contains("timed out") {
+                    let _ = cdp.recovery_call(
+                        "Runtime.terminateExecution",
+                        json!({}),
+                        Some(session),
+                        Instant::now() + Duration::from_secs(2),
+                    );
+                }
+                return Err(err);
+            }
+        };
+        if let Some(exception) = serialized.get("exceptionDetails") {
+            let description = exception
+                .pointer("/exception/description")
+                .or_else(|| exception.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("value could not be serialized");
+            return Err(format!("evaluate failed: {}", truncate(description, 500)));
+        }
+        let payload = serialized
+            .as_object_mut()
+            .and_then(|map| map.remove("result"))
+            .and_then(|mut result| result.as_object_mut()?.remove("value"))
+            .unwrap_or(Value::Null);
+        match payload.get("kind").and_then(Value::as_str) {
+            Some("too_large") => return Err("evaluate result exceeds 100,000 bytes".into()),
+            Some("null") => Value::Null,
+            Some("json") => {
+                let text = payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "evaluate serializer returned invalid json payload".to_string())?;
+                if text.len() > MAX_RESULT {
+                    return Err("evaluate result exceeds 100,000 bytes".into());
+                }
+                serde_json::from_str(text)
+                    .map_err(|e| format!("evaluate failed to decode serialized JSON: {e}"))?
+            }
+            _ => payload,
+        }
+    } else {
+        object
+            .as_object_mut()
+            .and_then(|map| map.remove("value"))
+            .unwrap_or(Value::Null)
+    };
     if serde_json::to_writer(BoundedCount(0), &value).is_err() {
         return Err("evaluate result exceeds 100,000 bytes".into());
     }

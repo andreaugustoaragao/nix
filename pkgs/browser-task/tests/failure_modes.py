@@ -131,6 +131,13 @@ class Peer:
         if method == "Runtime.callFunctionOn" and "HTMLInputElement" in params.get("functionDeclaration", ""):
             count = params["arguments"][0]["value"]
             return {"result": {"type": "object", "value": {"accepted": True, "enabled": True, "multiple": False, "count": count}}}
+        if method == "Runtime.callFunctionOn" and params.get("objectId") in ("plain-obj-1", "fake-promise-1"):
+            assert params.get("returnByValue") is True
+            return {"result": {"type": "object", "value": {"kind": "json", "text": "{\"ok\":true,\"count\":3}"}}}
+        if method == "Runtime.callFunctionOn" and params.get("objectId") == "huge-obj-1":
+            return {"result": {"type": "object", "value": {"kind": "too_large"}}}
+        if method == "Runtime.releaseObjectGroup":
+            return {}
         if method == "DOM.setFileInputFiles":
             assert all(path.startswith("/") for path in params["files"])
             return {}
@@ -139,6 +146,22 @@ class Peer:
             if "__native_stall__" in expression:
                 self.stalled.set()
                 return None
+            if "__promise_expr__" in expression:
+                assert params.get("returnByValue") is False, "Runtime.evaluate must not pass returnByValue=true before Promise check"
+                assert params.get("objectGroup"), "Runtime.evaluate must set objectGroup for deterministic cleanup"
+                return {"result": {"type": "object", "subtype": "promise", "className": "Promise", "objectId": "promise-obj-1"}}
+            if "__object_expr__" in expression:
+                assert params.get("returnByValue") is False
+                return {"result": {"type": "object", "className": "Object", "objectId": "plain-obj-1"}}
+            if "__fake_promise_class__" in expression:
+                assert params.get("returnByValue") is False
+                return {"result": {"type": "object", "className": "Promise", "objectId": "fake-promise-1"}}
+            if "__huge_obj_expr__" in expression:
+                assert params.get("returnByValue") is False
+                return {"result": {"type": "object", "className": "Object", "objectId": "huge-obj-1"}}
+            if "__unserializable_expr__" in expression:
+                assert params.get("returnByValue") is False
+                return {"result": {"type": "number", "unserializableValue": "NaN"}}
             if "readyState" in expression:
                 return {"result": {"type": "string", "value": "complete"}}
             return {"result": {"type": "number", "value": 42}}
@@ -440,6 +463,41 @@ def check(launcher):
             assert "Emulation.setDeviceMetricsOverride" in action_methods, action_methods
             assert "Emulation.setLocaleOverride" in action_methods, action_methods
             assert "Emulation.setTimezoneOverride" in action_methods, action_methods
+            promise_start = len(peer.calls)
+            promise_err = run_with_helper(
+                "action", configured_id, action={"type": "evaluate", "expression": "__promise_expr__"}, ok=False
+            )
+            assert "pollable state variable" in promise_err, promise_err
+            assert any(
+                c["method"] == "Runtime.releaseObjectGroup" and c.get("params", {}).get("objectGroup")
+                for c in peer.calls[promise_start:]
+            ), peer.calls[promise_start:]
+
+            obj_start = len(peer.calls)
+            obj_val = run_with_helper(
+                "action", configured_id, action={"type": "evaluate", "expression": "__object_expr__"}
+            )
+            assert obj_val["value"] == {"ok": True, "count": 3}, obj_val
+            assert any(
+                c["method"] == "Runtime.releaseObjectGroup" and c.get("params", {}).get("objectGroup")
+                for c in peer.calls[obj_start:]
+            ), peer.calls[obj_start:]
+
+            fake_promise = run_with_helper(
+                "action", configured_id, action={"type": "evaluate", "expression": "__fake_promise_class__"}
+            )
+            assert fake_promise["value"] == {"ok": True, "count": 3}, fake_promise
+
+            huge_err = run_with_helper(
+                "action", configured_id, action={"type": "evaluate", "expression": "__huge_obj_expr__"}, ok=False
+            )
+            assert "100,000 bytes" in huge_err, huge_err
+
+            unser_val = run_with_helper(
+                "action", configured_id, action={"type": "evaluate", "expression": "__unserializable_expr__"}
+            )
+            assert unser_val["value"] is None, unser_val
+
 
             opened = run_with_helper(
                 "open", configured_id, "--page", "checkout", "--viewport", "1280x800", "--url", "https://example.test/checkout"
