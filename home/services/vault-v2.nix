@@ -123,7 +123,7 @@ let
     working_dir = "${cfg.notesDir}"
     allow_network = false
     unattended = true
-    timeout_sec = 300
+    timeout_sec = 900
     memory_max_mb = 512
     fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
     fulcrum_token_env = "FULCRUM_SCHEDULER_TOKEN"
