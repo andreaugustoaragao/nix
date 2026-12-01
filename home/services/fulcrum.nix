@@ -15,6 +15,8 @@ let
   packagedRelease = if vaultV2.enable && vaultV2Fulcrum != null then vaultV2Fulcrum else null;
   projectRoot =
     if packagedRelease != null then "${packagedRelease}/share/vault-services" else sourceRoot;
+  activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
+  fulcrumActivate = pkgs.callPackage ../../pkgs/fulcrum-activate.nix { };
   # Runtime library path for native modules (onnxruntime / sharp in
   # @huggingface/transformers). `libstdc++` is the one that actually
   # broke when we first tried to run under a bare PATH; keep the list
@@ -195,6 +197,21 @@ in
     ''
   );
 
+  home.activation.fulcrumActiveReleaseSeed = lib.mkIf (packagedRelease != null) (
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${fulcrumActivate}/bin/fulcrum-activate seed \
+        --state-dir ${lib.escapeShellArg activeReleaseDir} \
+        --app ${lib.escapeShellArg "${packagedRelease}"} \
+        --vault ${lib.escapeShellArg "${vaultV2.package}"} \
+        ${
+          lib.optionalString (
+            (vaultV2.workIntakePackage or null) != null
+          ) "--work-intake ${lib.escapeShellArg "${vaultV2.workIntakePackage}"}"
+        } \
+        >/dev/null || true
+    ''
+  );
+
   # The existing runtime.conf selects the managed Node/Bun launcher and PATH.
   # Sort after it and override only PATH; preserve its ExecStart and other settings.
   xdg.configFile."systemd/user/fulcrum.service.d/zz-fulcrum-runtime-tools.conf" =
@@ -238,7 +255,7 @@ in
           lib.mkIf (hostName == "prl-dev-vm") "fulcrum-desktop";
       RuntimeDirectoryMode =
         if packagedRelease != null then "0700" else lib.mkIf (hostName == "prl-dev-vm") "0700";
-      WorkingDirectory = projectRoot;
+      WorkingDirectory = if packagedRelease != null then config.home.homeDirectory else projectRoot;
       Environment = [
         "PATH=${binPath}:/run/current-system/sw/bin"
         "LD_LIBRARY_PATH=${fulcrumLibs}"
@@ -360,11 +377,46 @@ in
         ${
           if packagedRelease != null then
             ''
+              active_release_dir=${lib.escapeShellArg activeReleaseDir}
+              store_path_re='^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+$'
+              active_app=${lib.escapeShellArg "${packagedRelease}"}
+              if [ -L "$active_release_dir/app" ]; then
+                cand="$(readlink -f "$active_release_dir/app" 2>/dev/null || true)"
+                if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+                   && [ -x "$cand/bin/bun" ] \
+                   && [ -f "$cand/share/vault-services/v2/server/src/main.ts" ]; then
+                  active_app="$cand"
+                fi
+              fi
+              active_pkg_root="$active_app/share/vault-services"
+              export FULCRUM_PACKAGE_ROOT="$active_pkg_root"
+              export FULCRUM_WEB_DIST_DIR="$active_pkg_root/v2/web/dist"
+              active_vault=${lib.escapeShellArg "${vaultV2.package}"}
+              if [ -L "$active_release_dir/vault" ]; then
+                vcand="$(readlink -f "$active_release_dir/vault" 2>/dev/null || true)"
+                if [[ "$vcand" != *$'\n'* && "$vcand" =~ $store_path_re ]] \
+                   && [ -x "$vcand/bin/shared-vault" ]; then
+                  active_vault="$vcand"
+                fi
+              fi
+              ${lib.optionalString ((vaultV2.workIntakePackage or null) != null) ''
+                active_wi=${lib.escapeShellArg "${vaultV2.workIntakePackage}"}
+                if [ -L "$active_release_dir/work-intake" ]; then
+                  wcand="$(readlink -f "$active_release_dir/work-intake" 2>/dev/null || true)"
+                  if [[ "$wcand" != *$'\n'* && "$wcand" =~ $store_path_re ]] \
+                     && [ -x "$wcand/bin/work-intake" ]; then
+                    active_wi="$wcand"
+                  fi
+                fi
+                export FULCRUM_WORK_INTAKE_CLI="$active_wi/bin/work-intake"
+              ''}
+              export PATH="$active_app/bin:$active_pkg_root/node_modules/.bin:$active_vault/bin:$PATH"
+              cd "$active_pkg_root"
               v2_env=${lib.escapeShellArg "${config.xdg.dataHome}/fulcrum-v2/app/.env"}
               if [ -f "$v2_env" ]; then
-                exec ${packagedRelease}/bin/bun --env-file="$v2_env" ${lib.escapeShellArg "${projectRoot}/v2/server/src/main.ts"}
+                exec "$active_app/bin/bun" --env-file="$v2_env" "$active_pkg_root/v2/server/src/main.ts"
               else
-                exec ${packagedRelease}/bin/bun --no-env-file ${lib.escapeShellArg "${projectRoot}/v2/server/src/main.ts"}
+                exec "$active_app/bin/bun" --no-env-file "$active_pkg_root/v2/server/src/main.ts"
               fi
             ''
           else

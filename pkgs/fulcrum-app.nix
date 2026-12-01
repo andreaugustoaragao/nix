@@ -1,7 +1,9 @@
 # Nix package derivation for the Fulcrum v2 Bun + React/@ui-sdk/react application:
-#   - Stages Fulcrum v2 server, importer, React/@ui-sdk/react web SPA, config, scripts, docs/README.md
+#   - Builds React SPA (fulcrum-web-dist) in a separate derivation keyed ONLY on web inputs
+#     (NOT sourceRevision or packageVersion), so post-merge fulcrum-app stamps hit the Vite
+#     cache in 0s and server/script-only changes never re-run Vite.
+#   - Stages Fulcrum v2 server, importer, prebuilt web SPA, config, scripts, docs/README.md
 #   - Links cached production node_modules (fulcrum-node-modules) for server runtime
-#   - Builds React SPA (v2/web/dist) offline via cached fulcrum-v2-web-node-modules
 #   - Emits release.json bound to the pinned flake input revision
 #   - Verifies release.json, v2/server/src/main.ts, and built v2/web/dist assets in installCheckPhase
 {
@@ -19,6 +21,74 @@ let
   pkg = builtins.fromJSON (builtins.readFile "${src}/package.json");
   packageVersion = pkg.version;
   srcRoot = toString src;
+
+  webIncludesRelPath =
+    rel:
+    (
+      rel == "packages"
+      || rel == "packages/design"
+      || rel == "packages/design/package.json"
+      || rel == "packages/design/tsconfig.json"
+      || rel == "packages/design/src"
+      || lib.hasPrefix "packages/design/src/" rel
+      || rel == "v2"
+      || rel == "v2/web"
+      || lib.hasPrefix "v2/web/" rel
+      || rel == "v2/server"
+      || rel == "v2/server/src"
+      || rel == "v2/server/src/shared"
+      || rel == "v2/server/src/shared/human-time.ts"
+      || rel == "v2/server/src/shared/schedule-human.ts"
+      || rel == "v2/server/src/vault-dashboards"
+      || rel == "v2/server/src/vault-dashboards/revision-bounds.ts"
+      || rel == "v2/server/src/cards"
+      || rel == "v2/server/src/cards/prompt-pattern-safety.ts"
+    )
+    && !(lib.hasPrefix "v2/web/node_modules" rel)
+    && !(lib.hasPrefix "v2/web/dist" rel)
+    && !(lib.hasPrefix "v2/web/tests" rel);
+  webSrc = builtins.path {
+    name = "fulcrum-web-src";
+    path = src;
+    filter =
+      path: _type:
+      let
+        rel = lib.removePrefix "${srcRoot}/" path;
+      in
+      webIncludesRelPath rel;
+  };
+
+  webDist = stdenvNoCC.mkDerivation {
+    pname = "fulcrum-web-dist";
+    # Keep independent of package.json version and sourceRevision so merge-commit
+    # stamps and server-only patches reuse the cached Vite bundle in 0s.
+    version = "0.1.0";
+    src = webSrc;
+    strictDeps = true;
+
+    nativeBuildInputs = [
+      fulcrumBun
+    ];
+
+    buildPhase = ''
+      runHook preBuild
+      ln -s "${fulcrumV2WebNodeModules}/node_modules" v2/web/node_modules
+      (cd v2/web && FULCRUM_VITE_MANIFEST_OUT="$TMPDIR/vite-manifest.json" bun node_modules/vite/bin/vite.js build)
+      rm v2/web/node_modules
+      runHook postBuild
+    '';
+
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      cp -a v2/web/dist "$out/dist"
+      if [ -f "$TMPDIR/vite-manifest.json" ]; then
+        cp "$TMPDIR/vite-manifest.json" "$out/vite-manifest.json"
+      fi
+      runHook postInstall
+    '';
+  };
+
   appSrc = builtins.path {
     name = "fulcrum-app-src";
     path = src;
@@ -63,19 +133,17 @@ stdenvNoCC.mkDerivation {
     jq
   ];
 
-  buildPhase = ''
-    runHook preBuild
-    ln -s "${fulcrumV2WebNodeModules}/node_modules" v2/web/node_modules
-    (cd v2/web && bun node_modules/vite/bin/vite.js build)
-    rm v2/web/node_modules
-    runHook postBuild
-  '';
-
+  dontBuild = true;
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/bin" "$out/share/vault-services"
     cp -a . "$out/share/vault-services/"
     chmod -R u+w "$out/share/vault-services"
+    rm -rf "$out/share/vault-services/v2/web/dist"
+    cp -a "${webDist}/dist" "$out/share/vault-services/v2/web/dist"
+    if [ -f "${webDist}/vite-manifest.json" ]; then
+      cp "${webDist}/vite-manifest.json" "$out/share/vault-services/v2/web/.vite-manifest.json"
+    fi
     ln -s "${fulcrumNodeModules}/node_modules" "$out/share/vault-services/node_modules"
     printf '%s\n' ${lib.escapeShellArg releaseManifest} > "$out/share/vault-services/release.json"
     ln -s "${fulcrumBun}/bin/bun" "$out/bin/bun"
@@ -88,6 +156,7 @@ stdenvNoCC.mkDerivation {
     test -s "$out/share/vault-services/v2/server/src/main.ts"
     test -s "$out/share/vault-services/v2/importer/src/cli.ts"
     test -s "$out/share/vault-services/v2/web/dist/index.html"
+    test ! -e "$out/share/vault-services/v2/web/dist/.vite"
     jq -e --arg version ${lib.escapeShellArg packageVersion} \
       --arg revision ${lib.escapeShellArg sourceRevision} '
         type == "object" and (keys == ["packageVersion", "source"])
@@ -109,7 +178,12 @@ stdenvNoCC.mkDerivation {
   '';
 
   passthru = {
-    inherit sourceRevision packageVersion;
+    inherit
+      sourceRevision
+      packageVersion
+      webDist
+      webIncludesRelPath
+      ;
     nodeModules = fulcrumNodeModules;
     webNodeModules = fulcrumV2WebNodeModules;
   };

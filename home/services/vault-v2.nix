@@ -17,6 +17,43 @@ let
   cfg = config.my.vaultV2;
   vaultSocket = "${cfg.runtimeDir}/shared-vault-v2/api.sock";
   schedulerSocket = "${cfg.runtimeDir}/ai-task-scheduler/api.sock";
+  activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
+  fulcrumActivate = pkgs.callPackage ../../pkgs/fulcrum-activate.nix { };
+  storePathRe = "^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+$";
+  mkActiveBinWrapper =
+    {
+      name,
+      role,
+      defaultPkg,
+    }:
+    pkgs.writeShellScriptBin name ''
+      set -eu
+      active_dir=${lib.escapeShellArg activeReleaseDir}
+      store_path_re=${lib.escapeShellArg storePathRe}
+      pkg=${lib.escapeShellArg "${defaultPkg}"}
+      if [ -L "$active_dir/${role}" ]; then
+        cand="$(readlink -f "$active_dir/${role}" 2>/dev/null || true)"
+        if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+           && [ -x "$cand/bin/${name}" ]; then
+          pkg="$cand"
+        fi
+      fi
+      exec "$pkg/bin/${name}" "$@"
+    '';
+  vaultStart = pkgs.writeShellScript "shared-vault-v2-start" ''
+    set -eu
+    active_dir=${lib.escapeShellArg activeReleaseDir}
+    store_path_re=${lib.escapeShellArg storePathRe}
+    active_vault=${lib.escapeShellArg "${cfg.package}"}
+    if [ -L "$active_dir/vault" ]; then
+      cand="$(readlink -f "$active_dir/vault" 2>/dev/null || true)"
+      if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+         && [ -x "$cand/bin/shared-vault" ]; then
+        active_vault="$cand"
+      fi
+    fi
+    exec "$active_vault/bin/shared-vault" serve --config ${vaultConfig}
+  '';
 
   vaultConfig = pkgs.writeText "shared-vault-v2.json" (
     builtins.toJSON {
@@ -169,7 +206,63 @@ let
         export WORK_INTAKE_REPO_ROOT="$repo_root"
       fi
     ''}
-    exec ${cfg.package}/bin/ai-task-scheduler serve --config ${schedulerConfig}
+    active_dir=${lib.escapeShellArg activeReleaseDir}
+    store_path_re=${lib.escapeShellArg storePathRe}
+    active_vault=${lib.escapeShellArg "${cfg.package}"}
+    if [ -L "$active_dir/vault" ]; then
+      vcand="$(readlink -f "$active_dir/vault" 2>/dev/null || true)"
+      if [[ "$vcand" != *$'\n'* && "$vcand" =~ $store_path_re ]] \
+         && [ -x "$vcand/bin/ai-task-scheduler" ] \
+         && [ -x "$vcand/bin/vault-extract" ]; then
+        active_vault="$vcand"
+      fi
+    fi
+    runtime_dir="$XDG_RUNTIME_DIR/ai-task-scheduler"
+    runtime_cfg="$runtime_dir/scheduler.toml"
+    mkdir -p "$runtime_dir"
+    chmod 700 "$runtime_dir"
+    tmp_cfg="$(umask 077 && ${pkgs.coreutils}/bin/mktemp "$runtime_dir/scheduler.toml.XXXXXX")"
+    trap 'rm -f "$tmp_cfg"' EXIT
+    cat ${schedulerConfig} > "$tmp_cfg"
+    if [ "$active_vault" != ${lib.escapeShellArg "${cfg.package}"} ]; then
+      tmp_next="$(umask 077 && ${pkgs.coreutils}/bin/mktemp "$runtime_dir/scheduler.toml.XXXXXX")"
+      ${pkgs.gawk}/bin/awk -v old=${lib.escapeShellArg "${cfg.package}"} -v rep="$active_vault" '{
+        out = ""
+        s = $0
+        while ((i = index(s, old)) > 0) {
+          out = out substr(s, 1, i - 1) rep
+          s = substr(s, i + length(old))
+        }
+        print out s
+      }' "$tmp_cfg" > "$tmp_next"
+      mv -f "$tmp_next" "$tmp_cfg"
+    fi
+    ${lib.optionalString (cfg.workIntakePackage != null) ''
+      active_wi=${lib.escapeShellArg "${cfg.workIntakePackage}"}
+      if [ -L "$active_dir/work-intake" ]; then
+        wcand="$(readlink -f "$active_dir/work-intake" 2>/dev/null || true)"
+        if [[ "$wcand" != *$'\n'* && "$wcand" =~ $store_path_re ]] \
+           && [ -x "$wcand/bin/work-intake" ]; then
+          active_wi="$wcand"
+        fi
+      fi
+      if [ "$active_wi" != ${lib.escapeShellArg "${cfg.workIntakePackage}"} ]; then
+        tmp_next="$(umask 077 && ${pkgs.coreutils}/bin/mktemp "$runtime_dir/scheduler.toml.XXXXXX")"
+        ${pkgs.gawk}/bin/awk -v old=${lib.escapeShellArg "${cfg.workIntakePackage}"} -v rep="$active_wi" '{
+          out = ""
+          s = $0
+          while ((i = index(s, old)) > 0) {
+            out = out substr(s, 1, i - 1) rep
+            s = substr(s, i + length(old))
+          }
+          print out s
+        }' "$tmp_cfg" > "$tmp_next"
+        mv -f "$tmp_next" "$tmp_cfg"
+      fi
+    ''}
+    mv -f "$tmp_cfg" "$runtime_cfg"
+    trap - EXIT
+    exec "$active_vault/bin/ai-task-scheduler" serve --config "$runtime_cfg"
   '';
 
 in
@@ -231,18 +324,29 @@ in
 
   config = lib.mkIf cfg.enable {
     home.packages = [
-      # Expose only the Vault v2 CLIs on user PATH; keep Fulcrum's bundled
-      # runtime bin/bun internal to fulcrum.service so it doesn't collide
-      # with pkgs.bun in home-manager-path.
-      (pkgs.runCommand "vault-v2-cli" { } ''
-        mkdir -p "$out/bin"
-        for bin in shared-vault vault-extract ai-task-scheduler; do
-          ln -s "${cfg.package}/bin/$bin" "$out/bin/$bin"
-        done
-        ${lib.optionalString (cfg.workIntakePackage != null) ''
-          ln -s "${cfg.workIntakePackage}/bin/work-intake" "$out/bin/work-intake"
-        ''}
-      '')
+      fulcrumActivate
+      (mkActiveBinWrapper {
+        name = "shared-vault";
+        role = "vault";
+        defaultPkg = cfg.package;
+      })
+      (mkActiveBinWrapper {
+        name = "vault-extract";
+        role = "vault";
+        defaultPkg = cfg.package;
+      })
+      (mkActiveBinWrapper {
+        name = "ai-task-scheduler";
+        role = "vault";
+        defaultPkg = cfg.package;
+      })
+    ]
+    ++ lib.optionals (cfg.workIntakePackage != null) [
+      (mkActiveBinWrapper {
+        name = "work-intake";
+        role = "work-intake";
+        defaultPkg = cfg.workIntakePackage;
+      })
     ];
 
     xdg.configFile."shared-vault/v2-connection.json".text = builtins.toJSON {
@@ -268,7 +372,7 @@ in
       };
       Service = {
         Type = "exec";
-        ExecStart = "${cfg.package}/bin/shared-vault serve --config ${vaultConfig}";
+        ExecStart = "${vaultStart}";
         RuntimeDirectory = "shared-vault-v2";
         RuntimeDirectoryMode = "0700";
         UMask = "0077";

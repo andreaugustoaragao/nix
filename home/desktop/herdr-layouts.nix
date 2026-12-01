@@ -55,6 +55,8 @@ let
           done
         ''}
       '';
+  activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
+  storePathRe = "^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+$";
   intake =
     if hasWorkIntake then
       pkgs.writeShellApplication {
@@ -62,7 +64,17 @@ let
         text = ''
           export HERDR_INTAKE_NOTES_ROOT=${lib.escapeShellArg "${config.home.homeDirectory}/projects/work/notes"}
           export HERDR_INTAKE_STATE_DIR=${lib.escapeShellArg "${config.home.homeDirectory}/.local/share/fulcrum-v2/work-intake"}
-          exec ${lib.getExe' workIntakePkg "work-intake"} herdr-view "$@"
+          active_dir=${lib.escapeShellArg activeReleaseDir}
+          store_path_re=${lib.escapeShellArg storePathRe}
+          wi_pkg=${lib.escapeShellArg "${workIntakePkg}"}
+          if [ -L "$active_dir/work-intake" ]; then
+            cand="$(readlink -f "$active_dir/work-intake" 2>/dev/null || true)"
+            if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+               && [ -x "$cand/bin/work-intake" ]; then
+              wi_pkg="$cand"
+            fi
+          fi
+          exec "$wi_pkg/bin/work-intake" herdr-view "$@"
         '';
       }
     else
@@ -92,7 +104,6 @@ in
 {
   home.packages = lib.optionals hasWorkIntake [
     intake
-    workIntakePkg
   ];
   home.file.".local/bin/herdr-intake-dashboard" = lib.mkIf hasWorkIntake {
     source = lib.getExe intake;

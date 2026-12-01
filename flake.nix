@@ -428,6 +428,7 @@
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
+          hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -473,6 +474,7 @@
           fulcrum-work-intake = pkgs.callPackage ./pkgs/fulcrum-work-intake.nix {
             src = inputs.fulcrum-src;
           };
+          fulcrum-activate = pkgs.callPackage ./pkgs/fulcrum-activate.nix { };
           fulcrum-node-modules = pkgs.callPackage ./pkgs/fulcrum-node-modules.nix {
             src = inputs.fulcrum-src;
           };
@@ -1262,11 +1264,76 @@
               self.checks.${system}.statix
               self.checks.${system}.deadnix
               self.checks.${system}.nix-hygiene
+            ]
+            ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
+              self.checks.${system}.drv-isolation
             ];
           } ''touch "$out"'';
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = self.packages.${system}.vaultctl;
+          drv-isolation =
+            let
+              vaultPkg = self.packages.${system}.fulcrum-vault-v2;
+              inc = vaultPkg.includesRelPath;
+              wiPkg = self.packages.${system}.fulcrum-work-intake;
+              wiInc = wiPkg.includesRelPath;
+              appA = pkgs.callPackage ./pkgs/fulcrum-app.nix {
+                src = inputs.fulcrum-src;
+                sourceRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+                fulcrumNodeModules = self.packages.${system}.fulcrum-node-modules;
+                fulcrumV2WebNodeModules = self.packages.${system}.fulcrum-v2-web-node-modules;
+              };
+              appB = pkgs.callPackage ./pkgs/fulcrum-app.nix {
+                src = inputs.fulcrum-src;
+                sourceRevision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+                fulcrumNodeModules = self.packages.${system}.fulcrum-node-modules;
+                fulcrumV2WebNodeModules = self.packages.${system}.fulcrum-v2-web-node-modules;
+              };
+              browserAssistA = pkgs.callPackage ./pkgs/browser-assist.nix {
+                browser-task = pkgs.writeShellScriptBin "browser-task" "echo a";
+                zig = inputs.nixpkgs-unstable.legacyPackages.${system}.zig_0_17;
+              };
+              browserAssistB = pkgs.callPackage ./pkgs/browser-assist.nix {
+                browser-task = pkgs.writeShellScriptBin "browser-task" "echo b";
+                zig = inputs.nixpkgs-unstable.legacyPackages.${system}.zig_0_17;
+              };
+            in
+            assert browserAssistA.unwrapped.drvPath == browserAssistB.unwrapped.drvPath;
+            assert browserAssistA.drvPath != browserAssistB.drvPath;
+            assert appA.webDist.drvPath == appB.webDist.drvPath;
+            assert appA.drvPath != appB.drvPath;
+            assert inc "Cargo.toml";
+            assert inc "Cargo.lock";
+            assert inc "services/shared-vault/src/main.rs";
+            assert inc "services/local-extractor/src/lib.rs";
+            assert inc "services/vault-v2-contract/src/lib.rs";
+            assert inc "services/ai-task-scheduler/src/main.rs";
+            assert !(inc "services/work-intake/go.mod");
+            assert !(inc "services/work-intake/internal/query/attachments.go");
+            assert !(inc "v2/server/src/http/app.ts");
+            assert !(inc "v2/web/src/App.tsx");
+            assert !(inc "package.json");
+            assert wiInc "services/work-intake/go.mod";
+            assert wiInc "services/work-intake/cmd/work-intake/main.go";
+            assert !(wiInc "v2/web/src/styles.css");
+            assert !(wiInc "v2/server/src/http/app.ts");
+            assert !(wiInc "package.json");
+            assert !(wiInc "services/shared-vault/src/main.rs");
+            pkgs.runCommand "check-drv-isolation" { } ''
+              test -f ${vaultPkg.rustSrc}/Cargo.toml
+              test -f ${vaultPkg.rustSrc}/Cargo.lock
+              test -d ${vaultPkg.rustSrc}/services/shared-vault
+              test -d ${vaultPkg.rustSrc}/services/local-extractor
+              test -d ${vaultPkg.rustSrc}/services/vault-v2-contract
+              test -d ${vaultPkg.rustSrc}/services/ai-task-scheduler
+              test ! -e ${vaultPkg.rustSrc}/services/work-intake
+              test ! -e ${vaultPkg.rustSrc}/v2
+              test -f ${wiPkg.filteredSrc}/services/work-intake/go.mod
+              test ! -e ${wiPkg.filteredSrc}/v2
+              test ! -e ${wiPkg.filteredSrc}/services/shared-vault
+              touch "$out"
+            '';
         }
       );
     };

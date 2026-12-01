@@ -45,6 +45,7 @@ let
       Core status uses OSC 7501 from the terminal program. Legacy Herdr socket
       hooks do not provide core status. A program may have no status report.
       Follow the task's delegation scope when using the manual's agent examples.
+      To close finished sibling sessions cleanly (Desktop tab + lingering `keep:true` core terminals, refusing own `HC_TERMINAL_ID`), use `hc-close-session <term-id...>` or `hc-close-session --tab <tab-id>`.
       Only clean up terminals you created for this task.
 
       ## Naming & layout rules
@@ -71,8 +72,8 @@ in
   home.packages = [
     context
     (pkgs.callPackage ../../pkgs/herdr-core.nix { })
+    (pkgs.callPackage ../../pkgs/hc-close-session.nix { })
   ];
-
   home.file = lib.mkMerge [
     (lib.listToAttrs (
       lib.concatMap (

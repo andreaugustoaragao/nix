@@ -3,8 +3,9 @@
 #   - vault-extract      (contained PDF/OOXML/OCR Local Extractor CLI)
 #   - ai-task-scheduler  (standalone scheduler with Capability Profiles, CLI & MCP)
 #
-# Filtered to Cargo.toml, Cargo.lock, and services/ so TypeScript-only Fulcrum
-# releases hit the Nix store cache in 0s without recompiling Rust.
+# Filtered strictly to Cargo.toml, Cargo.lock, and the 4 Rust workspace crates
+# under services/ so TypeScript and Go (services/work-intake) changes hit the
+# Nix store cache in 0s without recompiling Rust.
 {
   lib,
   pkgs,
@@ -18,6 +19,18 @@ let
     rustc = rustToolchain;
   };
   srcRoot = toString src;
+  rustServiceDirs = [
+    "services/vault-v2-contract"
+    "services/local-extractor"
+    "services/shared-vault"
+    "services/ai-task-scheduler"
+  ];
+  includesRelPath =
+    rel:
+    rel == "Cargo.toml"
+    || rel == "Cargo.lock"
+    || rel == "services"
+    || lib.any (dir: rel == dir || lib.hasPrefix "${dir}/" rel) rustServiceDirs;
   rustSrc = builtins.path {
     name = "fulcrum-rust-src";
     path = src;
@@ -26,7 +39,7 @@ let
       let
         rel = lib.removePrefix "${srcRoot}/" path;
       in
-      rel == "Cargo.toml" || rel == "Cargo.lock" || rel == "services" || lib.hasPrefix "services/" rel;
+      includesRelPath rel;
   };
   runtimeLibs = lib.makeLibraryPath [
     pkgs.stdenv.cc.cc.lib
@@ -82,6 +95,10 @@ rustPlatform.buildRustPackage {
     done
     runHook postInstallCheck
   '';
+
+  passthru = {
+    inherit includesRelPath rustSrc;
+  };
 
   meta = {
     description = "Fulcrum Vault v2 read-only overlay, contained Local Extractor, and standalone AI Task Scheduler";

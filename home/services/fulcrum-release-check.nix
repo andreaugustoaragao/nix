@@ -46,7 +46,7 @@ let
   source = evaluate "source";
   runtimeRoot = "${appPkg}/share/vault-services";
 in
-assert packagedV2.Service.WorkingDirectory == runtimeRoot;
+assert packagedV2.Service.WorkingDirectory == fixtureHome;
 assert !(packagedV2.Unit ? ConditionPathExists);
 assert source.Service.WorkingDirectory == "${fixtureHome}/projects/work/fulcrum";
 assert source.Unit.ConditionPathExists == source.Service.WorkingDirectory;
@@ -69,8 +69,9 @@ assert
 assert builtins.elem "file://${runtimeRoot}/docs/README.md" packagedV2.Unit.Documentation;
 pkgs.runCommand "check-fulcrum-packaged-runtime" { } ''
   execStart=${builtins.head packagedV2.Service.ExecStart}
-  grep -F -- ${lib.escapeShellArg "${appPkg}/bin/bun"} "$execStart"
-  grep -F -- ${lib.escapeShellArg "${runtimeRoot}/v2/server/src/main.ts"} "$execStart"
+  grep -F -- ${lib.escapeShellArg "${appPkg}"} "$execStart"
+  grep -F -- 'v2/server/src/main.ts' "$execStart"
+  grep -F -- 'active-release' "$execStart"
   grep -F -- ${lib.escapeShellArg "${fixtureHome}/.local/share/fulcrum-v2/app/.env"} "$execStart"
   if grep -F -- ${lib.escapeShellArg "${fixtureHome}/projects/work/fulcrum"} "$execStart"; then
     echo 'Packaged service still depends on a development checkout' >&2

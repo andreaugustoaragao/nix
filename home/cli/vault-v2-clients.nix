@@ -12,13 +12,35 @@ let
   cfg = config.my.vaultV2Clients;
   inherit (cfg) vaultSocket schedulerSocket;
   pkg = cfg.package;
+  activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
+  storePathRe = "^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+$";
 
   vaultMcpLauncher = pkgs.writeShellScriptBin "vault-v2-mcp" ''
-    exec ${pkg}/bin/shared-vault mcp --socket ${lib.escapeShellArg vaultSocket} "$@"
+    set -eu
+    store_path_re=${lib.escapeShellArg storePathRe}
+    active_vault=${lib.escapeShellArg "${pkg}"}
+    if [ -L ${lib.escapeShellArg "${activeReleaseDir}/vault"} ]; then
+      cand="$(readlink -f ${lib.escapeShellArg "${activeReleaseDir}/vault"} 2>/dev/null || true)"
+      if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+         && [ -x "$cand/bin/shared-vault" ]; then
+        active_vault="$cand"
+      fi
+    fi
+    exec "$active_vault/bin/shared-vault" mcp --socket ${lib.escapeShellArg vaultSocket} "$@"
   '';
 
   schedulerMcpLauncher = pkgs.writeShellScriptBin "scheduler-v2-mcp" ''
-    exec ${pkg}/bin/ai-task-scheduler mcp --socket ${lib.escapeShellArg schedulerSocket} "$@"
+    set -eu
+    store_path_re=${lib.escapeShellArg storePathRe}
+    active_vault=${lib.escapeShellArg "${pkg}"}
+    if [ -L ${lib.escapeShellArg "${activeReleaseDir}/vault"} ]; then
+      cand="$(readlink -f ${lib.escapeShellArg "${activeReleaseDir}/vault"} 2>/dev/null || true)"
+      if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+         && [ -x "$cand/bin/ai-task-scheduler" ]; then
+        active_vault="$cand"
+      fi
+    fi
+    exec "$active_vault/bin/ai-task-scheduler" mcp --socket ${lib.escapeShellArg schedulerSocket} "$@"
   '';
 
   mkServerEntry =
