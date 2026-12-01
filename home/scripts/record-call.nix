@@ -26,14 +26,24 @@ let
   defaultWhisperServerUrl =
     if isWorkstation then "" else "http://mac-work.local:8081/v1/audio/transcriptions";
 
-  # Offline FluidAudio clusters the complete call and returns raw acoustic
-  # speaker segments. It does not run another transcription or discard
-  # speaker evidence when a second ASR model misses a brief reply.
+  # Run speaker inference where it is available without sending workstation
+  # recordings to the Mac's VM-only bridge.
   defaultDiarizationServerUrl =
-    if isDarwinHost then
+    if isWorkstation then
+      "local"
+    else if isDarwinHost then
       "http://127.0.0.1:12018/v1/audio/diarizations"
     else
       "http://mac-work.local:8083/v1/audio/diarizations";
+
+  speakerSegmentation = pkgs.fetchzip {
+    url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2";
+    hash = "sha256-hqaCTZJKZp6IHxYzgVBd9Bss6wC1qg+edB/v10BT1tA=";
+  };
+  speakerEmbedding = pkgs.fetchurl {
+    url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx";
+    hash = "sha256-rUoYAkhdizTHItKp0EJJZi8uzl0op6A5BjyiL1FaeJ4=";
+  };
 
   binPath = pkgs.lib.makeBinPath [
     pkgs.pipewire # pw-record; its PipeWire-native capture path avoids the
@@ -131,7 +141,7 @@ let
             json.dump(offsets, sidecar)
   '';
 
-  # Validate WhisperServer's FluidAudio response and reduce it to the stable
+  # Validate the backend response and reduce it to the stable
   # [start, end, speaker] contract consumed by the transcript aligner.
   diarizationResponsePy = pkgs.writeText "record-call-diarization-response.py" ''
     import json, math, sys
@@ -161,7 +171,7 @@ let
                 raise ValueError("invalid speaker segment")
             normalized.append({"start": float(start), "end": float(end), "speaker": speaker.strip()})
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
-        sys.stderr.write(f"Invalid FluidAudio diarization response: {error}\n")
+        sys.stderr.write(f"Invalid diarization response: {error}\n")
         raise SystemExit(1)
 
     json.dump(normalized, sys.stdout)
@@ -474,8 +484,22 @@ let
 
     python3 ${concatCallPy} "$SRC/chunks" "$WORK/session.wav"
 
-    echo "Running global speaker diarization on mac-work..."
+    echo "Running speaker diarization..."
     case "$SERVER_URL" in
+      ${pkgs.lib.optionalString isWorkstation ''
+        local)
+          ${pkgs.lib.getExe' pkgs.sherpa-onnx "sherpa-onnx-offline-speaker-diarization"} \
+            --segmentation.pyannote-model=${speakerSegmentation}/model.onnx \
+            --embedding.model=${speakerEmbedding} \
+            --segmentation.num-threads=4 --embedding.num-threads=4 \
+            "$WORK/session.wav" | ${pkgs.lib.getExe pkgs.jq} -Rn '
+              {speaker_segments: [inputs
+                | capture("^(?<start>[0-9.]+) -- (?<end>[0-9.]+) (?<speaker>speaker_[0-9]+)$")
+                | .start |= tonumber
+                | .end |= tonumber]}
+            ' > "$WORK/diarization.response.json"
+          ;;
+      ''}
       */v1/audio/diarizations)
         curl -fsS --max-time 7200 \
           -H "Content-Type: audio/wav" --data-binary "@$WORK/session.wav" \

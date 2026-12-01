@@ -61,7 +61,7 @@ let
       notes_dir = cfg.notesDir;
       state_dir = "${cfg.stateRoot}/shared-vault-v2";
       socket_path = vaultSocket;
-      embedding_cache_dir = "${config.xdg.cacheHome}/fulcrum/embeddings";
+      embedding_cache_dir = cfg.embeddingCacheDir;
       onnxruntime_lib = cfg.onnxruntimeLib;
       embedding_profile = cfg.embeddingProfile;
       watch = true;
@@ -306,6 +306,11 @@ in
     embeddingProfile = lib.mkOption {
       type = lib.types.str;
       default = "minilm-fp32-v1";
+    };
+    embeddingCacheDir = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.xdg.cacheHome}/fulcrum/embeddings";
+      description = "Directory containing the embedding model and tokenizer in the Shared Vault cache layout.";
     };
     codexExecutable = lib.mkOption {
       type = lib.types.str;

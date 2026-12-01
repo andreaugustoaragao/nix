@@ -22,6 +22,14 @@
   ++ lib.optionals (hostName == "workstation") [
     ./workstation-security.nix
     ./vaultctl.nix
+    {
+      # Personal Agent Maintenance folder on the workstation broker.
+      my.vaultctl.enrollment = {
+        ServerURL = "https://vw.faragao.net";
+        AccountID = "4225fab0-6411-4f19-8ecb-37013a17e011";
+        FolderID = "6bcdf0d8-56dc-4abc-ae24-e16ec04633c6";
+      };
+    }
     ./workstation-kubernetes.nix
     ./workstation-worker.nix
     ./howdy.nix
@@ -64,9 +72,8 @@
         ./caddy.nix
       ]
   ++ lib.optionals (!personalOnly && !isServer && hostName != "workstation") [
-    # Workstation runs chroma as a sidecar of the upstream fulcrum
-    # docker-compose.yml; every other host that runs fulcrum from
-    # source needs us to bring up chroma declaratively.
+    # Workstation runs Chroma in its rootless Docker user service.
+    # Other source-mode Fulcrum hosts use the system service.
     ./chroma.nix
   ]
   ++ lib.optionals isServer [
