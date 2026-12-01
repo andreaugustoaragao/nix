@@ -1,5 +1,6 @@
 {
   pkgs,
+  config,
   isWorkstation,
   isDarwinHost ? false,
   ...
@@ -543,6 +544,8 @@ let
       diarize = diarizeScript;
       diarizationModel = "nemotron-speech-streaming-en-0.6b";
       inherit defaultWhisperServerUrl defaultDiarizationServerUrl;
+      vaultDir = "${config.home.homeDirectory}/projects/work/notes";
+      workIntakeStateDir = "${config.xdg.dataHome}/fulcrum-v2/work-intake";
     }
   );
 in
@@ -555,7 +558,11 @@ in
             # Capture and finalization share one owned user-unit lifecycle.
             # Public status is structured; legacy session.env is never sourced.
             case "''${1:-help}" in
-              start|stop|status|retry|salvage|retry-diarization|diarize|organize|mark-processed|clear-processed|route|tail)
+              start|stop|status|retry|salvage|retry-diarization|diarize|publish-inbox|organize|mark-processed|clear-processed|route|tail)
+                export FULCRUM_VAULT_DIR="''${FULCRUM_VAULT_DIR:-''${WORK_INTAKE_VAULT_DIR:-${config.home.homeDirectory}/projects/work/notes}}"
+                export WORK_INTAKE_VAULT_DIR="''${WORK_INTAKE_VAULT_DIR:-$FULCRUM_VAULT_DIR}"
+                export FULCRUM_WORK_INTAKE_STATE_DIR="''${FULCRUM_WORK_INTAKE_STATE_DIR:-''${WORK_INTAKE_STATE_DIR:-${config.xdg.dataHome}/fulcrum-v2/work-intake}}"
+                export WORK_INTAKE_STATE_DIR="''${WORK_INTAKE_STATE_DIR:-$FULCRUM_WORK_INTAKE_STATE_DIR}"
                 exec python3 ${./record-call-session.py} --config ${sessionConfig} "$@"
                 ;;
             esac
@@ -759,6 +766,7 @@ in
         record-call retry <dir>          Resume failed retained transcription
         record-call salvage <dir>        Transcribe verified audio after an unknown capture end
         record-call retry-diarization <dir> Retry participant labeling only
+        record-call publish-inbox <dir>  Publish or retry vault call-transcript inbox drop
         record-call organize <dir>       Refresh transcript/diarization folder labels
         record-call transcribe <wav>     Offline: transcribe an existing audio file
         record-call dedupe <dir|txt>     Collapse near-duplicate lines within ~6s

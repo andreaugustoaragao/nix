@@ -874,7 +874,8 @@ class RecorderTests(unittest.TestCase):
         self.assertNotIn("...", transcript)
 
     def asr_events(self, output):
-        events = [json.loads(line) for line in output.getvalue().splitlines()]
+        events = [json.loads(line) for line in output.getvalue().splitlines()
+                  if json.loads(line).get("event") == "record_call_asr_attempt"]
         for event in events:
             self.assertEqual(set(event), {"event", "level", "provider", "side", "windowIndex",
                                           "outcome", "code", "durationMs"})
@@ -3343,6 +3344,21 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(arguments[-1], str(session.directory))
         self.assertFalse(command.call_args.kwargs.get("shell", False))
 
+    def test_launch_unit_forwards_vault_and_state_env_overrides(self):
+        session = self.session()
+        session.config["systemdRun"] = "/synthetic/systemd-run"
+        overrides = {
+            "FULCRUM_VAULT_DIR": "/custom/vault",
+            "WORK_INTAKE_STATE_DIR": "/custom/work-intake-state",
+        }
+        with patch.object(recorder, "state_root", return_value=self.root), \
+             patch.dict(os.environ, overrides, clear=False), \
+             patch.object(recorder.subprocess, "run") as command:
+            recorder.launch_unit(session, self.root / "config.json", "capture")
+        arguments = command.call_args.args[0]
+        self.assertIn("--setenv=FULCRUM_VAULT_DIR=/custom/vault", arguments)
+        self.assertIn("--setenv=WORK_INTAKE_STATE_DIR=/custom/work-intake-state", arguments)
+
     def test_widget_actual_status_handler_and_command_routing(self):
         widget = Path(__file__).parent.parent / "desktop/dms-plugins/record-call/RecordCallWidget.qml"
         script = r'''
@@ -3521,6 +3537,337 @@ class RecorderTests(unittest.TestCase):
         '''
         result = subprocess.run(["node", "-e", script, str(widget)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class InboxPublishTests(unittest.TestCase):
+    recording_id = "00000000-0000-4000-8000-000000000001"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="inbox-publish-")
+        self.root = Path(self.temp.name)
+        self.vault = self.root / "vault"
+        self.state_dir = self.root / "work-intake"
+        self.vault.mkdir()
+        self.state_dir.mkdir()
+        self.directory = self.root / "call"
+        self.directory.mkdir(parents=True)
+        self.private = self.directory / ".record-call"
+        self.private.mkdir()
+        self.notify_log = self.root / "notify.log"
+        notify = self.root / "notify-send"
+        notify.write_text(f'#!/bin/sh\necho "$@" >> "{self.notify_log}"\n', encoding="utf-8")
+        notify.chmod(0o700)
+        self.config = {
+            "vaultDir": str(self.vault),
+            "workIntakeStateDir": str(self.state_dir),
+            "notifySend": str(notify),
+        }
+        self.env = patch.dict(os.environ, {
+            "FULCRUM_VAULT_DIR": "",
+            "WORK_INTAKE_VAULT_DIR": "",
+            "FULCRUM_WORK_INTAKE_STATE_DIR": "",
+            "WORK_INTAKE_STATE_DIR": "",
+        })
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_manifest(self, **overrides):
+        manifest = recorder.new_manifest(
+            self.recording_id,
+            "2026-01-15T16:00:00.000Z",
+            "America/Denver",
+        )
+        manifest["status"] = "ready"
+        manifest["endedAt"] = "2026-01-15T16:30:00.000Z"
+        manifest["finalizedAt"] = recorder.utc_now()
+        manifest["revision"] = 3
+        manifest["coverage"]["durationMs"] = 1800000
+        manifest["coverage"]["complete"] = True
+        manifest["coverage"]["acceptedMinorGaps"] = False
+        manifest.update(overrides)
+        transcript_name = overrides.get("transcript_name", "transcript.turns.txt")
+        body = overrides.get("transcript_body", "[09:00:00] Me:\n  Hello\n\n[09:00:05] Remote:\n  Hi\n")
+        transcript_path = self.directory / transcript_name
+        transcript_path.write_text(body, encoding="utf-8")
+        manifest["source"]["transcript"] = recorder.Session.transcript_descriptor(transcript_path)
+        state = {"recordingId": self.recording_id,
+                 "diarization": {"status": "failed", "attempts": 1, "failure": {"code": "diarization_failed"}}}
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        recorder.atomic_json(self.private / "state.json", state)
+        return manifest
+
+    def session(self):
+        return recorder.Session(self.directory, self.config)
+
+    def published_path(self, manifest=None):
+        manifest = manifest or recorder.read_json(self.directory / "recording.json")
+        return self.vault / recorder.inbox_relative_path(manifest)
+
+    def parse_published(self, path):
+        content = path.read_bytes()
+        frontmatter, body = recorder.split_call_transcript(content)
+        fields = {key: recorder.frontmatter_scalar(frontmatter, key) for key in (
+            "kind", "source", "recording_id", "revision", "status", "coverage_complete",
+            "accepted_minor_gaps", "missing_summary", "diarized", "transcript_sha256",
+            "replaces_sha256", "speech_turns")}
+        return fields, body
+
+    def test_ready_plain_transcript_publishes_canonical_inbox_markdown(self):
+        manifest = self.write_manifest()
+        path = recorder.publish_inbox_transcript(self.directory, self.config)
+        self.assertEqual(path, self.published_path(manifest))
+        fields, body = self.parse_published(path)
+        self.assertEqual(fields["kind"], "call-transcript")
+        self.assertEqual(fields["source"], "record-call")
+        self.assertNotIn("type:", path.read_text())
+        self.assertEqual(fields["recording_id"], self.recording_id)
+        self.assertEqual(int(fields["revision"]), manifest["revision"])
+        self.assertEqual(fields["status"], "ready")
+        self.assertEqual(fields["diarized"], "false")
+        self.assertEqual(fields["coverage_complete"], "true")
+        import hashlib
+        self.assertEqual(fields["transcript_sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(path.name, "2026-01-15-0900-call-00000000.md")
+
+    def test_ready_with_minor_gaps_records_missing_summary(self):
+        manifest = self.write_manifest()
+        manifest["coverage"]["complete"] = False
+        manifest["coverage"]["acceptedMinorGaps"] = True
+        manifest["coverage"]["sides"]["call"]["missing"] = [{"startMs": 1000, "endMs": 2200, "reason": "capture_gap"}]
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        recorder.publish_inbox_transcript(self.directory, self.config)
+        fields, _ = self.parse_published(self.published_path(manifest))
+        self.assertEqual(fields["coverage_complete"], "false")
+        self.assertEqual(fields["accepted_minor_gaps"], "true")
+        self.assertEqual(fields["missing_summary"], "call: 1 gap (1200ms); mic: none")
+
+    def test_diarized_filename_sets_diarized_true(self):
+        name = "transcript.diarized." + ("a" * 32) + ".turns.txt"
+        self.write_manifest(transcript_name=name)
+        recorder.publish_inbox_transcript(self.directory, self.config)
+        fields, _ = self.parse_published(self.published_path())
+        self.assertEqual(fields["diarized"], "true")
+
+    def test_incomplete_partial_transcript_publishes(self):
+        manifest = self.write_manifest(status="incomplete", finalizedAt=None)
+        manifest["coverage"]["complete"] = False
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        recorder.publish_inbox_transcript(self.directory, self.config)
+        fields, _ = self.parse_published(self.published_path(manifest))
+        self.assertEqual(fields["status"], "incomplete")
+        self.assertEqual(fields["coverage_complete"], "false")
+
+    def test_active_and_zero_speech_recordings_do_not_publish(self):
+        for status in recorder.ACTIVE:
+            manifest = self.write_manifest(status=status)
+            with self.assertRaises(recorder.InboxPublishError):
+                recorder.publish_inbox_transcript(self.directory, self.config)
+        manifest = self.write_manifest(status="incomplete", transcript_body="")
+        manifest["source"]["transcript"]["speechTurns"] = 0
+        manifest["source"]["transcript"]["sha256"] = recorder.file_hash(
+            self.directory / manifest["source"]["transcript"]["path"])
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        with self.assertRaises(recorder.InboxPublishError):
+            recorder.publish_inbox_transcript(self.directory, self.config)
+
+    def test_retry_diarization_overwrite_sets_replaces_sha256(self):
+        manifest = self.write_manifest(revision=4)
+        recorder.publish_inbox_transcript(self.directory, self.config)
+        first_fields, first_body = self.parse_published(self.published_path(manifest))
+        manifest = self.write_manifest(
+            revision=6,
+            transcript_name="transcript.diarized." + ("b" * 32) + ".turns.txt",
+            transcript_body="[09:00:00] Speaker 1:\n  Updated\n",
+        )
+        recorder.publish_inbox_transcript(self.directory, self.config)
+        fields, body = self.parse_published(self.published_path(manifest))
+        self.assertEqual(int(fields["revision"]), 6)
+        self.assertEqual(fields["replaces_sha256"], first_fields["transcript_sha256"])
+        self.assertNotEqual(body, first_body)
+
+    def test_post_archive_redrop_uses_last_published_hash(self):
+        manifest = self.write_manifest(revision=5)
+        session = self.session()
+        recorder.publish_inbox_transcript(self.directory, self.config, session=session)
+        prior_sha = session.state["lastPublishedTranscriptSha"]
+        self.published_path(manifest).unlink()
+        manifest = self.write_manifest(revision=7, transcript_body="[09:00:00] Me:\n  Later\n")
+        session = self.session()
+        session.state["lastPublishedTranscriptSha"] = prior_sha
+        recorder.atomic_json(session.private / "state.json", session.state)
+        recorder.publish_inbox_transcript(self.directory, self.config, session=session)
+        fields, _ = self.parse_published(self.published_path(manifest))
+        self.assertEqual(fields["replaces_sha256"], prior_sha)
+
+    def test_no_downgrade_when_inbox_has_higher_revision(self):
+        manifest = self.write_manifest(revision=3)
+        recorder.publish_inbox_transcript(self.directory, self.config)
+        path = self.published_path(manifest)
+        content = path.read_bytes()
+        content = content.replace(b"revision: 3\n", b"revision: 9\n", 1)
+        path.write_bytes(content)
+        manifest["revision"] = 4
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        same = recorder.publish_inbox_transcript(self.directory, self.config)
+        self.assertEqual(same, path)
+        fields, _ = self.parse_published(path)
+        self.assertEqual(int(fields["revision"]), 9)
+
+    def test_finalize_failure_isolation_and_publish_inbox_retry(self):
+        self.write_manifest()
+        session = self.session()
+        session.config = dict(self.config)
+        session.config.pop("vaultDir")
+        with patch.dict(os.environ, {}, clear=True):
+            recorder.try_publish_inbox(session)
+        self.assertEqual(session.manifest["status"], "ready")
+        self.assertIn("inboxPublishError", session.state)
+        self.assertEqual(session.state["inboxPublishError"]["code"], "vault_unconfigured")
+        session.config["vaultDir"] = str(self.vault)
+        recorder.publish_inbox_transcript(self.directory, session.config, session=session)
+        self.assertNotIn("inboxPublishError", session.state)
+
+    def test_finalize_records_publish_error_without_rolling_back_ready(self):
+        manifest = self.write_manifest()
+        session = self.session()
+        session.config = dict(self.config)
+        session.config["vaultDir"] = str(self.root / "missing-vault")
+        with patch.object(recorder, "notify_inbox_publish_failure") as notify:
+            session.manifest = manifest
+            recorder.try_publish_inbox(session)
+        self.assertEqual(notify.call_count, 1)
+        self.assertEqual(manifest["status"], "ready")
+
+    def test_shared_transcript_lock_serializes_publish(self):
+        self.write_manifest()
+        lock = self.state_dir / "transcript-locks" / (self.recording_id + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        handle = lock.open("a+")
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with patch.object(recorder, "TRANSCRIPT_LOCK_TIMEOUT_SEC", 0.2):
+            with self.assertRaises(recorder.InboxPublishError) as error:
+                recorder.publish_inbox_transcript(self.directory, self.config)
+            self.assertEqual(error.exception.code, "lock_timeout")
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+        recorder.publish_inbox_transcript(self.directory, self.config)
+
+    def test_lock_permission_error_does_not_drop_ready_status(self):
+        manifest = self.write_manifest()
+        session = self.session()
+        locks = self.state_dir / "transcript-locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        locks.chmod(0o500)
+        try:
+            recorder.try_publish_inbox(session)
+        finally:
+            if locks.exists():
+                locks.chmod(0o700)
+        self.assertEqual(manifest["status"], "ready")
+        self.assertIn("inboxPublishError", session.state)
+
+    def test_local_recording_path_json_quoted_in_yaml(self):
+        tricky = self.root / 'call"evil\n---\nrecording_id: tampered'
+        tricky.mkdir(parents=True, exist_ok=True)
+        private = tricky / ".record-call"
+        private.mkdir()
+        manifest = recorder.new_manifest(
+            self.recording_id,
+            "2026-01-15T16:00:00.000Z",
+            "America/Denver",
+        )
+        manifest["status"] = "ready"
+        manifest["endedAt"] = "2026-01-15T16:30:00.000Z"
+        manifest["finalizedAt"] = recorder.utc_now()
+        manifest["revision"] = 1
+        manifest["coverage"]["complete"] = True
+        body = "[09:00:00] Me:\n  Hello\n"
+        transcript_path = tricky / "transcript.turns.txt"
+        transcript_path.write_text(body, encoding="utf-8")
+        manifest["source"]["transcript"] = recorder.Session.transcript_descriptor(transcript_path)
+        recorder.atomic_json(tricky / "recording.json", manifest)
+        recorder.atomic_json(private / "state.json", {"recordingId": self.recording_id})
+        recorder.publish_inbox_transcript(tricky, self.config)
+        content = self.published_path(manifest).read_text(encoding="utf-8")
+        _, published_body = recorder.split_call_transcript(content.encode())
+        fields = recorder.parse_call_transcript_frontmatter(
+            recorder.split_call_transcript(content.encode())[0])
+        self.assertEqual(fields["local_recording_path"], str(tricky))
+        self.assertEqual(fields["recording_id"], self.recording_id)
+        self.assertEqual(published_body.decode(), body)
+
+    def test_symlinked_inbox_calls_rejected(self):
+        self.write_manifest()
+        outside = self.root / "outside"
+        outside.mkdir()
+        calls_link = self.vault / "inbox" / "calls"
+        calls_link.parent.mkdir(parents=True)
+        calls_link.symlink_to(outside)
+        with self.assertRaises(recorder.InboxPublishError) as error:
+            recorder.publish_inbox_transcript(self.directory, self.config)
+        self.assertEqual(error.exception.code, "vault_symlink")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_invalid_recording_id_rejected_before_lock(self):
+        manifest = self.write_manifest()
+        manifest["recordingId"] = "../evil"
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        with self.assertRaises(recorder.InboxPublishError) as error:
+            recorder.publish_inbox_transcript(self.directory, self.config)
+        self.assertEqual(error.exception.code, "invalid_recording_id")
+        self.assertFalse((self.state_dir / "transcript-locks").exists())
+
+    def test_unchanged_publish_skips_automatic_redrop(self):
+        manifest = self.write_manifest(revision=2)
+        session = self.session()
+        path = recorder.publish_inbox_transcript(self.directory, self.config, session=session)
+        self.assertTrue(path.is_file())
+        path.unlink()
+        recorder.try_publish_inbox(session)
+        self.assertFalse(self.published_path(manifest).exists())
+        recorder.publish_inbox_transcript(self.directory, self.config, session=session, force=True)
+        self.assertTrue(self.published_path(manifest).is_file())
+
+    def test_automatic_publish_skips_unchanged_sha_despite_higher_revision(self):
+        manifest = self.write_manifest(revision=2)
+        session = self.session()
+        recorder.publish_inbox_transcript(self.directory, self.config, session=session)
+        manifest["revision"] = 9
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        session.manifest = recorder.read_json(self.directory / "recording.json")
+        published = self.published_path(manifest)
+        published.unlink()
+        recorder.try_publish_inbox(session)
+        self.assertFalse(published.exists())
+        recorder.publish_inbox_transcript(self.directory, self.config, session=session, force=True)
+        self.assertTrue(published.is_file())
+
+    def test_try_publish_oserror_persist_failure_keeps_ready_and_notifies(self):
+        manifest = self.write_manifest()
+        session = self.session()
+        with patch.object(recorder, "publish_inbox_transcript", side_effect=OSError(28, "No space left on device")):
+            with patch.object(session, "persist_state", side_effect=OSError(13, "Permission denied")):
+                with patch.object(recorder.subprocess, "run", wraps=recorder.subprocess.run) as run:
+                    recorder.try_publish_inbox(session)
+        notifier = session.config["notifySend"]
+        notify_calls = [call for call in run.call_args_list if call.args and call.args[0][0] == notifier]
+        self.assertEqual(manifest["status"], "ready")
+        self.assertEqual(len(notify_calls), 1)
+
+    def test_atomic_bytes_at_applies_inbox_mode_via_fchmod_before_replace(self):
+        manifest = self.write_manifest()
+        rel = recorder.inbox_relative_path(manifest)
+        with recorder.vault_inbox_month(self.vault, rel) as (month_fd, filename, destination_path):
+            prior_umask = os.umask(0o177)
+            try:
+                recorder.atomic_bytes_at(month_fd, filename, b"payload")
+            finally:
+                os.umask(prior_umask)
+        self.assertEqual(destination_path.stat().st_mode & 0o777, recorder.INBOX_FILE_MODE)
 
 
 if __name__ == "__main__":

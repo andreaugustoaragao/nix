@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import csv
 from datetime import datetime, timezone
+import errno
 import fcntl
 import hashlib
 import io
@@ -126,6 +127,435 @@ def atomic_json(path, data):
 def file_hash(path):
     with Path(path).open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+TRANSCRIPT_LOCK_TIMEOUT_SEC = 30
+INBOX_FILE_MODE = 0o644
+
+
+class InboxPublishError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+RECORDING_ID_UUID_RE = re.compile(
+    r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+RECORDING_ID_SAFE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
+
+
+def resolve_config_path(value):
+    return Path(os.path.expanduser(value))
+
+
+def resolve_vault_dir(config):
+    for key in ("FULCRUM_VAULT_DIR", "WORK_INTAKE_VAULT_DIR"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return resolve_config_path(value)
+    value = (config.get("vaultDir") or "").strip()
+    if value:
+        return resolve_config_path(value)
+    raise InboxPublishError("vault_unconfigured", "vault directory is not configured")
+
+
+def resolve_work_intake_state_dir(config):
+    for key in ("FULCRUM_WORK_INTAKE_STATE_DIR", "WORK_INTAKE_STATE_DIR"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            return resolve_config_path(value)
+    value = (config.get("workIntakeStateDir") or "").strip()
+    if value:
+        return resolve_config_path(value)
+    data = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))
+    return Path(data) / "fulcrum-v2" / "work-intake"
+
+
+def validate_recording_id(recording_id):
+    if not recording_id:
+        raise InboxPublishError("invalid_recording_id", "recording_id is empty")
+    if "/" in recording_id or "\\" in recording_id or ".." in recording_id:
+        raise InboxPublishError("invalid_recording_id", "recording_id must not contain path separators")
+    if RECORDING_ID_UUID_RE.fullmatch(recording_id) or RECORDING_ID_SAFE_RE.fullmatch(recording_id):
+        return
+    raise InboxPublishError("invalid_recording_id", "recording_id is not a valid UUID or safe token")
+
+
+def recording_short_id(recording_id):
+    return recording_id.replace("-", "").lower()[:8]
+
+
+def yaml_quoted(value):
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def inbox_relative_path(manifest):
+    started = datetime.fromisoformat(manifest["startedAt"].replace("Z", "+00:00"))
+    local = started.astimezone(ZoneInfo(manifest["timeZone"]))
+    month = local.strftime("%Y-%m")
+    name = local.strftime("%Y-%m-%d-%H%M") + "-call-" + recording_short_id(manifest["recordingId"]) + ".md"
+    return Path("inbox") / "calls" / month / name
+
+
+def transcript_is_diarized(transcript_path):
+    name = Path(transcript_path).name
+    return bool(re.fullmatch(r"transcript\.diarized\.[0-9a-f]{32}\.turns\.txt", name))
+
+
+def format_missing_summary(coverage):
+    sides = coverage.get("sides") or {}
+    pieces = []
+    had_gap = False
+    for side in SIDES:
+        missing = sides.get(side, {}).get("missing") or []
+        if not missing:
+            continue
+        had_gap = True
+        duration = sum(max(0, gap["endMs"] - gap["startMs"]) for gap in missing)
+        label = "gap" if len(missing) == 1 else "gaps"
+        pieces.append(f"{side}: {len(missing)} {label} ({round(duration)}ms)")
+    if not had_gap:
+        return ""
+    absent = [side for side in SIDES if not (sides.get(side, {}).get("missing") or [])]
+    for side in absent:
+        pieces.append(f"{side}: none")
+    return "; ".join(pieces)
+
+
+def split_call_transcript(content):
+    if isinstance(content, str):
+        content = content.encode()
+    if not content.startswith(b"---"):
+        raise ValueError("missing frontmatter")
+    rest = content[3:]
+    if rest.startswith(b"\n"):
+        rest = rest[1:]
+    elif rest.startswith(b"\r\n"):
+        rest = rest[2:]
+    index = rest.find(b"\n---")
+    if index < 0:
+        raise ValueError("unclosed frontmatter")
+    close = index + 4
+    if close < len(rest) and not rest[close:].startswith(b"\n"):
+        raise ValueError("invalid frontmatter close")
+    frontmatter = rest[:index].decode()
+    body = rest[close:]
+    if body.startswith(b"\n"):
+        body = body[1:]
+    elif body.startswith(b"\r\n"):
+        body = body[2:]
+    return frontmatter, body
+
+
+def parse_call_transcript_frontmatter(block):
+    fields = {}
+    for line in block.splitlines():
+        if not line or line[0].isspace() or line.startswith("#"):
+            continue
+        colon = line.find(":")
+        if colon < 0:
+            continue
+        key = line[:colon].strip()
+        value = line[colon + 1:].strip()
+        if value == "null":
+            fields[key] = ""
+        elif value and value[0] in "'\"":
+            fields[key] = json.loads(value)
+        else:
+            fields[key] = value
+    return fields
+
+
+def frontmatter_scalar(block, key):
+    return parse_call_transcript_frontmatter(block).get(key, "")
+
+
+def open_vault_directory(vault):
+    vault = Path(vault)
+    if vault.is_symlink():
+        raise InboxPublishError("vault_symlink", "vault directory must not be a symlink")
+    try:
+        return os.open(str(vault), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise InboxPublishError("vault_missing", "vault directory is not accessible") from error
+
+
+def ensure_child_directory(parent_fd, name, mode=0o755):
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except FileNotFoundError:
+        os.mkdir(name, mode, dir_fd=parent_fd)
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EMLINK):
+            raise InboxPublishError("vault_symlink", "vault path must not be a symlink") from error
+        if stat.S_ISLNK(os.lstat(name, dir_fd=parent_fd).st_mode):
+            raise InboxPublishError("vault_symlink", "vault path must not be a symlink") from error
+        raise InboxPublishError("vault_missing", str(error)) from error
+
+
+def read_regular_at(directory_fd, name):
+    try:
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd)
+    except FileNotFoundError:
+        raise
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise InboxPublishError("vault_symlink", "vault file must not be a symlink") from error
+        raise InboxPublishError("vault_read_failed", str(error)) from error
+    try:
+        file_stat = os.fstat(descriptor)
+        link_stat = os.lstat(name, dir_fd=directory_fd)
+        if ((file_stat.st_dev, file_stat.st_ino) != (link_stat.st_dev, link_stat.st_ino)
+                or not stat.S_ISREG(file_stat.st_mode)):
+            raise InboxPublishError("vault_symlink", "vault file must be a regular file")
+        with os.fdopen(descriptor, "rb") as source:
+            descriptor = None
+            return source.read()
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def atomic_bytes_at(directory_fd, name, data, file_mode=INBOX_FILE_MODE):
+    temporary = f".{name}.{uuid.uuid4().hex}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         file_mode, dir_fd=directory_fd)
+    try:
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fchmod(output.fileno(), file_mode)
+            os.fsync(output.fileno())
+        os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        os.fsync(directory_fd)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+
+
+@contextmanager
+def vault_inbox_month(vault, rel):
+    parts = rel.parts
+    if len(parts) != 4 or parts[:2] != ("inbox", "calls"):
+        raise InboxPublishError("invalid_inbox_path", "inbox path is outside inbox/calls")
+    month, filename = parts[2], parts[3]
+    if not month or not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        raise InboxPublishError("invalid_inbox_path", "invalid inbox destination")
+    vault_fd = open_vault_directory(vault)
+    inbox_fd = calls_fd = month_fd = None
+    try:
+        inbox_fd = ensure_child_directory(vault_fd, "inbox")
+        calls_fd = ensure_child_directory(inbox_fd, "calls")
+        month_fd = ensure_child_directory(calls_fd, month)
+        yield month_fd, filename, vault / rel
+    finally:
+        for fd in (month_fd, calls_fd, inbox_fd, vault_fd):
+            if fd is not None:
+                os.close(fd)
+
+
+@contextmanager
+def transcript_lock(state_dir, recording_id, timeout=TRANSCRIPT_LOCK_TIMEOUT_SEC):
+    validate_recording_id(recording_id)
+    path = Path(state_dir) / "transcript-locks" / (recording_id + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def open_lock_file():
+        descriptor = os.open(path, os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
+        file_stat = os.fstat(descriptor)
+        link_stat = os.lstat(path)
+        if (file_stat.st_dev, file_stat.st_ino) != (link_stat.st_dev, link_stat.st_ino):
+            os.close(descriptor)
+            raise InboxPublishError("lock_unstable", "transcript lock file changed during open")
+        return descriptor, (link_stat.st_dev, link_stat.st_ino)
+
+    descriptor, inode = open_lock_file()
+    handle = os.fdopen(descriptor, "a+")
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                current = os.lstat(path)
+                if (current.st_dev, current.st_ino) != inode:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+                    handle.close()
+                    descriptor, inode = open_lock_file()
+                    handle = os.fdopen(descriptor, "a+")
+                    continue
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise InboxPublishError("lock_timeout", "transcript lock busy") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+
+
+def inbox_publish_eligible(manifest):
+    status = manifest.get("status")
+    transcript = (manifest.get("source") or {}).get("transcript")
+    if status in ACTIVE or transcript is None:
+        return False
+    turns = int(transcript.get("speechTurns") or 0)
+    if status == "ready":
+        return turns > 0
+    if status == "incomplete":
+        return turns > 0
+    return False
+
+
+def build_call_transcript_markdown(manifest, body, local_recording_path, replaces_sha256):
+    coverage = manifest["coverage"]
+    transcript = manifest["source"]["transcript"]
+    body_sha = hashlib.sha256(body).hexdigest()
+    summary = format_missing_summary(coverage)
+    ended = manifest.get("endedAt") or ""
+    replaces = "replaces_sha256: null" if not replaces_sha256 else f"replaces_sha256: {yaml_quoted(replaces_sha256)}"
+    frontmatter = (
+        "---\n"
+        "kind: call-transcript\n"
+        "source: record-call\n"
+        f"recording_id: {yaml_quoted(manifest['recordingId'])}\n"
+        f"revision: {manifest['revision']}\n"
+        f"started_at: {yaml_quoted(manifest['startedAt'])}\n"
+        f"ended_at: {yaml_quoted(ended)}\n"
+        f"timezone: {yaml_quoted(manifest['timeZone'])}\n"
+        f"duration_ms: {int(coverage.get('durationMs') or 0)}\n"
+        f"status: {manifest['status']}\n"
+        f"coverage_complete: {'true' if coverage.get('complete') else 'false'}\n"
+        f"accepted_minor_gaps: {'true' if coverage.get('acceptedMinorGaps') else 'false'}\n"
+        f"missing_summary: {yaml_quoted(summary)}\n"
+        f"diarized: {'true' if transcript_is_diarized(transcript['path']) else 'false'}\n"
+        f"transcript_sha256: {yaml_quoted(body_sha)}\n"
+        f"{replaces}\n"
+        f"speech_turns: {int(transcript.get('speechTurns') or 0)}\n"
+        f"local_recording_path: {yaml_quoted(local_recording_path)}\n"
+        "---\n"
+    )
+    return frontmatter.encode() + body, body_sha
+
+
+def publish_inbox_transcript(directory, config, *, active_owner=False, session=None, force=False):
+    session = session or Session(directory, config)
+    manifest = session.manifest
+    if not inbox_publish_eligible(manifest):
+        raise InboxPublishError("not_eligible", "recording is not eligible for inbox publication")
+    transcript = manifest["source"]["transcript"]
+    transcript_path = session.directory / transcript["path"]
+    if not transcript_path.is_file():
+        raise InboxPublishError("transcript_missing", "transcript file is missing")
+    if file_hash(transcript_path) != transcript["sha256"]:
+        raise InboxPublishError("transcript_changed", "transcript sha256 does not match manifest")
+    body = transcript_path.read_bytes()
+    current_sha = hashlib.sha256(body).hexdigest()
+    current_revision = manifest["revision"]
+    vault = resolve_vault_dir(config)
+    rel = inbox_relative_path(manifest)
+    destination = vault / rel
+    recording_id = manifest["recordingId"]
+    validate_recording_id(recording_id)
+    if not force and session.state.get("lastPublishedTranscriptSha") == current_sha:
+        return destination
+    state_dir = resolve_work_intake_state_dir(config)
+    with transcript_lock(state_dir, recording_id):
+        replaces = None
+        with vault_inbox_month(vault, rel) as (month_fd, filename, destination_path):
+            try:
+                existing_bytes = read_regular_at(month_fd, filename)
+            except FileNotFoundError:
+                existing_bytes = None
+            if existing_bytes is not None:
+                existing_fm, _ = split_call_transcript(existing_bytes)
+                existing_fields = parse_call_transcript_frontmatter(existing_fm)
+                existing_revision = int(existing_fields.get("revision") or "0")
+                existing_sha = existing_fields.get("transcript_sha256", "")
+                if existing_revision > manifest["revision"]:
+                    return destination_path
+                if existing_revision < manifest["revision"] and existing_sha:
+                    replaces = existing_sha
+            if replaces is None:
+                prior = session.state.get("lastPublishedTranscriptSha")
+                if prior and prior != current_sha:
+                    replaces = prior
+            local_path = str(session.directory)
+            payload, body_sha = build_call_transcript_markdown(manifest, body, local_path, replaces)
+            if existing_bytes is not None:
+                existing_fm, existing_body = split_call_transcript(existing_bytes)
+                existing_fields = parse_call_transcript_frontmatter(existing_fm)
+                existing_revision = int(existing_fields.get("revision") or "0")
+                existing_sha = existing_fields.get("transcript_sha256", "")
+                if existing_revision > manifest["revision"]:
+                    return destination_path
+                if (existing_revision == manifest["revision"] and existing_sha == body_sha
+                        and existing_body == body):
+                    session.state["lastPublishedTranscriptSha"] = body_sha
+                    session.state["lastPublishedRevision"] = manifest["revision"]
+                    session.state["lastPublishedInboxPath"] = str(rel.as_posix())
+                    session.state.pop("inboxPublishError", None)
+                    session.persist_state()
+                    return destination_path
+            try:
+                atomic_bytes_at(month_fd, filename, payload)
+            except OSError as error:
+                raise InboxPublishError("vault_write_failed", str(error)) from error
+        session.state["lastPublishedTranscriptSha"] = body_sha
+        session.state["lastPublishedRevision"] = manifest["revision"]
+        session.state["lastPublishedInboxPath"] = str(rel.as_posix())
+        session.state.pop("inboxPublishError", None)
+        session.persist_state()
+        journal_event({"event": "record_call_inbox_publish", "level": "info", "outcome": "success",
+                       "recordingId": recording_id, "path": str(rel.as_posix()), "revision": manifest["revision"]})
+        return destination
+
+
+def notify_inbox_publish_failure(session, error, *, code=None):
+    notifier = session.config.get("notifySend")
+    if not notifier:
+        return
+    resolved = code if code is not None else getattr(error, "code", "publish_failed")
+    detail = {
+        "vault_unconfigured": "Vault directory is not configured for call transcript publishing. ",
+        "vault_missing": "Vault directory is missing for call transcript publishing. ",
+        "vault_write_failed": "Could not write the call transcript to the vault. ",
+        "lock_timeout": "Vault transcript lock timed out. ",
+        "transcript_missing": "Transcript file is missing for vault publishing. ",
+        "transcript_changed": "Transcript changed before vault publishing. ",
+        "publish_failed": "Call transcript vault publish failed. ",
+    }.get(resolved, "Call transcript vault publish failed. ")
+    try:
+        subprocess.run([notifier, "--app-name=Record Call", "--urgency=normal",
+                        "Record Call", detail + "Use record-call publish-inbox to retry."],
+                       check=False, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def try_publish_inbox(session, *, force=False):
+    try:
+        publish_inbox_transcript(session.directory, session.config, session=session, force=force)
+    except (InboxPublishError, OSError, Failure, ValueError, RuntimeError) as error:
+        if isinstance(error, InboxPublishError):
+            code, message = error.code, str(error)
+        elif isinstance(error, Failure):
+            code, message = error.code, str(error)
+        else:
+            code, message = "publish_failed", str(error)
+        session.state["inboxPublishError"] = {"code": code, "message": message, "timestamp": utc_now()}
+        try:
+            session.persist_state()
+        except (OSError, Failure) as persist_error:
+            journal_event({"event": "record_call_state_persist", "level": "warning", "outcome": "failure",
+                           "message": str(persist_error), "recordingId": session.manifest.get("recordingId")})
+        notify_inbox_publish_failure(session, error, code=code)
+        journal_event({"event": "record_call_inbox_publish", "level": "warning", "outcome": "failure",
+                       "code": code, "recordingId": session.manifest.get("recordingId")})
 
 
 @contextmanager
@@ -1469,6 +1899,7 @@ class Session:
         self.manifest["finalizedAt"] = None
         self.state["finalizationStage"] = "partial"
         self.persist()
+        try_publish_inbox(self)
 
     def finalize(self):
         initial_status = self.manifest["status"]
@@ -1504,6 +1935,7 @@ class Session:
         self.manifest["failure"] = None
         self.manifest["finalizedAt"] = utc_now()
         self.persist()
+        try_publish_inbox(self)
         if diarization_failed or (self.state.get("diarization") or {}).get("status") == "partial":
             self.notify_diarization_failure()
 
@@ -1525,6 +1957,7 @@ class Session:
             signal.signal(signal.SIGINT, lambda *_: self.stop_event.set())
             if mode == "diarize":
                 succeeded = self.attempt_diarization()
+                try_publish_inbox(self)
                 if not succeeded:
                     self.notify_diarization_failure()
                 return 0 if succeeded else 1
@@ -1560,6 +1993,8 @@ class Session:
                                "sampleClockShortfallMs": {
                                    side: self.manifest["coverage"]["sides"][side].get("sampleClockShortfallMs", 0)
                                    for side in SIDES}})
+                if inbox_publish_eligible(self.manifest):
+                    try_publish_inbox(self)
                 return 1
         return 0
 
@@ -2126,11 +2561,16 @@ def launch_unit(session, config_path, mode):
     command = [session.config["systemdRun"], "--user", "--collect", "--quiet", "--unit=" + invocation,
                "--expand-environment=no",
                "--property=Type=exec", "--property=KillMode=control-group", "--property=TimeoutStopSec=15s",
-               "--property=UMask=0077", "--property=Restart=no", cleanup_property,
-               session.config["python"], str(Path(__file__).resolve()),
-               "--config", str(config_path),
-               {"capture": "_run", "retry": "_retry", "salvage": "_salvage", "diarize": "_diarize"}[mode],
-               str(session.directory)]
+               "--property=UMask=0077", "--property=Restart=no", cleanup_property]
+    for key in ("FULCRUM_VAULT_DIR", "WORK_INTAKE_VAULT_DIR",
+                "FULCRUM_WORK_INTAKE_STATE_DIR", "WORK_INTAKE_STATE_DIR"):
+        value = os.environ.get(key)
+        if value:
+            command.append("--setenv=" + key + "=" + value)
+    command.extend([session.config["python"], str(Path(__file__).resolve()),
+                    "--config", str(config_path),
+                    {"capture": "_run", "retry": "_retry", "salvage": "_salvage", "diarize": "_diarize"}[mode],
+                    str(session.directory)])
     atomic_json(state_root() / "current.json", {"recordingId": session.manifest["recordingId"], "directory": str(session.directory)})
     subprocess.run(command, check=True)
 
@@ -2335,13 +2775,26 @@ def retry_diarization(directory, config, config_path, force=False):
         print("Retrying participant diarization: " + str(session.directory))
 
 
+def publish_inbox_command(directory, config, json_output=False):
+    session = Session(directory, config)
+    try:
+        destination = publish_inbox_transcript(session.directory, config, session=session, force=True)
+    except InboxPublishError as error:
+        print(json.dumps({"error": error.code, "message": str(error)}), file=sys.stderr)
+        raise Failure("vault", error.code, False) from error
+    rel = destination.relative_to(resolve_vault_dir(config))
+    payload = {"path": str(destination), "relPath": rel.as_posix(),
+               "revision": session.manifest["revision"]}
+    print(json.dumps(payload) if json_output else str(destination))
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("command", choices=(
         "start", "stop", "status", "retry", "salvage", "retry-diarization", "diarize", "organize", "mark-processed", "clear-processed",
-        "route", "tail", "_run", "_retry", "_salvage", "_diarize", "_cleanup"))
+        "publish-inbox", "route", "tail", "_run", "_retry", "_salvage", "_diarize", "_cleanup"))
     parser.add_argument("directory", nargs="?")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--expected-id")
@@ -2377,6 +2830,10 @@ def main():
             return Session(arguments.directory, config).run(mode)
         elif arguments.command == "_cleanup":
             cleanup_after_owner(arguments.directory, config, arguments.expected_id)
+        elif arguments.command == "publish-inbox":
+            if not arguments.directory:
+                raise Failure("vault", "recording_directory_required", False)
+            publish_inbox_command(arguments.directory, config, json_output=arguments.json)
         elif arguments.command in ("organize", "mark-processed", "clear-processed"):
             if not arguments.directory:
                 raise Failure("organization", "recording_directory_required", False)
