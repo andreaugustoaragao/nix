@@ -13,7 +13,7 @@ let
   chromaImage = "chromadb/chroma@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6";
 in
 {
-  systemd.user.services.chroma = {
+  systemd.user.services.chroma = lib.mkIf (!(config.my.vaultV2.enable or false)) {
     Unit = {
       Description = "ChromaDB on rootless Docker";
       Requires = [ "docker.service" ];
@@ -35,9 +35,11 @@ in
         "--pull=missing"
         "--publish=127.0.0.1:8000:8000"
         "--mount=type=bind,source=${dataDir},destination=/data"
+        "--env=IS_PERSISTENT=TRUE"
         "--env=ANONYMIZED_TELEMETRY=FALSE"
         chromaImage
       ];
+      ExecStartPost = "${pkgs.curl}/bin/curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-connrefused --max-time 5 http://127.0.0.1:8000/api/v2/heartbeat";
       ExecStop = "${docker} stop --time=30 chroma-rootless";
       Restart = "always";
       RestartSec = 5;

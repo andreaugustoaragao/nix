@@ -49,13 +49,15 @@ evaluate, but the Linux runtime packages are built for `aarch64-linux` / `x86_64
 
 Prerequisites are Nix with flakes, Git, SSH access to the private Fulcrum
 repository (`github-work` host alias), and the host's SOPS decryption key.
+On a cold Nix store, the cross-host check also uses the signed-in GitHub CLI
+to fetch the hash-pinned Fulcrum Desktop archive.
 
 ```sh
 mkdir -p ~/projects/personal
 git clone git@github.com:andreaugustoaragao/nix.git ~/projects/personal/nix
 cd ~/projects/personal/nix
 nix build --no-link .#fulcrum-vault-v2 .#fulcrum-node-modules .#fulcrum-app
-nix flake check --no-build --all-systems
+nix run .#nix-flake-check -- --all-systems
 ```
 
 To update Fulcrum to a newly merged `main` commit:

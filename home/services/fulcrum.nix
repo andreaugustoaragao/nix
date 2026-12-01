@@ -12,6 +12,7 @@
 let
   sourceRoot = "${config.home.homeDirectory}/projects/work/fulcrum";
   vaultV2 = config.my.vaultV2 or { enable = false; };
+  rootlessChroma = hostName == "workstation" && !vaultV2.enable;
   vaultV2Fulcrum = vaultV2.fulcrumRelease or null;
   packagedRelease = if vaultV2.enable && vaultV2Fulcrum != null then vaultV2Fulcrum else null;
   workstationRelease = hostName == "workstation" && packagedRelease != null;
@@ -168,7 +169,10 @@ let
 in
 
 {
-  imports = [ ./fulcrum-local-tls-options.nix ];
+  imports = [
+    ./fulcrum-local-tls-options.nix
+  ]
+  ++ lib.optional (hostName == "workstation") ./chroma.nix;
   assertions = [
     {
       assertion =
@@ -236,10 +240,12 @@ in
       After = [
         "network-online.target"
       ]
+      ++ lib.optional rootlessChroma "chroma.service"
       ++ lib.optionals vaultV2.enable [
         "shared-vault-v2.service"
         "ai-task-scheduler.service"
       ];
+      Requires = lib.optional rootlessChroma "chroma.service";
       Wants = [
         "network-online.target"
       ]
@@ -291,7 +297,7 @@ in
         "FULCRUM_SCHEDULER_SOCKET=%t/ai-task-scheduler/api.sock"
       ]
       ++ lib.optionals (!vaultV2.enable) [
-        "CHROMA_BASE_URL=http://localhost:8000"
+        "CHROMA_BASE_URL=http://${if rootlessChroma then "127.0.0.1" else "localhost"}:8000"
       ]
       ++ lib.optionals (packagedRelease == null) [
         "FULCRUM_DATA_DIR=${config.home.homeDirectory}/projects/work/notes/.fulcrum"

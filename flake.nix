@@ -436,6 +436,7 @@
           herdr = pkgs.callPackage ./pkgs/herdr.nix { };
           herdr-core = pkgs.callPackage ./pkgs/herdr-core.nix { };
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
+          nix-flake-check = pkgs.callPackage ./pkgs/nix-flake-check.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
