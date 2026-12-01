@@ -455,14 +455,19 @@ def publish_inbox_transcript(directory, config, *, active_owner=False, session=N
         raise InboxPublishError("transcript_changed", "transcript sha256 does not match manifest")
     body = transcript_path.read_bytes()
     current_sha = hashlib.sha256(body).hexdigest()
-    current_revision = manifest["revision"]
+    coverage = manifest["coverage"]
+    desired_meta = (
+        manifest["status"],
+        "true" if coverage.get("complete") else "false",
+        "true" if coverage.get("acceptedMinorGaps") else "false",
+        format_missing_summary(coverage),
+        "true" if transcript_is_diarized(transcript["path"]) else "false",
+    )
     vault = resolve_vault_dir(config)
     rel = inbox_relative_path(manifest)
     destination = vault / rel
     recording_id = manifest["recordingId"]
     validate_recording_id(recording_id)
-    if not force and session.state.get("lastPublishedTranscriptSha") == current_sha:
-        return destination
     state_dir = resolve_work_intake_state_dir(config)
     with transcript_lock(state_dir, recording_id):
         replaces = None
@@ -471,14 +476,37 @@ def publish_inbox_transcript(directory, config, *, active_owner=False, session=N
                 existing_bytes = read_regular_at(month_fd, filename)
             except FileNotFoundError:
                 existing_bytes = None
-            if existing_bytes is not None:
-                existing_fm, _ = split_call_transcript(existing_bytes)
+            if existing_bytes is None:
+                if (not force and session.state.get("lastPublishedTranscriptSha") == current_sha
+                        and session.state.get("lastPublishedStatus") != "incomplete"):
+                    return destination_path
+            else:
+                existing_fm, existing_body = split_call_transcript(existing_bytes)
                 existing_fields = parse_call_transcript_frontmatter(existing_fm)
                 existing_revision = int(existing_fields.get("revision") or "0")
                 existing_sha = existing_fields.get("transcript_sha256", "")
                 if existing_revision > manifest["revision"]:
                     return destination_path
-                if existing_revision < manifest["revision"] and existing_sha:
+                existing_meta = (
+                    existing_fields.get("status", ""),
+                    existing_fields.get("coverage_complete", ""),
+                    existing_fields.get("accepted_minor_gaps", ""),
+                    existing_fields.get("missing_summary", ""),
+                    existing_fields.get("diarized", ""),
+                )
+                if (not force and existing_sha == current_sha and existing_body == body
+                        and existing_meta == desired_meta):
+                    if (session.state.get("lastPublishedTranscriptSha") != current_sha
+                            or session.state.get("lastPublishedStatus") != manifest["status"]
+                            or session.state.get("lastPublishedRevision") != manifest["revision"]):
+                        session.state["lastPublishedTranscriptSha"] = current_sha
+                        session.state["lastPublishedStatus"] = manifest["status"]
+                        session.state["lastPublishedRevision"] = manifest["revision"]
+                        session.state["lastPublishedInboxPath"] = str(rel.as_posix())
+                        session.state.pop("inboxPublishError", None)
+                        session.persist_state()
+                    return destination_path
+                if existing_revision < manifest["revision"] and existing_sha and existing_sha != current_sha:
                     replaces = existing_sha
             if replaces is None:
                 prior = session.state.get("lastPublishedTranscriptSha")
@@ -486,26 +514,12 @@ def publish_inbox_transcript(directory, config, *, active_owner=False, session=N
                     replaces = prior
             local_path = str(session.directory)
             payload, body_sha = build_call_transcript_markdown(manifest, body, local_path, replaces)
-            if existing_bytes is not None:
-                existing_fm, existing_body = split_call_transcript(existing_bytes)
-                existing_fields = parse_call_transcript_frontmatter(existing_fm)
-                existing_revision = int(existing_fields.get("revision") or "0")
-                existing_sha = existing_fields.get("transcript_sha256", "")
-                if existing_revision > manifest["revision"]:
-                    return destination_path
-                if (existing_revision == manifest["revision"] and existing_sha == body_sha
-                        and existing_body == body):
-                    session.state["lastPublishedTranscriptSha"] = body_sha
-                    session.state["lastPublishedRevision"] = manifest["revision"]
-                    session.state["lastPublishedInboxPath"] = str(rel.as_posix())
-                    session.state.pop("inboxPublishError", None)
-                    session.persist_state()
-                    return destination_path
             try:
                 atomic_bytes_at(month_fd, filename, payload)
             except OSError as error:
                 raise InboxPublishError("vault_write_failed", str(error)) from error
         session.state["lastPublishedTranscriptSha"] = body_sha
+        session.state["lastPublishedStatus"] = manifest["status"]
         session.state["lastPublishedRevision"] = manifest["revision"]
         session.state["lastPublishedInboxPath"] = str(rel.as_posix())
         session.state.pop("inboxPublishError", None)

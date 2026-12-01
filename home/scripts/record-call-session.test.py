@@ -3869,6 +3869,55 @@ class InboxPublishTests(unittest.TestCase):
                 os.umask(prior_umask)
         self.assertEqual(destination_path.stat().st_mode & 0o777, recorder.INBOX_FILE_MODE)
 
+    def test_same_body_incomplete_to_ready_updates_existing_inbox_note(self):
+        manifest = self.write_manifest(
+            status="incomplete",
+            revision=2,
+            coverage={
+                "complete": False,
+                "acceptedMinorGaps": False,
+                "durationMs": 1800000,
+                "sides": {
+                    "call": {"missing": [{"startMs": 1000, "endMs": 8000, "reason": "capture_gap"}]},
+                    "mic": {"missing": []},
+                },
+            },
+        )
+        session = self.session()
+        path = recorder.publish_inbox_transcript(self.directory, self.config, session=session)
+        self.assertTrue(path.is_file())
+        fm1, body1 = recorder.split_call_transcript(path.read_bytes())
+        fields1 = recorder.parse_call_transcript_frontmatter(fm1)
+        self.assertEqual(fields1["status"], "incomplete")
+        self.assertEqual(fields1["coverage_complete"], "false")
+
+        # Retry promotes same transcript words/SHA to ready + coverage_complete=true.
+        manifest["status"] = "ready"
+        manifest["revision"] = 3
+        manifest["coverage"] = {
+            "complete": True,
+            "acceptedMinorGaps": False,
+            "durationMs": 1800000,
+            "sides": {"call": {"missing": []}, "mic": {"missing": []}},
+        }
+        recorder.atomic_json(self.directory / "recording.json", manifest)
+        session.manifest = recorder.read_json(self.directory / "recording.json")
+
+        recorder.try_publish_inbox(session)
+        fm2, body2 = recorder.split_call_transcript(path.read_bytes())
+        fields2 = recorder.parse_call_transcript_frontmatter(fm2)
+        self.assertEqual(body2, body1)
+        self.assertEqual(fields2["status"], "ready")
+        self.assertEqual(fields2["coverage_complete"], "true")
+        self.assertEqual(fields2["revision"], "3")
+        self.assertEqual(fields2["transcript_sha256"], fields1["transcript_sha256"])
+        self.assertEqual(fields2["replaces_sha256"], "")
+
+        # Once archived/sealed (inbox absent), automatic retry with unchanged ready SHA does not re-drop.
+        path.unlink()
+        recorder.try_publish_inbox(session)
+        self.assertFalse(path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
