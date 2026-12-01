@@ -6,10 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 )
 
+
+var fulcrumSigVariantRe = regexp.MustCompile("(?i)[-\u2013\u2014\u2212]\\s*sent\\s+by\\s+fulcrum")
 type AttachmentSource struct {
 	Path string
 	Name string
@@ -312,7 +315,7 @@ func PayloadParts(path string, cliAttachments []string) (map[string]any, string,
 			if val == "" {
 				continue
 			}
-			if strings.Contains(val, Signature) || strings.Contains(val, "```") {
+			if strings.Contains(val, Signature) || fulcrumSigVariantRe.MatchString(val) || strings.Contains(val, "```") {
 				return nil, "", nil, nil, Stop("signature_or_code_must_be_a_separate_block")
 			}
 			rendered = append(rendered, val)

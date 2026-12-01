@@ -16,6 +16,7 @@ type Options struct {
 	Route      string
 	DM         string
 	Space      string
+	URL        string
 	Message    string
 	Send       bool
 	Operation  string
@@ -1356,7 +1357,7 @@ func Run(opts Options) map[string]any {
 	}
 
 	if opts.Mode != "" {
-		if opts.Operation == "" || opts.Route != "" || opts.DM != "" || opts.Space != "" || opts.Message != "" || opts.Send || len(opts.Attach) > 0 {
+		if opts.Operation == "" || opts.Route != "" || opts.DM != "" || opts.Space != "" || opts.URL != "" || opts.Message != "" || opts.Send || len(opts.Attach) > 0 {
 			return failTop(Stop("status_cancel_require_only_operation"), nullableOp(opts.Operation))
 		}
 		opID = opts.Operation
@@ -1364,11 +1365,12 @@ func Run(opts Options) map[string]any {
 		if opts.Message == "" {
 			return failTop(Stop("route_and_message_required"), nullableOp(opts.Operation))
 		}
-		if opts.Route != "" && (opts.DM != "" || opts.Space != "") {
-			return failTop(Stop("route_dm_space_mutually_exclusive"), nullableOp(opts.Operation))
-		}
-		if opts.Route == "" && opts.DM == "" && opts.Space == "" {
+		switch countTargetSelectors(opts) {
+		case 0:
 			return failTop(Stop("route_and_message_required"), nullableOp(opts.Operation))
+		case 1:
+		default:
+			return failTop(Stop("route_dm_space_mutually_exclusive"), nullableOp(opts.Operation))
 		}
 		if len(opts.Attach) > 1 {
 			return failTop(Stop("invalid_attachments", "failed"), nullableOp(opts.Operation))

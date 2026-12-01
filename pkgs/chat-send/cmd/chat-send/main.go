@@ -98,6 +98,15 @@ func parseArgs(argv []string) (chatsend.Options, error) {
 				}
 			}
 			opts.Space = val
+		case "--url":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.URL = val
 		case "--account":
 			if !hasEq {
 				var err error
@@ -206,12 +215,11 @@ func parseArgs(argv []string) (chatsend.Options, error) {
 
 Discovery modes (read-only):
   list-targets
-  resolve-target  (--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL)
-  read-recent     (--route | --dm | --space, --limit N default 20)
+  resolve-target  (--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL | --url URL)
+  read-recent     (--route | --dm | --space | --url, --limit N default 20)
 
 Send:
-  chat-send [--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL] --message FILE [--attach FILE] [--send] [--operation ID]
-
+  chat-send [--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL | --url URL] --message FILE [--attach FILE] [--send] [--operation ID]
 Options:
   --account EMAIL      (default empty; discovery uses aragao@avaya.com)
   --expected-url URL   optional canonical URL binding
