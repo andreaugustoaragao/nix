@@ -148,17 +148,22 @@ let
     # Real read-only adapter & pipeline canary executing recordings.Collect -> completeness -> normalize -> batch.
     run_id="00000000-0000-4000-8000-000000000001"
     rec_started="$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+    rec_ended="$(date -u -d '9 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+    rec_month="$(date -u +%Y-%m)"
     rec_dir="$canary_dir/recordings/$(date -u +%Y%m%d-%H%M%S)-canary"
-    mkdir -p "$canary_dir/vault/people" "$canary_dir/state" "$rec_dir"
+    inbox_calls_dir="$canary_dir/vault/inbox/calls/$rec_month"
+    mkdir -p "$canary_dir/vault/people" "$inbox_calls_dir" "$canary_dir/state" "$rec_dir"
     printf '# TODO\n' > "$canary_dir/vault/TODO.md"
     printf '# Initiatives\n' > "$canary_dir/vault/INITIATIVES.md"
     printf '# Bookmarks\n' > "$canary_dir/vault/BOOKMARKS.md"
-    printf '{"recordingId":"canary-rec-1","revision":1,"startedAt":"%s","status":"ready","durationMs":60000,"coverage":{"complete":true,"durationMs":60000}}\n' "$rec_started" > "$rec_dir/recording.json"
-    printf 'Speaker A: Canary recording verified for promotion activation.\n' > "$rec_dir/transcript.turns.txt"
+    rec_body='Speaker A: Canary recording verified for promotion activation.'
+    rec_sha="$(printf '%s\n' "$rec_body" | ${pkgs.coreutils}/bin/sha256sum | cut -d' ' -f1)"
+    printf -- '---\nkind: call-transcript\nsource: record-call\nrecording_id: "canary-rec-1"\nrevision: 1\nstarted_at: "%s"\nended_at: "%s"\ntimezone: "America/Denver"\nduration_ms: 60000\nstatus: ready\ncoverage_complete: true\naccepted_minor_gaps: false\nmissing_summary: ""\ndiarized: true\ntranscript_sha256: "%s"\nreplaces_sha256: null\nspeech_turns: 1\nlocal_recording_path: "%s"\n---\n%s\n' \
+      "$rec_started" "$rec_ended" "$rec_sha" "$rec_dir" "$rec_body" \
+      > "$inbox_calls_dir/$(date -u +%Y-%m-%d-%H%M)-call-canary01.md"
     "$out_path/bin/work-intake" --vault-dir "$canary_dir/vault" --state-dir "$canary_dir/state" \
       canary --chromium ${pkgs.chromium}/bin/chromium --recordings-dir "$canary_dir/recordings" \
       --adapters "''${WORK_INTAKE_CHANGED_ADAPTERS:-all}" --run-id "$run_id" >/dev/null
-    # Atomically point active-pkg at the persistent Nix GC root (never renaming away the registered root).
     ln -sfn "$gc_root" "$pin_dir/.active-pkg.tmp.$$"
     mv -T "$pin_dir/.active-pkg.tmp.$$" "$pin_dir/active-pkg"
     activated=1
