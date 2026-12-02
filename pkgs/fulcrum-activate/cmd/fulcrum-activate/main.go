@@ -71,6 +71,7 @@ type applyReport struct {
 	Restarted  []string    `json:"restarted"`
 	Active     activePaths `json:"active"`
 	DryRun     bool        `json:"dryRun,omitempty"`
+	Verified   bool        `json:"verified,omitempty"`
 }
 
 type statusReport struct {
@@ -86,6 +87,7 @@ type envDeps struct {
 	now               func() time.Time
 	resolveLink       func(linkPath string) string
 	validateStorePath func(role, path string) (*releaseManifest, error)
+	verifyRelease     func(*releaseManifest) error
 }
 
 func defaultRunner(name string, args ...string) (cmdResult, error) {
@@ -613,6 +615,14 @@ func activatePathsLocked(
 			report.Restarted = append(report.Restarted, unit)
 			remaining = remaining[1:]
 		}
+	}
+	if deps.verifyRelease != nil {
+		if err := deps.verifyRelease(manifest); err != nil {
+			return report, err
+		}
+		report.Verified = true
+	}
+	if !noRestart && len(units) > 0 {
 		led.PendingRestarts = nil
 		if err := writeLedgerAtomic(stateDir, led); err != nil {
 			return report, err
@@ -806,8 +816,8 @@ func runCLI(args []string, stdout, stderr io.Writer, deps envDeps) int {
 	case "apply":
 		fs := flag.NewFlagSet("fulcrum-activate apply", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		var stateDir, appPath, vaultPath, wiPath string
-		var keep int
+		var stateDir, appPath, vaultPath, wiPath, caFile string
+		var keep, verifyPort int
 		var dryRun, noRestart, forceRestart bool
 		fs.StringVar(&stateDir, "state-dir", defaultDir, "Active release state directory")
 		fs.StringVar(&appPath, "app", "", "Realized /nix/store/...-fulcrum-app path (required)")
@@ -817,6 +827,8 @@ func runCLI(args []string, stdout, stderr io.Writer, deps envDeps) int {
 		fs.BoolVar(&dryRun, "dry-run", false, "Validate and report changed services without mutating symlinks or restarting")
 		fs.BoolVar(&noRestart, "no-restart", false, "Update symlinks/GC roots without restarting systemd --user units")
 		fs.BoolVar(&forceRestart, "force-restart", false, "Restart all three Fulcrum user units even if unchanged")
+		fs.IntVar(&verifyPort, "verify-port", 0, "Verify the live release on this loopback HTTPS port")
+		fs.StringVar(&caFile, "verify-ca-file", "", "Trust this PEM certificate for live release verification")
 		if err := fs.Parse(rest); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return 0
@@ -826,6 +838,15 @@ func runCLI(args []string, stdout, stderr io.Writer, deps envDeps) int {
 		if appPath == "" || vaultPath == "" {
 			fmt.Fprintf(stderr, "fulcrum-activate apply: --app and --vault are required\n")
 			return 2
+		}
+		if verifyPort != 0 || caFile != "" {
+			if verifyPort < 1 || verifyPort > 65535 || caFile == "" || noRestart {
+				fmt.Fprintln(stderr, "fulcrum-activate apply: verification requires both --verify-port (1–65535) and --verify-ca-file, and cannot be used with --no-restart")
+				return 2
+			}
+			deps.verifyRelease = func(manifest *releaseManifest) error {
+				return waitForLiveRelease(verifyPort, caFile, manifest)
+			}
 		}
 		rep, err := activatePaths("apply", stateDir, activePaths{App: appPath, Vault: vaultPath, WorkIntake: wiPath}, 0, keep, dryRun, noRestart, forceRestart, deps)
 		if err != nil {

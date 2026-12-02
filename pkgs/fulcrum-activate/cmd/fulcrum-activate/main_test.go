@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,6 +122,66 @@ func TestSelectiveRestartsIncludingVaultToFulcrum(t *testing.T) {
 	)
 	if !slices.Equal(ch, []string{"work-intake"}) || !slices.Equal(units, []string{"ai-task-scheduler.service", "fulcrum.service"}) {
 		t.Fatalf("removing work-intake must mark changed and restart scheduler + fulcrum, got changed=%v units=%v", ch, units)
+	}
+}
+
+func TestVerifiedApplyRetriesWithoutAddingGeneration(t *testing.T) {
+	stateDir := t.TempDir()
+	paths := map[string]string{app1: t.TempDir(), app2: t.TempDir(), vlt1: t.TempDir()}
+	var restarted []string
+	deps := testDeps(t, paths, &restarted, nil)
+	apply := func(app string) (applyReport, error) {
+		return activatePaths("apply", stateDir, activePaths{App: app, Vault: vlt1}, 0, defaultKeepGenerations, false, false, false, deps)
+	}
+	if _, err := apply(app1); err != nil {
+		t.Fatal(err)
+	}
+	verificationError := errors.New("still serving the previous revision")
+	deps.verifyRelease = func(*releaseManifest) error { return verificationError }
+	if report, err := apply(app2); !errors.Is(err, verificationError) || report.Verified {
+		t.Fatalf("expected failed verification, got %+v, %v", report, err)
+	}
+	status, err := runStatus(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(status.PendingRestarts, []string{"fulcrum.service"}) {
+		t.Fatalf("expected restart to remain pending, got %v", status.PendingRestarts)
+	}
+	deps.verifyRelease = func(*releaseManifest) error { return nil }
+	if report, err := apply(app2); err != nil || !report.Verified || report.Generation != 2 || !slices.Equal(report.Restarted, status.PendingRestarts) {
+		t.Fatalf("expected verified retry of generation 2, got %+v, %v", report, err)
+	}
+	if report, err := apply(app2); err != nil || !report.Verified || report.Generation != 2 || len(report.Restarted) != 0 {
+		t.Fatalf("expected verification without restart on unchanged release, got %+v, %v", report, err)
+	}
+}
+
+func TestCheckLiveReleaseRequiresVersionAndRevision(t *testing.T) {
+	const version = "0.265.0"
+	revision := strings.Repeat("a", 40)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"version": version, "revision": revision})
+	}))
+	defer server.Close()
+	caFile := filepath.Join(t.TempDir(), "localhost.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var manifest releaseManifest
+	manifest.PackageVersion = version
+	manifest.Source.Revision = revision
+	if err := checkLiveRelease(context.Background(), server.URL+"/api/version", caFile, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Source.Revision = strings.Repeat("b", 40)
+	if err := checkLiveRelease(context.Background(), server.URL+"/api/version", caFile, &manifest); err == nil {
+		t.Fatal("accepted the correct version with a stale revision")
+	}
+	manifest.Source.Revision = revision
+	manifest.PackageVersion = "0.265.1"
+	if err := checkLiveRelease(context.Background(), server.URL+"/api/version", caFile, &manifest); err == nil {
+		t.Fatal("accepted the correct revision with the wrong version")
 	}
 }
 

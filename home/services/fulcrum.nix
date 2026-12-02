@@ -20,6 +20,21 @@ let
     if packagedRelease != null then "${packagedRelease}/share/vault-services" else sourceRoot;
   activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
   fulcrumActivate = pkgs.callPackage ../../pkgs/fulcrum-activate.nix { };
+  releaseArgs = lib.escapeShellArgs (
+    [
+      "--state-dir"
+      activeReleaseDir
+      "--app"
+      "${packagedRelease}"
+      "--vault"
+      "${vaultV2.package}"
+    ]
+    ++ lib.optionals ((vaultV2.workIntakePackage or null) != null) [
+      "--work-intake"
+      "${vaultV2.workIntakePackage}"
+    ]
+  );
+  localPort = "3102";
   # Runtime library path for native modules (onnxruntime / sharp in
   # @huggingface/transformers). `libstdc++` is the one that actually
   # broke when we first tried to run under a bare PATH; keep the list
@@ -205,18 +220,23 @@ in
     ''
   );
 
-  home.activation.fulcrumActiveReleaseSeed = lib.mkIf (packagedRelease != null) (
-    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      run ${fulcrumActivate}/bin/fulcrum-activate seed \
-        --state-dir ${lib.escapeShellArg activeReleaseDir} \
-        --app ${lib.escapeShellArg "${packagedRelease}"} \
-        --vault ${lib.escapeShellArg "${vaultV2.package}"} \
-        ${
-          lib.optionalString (
-            (vaultV2.workIntakePackage or null) != null
-          ) "--work-intake ${lib.escapeShellArg "${vaultV2.workIntakePackage}"}"
-        } \
-        >/dev/null || true
+  home.activation.fulcrumActiveReleaseSeed =
+    lib.mkIf (packagedRelease != null && !workstationRelease)
+      (
+        lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+          run ${lib.getExe fulcrumActivate} seed ${releaseArgs} >/dev/null || true
+        ''
+      );
+
+  home.activation.fulcrumActiveRelease = lib.mkIf workstationRelease (
+    lib.hm.dag.entryAfter [ "reloadSystemd" ] ''
+      fulcrum_runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      fulcrum_release_flags=(--no-restart)
+      if [[ -S "$fulcrum_runtime_dir/systemd/private" ]]; then
+        fulcrum_release_flags=(--verify-port ${localPort} --verify-ca-file ${lib.escapeShellArg runtimeTlsCert})
+      fi
+      run env XDG_RUNTIME_DIR="$fulcrum_runtime_dir" PATH="${lib.makeBinPath [ pkgs.systemd ]}:$PATH" \
+        ${lib.getExe fulcrumActivate} apply ${releaseArgs} "''${fulcrum_release_flags[@]}"
     ''
   );
 
@@ -283,7 +303,7 @@ in
         "FULCRUM_CALLBACK_SOCKET=%t/fulcrum-v2/callback.sock"
         "FULCRUM_WEB_DIST_DIR=${projectRoot}/v2/web/dist"
         "FULCRUM_PACKAGE_ROOT=${projectRoot}"
-        "FULCRUM_LOCAL_PORT=3102"
+        "FULCRUM_LOCAL_PORT=${localPort}"
         "FULCRUM_WORK_INTAKE_STATE_DIR=${config.xdg.dataHome}/fulcrum-v2/work-intake"
       ]
       ++ lib.optionals (packagedRelease != null && (vaultV2.workIntakePackage or null) != null) [

@@ -45,10 +45,12 @@ let
           };
         }
       ];
-    }).config.systemd.user.services.fulcrum;
-  packagedV2 = evaluate "v2";
-  source = evaluate "source";
+    }).config;
+  fixtureV2 = evaluate "v2";
+  packagedV2 = fixtureV2.systemd.user.services.fulcrum;
+  source = (evaluate "source").systemd.user.services.fulcrum;
   workstationV2 = workstationHome.systemd.user.services.fulcrum;
+  workstationPromotion = workstationHome.home.activation.fulcrumActiveRelease;
   shortcutPort = builtins.head (
     builtins.match ''.*"https://localhost:([0-9]+)"'' workstationHome.xdg.desktopEntries.web-fulcrum.exec
   );
@@ -56,6 +58,12 @@ let
 in
 assert builtins.elem "FULCRUM_HOST=127.0.0.1" workstationV2.Service.Environment;
 assert builtins.elem "FULCRUM_LOCAL_PORT=${shortcutPort}" workstationV2.Service.Environment;
+assert builtins.elem "reloadSystemd" workstationPromotion.after;
+assert lib.hasInfix " apply " workstationPromotion.data;
+assert lib.hasInfix "--verify-port ${shortcutPort}" workstationPromotion.data;
+assert !(workstationHome.home.activation ? fulcrumActiveReleaseSeed);
+assert fixtureV2.home.activation ? fulcrumActiveReleaseSeed;
+assert !(fixtureV2.home.activation ? fulcrumActiveRelease);
 assert packagedV2.Service.WorkingDirectory == fixtureHome;
 assert !(packagedV2.Unit ? ConditionPathExists);
 assert source.Service.WorkingDirectory == "${fixtureHome}/projects/work/fulcrum";

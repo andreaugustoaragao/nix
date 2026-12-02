@@ -38,7 +38,17 @@ vectors in an existing keyword-only index, run
 
 The x86_64 packages use the `fulcrum-workstation-src` input. Update that input
 and build `fulcrum-app`, `fulcrum-vault-v2` and `fulcrum-work-intake` before
-activating with the desktop rebuild flow. If Nix reports a fixed-output hash
+activating with the desktop rebuild flow. Workstation activation promotes the
+configured packages through `fulcrum-activate apply`, restarts the affected
+services, and waits up to 30 seconds for the loopback HTTPS `/api/version`
+endpoint to match the packaged version and Git revision. A mismatch or timeout
+fails the switch. If the user systemd manager is offline, activation prepares
+the release for the next user session without a live check.
+
+`fulcrum-activate status` shows the active generation and any pending restarts.
+`fulcrum-activate rollback` can select a previous generation for recovery. The
+next workstation rebuild reapplies the Nix pin, so change that pin as well to
+keep a rollback across rebuilds. If Nix reports a fixed-output hash
 mismatch, record the new x86_64 hash in the corresponding dependency hash file
 and rebuild. The `fulcrum-src` and desktop pins track the Parallels VM.
 
