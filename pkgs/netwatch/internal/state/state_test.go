@@ -276,3 +276,89 @@ func TestRecordBackupsPreservesLastSuccessAndAutoResolvesWithoutOPNsenseCleanRec
 		t.Fatalf("expected immediate CategoryBackup auto-resolution even when cleanRecheck=false, got %+v err=%v", res, err)
 	}
 }
+
+func TestDailyDeltaDeduplicationWeeklyReminderAndLegacyBurstExpiry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() err: %v", err)
+	}
+
+	t0 := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	dailyFinding := model.Finding{
+		ID:       "firmware:pending:26.7.10->26.7.11",
+		Category: "firmware",
+		Severity: model.SeverityDaily,
+		Device:   "chief-tui-opn",
+		Title:    "OPNsense 26.7.11 available",
+	}
+
+	// Day 1: new finding enters both DailyOpen and DailyCandidates.
+	res, err := st.Reconcile([]model.Finding{dailyFinding}, true, t0, DefaultUrgentReminder)
+	if err != nil || len(res.DailyOpen) != 1 || len(res.DailyCandidates) != 1 {
+		t.Fatalf("day 1 expected DailyOpen=1 DailyCandidates=1, got %+v err=%v", res, err)
+	}
+	if err := st.MarkSent([]string{dailyFinding.ID}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 2: still open, but suppressed in DailyCandidates until weekly reminder.
+	res, err = st.Reconcile([]model.Finding{dailyFinding}, true, t0.Add(24*time.Hour), DefaultUrgentReminder)
+	if err != nil || len(res.DailyOpen) != 1 || len(res.DailyCandidates) != 0 {
+		t.Fatalf("day 2 expected DailyOpen=1 DailyCandidates=0, got %+v err=%v", res, err)
+	}
+
+	// Day 8: reminder interval (168h) elapsed -> re-queued in DailyCandidates.
+	res, err = st.Reconcile([]model.Finding{dailyFinding}, true, t0.Add(7*24*time.Hour), DefaultUrgentReminder)
+	if err != nil || len(res.DailyOpen) != 1 || len(res.DailyCandidates) != 1 {
+		t.Fatalf("day 8 expected DailyOpen=1 DailyCandidates=1, got %+v err=%v", res, err)
+	}
+
+	// Ack suppresses both DailyOpen and DailyCandidates.
+	if err := st.Ack(dailyFinding.ID, "deferred", t0.Add(7*24*time.Hour+time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	res, err = st.Reconcile([]model.Finding{dailyFinding}, true, t0.Add(15*24*time.Hour), DefaultUrgentReminder)
+	if err != nil || len(res.DailyOpen) != 0 || len(res.DailyCandidates) != 0 {
+		t.Fatalf("acked finding expected excluded from DailyOpen and DailyCandidates, got %+v err=%v", res, err)
+	}
+
+	// Legacy sec:opnsense:outbound-blocked-burst:* auto-resolves silently without ResolvedToSend.
+	burst := model.Finding{
+		ID:       "sec:opnsense:outbound-blocked-burst:192.168.30.184",
+		Category: model.CategorySecurityEvent,
+		Severity: model.SeverityDaily,
+		Device:   "chief-tui-opn",
+		Title:    "Repeated blocked DNS egress",
+	}
+	if _, _, err := st.RecordEventFinding(burst, t0, DefaultUrgentReminder); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.MarkSent([]string{burst.ID}, t0)
+
+	// Other non-urgent security_event expires after 24h silently without ResolvedToSend.
+	otherDailySec := model.Finding{
+		ID:       "sec:opnsense:other-daily:1",
+		Category: model.CategorySecurityEvent,
+		Severity: model.SeverityDaily,
+		Device:   "chief-tui-opn",
+		Title:    "Transient daily security event",
+	}
+	if _, _, err := st.RecordEventFinding(otherDailySec, t0, DefaultUrgentReminder); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.MarkSent([]string{otherDailySec.ID}, t0)
+
+	res, err = st.Reconcile([]model.Finding{dailyFinding}, true, t0.Add(25*time.Hour), DefaultUrgentReminder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.ResolvedToSend) != 0 {
+		t.Fatalf("expected silent resolution without ResolvedToSend, got %+v", res.ResolvedToSend)
+	}
+	snap := st.SnapshotCopy()
+	if snap.Findings[burst.ID].Status != model.StatusResolved || snap.Findings[otherDailySec.ID].Status != model.StatusResolved {
+		t.Fatalf("expected daily security events resolved, got burst=%s other=%s",
+			snap.Findings[burst.ID].Status, snap.Findings[otherDailySec.ID].Status)
+	}
+}

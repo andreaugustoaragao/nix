@@ -33,7 +33,7 @@ func FormatUrgent(f model.TrackedFinding, now time.Time) (string, string) {
 
 // FormatDailyAction formats a grouped daily notice for non-urgent applicable security fixes.
 func FormatDailyAction(findings []model.TrackedFinding, st model.State, now time.Time) (string, string) {
-	subject := fmt.Sprintf("[faragao-netwatch] Daily Security Action (%d open)", len(findings))
+	subject := fmt.Sprintf("[faragao-netwatch] Daily Security Action (%d actionable)", len(findings))
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("Daily Security Action Summary (%s)\n", now.UTC().Format("2006-01-02")))

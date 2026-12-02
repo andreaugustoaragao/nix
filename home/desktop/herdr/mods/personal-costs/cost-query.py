@@ -2,6 +2,7 @@
 """Compute live token & estimated USD costs for Herdr terminals and spaces."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -221,7 +222,7 @@ def parse_codex_rollout(path: str) -> dict | None:
     return finalize_models("codex", session_id or Path(path).stem, current_model, by_model)
 
 
-def parse_pi_session(path: str) -> dict | None:
+def parse_pi_session(path: str, harness: str = "pi") -> dict | None:
     if not os.path.isfile(path):
         return None
     session_id = ""
@@ -241,10 +242,10 @@ def parse_pi_session(path: str) -> dict | None:
                 if rtype == "session" and not session_id:
                     session_id = rec.get("id", "")
                 elif rtype == "model_change":
-                    m = rec.get("modelId")
+                    m = rec.get("modelId") or rec.get("model")
                     p = rec.get("provider")
                     if m:
-                        current_model = f"{p}/{m}" if p else m
+                        current_model = f"{p}/{m}" if p and "/" not in m else m
                 elif rtype == "message":
                     msg = rec.get("message") or {}
                     usage = msg.get("usage")
@@ -262,7 +263,7 @@ def parse_pi_session(path: str) -> dict | None:
                             "cache_read": int(usage.get("cacheRead", 0) or 0),
                             "cache_write": int(usage.get("cacheWrite", 0) or 0),
                             "output": int(usage.get("output", 0) or 0),
-                            "reasoning": int(usage.get("reasoning", 0) or 0),
+                            "reasoning": int(usage.get("reasoning", 0) or usage.get("reasoningTokens", 0) or 0),
                         },
                     )
                     cobj = usage.get("cost") or {}
@@ -274,17 +275,16 @@ def parse_pi_session(path: str) -> dict | None:
     except OSError:
         return None
 
-    res = finalize_models("pi", session_id or Path(path).stem, current_model, by_model)
+    res = finalize_models(harness, session_id or Path(path).stem, current_model, by_model)
     if has_native_cost and native_cost > 0:
         res["cost"] = native_cost
         res["rateSource"] = "provider"
     return res
 
 
-def find_pi_session_file(term: dict) -> str | None:
+def _extract_preview_session_id(term: dict) -> str | None:
     labels = term.get("labels") or {}
     snap_raw = labels.get("herdr-preview.session")
-    session_id = None
     if snap_raw:
         try:
             snap = json.loads(snap_raw)
@@ -292,10 +292,44 @@ def find_pi_session_file(term: dict) -> str | None:
             if snap_file and os.path.isfile(snap_file):
                 with open(snap_file, "r", encoding="utf-8", errors="ignore") as f:
                     sdata = json.load(f)
-                session_id = sdata.get("session")
+                return sdata.get("session")
         except Exception:
             pass
+    return None
 
+
+def _parse_session_filename_ms(name: str) -> float | None:
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z_", name)
+    if not m:
+        return None
+    try:
+        dt = datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}:{m.group(3)}:{m.group(4)}.{m.group(5)}+00:00")
+        return dt.timestamp() * 1000.0
+    except Exception:
+        return None
+
+
+def _pick_session_by_time(files: list[Path], created_ms: int | float | None) -> str | None:
+    if not files:
+        return None
+    if created_ms:
+        scored = []
+        for p in files:
+            ts = _parse_session_filename_ms(p.name)
+            if ts is not None:
+                diff = abs(ts - float(created_ms))
+                # Prefer session created around terminal start (within 5 minutes)
+                if diff <= 300_000:
+                    scored.append((diff, p))
+        if scored:
+            scored.sort(key=lambda item: item[0])
+            return str(scored[0][1])
+    files_sorted = sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+    return str(files_sorted[0])
+
+
+def find_pi_session_file(term: dict) -> str | None:
+    session_id = _extract_preview_session_id(term)
     pi_root = Path.home() / ".pi/agent/sessions"
     if not pi_root.is_dir():
         return None
@@ -310,12 +344,40 @@ def find_pi_session_file(term: dict) -> str | None:
         encoded = "--" + cwd.strip("/").replace("/", "-") + "--"
         folder = pi_root / encoded
         if folder.is_dir():
-            files = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-            if files:
-                return str(files[0])
+            return _pick_session_by_time(list(folder.glob("*.jsonl")), term.get("created_ms"))
     return None
 
 
+def find_omp_session_file(term: dict) -> str | None:
+    pid = (term.get("foreground") or {}).get("pid") or term.get("pid")
+    open_files = [f for f in proc_open_files(pid) if "/.omp/agent/sessions/" in f and f.endswith(".jsonl")]
+    if open_files:
+        return open_files[0]
+
+    omp_root = Path.home() / ".omp/agent/sessions"
+    if not omp_root.is_dir():
+        return None
+
+    session_id = _extract_preview_session_id(term)
+    if session_id:
+        matches = list(omp_root.glob(f"*/*_{session_id}.jsonl"))
+        if matches:
+            return str(matches[0])
+
+    cwd = ((term.get("foreground") or {}).get("cwd") or term.get("cwd") or "").strip()
+    if cwd:
+        home_str = str(Path.home()).rstrip("/")
+        rel = cwd[len(home_str):].strip("/") if cwd.startswith(home_str + "/") else cwd.strip("/")
+        candidates = [
+            omp_root / ("-" + rel.replace("/", "-")),
+            omp_root / ("--" + cwd.strip("/").replace("/", "-") + "--"),
+        ]
+        for folder in candidates:
+            if folder.is_dir():
+                picked = _pick_session_by_time(list(folder.glob("*.jsonl")), term.get("created_ms"))
+                if picked:
+                    return picked
+    return None
 
 def finalize_models(harness: str, session_id: str, primary_model: str, by_model: dict[str, dict[str, int]]) -> dict:
     totals = empty_tokens()
@@ -407,19 +469,22 @@ def match_harness_text(text: str) -> str:
         return "codex"
     if "cursor" in text:
         return "cursor"
+    if re.search(r"(?:^|/|\s|-)(?:omp|oh-my-pi)(?:\s|$|-)", text):
+        return "omp"
     if re.search(r"(?:^|/|\s)pi(?:-task)?(?:\s|$)", text):
         return "pi"
     return ""
 
 
 def detect_harness(term: dict) -> str:
-    app = (term.get("app") or (term.get("report") or {}).get("app") or "").lower()
+    app = (term.get("app") or term.get("agent") or (term.get("report") or {}).get("app") or "").lower()
     prog_key = ((term.get("program") or {}).get("key") or "").lower()
     fg_argv = (term.get("foreground") or {}).get("argv") or []
     fg_bin = (fg_argv[0] if fg_argv else "").lower()
+    fg_joined = " ".join(str(x) for x in fg_argv).lower()
     fg_name = ((term.get("foreground") or {}).get("name") or "").lower()
     argv0 = ((term.get("argv") or [""])[0] or "").lower()
-    for candidate in (app, prog_key, fg_bin, fg_name, argv0):
+    for candidate in (app, prog_key, fg_bin, fg_name, argv0, fg_joined):
         h = match_harness_text(candidate)
         if h:
             return h
@@ -440,8 +505,9 @@ def enrich_terminal(term: dict) -> dict:
         out = subprocess.check_output(["hc", "get", addr], text=True, timeout=1.5)
         full = json.loads(out)
         merged = {**term, **full}
-        if term.get("program") and not full.get("program"):
-            merged["program"] = term["program"]
+        for key in ("program", "app", "agent"):
+            if term.get(key) and not full.get(key):
+                merged[key] = term[key]
         return merged
     except Exception:
         return term
@@ -498,6 +564,13 @@ def main():
                         results[addr] = parsed
                 continue
 
+            if harness == "omp":
+                ofile = find_omp_session_file(term)
+                if ofile:
+                    parsed = parse_file_cached(ofile, lambda p: parse_pi_session(p, harness="omp"), cache)
+                    if parsed:
+                        results[addr] = parsed
+                continue
     finally:
         if json.dumps(cache, sort_keys=True) != cache_before:
             save_cache(cache)

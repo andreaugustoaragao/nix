@@ -75,7 +75,7 @@ in
     };
 
     maui-matrix-briefing = {
-      description = "Post daily 08:00 fleet health briefing into Matrix #ops-briefings";
+      description = "Run daily 08:00 exception-only fleet health check for Matrix #ops-briefings (skips posting when healthy)";
       after = [ "faragao-matrix-ops.service" ];
       wants = [ "faragao-matrix-ops.service" ];
       serviceConfig = {
@@ -86,7 +86,7 @@ in
   };
 
   systemd.timers.maui-matrix-briefing = {
-    description = "Daily 08:00 fleet health scorecard in Matrix #ops-briefings";
+    description = "Daily 08:00 exception-only fleet health check for Matrix #ops-briefings (skips posting when healthy)";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* 08:00:00";

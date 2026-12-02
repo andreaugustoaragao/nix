@@ -8,6 +8,7 @@
   hostName,
   useDms ? false,
   useNoctalia ? false,
+  useFulcrumV2 ? false,
   lockScreen ? false,
   isVm ? false,
   ...
@@ -19,6 +20,13 @@ let
   fileManagerClass =
     if config.programs.vereda.enable then "^io[.]github[.]andrearagao[.]vereda$" else "(?i)^thunar$";
   hasVitals = hostName == "prl-dev-vm" || hostName == "workstation";
+  hasHerdr = hostName == "prl-dev-vm" || hostName == "workstation";
+  herdrFocus = lib.getExe (pkgs.callPackage ../../pkgs/herdr-focus.nix { });
+  webDropdowns = lib.optionals (!personalOnly) (
+    builtins.filter (app: app ? dropdownKey && (app.key != "fulcrum" || useFulcrumV2)) (
+      import ./web-apps-data.nix
+    )
+  );
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
@@ -182,10 +190,21 @@ let
       startId = 11;
     });
 
-  dropdownWorkspaceRules = lib.optional hasVitals "special:vitals, on-created-empty:vitals" ++ [
-    "special:vereda, on-created-empty:${fileManager}"
-    "special:bitwarden, on-created-empty:bitwarden"
-  ];
+  dropdownWorkspaceRules =
+    lib.optional hasVitals "special:vitals, on-created-empty:vitals"
+    ++ [
+      "special:vereda, on-created-empty:${fileManager}"
+      "special:bitwarden, on-created-empty:bitwarden"
+    ]
+    ++ map (
+      app:
+      "special:${app.key}, on-created-empty:browser-app --class=brave-${app.key} ${
+        lib.escapeShellArgs [
+          app.profile
+          app.url
+        ]
+      }"
+    ) webDropdowns;
 
   workspaceRules =
     lib.optionals (hostName == "workstation") workstationWorkspaceRules ++ dropdownWorkspaceRules;
@@ -645,7 +664,15 @@ in
           "pavucontrol"
         ]
         ++ dmsWindowRules
-        ++ browserWindowRules;
+        ++ browserWindowRules
+        ++ map (app: {
+          name = "web_dropdown_${app.key}";
+          "match:class" = "^brave-${app.key}$";
+          workspace = "special:${app.key}";
+          float = true;
+          center = true;
+          size = "monitor_w*0.65 monitor_h*0.65";
+        }) webDropdowns;
 
       # Layer-shell rules. Currently only used to apply blur to the DMS
       # bar — DMS handles its own backdrop blur for popouts/modals.
@@ -662,6 +689,11 @@ in
         ", F8, exec, quake-terminal"
       ]
       ++ lib.optional hasVitals "$mainMod, F1, exec, ${hyprDropdown}/bin/hypr-dropdown --special vitals --title '^Vitals — System Monitor$'"
+      ++ lib.optional hasHerdr "$mainMod, F5, exec, ${herdrFocus} hyprland"
+      ++ map (
+        app:
+        "$mainMod, ${app.dropdownKey}, exec, ${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^brave-${app.key}$'"
+      ) webDropdowns
       ++ [
         "$mainMod, F2, exec, ${hyprDropdown}/bin/hypr-dropdown --special vereda --class '${fileManagerClass}'"
         "$mainMod, F3, exec, ${hyprDropdown}/bin/hypr-dropdown --special bitwarden --class '(?i)^bitwarden$'"

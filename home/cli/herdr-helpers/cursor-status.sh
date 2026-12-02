@@ -8,8 +8,12 @@ kind=""
 case "${1:-hook}" in
   hook)
     state=$(jq -r '
-      if .hook_event_name == "beforeSubmitPrompt" then "working"
-      elif .hook_event_name == "stop" then
+      (.hookEventName // .hook_event_name) as $event |
+      if $event == "UserPromptSubmit" or $event == "beforeSubmitPrompt" then "working"
+      elif $event == "Stop" then "done"
+      elif $event == "StopFailure" then "error"
+      elif $event == "SessionEnd" then "clear"
+      elif $event == "stop" then
         if .status == "completed" then "done"
         elif .status == "aborted" then "idle"
         elif .status == "error" then "error"
@@ -40,6 +44,6 @@ case "$state" in
 esac
 
 if [[ -n "$state" ]]; then
-  printf '\033]7501;state=%s:app=cursor-agent%s\033\134' "$state" "$kind" > "$HERDR_COORDINATE_TTY"
+  printf '\033]7501;state=%s:app=%s%s\033\134' "$state" "${HERDR_COORDINATE_APP:-cursor-agent}" "$kind" > "$HERDR_COORDINATE_TTY"
 fi
 printf '{}\n'

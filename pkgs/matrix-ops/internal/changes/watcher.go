@@ -34,7 +34,7 @@ var changeQueries = []struct {
 	},
 	{
 		Name:  "opnsense-config",
-		LogQL: `{device="chief-tui-opn",service=~"configd.*|opnsense.*|audit.*"} |~ "(?i)(config\\.xml|reconfigure|backup|firmware|upgrade|reload)" !~ "CANARY_OK"`,
+		LogQL: `{device="chief-tui-opn",service=~"audit.*|opnsense.*"} |~ "(?i)(config\\.xml|configuration changed|firmware (upgrade|update|install|reinstall)|pkg.*(upgraded|installed|removed))" !~ "(?i)(CANARY_OK|audit-export|pkg audit|check_reload_status)"`,
 	},
 	{
 		Name:  "teka-system",
@@ -42,7 +42,7 @@ var changeQueries = []struct {
 	},
 	{
 		Name:  "nixos-upgrade",
-		LogQL: `{device=~"maui|tala",service="nixos-upgrade.service"} |~ "(?i)(activating|upgraded|finished|failed|Succeeded|Finished)"`,
+		LogQL: `{device=~"maui|tala",service="nixos-upgrade.service"} |~ "(?i)(nixos-upgrade\\.service: Failed|switch-to-configuration.*failed|rollback)"`,
 	},
 }
 

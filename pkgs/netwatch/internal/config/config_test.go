@@ -42,6 +42,9 @@ NETWATCH_DIGEST_WEEKDAY=Monday
 	if cfg.SyslogAddr != "" || cfg.SyslogStaleAfter != 15*time.Minute || cfg.WANInterface != "igc1" {
 		t.Fatalf("unexpected syslog defaults: addr=%q stale=%v wan=%q", cfg.SyslogAddr, cfg.SyslogStaleAfter, cfg.WANInterface)
 	}
+	if cfg.DailyReminder != 168*time.Hour {
+		t.Fatalf("expected default DailyReminder 168h, got %v", cfg.DailyReminder)
+	}
 	if len(cfg.AllowedWANInboundPorts) != 1 || cfg.AllowedWANInboundPorts[0] != 443 {
 		t.Fatalf("unexpected default allowed WAN ports: %v", cfg.AllowedWANInboundPorts)
 	}

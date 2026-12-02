@@ -988,6 +988,7 @@
               }
               ''
                 node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/rules.test.mjs
+                node --test ${self.outPath}/home/desktop/herdr/mods/personal-browser/state.test.mjs
                 touch "$out"
               '';
           chat-send =

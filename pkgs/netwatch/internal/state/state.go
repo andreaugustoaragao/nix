@@ -14,7 +14,11 @@ import (
 	"faragao.net/netwatch/internal/model"
 )
 
-const DefaultUrgentReminder = 24 * time.Hour
+const (
+	DefaultUrgentReminder   = 24 * time.Hour
+	DefaultDailyReminder    = 7 * 24 * time.Hour
+	DefaultDailyEventExpire = 24 * time.Hour
+)
 
 // Store provides atomic JSON persistence and concurrency-safe finding lifecycle operations.
 type Store struct {
@@ -29,6 +33,7 @@ type Store struct {
 type ReconcileResult struct {
 	UrgentToSend     []model.TrackedFinding
 	DailyCandidates  []model.TrackedFinding
+	DailyOpen        []model.TrackedFinding
 	DigestCandidates []model.TrackedFinding
 	ResolvedToSend   []model.TrackedFinding
 }
@@ -517,10 +522,19 @@ func (s *Store) MarkDigestSent(now time.Time) error {
 }
 
 // Reconcile merges active evaluated findings against tracked state, deduplicates notifications,
-// enforces urgent reminder intervals, and resolves absent findings ONLY on a clean recheck.
+// enforces reminder intervals, and resolves absent findings ONLY on a clean recheck.
 func (s *Store) Reconcile(findings []model.Finding, cleanRecheck bool, now time.Time, urgentReminder time.Duration) (ReconcileResult, error) {
+	return s.ReconcileWithReminders(findings, cleanRecheck, now, urgentReminder, DefaultDailyReminder)
+}
+
+// ReconcileWithReminders merges active evaluated findings against tracked state with configurable
+// urgent and daily reminder intervals.
+func (s *Store) ReconcileWithReminders(findings []model.Finding, cleanRecheck bool, now time.Time, urgentReminder, dailyReminder time.Duration) (ReconcileResult, error) {
 	if urgentReminder <= 0 {
 		urgentReminder = DefaultUrgentReminder
+	}
+	if dailyReminder <= 0 {
+		dailyReminder = DefaultDailyReminder
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -573,7 +587,10 @@ func (s *Store) Reconcile(findings []model.Finding, cleanRecheck bool, now time.
 			}
 		case model.SeverityDaily:
 			if tf.Status != model.StatusAcked {
-				res.DailyCandidates = append(res.DailyCandidates, *tf)
+				res.DailyOpen = append(res.DailyOpen, *tf)
+				if isDailyDue(tf, now, dailyReminder) {
+					res.DailyCandidates = append(res.DailyCandidates, *tf)
+				}
 			}
 		case model.SeverityDigest:
 			res.DigestCandidates = append(res.DigestCandidates, *tf)
@@ -592,7 +609,16 @@ func (s *Store) Reconcile(findings []model.Finding, cleanRecheck bool, now time.
 		}
 		if tf.Category == model.CategorySecurityEvent {
 			if tf.Status == model.StatusOpen && tf.Severity == model.SeverityDaily {
-				res.DailyCandidates = append(res.DailyCandidates, *tf)
+				if strings.HasPrefix(tf.ID, "sec:opnsense:outbound-blocked-burst:") || now.Sub(tf.LastSeen) >= DefaultDailyEventExpire {
+					t := now
+					tf.Status = model.StatusResolved
+					tf.ResolvedAt = &t
+				} else if _, inActive := active[id]; !inActive {
+					res.DailyOpen = append(res.DailyOpen, *tf)
+					if isDailyDue(tf, now, dailyReminder) {
+						res.DailyCandidates = append(res.DailyCandidates, *tf)
+					}
+				}
 			}
 			continue
 		}
@@ -631,6 +657,13 @@ func (s *Store) MarkSent(ids []string, sentAt time.Time) error {
 	}
 	s.data.LastUpdated = sentAt
 	return s.saveLocked()
+}
+
+func isDailyDue(tf *model.TrackedFinding, now time.Time, dailyReminder time.Duration) bool {
+	neverSent := tf.NotifiedCount == 0
+	escalated := tf.LastSeverity != model.SeverityDaily && tf.NotifiedCount > 0
+	reminderDue := !tf.LastNotified.IsZero() && now.Sub(tf.LastNotified) >= dailyReminder
+	return neverSent || escalated || reminderDue
 }
 
 // Ack marks an active finding acknowledged (suppressing urgent reminders without closing it).

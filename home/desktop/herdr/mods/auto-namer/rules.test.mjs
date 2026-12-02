@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LEAD_TAB_NAME, cleanTitle, isGenericTitle, isLeadTabName, selectLeadTab } from "./rules.js";
+import { LEAD_TAB_NAME, cleanTitle, isGenericTitle, isLeadTabName, isPlaceholderTabName, selectLeadTab } from "./rules.js";
 
 function makeInput({ tabs, panes, terms }) {
   const termByAddr = new Map(terms.map((t) => [t.address, t]));
@@ -140,4 +140,18 @@ test("cleanTitle normalizes OMP working, idle (>), attention (!), and bare π st
   for (const bare of ["π", "π >", "π !", "π ⠋"]) {
     assert.equal(isGenericTitle(bare, { name: "omp" }), true, `bare: ${bare}`);
   }
+});
+
+test("isPlaceholderTabName recognizes default tab N and tbN names", () => {
+  assert.equal(isPlaceholderTabName(""), true);
+  assert.equal(isPlaceholderTabName("4"), true);
+  assert.equal(isPlaceholderTabName("tab 4"), true);
+  assert.equal(isPlaceholderTabName("Tab 12"), true);
+  assert.equal(isPlaceholderTabName("tb3"), true);
+  assert.equal(isPlaceholderTabName("immich"), false);
+});
+
+test("cleanTitle strips Nerd Font PUA glyph prefixes from OMP titles", () => {
+  assert.equal(cleanTitle("\uf120 HERDR: Improve Herdr App Experience"), "HERDR: Improve Herdr App Experience");
+  assert.equal(isGenericTitle("oh-my-pi", { key: "omp", name: "OMP" }), true);
 });

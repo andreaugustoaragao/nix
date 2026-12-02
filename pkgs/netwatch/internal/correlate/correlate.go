@@ -417,6 +417,19 @@ func evalPkgAudit(snap *model.OPNsenseSnapshot, bundle *feeds.FeedBundle, device
 	var out []model.Finding
 	exposure := summarizeExposure(snap)
 
+	upgradePkgs := make(map[string]string, len(snap.FirmwareCheck.UpgradePackages))
+	for _, p := range snap.FirmwareCheck.UpgradePackages {
+		name := strings.ToLower(strings.TrimSpace(p.Name))
+		if name == "" {
+			continue
+		}
+		nxt := strings.TrimSpace(p.NewVersion)
+		if nxt == "" {
+			nxt = strings.TrimSpace(p.Version)
+		}
+		upgradePkgs[name] = nxt
+	}
+
 	pkgNames := make([]string, 0, len(snap.PkgAudit.Packages))
 	for k := range snap.PkgAudit.Packages {
 		pkgNames = append(pkgNames, k)
@@ -441,14 +454,27 @@ func evalPkgAudit(snap *model.OPNsenseSnapshot, bundle *feeds.FeedBundle, device
 		isKEV, kevReq := checkKEV(cves, bundle.KEVByCVE)
 		coreExposed := exposedCorePackages[strings.ToLower(pkgName)] || containsAny(pkgInfo.ReverseDependencies, "unbound", "dnsmasq", "suricata", "strongswan")
 
-		sev := model.SeverityDaily
-		timing := "Included in next OPNsense point release (daily security notice)"
+		newVer, hasUpgrade := upgradePkgs[strings.ToLower(pkgName)]
+		fixedVer := "Awaiting OPNsense package rebuild or next point release"
+		if hasUpgrade {
+			if newVer != "" {
+				fixedVer = fmt.Sprintf("%s %s (update available now)", pkgName, newVer)
+			} else {
+				fixedVer = fmt.Sprintf("%s (update available now)", pkgName)
+			}
+		}
+
+		sev := model.SeverityDigest
+		timing := "Tracked in Grafana/metrics until OPNsense publishes a package update"
 		if isKEV {
 			sev = model.SeverityUrgent
 			timing = "URGENT (CISA KEV) — update or mitigate immediately"
 		} else if exposedCorePackages[strings.ToLower(pkgName)] {
 			sev = model.SeverityUrgent
 			timing = "Urgent — network-facing/core package affected"
+		} else if hasUpgrade {
+			sev = model.SeverityDaily
+			timing = "Update available via System -> Firmware -> Packages"
 		}
 
 		rdeps := "none"
@@ -475,7 +501,7 @@ func evalPkgAudit(snap *model.OPNsenseSnapshot, bundle *feeds.FeedBundle, device
 			Title:             fmt.Sprintf("pkg audit: %s %s (%s)", pkgName, pkgInfo.Version, strings.Join(cves, ", ")),
 			Summary:           summary,
 			RunningVersion:    fmt.Sprintf("%s %s", pkgName, pkgInfo.Version),
-			FixedVersion:      "Awaiting OPNsense package rebuild or next point release (check upgrade_packages)",
+			FixedVersion:      fixedVer,
 			Mitigation:        kevReq,
 			Exposure:          exposure,
 			RebootExpected:    "no (unless bundled with kernel/base update)",

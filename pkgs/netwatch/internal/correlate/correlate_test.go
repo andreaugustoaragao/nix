@@ -153,11 +153,36 @@ func TestEvaluateLiveOPNsenseAndFiltersUnsupportedMatches(t *testing.T) {
 	if _, ok := foundIDs["ghsa:plugin:GHSA-ddclient-installed:os-ddclient"]; !ok {
 		t.Fatalf("expected installed os-ddclient advisory to match, got %v", foundIDs)
 	}
-	if f, ok := foundIDs["pkgaudit:python313:CVE-2025-15367"]; !ok || f.Severity != model.SeverityDaily {
-		t.Fatalf("expected python313 as daily finding, got %+v", f)
+	if f, ok := foundIDs["pkgaudit:python313:CVE-2025-15367"]; !ok || f.Severity != model.SeverityDigest {
+		t.Fatalf("expected unpatchable python313 as digest finding, got %+v", f)
 	}
-	if f, ok := foundIDs["pkgaudit:zstd:CVE-2026-124851"]; !ok || f.Severity != model.SeverityDaily {
-		t.Fatalf("expected zstd as daily finding, got %+v", f)
+	if f, ok := foundIDs["pkgaudit:zstd:CVE-2026-124851"]; !ok || f.Severity != model.SeverityDigest {
+		t.Fatalf("expected unpatchable zstd as digest finding, got %+v", f)
+	}
+
+	// Patchable non-core package present in FirmwareCheck.UpgradePackages promotes to SeverityDaily.
+	snapPatchable := baseSnapshot(now)
+	snapPatchable.FirmwareCheck.UpgradePackages = []model.UpgradePackage{{
+		Name:           "zstd",
+		CurrentVersion: "1.5.7_2",
+		NewVersion:     "1.5.7_3",
+	}}
+	snapPatchable.PkgAudit = model.PkgAuditResult{
+		PkgCount: 1,
+		Packages: map[string]model.PkgAuditPackage{
+			"zstd": snap.PkgAudit.Packages["zstd"],
+		},
+	}
+	resPatch := Evaluate(snapPatchable, bundle, healthyStatuses(now), now, DefaultStaleAfter)
+	var gotZstd *model.Finding
+	for i := range resPatch.Findings {
+		if resPatch.Findings[i].ID == "pkgaudit:zstd:CVE-2026-124851" {
+			gotZstd = &resPatch.Findings[i]
+			break
+		}
+	}
+	if gotZstd == nil || gotZstd.Severity != model.SeverityDaily || gotZstd.FixedVersion != "zstd 1.5.7_3 (update available now)" {
+		t.Fatalf("expected patchable zstd as daily with upgrade version, got %+v", gotZstd)
 	}
 }
 

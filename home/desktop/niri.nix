@@ -11,6 +11,7 @@
   lockScreen ? false,
   useDms ? false,
   useNoctalia ? false,
+  useFulcrumV2 ? false,
   ...
 }:
 
@@ -23,6 +24,13 @@ let
     else
       "(?i)^thunar$";
   hasVitals = hostName == "prl-dev-vm" || hostName == "workstation";
+  hasHerdr = hostName == "prl-dev-vm" || hostName == "workstation";
+  herdrFocus = lib.getExe (pkgs.callPackage ../../pkgs/herdr-focus.nix { });
+  webDropdowns = lib.optionals (!personalOnly) (
+    builtins.filter (app: app ? dropdownKey && (app.key != "fulcrum" || useFulcrumV2)) (
+      import ./web-apps-data.nix
+    )
+  );
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
@@ -460,6 +468,16 @@ in
         open-on-output "current"
     }
 
+    ${lib.concatMapStringsSep "\n" (app: ''
+      window-rule {
+          match app-id="^brave-${app.key}$"
+          open-floating true
+          default-column-width { proportion 0.65; }
+          default-window-height { proportion 0.65; }
+          open-on-output "current"
+      }
+    '') webDropdowns}
+
     window-rule {
         match title="Parallels Shared Clipboard"
         open-floating true
@@ -564,6 +582,10 @@ in
         ${lib.optionalString hasVitals ''Mod+F1 repeat=false hotkey-overlay-title="Toggle Vitals" { spawn "${niriDropdown}/bin/niri-dropdown" "--title" "^Vitals — System Monitor$" "--" "vitals"; }''}
         Mod+F2 repeat=false hotkey-overlay-title="Toggle Vereda" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "${fileManagerAppId}" "--" "${fileManager}"; }
         Mod+F3 repeat=false hotkey-overlay-title="Toggle Bitwarden" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "(?i)^bitwarden$" "--" "bitwarden"; }
+        ${lib.optionalString hasHerdr ''Mod+F5 repeat=false hotkey-overlay-title="Toggle Herdr focus" { spawn "${herdrFocus}" "niri"; }''}
+        ${lib.concatMapStringsSep "\n" (app: ''
+          Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^brave-${app.key}$" "--" "browser-app" "--class=brave-${app.key}" "${app.profile}" "${app.url}"; }
+        '') webDropdowns}
         Mod+Shift+T { spawn "${fileManager}"; }
         Mod+Shift+B { spawn "browser-default"; }
         ${lib.optionalString (!personalOnly) ''

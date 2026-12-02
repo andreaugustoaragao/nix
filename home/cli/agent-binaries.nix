@@ -22,7 +22,14 @@ in
     agents.codex
     agents.pi
     piTask
-    agents.cursor-agent
+  ]
+  ++ [
+    (
+      if config.my.agentHarness.grokBuild.enable then
+        pkgs.callPackage ../../pkgs/grok-build-tui.nix { }
+      else
+        agents.cursor-agent
+    )
   ];
   home.file =
     lib.mapAttrs

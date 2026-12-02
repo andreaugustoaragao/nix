@@ -92,6 +92,7 @@ let
   # requires resolved module paths to remain inside ~/.config/herdr-app/mods/<name>.
   syncedMods = [
     "auto-namer"
+    "personal-browser"
     "personal-costs"
     "preview"
   ]

@@ -6,23 +6,23 @@
 }:
 
 let
-  version = "0.1.21";
+  version = "0.1.23";
   sources = {
     aarch64-linux = {
       target = "linux-aarch64";
-      hash = "sha256-6ESiv6tIoiYJdnnQdryDBC/lf8zvU4fvgC5bJOeLUpo=";
+      hash = "sha256-fqLUo+0dW4uTMx9yZmqr9uIZ3HPBeRqEq0/0pu+TSD0=";
     };
     x86_64-linux = {
       target = "linux-x86_64";
-      hash = "sha256-eEJHVcEKQN3jigvbVcIKwZcG6a4F7Wj8Ks8fz/DZQcE=";
+      hash = "sha256-wneaGD2NrlGD4Io0krf8sk6V1domOGQoNlqISpwCBm0=";
     };
     aarch64-darwin = {
       target = "macos-aarch64";
-      hash = "sha256-GrON2ScPY6j3lNbWDocC6w0chacr2oXXNeXupD8F/+0=";
+      hash = "sha256-QmJ8uTKNGBuAqqgvZOT0BP198S+fjHIyadcgjV6nbQk=";
     };
     x86_64-darwin = {
       target = "macos-x86_64";
-      hash = "sha256-43fh00LN3OA0baWy88KBuXAeRzHAACTHxQKCZed6IX8=";
+      hash = "sha256-4PtWoe1iCb//CCrXg0TitYR/vjEi21XfNV1bu0wqjjM=";
     };
   };
   source = sources.${stdenvNoCC.hostPlatform.system};

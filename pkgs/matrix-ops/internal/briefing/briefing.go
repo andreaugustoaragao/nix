@@ -13,17 +13,44 @@ import (
 	"faragao.net/matrix-ops/internal/clients"
 )
 
+// Result holds formatted briefing bodies plus overall health and any failing check reasons.
+type Result struct {
+	Plain            string
+	HTML             string
+	Healthy          bool
+	UnhealthyReasons []string
+}
+
 // Build queries live monitoring backends and returns both plain-text and HTML Matrix bodies.
 func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName string) (plain string, htmlBody string) {
+	res := BuildDetailed(ctx, be, grafanaBaseURL, tzName)
+	return res.Plain, res.HTML
+}
+
+// BuildWithStatus queries live monitoring backends and returns plain-text, HTML Matrix bodies,
+// and whether overall infrastructure status is healthy (infraOK).
+func BuildWithStatus(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName string) (plain string, htmlBody string, healthy bool) {
+	res := BuildDetailed(ctx, be, grafanaBaseURL, tzName)
+	return res.Plain, res.HTML, res.Healthy
+}
+
+// BuildDetailed queries live monitoring backends and returns formatted bodies plus structured unhealthy reasons.
+func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName string) Result {
 	loc := time.UTC
 	if l, err := time.LoadLocation(tzName); err == nil {
 		loc = l
 	}
 	now := time.Now().In(loc)
 
+	infraOK := true
+	reasons := make([]string, 0)
+	markUnhealthy := func(reason string) {
+		infraOK = false
+		reasons = append(reasons, reason)
+	}
+
 	// 1. Infrastructure reachability (maui + 7 blackbox_icmp hosts = 8 total)
 	infraStr := "n/a"
-	infraOK := true
 	icmpSamples, icmpErr := be.QueryProm(ctx, `probe_success{job="blackbox_icmp"}`)
 	mauiVal, mauiFound, mauiErr := be.ScalarValue(ctx, `up{job="node",device="maui"}`)
 	if icmpErr == nil && mauiErr == nil {
@@ -48,7 +75,7 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 		if len(down) == 0 {
 			infraStr = fmt.Sprintf("%d/%d UP", up, total)
 		} else {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("infra hosts down: %s", strings.Join(down, ", ")))
 			infraStr = fmt.Sprintf("%d/%d UP (DOWN: %s)", up, total, strings.Join(down, ", "))
 		}
 	}
@@ -60,7 +87,7 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 	if e1 == nil && e2 == nil && okUp && okAll {
 		targetsStr = fmt.Sprintf("%.0f/%.0f UP", tUp, tAll)
 		if tUp < tAll {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("prometheus targets degraded: %.0f/%.0f", tUp, tAll))
 		}
 	}
 
@@ -75,7 +102,7 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 		}
 		alertsStr = fmt.Sprintf("%d firing · %d silenced", len(amAlerts), silCount)
 		if len(amAlerts) > 0 {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("alertmanager firing alerts: %d", len(amAlerts)))
 		}
 	}
 
@@ -86,11 +113,11 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 		if len(failedSamples) == 0 {
 			unitsStr = "0 failed (maui + tala)"
 		} else {
-			infraOK = false
 			names := make([]string, 0, len(failedSamples))
 			for _, s := range failedSamples {
 				names = append(names, s.Metric["device"]+":"+s.Metric["name"])
 			}
+			markUnhealthy(fmt.Sprintf("failed systemd units: %s", strings.Join(names, ", ")))
 			unitsStr = fmt.Sprintf("%d failed (%s)", len(failedSamples), strings.Join(names, ", "))
 		}
 	}
@@ -116,19 +143,19 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 	if mauiFreeOK {
 		storageParts = append(storageParts, fmt.Sprintf("maui /data %.1f%% free (btrfs err=%.0f)", mauiFree, btrfsErrs))
 		if btrfsErrs > 0 || mauiFree < 15 {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("maui /data degraded: %.1f%% free, btrfs_err=%.0f", mauiFree, btrfsErrs))
 		}
 	}
 	if talaFreeOK {
 		storageParts = append(storageParts, fmt.Sprintf("tala / %.1f%% free", talaFree))
 		if talaFree < 15 {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("tala / low free space: %.1f%%", talaFree))
 		}
 	}
 	if tekaFreeOK {
 		storageParts = append(storageParts, fmt.Sprintf("teka pool %.1f%% free", tekaFree))
 		if tekaFree < 15 {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("teka pool low free space: %.1f%%", tekaFree))
 		}
 	}
 	if tempOK {
@@ -161,19 +188,26 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 	if !math.IsInf(minDays, 1) {
 		tlsStr = fmt.Sprintf("%.1f days minimum remaining", minDays)
 		if minDays < 14 {
-			infraOK = false
+			markUnhealthy(fmt.Sprintf("tls cert expiring soon: %.1fd remaining", minDays))
 		}
 	}
 
 	// 8. Loki pipeline health
 	lokiStr := "n/a"
+	const reqLokiExpr = `loki_device_logs_24h{exported_device=~"chief-tui-opn|maui|ruckus-basement|ruckus-secondfloor|tala"}`
 	lokiDevs, ldOK, _ := be.ScalarValue(ctx, `count(loki_device_logs_24h > 0)`)
 	lokiTotal, ltOK, _ := be.ScalarValue(ctx, `count(loki_device_logs_24h)`)
+	lokiReqActive, lraOK, _ := be.ScalarValue(ctx, `count(`+reqLokiExpr+` > 0)`)
+	lokiReqTotal, lrtOK, _ := be.ScalarValue(ctx, `count(`+reqLokiExpr+`)`)
 	canaryAge, caOK, _ := be.ScalarValue(ctx, `max(loki_canary_age_seconds)`)
 	lokiBytes, lbOK, _ := be.ScalarValue(ctx, `loki_storage_bytes{device="tala"}`)
 	drops15m, _, _ := be.ScalarValue(ctx, `sum(increase(loki_write_dropped_entries_total[15m])) or vector(0)`)
 	if ldOK && ltOK {
-		parts := []string{fmt.Sprintf("%.0f/%.0f devices active 24h", lokiDevs, lokiTotal)}
+		devPart := fmt.Sprintf("%.0f/%.0f devices active 24h", lokiDevs, lokiTotal)
+		if lrtOK {
+			devPart += fmt.Sprintf(" (%.0f/%.0f required)", lokiReqActive, lokiReqTotal)
+		}
+		parts := []string{devPart}
 		if caOK {
 			parts = append(parts, fmt.Sprintf("canary %.0fs", canaryAge))
 		}
@@ -182,8 +216,20 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 		}
 		parts = append(parts, fmt.Sprintf("%.0f drops/15m", drops15m))
 		lokiStr = strings.Join(parts, " · ")
-		if lokiDevs < lokiTotal || (caOK && canaryAge > 900) || drops15m > 0 {
-			infraOK = false
+
+		if lrtOK {
+			if !lraOK || lokiReqTotal < 5 || lokiReqActive < lokiReqTotal {
+				markUnhealthy(fmt.Sprintf("loki required emitters degraded: %.0f/%.0f required (%.0f/%.0f total)",
+					lokiReqActive, lokiReqTotal, lokiDevs, lokiTotal))
+			}
+		} else if lokiDevs < lokiTotal {
+			markUnhealthy(fmt.Sprintf("loki emitters degraded: %.0f/%.0f", lokiDevs, lokiTotal))
+		}
+		if caOK && canaryAge > 900 {
+			markUnhealthy(fmt.Sprintf("loki canary stale: %.0fs (>900s)", canaryAge))
+		}
+		if drops15m > 0 {
+			markUnhealthy(fmt.Sprintf("loki write drops in 15m: %.0f", drops15m))
 		}
 	}
 
@@ -193,7 +239,7 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 		hb := "ok"
 		if nw.LastHeartbeatErr != "" {
 			hb = "ERR: " + nw.LastHeartbeatErr
-			infraOK = false
+			markUnhealthy("netwatch heartbeat error: " + nw.LastHeartbeatErr)
 		}
 		maint := "off"
 		if nw.MaintenanceActive {
@@ -208,11 +254,18 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 			nwStr += " · OPNsense " + nw.OPNsenseVersion
 		}
 		if nw.OpenCount > 0 {
+			urgentCount := 0
+			firstID := ""
 			for _, f := range nw.OpenFindings {
 				if f.Severity == "urgent" {
-					infraOK = false
-					break
+					urgentCount++
+					if firstID == "" {
+						firstID = f.ID
+					}
 				}
+			}
+			if urgentCount > 0 {
+				markUnhealthy(fmt.Sprintf("netwatch urgent findings open: %d (%s)", urgentCount, firstID))
 			}
 		}
 	}
@@ -236,7 +289,7 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 		"• netwatch:   " + nwStr,
 		"• Dashboard:  " + fleetDash,
 	}
-	plain = strings.Join(plainLines, "\n")
+	plain := strings.Join(plainLines, "\n")
 
 	color := "#198754"
 	if !infraOK {
@@ -255,7 +308,12 @@ func Build(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName stri
 	fmt.Fprintf(&h, "<li><b>netwatch:</b> %s</li>", html.EscapeString(nwStr))
 	fmt.Fprintf(&h, `<li><b>Grafana:</b> <a href="%s">01 · Home &amp; Fleet Overview</a></li>`, html.EscapeString(fleetDash))
 	h.WriteString("</ul>")
-	return plain, h.String()
+	return Result{
+		Plain:            plain,
+		HTML:             h.String(),
+		Healthy:          infraOK,
+		UnhealthyReasons: reasons,
+	}
 }
 
 func humanBytes(b float64) string {

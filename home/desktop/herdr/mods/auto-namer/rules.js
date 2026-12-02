@@ -12,6 +12,7 @@ const GENERIC_TITLES = new Set([
   "pi-task",
   "π",
   "omp",
+  "oh-my-pi",
   "cursor",
   "cursor-agent",
   "grok",
@@ -23,7 +24,7 @@ export function cleanTitle(raw) {
   if (!raw) return "";
   return String(raw)
     .replace(/^\s*π(?:\s*[:·•>!|-]+(?:\s+|$)|\s+)/u, "")
-    .replace(/^[\s\u2800-\u28FF●○◉·•▸▹►▻◆◇▪▫★☆✦✧⚡✓✔✕✖⚠⏳⌛🔄>!]+(?:\s+|$)/u, "")
+    .replace(/^[\s\u2800-\u28FF\uE000-\uF8FF●○◉·•▸▹►▻◆◇▪▫★☆✦✧⚡✓✔✕✖⚠⏳⌛🔄>!]+(?:\s+|$)/u, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -150,7 +151,7 @@ export function localHerdrId(id) {
 
 export function isPlaceholderTabName(name) {
   const s = String(name ?? "").trim();
-  return !s || /^\d+$/.test(s) || /^tb\d+$/.test(s);
+  return !s || /^\d+$/.test(s) || /^tb\d+$/i.test(s) || /^tab\s+\d+$/i.test(s);
 }
 
 export function worktreeQualifier(git) {

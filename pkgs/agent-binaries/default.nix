@@ -24,7 +24,7 @@ in
     src = fetchurl releases.codex.sources.${system};
     launcher = fetchurl {
       url = "https://registry.npmjs.org/@openai/codex/-/codex-${releases.codex.version}.tgz";
-      hash = "sha512-KhzYlkKPxoNssR8CEm45IjqnFWn7UtlF4CiD3tOJPea51xBs7MaHy0UQG9GSbCqk6Lrjn5QdJDV0QD1/FgWlGw==";
+      hash = "sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==";
     };
     nativeBuildInputs = [ makeWrapper ];
     dontBuild = true;
@@ -67,61 +67,51 @@ in
     dontNpmBuild = true;
     npmRebuildFlags = [ "--ignore-scripts" ];
     installPhase = ''
-        runHook preInstall
-        mkdir -p "$out/lib" "$out/bin"
-        cp -R node_modules "$out/lib/"
-        ${lib.optionalString stdenv.hostPlatform.isLinux ''
-          find "$out/lib/node_modules/@earendil-works/pi-tui/native/linux/prebuilds" -mindepth 1 -maxdepth 1 -type d \
-            ! -name '${if stdenv.hostPlatform.isAarch64 then "linux-arm64" else "linux-x64"}' -exec rm -r {} +
-        ''}
-        ${lib.optionalString stdenv.hostPlatform.isDarwin ''
-          rm -rf "$out/lib/node_modules/@earendil-works/pi-tui/native/linux"
-        ''}
-        read_js="$out/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/read.js"
-        bundle_js="$(${ripgrep}/bin/rg -l 'async function\*readLocalFileChunks' "$out/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks" --glob '*.js')"
-        test "$(printf '%s\n' "$bundle_js" | wc -l)" -eq 1
-        substituteInPlace "$read_js" \
-          --replace-fail '    const handle = await fsOpen(path, "r");' '    if (signal?.aborted) throw new DOMException("Operation cancelled", "AbortError");
-      const handle = await fsOpen(path, "r");' \
-          --replace-fail '        const stats = await handle.stat();' '        if (signal?.aborted) throw new DOMException("Operation cancelled", "AbortError");
-          const stats = await handle.stat();' \
-          --replace-fail '        yield* handle.createReadStream({ end, signal, autoClose: false });' '        if (signal?.aborted) throw new DOMException("Operation cancelled", "AbortError");
-          const stream = handle.createReadStream({ end, signal, autoClose: false });
-          stream.on("error", () => {});
-          yield* stream;'
-        substituteInPlace "$bundle_js" \
-          --replace-fail 'async function*readLocalFileChunks(path11,{signal}){let handle=await fsOpen(path11,"r");try{let stats=await handle.stat(),end=stats.isFile()&&stats.size>0?stats.size-1:void 0;yield*handle.createReadStream({end,signal,autoClose:!1})}finally{await handle.close()}}' 'async function*readLocalFileChunks(path11,{signal}){if(signal?.aborted)throw new DOMException("Operation cancelled","AbortError");let handle=await fsOpen(path11,"r");try{if(signal?.aborted)throw new DOMException("Operation cancelled","AbortError");let stats=await handle.stat(),end=stats.isFile()&&stats.size>0?stats.size-1:void 0;if(signal?.aborted)throw new DOMException("Operation cancelled","AbortError");let stream=handle.createReadStream({end,signal,autoClose:!1});stream.on("error",()=>{});yield*stream}finally{await handle.close()}}'
-        ! ${ripgrep}/bin/rg 'yield\*\s*handle\.createReadStream' "$read_js" "$bundle_js"
-        makeWrapper ${nodejs_26}/bin/node "$out/bin/pi" \
-          --add-flags "$out/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" \
-          --prefix NODE_PATH : "$out/lib/node_modules" \
-          --prefix PATH : ${
-            lib.makeBinPath [
-              ripgrep
-              fd
-            ]
-          }
-        runHook postInstall
+      runHook preInstall
+      mkdir -p "$out/lib" "$out/bin"
+      cp -R node_modules "$out/lib/"
+      ${lib.optionalString stdenv.hostPlatform.isLinux ''
+        find "$out/lib/node_modules/@earendil-works/pi-tui/native/linux/prebuilds" -mindepth 1 -maxdepth 1 -type d \
+          ! -name '${if stdenv.hostPlatform.isAarch64 then "linux-arm64" else "linux-x64"}' -exec rm -r {} +
+      ''}
+      ${lib.optionalString stdenv.hostPlatform.isDarwin ''
+        rm -rf "$out/lib/node_modules/@earendil-works/pi-tui/native/linux"
+      ''}
+      makeWrapper ${nodejs_26}/bin/node "$out/bin/pi" \
+        --add-flags "$out/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" \
+        --prefix NODE_PATH : "$out/lib/node_modules" \
+        --prefix PATH : ${
+          lib.makeBinPath [
+            ripgrep
+            fd
+          ]
+        }
+      runHook postInstall
     '';
     doInstallCheck = true;
     installCheckPhase = ''
       "$out/bin/pi" --version | grep -Fx '${releases.pi.version}'
-      ${nodejs_26}/bin/node --input-type=module - "$out/lib/node_modules" <<'JS'
+      cat > "$TMPDIR/pi-read-check.mjs" <<'JS'
       import assert from "node:assert/strict";
-      import { readFile, readdir, mkdtemp, writeFile, rm, open as fsOpen } from "node:fs/promises";
+      import fs, { readFile, readdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+      import { syncBuiltinESMExports } from "node:module";
       import { tmpdir } from "node:os";
       import { join } from "node:path";
       import { pathToFileURL } from "node:url";
-      import { createHash } from "node:crypto";
       const modules = process.argv[2];
       const agent = join(modules, "@earendil-works/pi-coding-agent");
-      const { createReadTool } = await import(pathToFileURL(join(agent, "dist/core/tools/read.js")));
       const { CodemodeSandbox, loadQuickJSWasm } = await import(pathToFileURL(join(modules, "@earendil-works/pi-codemode/dist/index.js")));
       const wasmModule = await loadQuickJSWasm();
+      // Codemode workers unref themselves. Keep the check alive through worker
+      // shutdown and fail the build if an assertion or wait never completes.
+      process.exitCode = 1;
+      const deadline = setTimeout(() => {
+        console.error("Pi read cancellation check timed out");
+        process.exit(1);
+      }, 60000);
       const errors = [];
-      const uncaught = error => errors.push({ kind: "uncaughtException", message: String(error) });
-      const rejected = error => errors.push({ kind: "unhandledRejection", message: String(error) });
-      process.on("uncaughtException", uncaught); process.on("unhandledRejection", rejected);
+      const uncaught = error => { console.error(error); errors.push(error); };
+      process.on("uncaughtException", uncaught); process.on("unhandledRejection", uncaught);
       const dir = await mkdtemp(join(tmpdir(), "t029-native-read-fixture-"));
       const file = join(dir, "large.txt"); await writeFile(file, "line\n".repeat(100000));
       const bundleDir = join(agent, "dist/bundle/chunks");
@@ -132,65 +122,77 @@ in
         if (text.includes("async function*readLocalFileChunks")) bundles.push(path);
       }
       assert.equal(bundles.length, 1);
-      function extract(text) {
-        const match = /async function\*\s*readLocalFileChunks\([\s\S]*?\)\s*\{/.exec(text);
-        assert.ok(match);
-        let depth = 1, end = match.index + match[0].length;
-        for (; end < text.length && depth; end++) {
-          if (text[end] === "{") depth++; else if (text[end] === "}") depth--;
-        }
-        assert.equal(depth, 0);
-        return text.slice(match.index, end);
-      }
       const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
       const fdCount = async () => process.platform === "linux" ? (await readdir("/proc/self/fd")).length : null;
-      const drain = async iterator => { for await (const chunk of iterator) assert.ok(chunk.length > 0); };
       const warmWorkers = [];
       const warm = new CodemodeSandbox({ wasm: wasmModule, onWorkerStarted: promise => warmWorkers.push(promise) });
       assert.equal((await warm.execute("return 1")).ok, true);
       await warm.close(); await Promise.all(warmWorkers);
       const baseline = await fdCount();
+      const open = fs.open;
       try {
         for (const sourcePath of [join(agent, "dist/core/tools/read.js"), ...bundles]) {
-          const source = extract(await readFile(sourcePath, "utf8"));
-          assert.match(source, /stream\.on\("error"/);
-          assert.equal((source.match(/signal\?\.aborted/g) ?? []).length, 3);
-          const nativeRead = new Function("fsOpen", source + "; return readLocalFileChunks;")(fsOpen);
-          const delayedRead = new Function("fsOpen", source + "; return readLocalFileChunks;")(
-            async (...args) => { const handle = await fsOpen(...args); await sleep(10); return handle; });
+          const { createReadTool } = await import(pathToFileURL(sourcePath));
+          const readTool = createReadTool(dir);
+          assert.match((await readTool.execute("read", { path: file })).content[0].text, /^line/);
+          await assert.rejects(readTool.execute("missing", { path: "missing" }), { code: "ENOENT" });
+          await assert.rejects(readTool.execute("directory", { path: "." }), { code: "EISDIR" });
+          const pre = new AbortController();
+          pre.abort();
+          await assert.rejects(readTool.execute("pre-abort", { path: file }, pre.signal), /aborted/i);
+
+          // The first open sniffs the file type. Pause the second open, for the
+          // stream, before it attaches a listener so cancellation hits the old race.
           for (let iteration = 0; iteration < 50; iteration++) {
-            const pre = new AbortController(); pre.abort();
-            await assert.rejects(drain(nativeRead(file, { signal: pre.signal })), { name: "AbortError" });
-            const reads = [], workers = [];
+            const opened = Promise.withResolvers();
+            const resume = Promise.withResolvers();
+            const closed = Promise.withResolvers();
+            let opens = 0;
+            fs.open = async (path, ...args) => {
+              const handle = await open(path, ...args);
+              if (path !== file || ++opens !== 2) return handle;
+              const close = handle.close.bind(handle);
+              handle.close = async () => {
+                await close();
+                closed.resolve();
+              };
+              opened.resolve(true);
+              await resume.promise;
+              return handle;
+            };
+            syncBuiltinESMExports();
+            const workers = [];
             const sandbox = new CodemodeSandbox({ wasm: wasmModule, onWorkerStarted: promise => workers.push(promise),
-              tools: [{ name: "read", execute(_args, ctx) {
-                const operation = drain(delayedRead(file, { signal: ctx.signal })); reads.push(operation);
-                return operation;
-              } }] });
-            const result = await sandbox.execute('tools.read({}); return "finished";');
-            assert.equal(result.ok, true); assert.equal(result.calls.length, 1);
-            assert.equal(result.calls[0].status, "cancelled");
-            await Promise.allSettled(reads); await sandbox.close(); await Promise.all(workers);
-            const mid = new AbortController(), iterator = nativeRead(file, { signal: mid.signal });
-            assert.equal((await iterator.next()).done, false); mid.abort();
-            await assert.rejects(iterator.next(), { name: "AbortError" });
-            await assert.rejects(drain(nativeRead(join(dir, "missing"), { signal: undefined })), { code: "ENOENT" });
-            await assert.rejects(drain(nativeRead(dir, { signal: undefined })), { code: "EISDIR" });
-            const readTool = createReadTool(dir);
-            for (const path of ["missing", "."]) {
-              const outcome = await readTool.execute("t029-io", { path }, undefined);
-              assert.equal(outcome.isError, true);
-              assert.match(outcome.content.find(item => item.type === "text")?.text ?? "", path === "." ? /EISDIR|directory/ : /ENOENT|not found/);
+              tools: [
+                { name: "read", execute: (_args, ctx) => readTool.execute("read", { path: file }, ctx.signal) },
+                { name: "waitForOpen", execute: () => opened.promise },
+              ] });
+            try {
+              const result = await sandbox.execute('tools.read({}); await tools.waitForOpen({}); return "finished";');
+              assert.equal(result.ok, true, JSON.stringify(result));
+              assert.equal(result.calls.find(call => call.name === "read")?.status, "cancelled");
+            } finally {
+              resume.resolve();
+              await sandbox.close();
+              await Promise.all(workers);
             }
+            await closed.promise;
           }
-          console.log(JSON.stringify({ check: "A4", source: sourcePath, sha256: createHash("sha256").update(source).digest("hex"), triggers: 5, iterations: 50 }));
+          fs.open = open;
+          syncBuiltinESMExports();
+          console.log("Read cancellation verified for", sourcePath);
         }
         await sleep(25); assert.deepEqual(errors, []); assert.equal(await fdCount(), baseline);
       } finally {
+        fs.open = open;
+        syncBuiltinESMExports();
         await rm(dir, { recursive: true, force: true });
-        process.off("uncaughtException", uncaught); process.off("unhandledRejection", rejected);
+        process.off("uncaughtException", uncaught); process.off("unhandledRejection", uncaught);
       }
+      clearTimeout(deadline);
+      process.exitCode = 0;
       JS
+      ${nodejs_26}/bin/node "$TMPDIR/pi-read-check.mjs" "$out/lib/node_modules"
       ${lib.optionalString stdenv.hostPlatform.isLinux ''
         env -u LD_LIBRARY_PATH ${nodejs_26}/bin/node -e 'require(process.argv[1])' \
           "$out/lib/node_modules/@earendil-works/pi-tui/native/linux/prebuilds/${

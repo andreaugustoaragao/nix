@@ -85,15 +85,22 @@ let
     pushed_rev=$(${pkgs.git}/bin/git rev-parse --short HEAD)
     host=$(${pkgs.nettools}/bin/hostname)
 
-    # Post-success Matrix message. Non-fatal — a Matrix delivery
-    # failure must NOT flip the unit to failed (which would itself
-    # fire matrix-alert@flake-update and produce noise about a
+    # Post-success Matrix notice quietly in #ops-changes. Non-fatal — a
+    # Matrix delivery failure must NOT flip the unit to failed (which would
+    # itself fire matrix-alert@flake-update and produce noise about a
     # successful push).
+    room=$(${pkgs.curl}/bin/curl -fsS --max-time 10 \
+      "https://matrix.faragao.net/_matrix/client/v3/directory/room/%23ops-changes%3Amatrix.faragao.net" \
+      | ${pkgs.jq}/bin/jq -r '.room_id // empty' || true)
+    if [[ -z "$room" ]]; then
+      log "warn: could not resolve #ops-changes:matrix.faragao.net; skipping Matrix post"
+      exit 0
+    fi
+
     plain_msg="flake.lock updated on $host (commit $pushed_rev):"$'\n\n'"$diff_text"
 
-    token=$(cat "$CREDENTIALS_DIRECTORY/matrix-token")
-    room=$(cat "$CREDENTIALS_DIRECTORY/matrix-room")
-    txn=$(date +%s%N)
+    token=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/matrix-token")
+    txn=$(${pkgs.coreutils}/bin/date +%s%N)
 
     body=$(${pkgs.jq}/bin/jq -n \
       --arg plain "$plain_msg" \
@@ -101,7 +108,7 @@ let
       --arg rev "$pushed_rev" \
       --arg diff "$diff_text" \
       '{
-        msgtype: "m.text",
+        msgtype: "m.notice",
         body: $plain,
         format: "org.matrix.custom.html",
         formatted_body: (
@@ -139,7 +146,6 @@ lib.mkIf isWorkstation {
       ExecStart = "${flakeUpdate}";
       LoadCredential = [
         "matrix-token:${config.sops.secrets."matrix/bot_token".path}"
-        "matrix-room:${config.sops.secrets."matrix/alert_room_id".path}"
         "ssh-passphrase:${config.sops.secrets."ssh_passphrase_personal".path}"
       ];
     };

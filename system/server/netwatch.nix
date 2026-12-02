@@ -247,6 +247,12 @@ in
       description = "Local hour (0-23) for grouped daily security action email.";
     };
 
+    dailyReminder = lib.mkOption {
+      type = lib.types.str;
+      default = "168h";
+      description = "Reminder interval before re-notifying still-open un-acked daily findings.";
+    };
+
     digestWeekday = lib.mkOption {
       type = lib.types.str;
       default = "Sunday";
@@ -299,6 +305,7 @@ in
         NETWATCH_STATE_FILE = "/var/lib/netwatch/state.json";
         NETWATCH_FLEET_FILE = "${fleetPostureFile}";
         NETWATCH_DAILY_HOUR = toString cfg.dailyHour;
+        NETWATCH_DAILY_REMINDER = cfg.dailyReminder;
         NETWATCH_DIGEST_WEEKDAY = cfg.digestWeekday;
         NETWATCH_DIGEST_HOUR = toString cfg.digestHour;
       };

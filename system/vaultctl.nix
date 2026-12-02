@@ -3,6 +3,7 @@
   inputs,
   lib,
   pkgs,
+  unstable-pkgs,
   stateVersion,
   ...
 }:
@@ -14,7 +15,7 @@ let
   broker = "vault-broker";
   access = "vault-access";
   appPkgs = inputs.self.packages.${pkgs.stdenv.hostPlatform.system};
-  bw = pkgs.bitwarden-cli;
+  bw = unstable-pkgs.bitwarden-cli;
   cliDir = "/var/lib/vault-broker/cli";
   enrolled = cfg.enrollment != null;
   policy = pkgs.writeText "vaultctl-policy.json" (

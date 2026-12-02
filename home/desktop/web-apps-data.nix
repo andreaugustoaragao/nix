@@ -14,6 +14,7 @@
 #            "default" → opened as a normal browser tab via the user's
 #                       default browser
 #   profile  Brave profile name ("Personal" / "Work")
+#   dropdownKey  optional function key for the desktop dropdown
 [
   {
     key = "teams";
@@ -70,6 +71,7 @@
     url = "https://calendar.google.com";
     mode = "app";
     profile = "Work";
+    dropdownKey = "F6";
   }
   {
     key = "google-chat";
@@ -78,6 +80,7 @@
     url = "https://chat.google.com/app/home";
     mode = "app";
     profile = "Work";
+    dropdownKey = "F7";
   }
   {
     key = "google-meet";
@@ -270,6 +273,7 @@
     url = "https://localhost:3102";
     mode = "app";
     profile = "Work";
+    dropdownKey = "F4";
   }
   {
     key = "grafana";

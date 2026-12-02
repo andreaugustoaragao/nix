@@ -140,6 +140,22 @@ func TestDetectorPoliciesAndSyntheticIsolation(t *testing.T) {
 	if fc, _ := det.Process(cfgMsg, false); fc == nil || fc.ID != "sec:opnsense:config-change:audit" {
 		t.Fatalf("expected unplanned config change urgent finding, got %+v", fc)
 	}
+
+	// 9. Blocked internal DNS & outbound traffic increment counters with 0 findings.
+	for i := 0; i < 60; i++ {
+		dnsBlk, _ := ParseLine(`<134>1 2026-11-27T19:04:00Z chief-tui-opn filterlog 10 - - 5,,,iot,igc0,match,block,in,4,0x0,,64,1,0,none,17,udp,60,192.168.30.184,8.8.8.8,51000,53`, now)
+		dnsBlk.ReceivedAt = now
+		fd, dd := det.Process(dnsBlk, false)
+		if fd != nil || dd.InternalOutboundBlocked != 1 {
+			t.Fatalf("expected blocked internal DNS to increment counter without finding, got f=%+v delta=%+v", fd, dd)
+		}
+		outBlk, _ := ParseLine(`<134>1 2026-11-27T19:04:01Z chief-tui-opn filterlog 10 - - 5,,,iot,igc0,match,block,in,4,0x0,,64,1,0,none,6,tcp,60,192.168.30.184,203.0.113.50,51001,8443`, now)
+		outBlk.ReceivedAt = now
+		fo, do := det.Process(outBlk, false)
+		if fo != nil || do.InternalOutboundBlocked != 1 {
+			t.Fatalf("expected blocked internal outbound traffic to increment counter without finding, got f=%+v delta=%+v", fo, do)
+		}
+	}
 }
 
 func TestTCPReceiverOctetCountingAndLineDelimited(t *testing.T) {

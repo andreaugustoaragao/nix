@@ -23,6 +23,11 @@ if [[ "${1:-}" == --events ]]; then
   test ! -e "$HERDR_COORDINATE_STATE_DIR/not-a-tty"
   if "$status_bin" blocked invalid; then exit 1; fi
   "$status_bin" clear
+  export HERDR_COORDINATE_APP=grok
+  printf '%s\n' '{"hookEventName":"UserPromptSubmit"}' | "$status_bin"
+  printf '%s\n' '{"hookEventName":"Stop"}' | "$status_bin"
+  printf '%s\n' '{"hookEventName":"StopFailure"}' | "$status_bin"
+  printf '%s\n' '{"hookEventName":"SessionEnd"}' | "$status_bin"
   exit 0
 fi
 
@@ -31,7 +36,7 @@ status_bin="${1:?Usage: herdr-coordinate-status.test.sh /path/to/herdr-cursor-st
 test_dir=$(mktemp -d)
 trap 'rm -rf -- "$test_dir"' EXIT
 script -q -e "$test_dir/terminal.log" -- bash "$0" --events "$status_bin" "$test_dir" >/dev/null
-rg --text --only-matching 'state=[a-z]+:app=cursor-agent(:kind=[a-z]+)?' \
+rg --text --only-matching 'state=[a-z]+:app=(cursor-agent|grok)(:kind=[a-z]+)?' \
   "$test_dir/terminal.log" > "$test_dir/actual"
 cat > "$test_dir/expected" <<'EOF'
 state=working:app=cursor-agent
@@ -42,6 +47,10 @@ state=done:app=cursor-agent
 state=idle:app=cursor-agent
 state=error:app=cursor-agent
 state=clear:app=cursor-agent
+state=working:app=grok
+state=done:app=grok
+state=error:app=grok
+state=clear:app=grok
 EOF
 diff -u "$test_dir/expected" "$test_dir/actual"
 printf 'PASS: lifecycle, persistent questions, resumption and invalid-input handling\n'

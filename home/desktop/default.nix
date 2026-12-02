@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   unstable-pkgs,
@@ -6,6 +7,13 @@
   personalOnly,
   ...
 }:
+let
+  editor =
+    if config.my.agentHarness.grokBuild.enable or false then
+      unstable-pkgs.callPackage ../../pkgs/grok-build-desktop.nix { }
+    else
+      unstable-pkgs.code-cursor;
+in
 {
   imports = [
     # Typed my.displays.* options — single entry point for the
@@ -68,19 +76,16 @@
     ./parallels-displays.nix
   ];
 
-  # Install extensions for Cursor (not managed by programs.vscode)
+  # The desktop update retains the vendor's existing extension directory.
   home.activation.installCursorExtensions = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    if command -v cursor &>/dev/null; then
-      cursor --install-extension qwtel.sqlite-viewer 2>/dev/null || true
-      cursor --install-extension zaaack.markdown-editor 2>/dev/null || true
-    fi
+    ${lib.getExe editor} --install-extension qwtel.sqlite-viewer 2>/dev/null || true
+    ${lib.getExe editor} --install-extension zaaack.markdown-editor 2>/dev/null || true
   '';
 
   # Cursor's icon ships in share/pixmaps/ which fuzzel doesn't search.
   # Surfacing it under the hicolor theme so .desktop's Icon=cursor
   # resolves in launchers.
-  xdg.dataFile."icons/hicolor/512x512/apps/cursor.png".source =
-    "${unstable-pkgs.code-cursor}/share/pixmaps/cursor.png";
+  xdg.dataFile."icons/hicolor/512x512/apps/cursor.png".source = "${editor}/share/pixmaps/cursor.png";
 
   home.packages =
     with pkgs;
@@ -94,7 +99,7 @@
         else
           bitwarden-desktop
       )
-      unstable-pkgs.code-cursor
+      editor
       sniffnet
       qt6.qttools
       (pkgs.callPackage ../../pkgs/pdfcraft.nix { })

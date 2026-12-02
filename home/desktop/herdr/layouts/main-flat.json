@@ -168,8 +168,8 @@
                     "color": "border"
                   },
                   "focus": {
-                    "width": 0,
-                    "color": "border"
+                    "width": 1,
+                    "color": "accent"
                   },
                   "radius": 0,
                   "gap": 1,
@@ -215,6 +215,13 @@
                       "type": "block",
                       "content": {
                         "mod": "personal-costs"
+                      }
+                    },
+                    {
+                      "id": "browser",
+                      "type": "block",
+                      "content": {
+                        "mod": "personal-browser"
                       }
                     }
                   ],

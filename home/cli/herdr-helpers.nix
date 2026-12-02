@@ -7,6 +7,9 @@
 
 let
   ompEnabled = config.my.agentHarness.omp.enable;
+  grokEnabled = config.my.agentHarness.grokBuild.enable;
+  agent = if grokEnabled then "grok" else "cursor-agent";
+  workerName = if grokEnabled then "herdr-grok" else "herdr-cursor";
   cursorStatus = pkgs.writeShellApplication {
     name = "herdr-cursor-status";
     runtimeInputs = [
@@ -35,31 +38,33 @@ let
     EOF
   '';
   cursor = pkgs.writeShellApplication {
-    name = "herdr-cursor";
+    name = workerName;
     runtimeInputs = [
       pkgs.coreutils
       cursorStatus
     ];
     text = ''
       if [[ $# -ne 2 ]]; then
-        echo 'Usage: herdr-cursor MODEL TASK' >&2
+        echo 'Usage: ${workerName} MODEL TASK' >&2
         exit 1
       fi
-      if [[ "$1" == auto ]] || ! cursor-agent models | cut -d' ' -f1 | grep -Fxq -- "$1"; then
-        echo "Unavailable explicit Cursor worker model: $1" >&2
+      if [[ "$1" == auto ]] || ! ${agent} models | cut -d' ' -f1 | grep -Fxq -- "$1"; then
+        echo "Unavailable explicit ${agent} worker model: $1" >&2
         exit 1
       fi
       if [[ -z "''${HC_TERMINAL_ID:-}" ]]; then
-        echo 'herdr-cursor must be launched in a herdr-core terminal with hc run.' >&2
+        echo '${workerName} must be launched in a herdr-core terminal with hc run.' >&2
         exit 1
       fi
       HERDR_COORDINATE_TTY=$(tty)
       export HERDR_COORDINATE_TTY
       HERDR_COORDINATE_STATE_DIR=$(mktemp -d "''${TMPDIR:-/tmp}/herdr-cursor.XXXXXXXX")
       export HERDR_COORDINATE_STATE_DIR
+      export HERDR_COORDINATE_APP=${agent}
       trap 'rm -rf -- "$HERDR_COORDINATE_STATE_DIR"' EXIT
       instructions=$(cat ${./herdr-helpers/implementer.md})
-      cursor-agent --plugin-dir ${cursorPlugin} --model "$1" "$instructions"$'\n\n'"$2"
+      ${agent} ${lib.optionalString (!grokEnabled) "--plugin-dir ${cursorPlugin}"} \
+        --model "$1" "$instructions"$'\n\n'"$2"
     '';
   };
   codexName = pkgs.writeShellApplication {
@@ -75,7 +80,35 @@ in
     cursor
     cursorStatus
     codexName
-  ];
+  ]
+  ++ lib.optional grokEnabled (
+    pkgs.writeShellScriptBin "herdr-cursor" ''
+      exec ${lib.getExe cursor} "$@"
+    ''
+  );
+
+  home.file.".grok/hooks/herdr-coordinate.json" = lib.mkIf grokEnabled {
+    text = builtins.toJSON {
+      hooks =
+        lib.genAttrs
+          [
+            "UserPromptSubmit"
+            "Stop"
+            "StopFailure"
+            "SessionEnd"
+          ]
+          (_: [
+            {
+              hooks = [
+                {
+                  type = "command";
+                  command = lib.getExe cursorStatus;
+                }
+              ];
+            }
+          ]);
+    };
+  };
 
   xdg.configFile = lib.optionalAttrs ompEnabled {
     "herdr-core/templates/dev-review.md".text = ''

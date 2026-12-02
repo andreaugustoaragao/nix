@@ -31,6 +31,7 @@ type Config struct {
 	FeedInterval           time.Duration
 	StaleAfter             time.Duration
 	UrgentReminder         time.Duration
+	DailyReminder          time.Duration
 	DailyHour              int
 	DigestWeekday          time.Weekday
 	DigestHour             int
@@ -93,6 +94,10 @@ func Load(envFile string) (Config, error) {
 	if err != nil || urgentRem <= 0 {
 		return Config{}, fmt.Errorf("invalid NETWATCH_URGENT_REMINDER: %v", err)
 	}
+	dailyRem, err := time.ParseDuration(get("NETWATCH_DAILY_REMINDER", "168h"))
+	if err != nil || dailyRem <= 0 {
+		return Config{}, fmt.Errorf("invalid NETWATCH_DAILY_REMINDER: %v", err)
+	}
 	syslogStale, err := time.ParseDuration(get("NETWATCH_SYSLOG_STALE_AFTER", "15m"))
 	if err != nil || syslogStale <= 0 {
 		return Config{}, fmt.Errorf("invalid NETWATCH_SYSLOG_STALE_AFTER: %v", err)
@@ -139,6 +144,7 @@ func Load(envFile string) (Config, error) {
 		FeedInterval:           feedInt,
 		StaleAfter:             staleAfter,
 		UrgentReminder:         urgentRem,
+		DailyReminder:          dailyRem,
 		DailyHour:              dailyHour,
 		DigestWeekday:          weekday,
 		DigestHour:             digestHour,

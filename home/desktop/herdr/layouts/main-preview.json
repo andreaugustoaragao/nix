@@ -211,6 +211,13 @@
                       "content": {
                         "mod": "personal-costs"
                       }
+                    },
+                    {
+                      "id": "browser",
+                      "type": "block",
+                      "content": {
+                        "mod": "personal-browser"
+                      }
                     }
                   ],
                   "active": "files"

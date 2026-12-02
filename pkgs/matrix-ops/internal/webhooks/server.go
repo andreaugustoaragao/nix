@@ -207,8 +207,37 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "forbidden: loopback only", http.StatusForbidden)
 			return
 		}
-		plain, htmlBody := briefing.Build(r.Context(), s.Backend, s.GrafanaBaseURL, s.Timezone)
-		evID, err := s.Sender.SendMessage(r.Context(), s.BriefingsRoomID, "m.notice", plain, htmlBody, "")
+		force := isTruthyQuery(r.URL.Query().Get("force"))
+		dryRun := isTruthyQuery(r.URL.Query().Get("dry_run"))
+		res := briefing.BuildDetailed(r.Context(), s.Backend, s.GrafanaBaseURL, s.Timezone)
+		reason := "healthy"
+		if !res.Healthy {
+			reason = "unhealthy"
+		}
+		if dryRun {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":                true,
+				"dry_run":           true,
+				"healthy":           res.Healthy,
+				"would_post":        !res.Healthy || force,
+				"skipped":           res.Healthy && !force,
+				"reason":            reason,
+				"unhealthy_reasons": res.UnhealthyReasons,
+			})
+			return
+		}
+		if res.Healthy && !force {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":                true,
+				"dry_run":           false,
+				"healthy":           true,
+				"skipped":           true,
+				"reason":            "healthy",
+				"unhealthy_reasons": []string{},
+			})
+			return
+		}
+		evID, err := s.Sender.SendMessage(r.Context(), s.BriefingsRoomID, "m.notice", res.Plain, res.HTML, "")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
@@ -217,7 +246,15 @@ func (s *Server) Handler() http.Handler {
 			s.Metrics.IncMessageSent("briefings")
 			s.Metrics.IncBriefingPosted()
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "event_id": evID})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"dry_run":           false,
+			"healthy":           res.Healthy,
+			"skipped":           false,
+			"reason":            reason,
+			"event_id":          evID,
+			"unhealthy_reasons": res.UnhealthyReasons,
+		})
 	})
 
 	return mux
@@ -308,7 +345,11 @@ func (s *Server) handleAlertmanager(ctx context.Context, p alertmanagerWebhook) 
 	fmt.Fprintf(&h, `<a href="%s">%s</a> · <a href="%s">Logs Explorer</a>`,
 		html.EscapeString(dashURL), html.EscapeString(dashTitle), html.EscapeString(lokiURL))
 
-	evID, err := s.Sender.SendMessage(ctx, s.AlertsRoomID, "m.text", plain, h.String(), replyTo)
+	msgType := "m.text"
+	if status == "RESOLVED" {
+		msgType = "m.notice"
+	}
+	evID, err := s.Sender.SendMessage(ctx, s.AlertsRoomID, msgType, plain, h.String(), replyTo)
 	if err != nil {
 		return "", err
 	}
@@ -349,6 +390,7 @@ func (s *Server) handleNetwatch(ctx context.Context, p netwatchWebhook) (string,
 	case "resolution":
 		prefix = "RESOLVED"
 		color = "#198754"
+		msgType = "m.notice"
 		if s.Store != nil && p.FindingID != "" {
 			replyTo = s.Store.ThreadEvent("nw:" + p.FindingID)
 		}
@@ -506,6 +548,11 @@ func validBearer(header string, expected []byte) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(got, expected) == 1
+}
+
+func isTruthyQuery(raw string) bool {
+	v := strings.TrimSpace(raw)
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

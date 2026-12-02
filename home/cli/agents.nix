@@ -1,6 +1,7 @@
 {
   lib,
   pkgs,
+  hostName,
   isServer ? false,
   isCloudAgent ? false,
   ...
@@ -27,6 +28,12 @@
   ];
   config.my.vaultV2Clients.configureScript = lib.mkDefault ./shared-vault-configure.py;
   options.my.agentHarness = {
+    grokBuild.enable = lib.mkEnableOption "the Grok Build terminal agent" // {
+      default = builtins.elem hostName [
+        "workstation"
+        "prl-dev-vm"
+      ];
+    };
     omp.enable = lib.mkOption {
       type = lib.types.bool;
       default = !isServer || isCloudAgent;

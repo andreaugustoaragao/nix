@@ -174,7 +174,7 @@ func (e *engine) evaluateAndNotify(ctx context.Context, snap *model.OPNsenseSnap
 	ev.Findings = append(ev.Findings, extra...)
 	ev.Findings = append(ev.Findings, fleetFindings...)
 	ev.Findings = append(ev.Findings, backupFindings...)
-	rec, err := e.store.Reconcile(ev.Findings, ev.CleanRecheck, now, e.cfg.UrgentReminder)
+	rec, err := e.store.ReconcileWithReminders(ev.Findings, ev.CleanRecheck, now, e.cfg.UrgentReminder, e.cfg.DailyReminder)
 	if err != nil {
 		return ev, rec, 0, err
 	}
@@ -240,21 +240,25 @@ func (e *engine) maybeSendScheduledEmails(ctx context.Context, rec state.Reconci
 	stCopy := e.store.SnapshotCopy()
 
 	dailyDue := forceDaily || (now.Hour() >= e.cfg.DailyHour && !sameLocalDate(stCopy.LastDailySent, now))
-	if dailyDue && len(rec.DailyCandidates) > 0 {
-		subj, body := notify.FormatDailyAction(rec.DailyCandidates, stCopy, now)
+	dailyToSend := rec.DailyCandidates
+	if forceDaily && len(dailyToSend) == 0 {
+		dailyToSend = rec.DailyOpen
+	}
+	if dailyDue && len(dailyToSend) > 0 {
+		subj, body := notify.FormatDailyAction(dailyToSend, stCopy, now)
 		if dryRun {
 			fmt.Printf("=== DRY RUN DAILY ===\nSubject: %s\n\n%s\n", subj, body)
 		} else {
 			if err := notify.Send(ctx, e.cfg.SMTP, subj, body); err != nil {
 				return fmt.Errorf("daily email: %w", err)
 			}
-			ids := make([]string, 0, len(rec.DailyCandidates))
-			for _, f := range rec.DailyCandidates {
+			ids := make([]string, 0, len(dailyToSend))
+			for _, f := range dailyToSend {
 				ids = append(ids, f.ID)
 			}
 			_ = e.store.MarkSent(ids, now.UTC())
 			_ = e.store.MarkDailySent(now.UTC())
-			log.Printf("sent daily security action email (%d items)", len(rec.DailyCandidates))
+			log.Printf("sent daily security action email (%d items)", len(dailyToSend))
 			mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
 				Kind:      "daily",
 				Severity:  "daily",
@@ -268,27 +272,56 @@ func (e *engine) maybeSendScheduledEmails(ctx context.Context, rec state.Reconci
 
 	digestDue := forceDigest || (now.Weekday() == e.cfg.DigestWeekday && now.Hour() >= e.cfg.DigestHour && now.Sub(stCopy.LastDigestSent) > 6*24*time.Hour)
 	if digestDue {
-		fleet := e.currentFleet(stCopy, now.UTC())
-		subj, body := notify.FormatWeeklyDigest(stCopy, fleet, rec.DigestCandidates, false, now)
-		if dryRun {
-			fmt.Printf("=== DRY RUN DIGEST ===\nSubject: %s\n\n%s\n", subj, body)
-		} else {
-			if err := notify.Send(ctx, e.cfg.SMTP, subj, body); err != nil {
-				return fmt.Errorf("weekly digest email: %w", err)
+		if !forceDigest && !hasActionableDigestItems(stCopy, rec.DigestCandidates) {
+			if !dryRun {
+				log.Printf("weekly digest skipped (all healthy, no actionable items)")
+				_ = e.store.MarkDigestSent(now.UTC())
+			} else {
+				fmt.Printf("=== DRY RUN DIGEST SKIPPED (ALL HEALTHY) ===\n")
 			}
-			_ = e.store.MarkDigestSent(now.UTC())
-			log.Printf("sent weekly digest email")
-			mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
-				Kind:      "weekly",
-				Severity:  "digest",
-				Host:      "tala",
-				Title:     subj,
-				Summary:   body,
-				Timestamp: now.UTC().Format(time.RFC3339),
-			})
+		} else {
+			fleet := e.currentFleet(stCopy, now.UTC())
+			subj, body := notify.FormatWeeklyDigest(stCopy, fleet, rec.DigestCandidates, false, now)
+			if dryRun {
+				fmt.Printf("=== DRY RUN DIGEST ===\nSubject: %s\n\n%s\n", subj, body)
+			} else {
+				if err := notify.Send(ctx, e.cfg.SMTP, subj, body); err != nil {
+					return fmt.Errorf("weekly digest email: %w", err)
+				}
+				_ = e.store.MarkDigestSent(now.UTC())
+				log.Printf("sent weekly digest email")
+				mirrorMatrixWebhook(ctx, e.cfg, notify.WebhookPayload{
+					Kind:      "weekly",
+					Severity:  "digest",
+					Host:      "tala",
+					Title:     subj,
+					Summary:   body,
+					Timestamp: now.UTC().Format(time.RFC3339),
+				})
+			}
 		}
 	}
 	return nil
+}
+
+func hasActionableDigestItems(st model.State, digestItems []model.TrackedFinding) bool {
+	for _, tf := range st.Findings {
+		if tf.Synthetic || tf.Status != model.StatusOpen {
+			continue
+		}
+		if tf.Severity == model.SeverityUrgent || tf.Severity == model.SeverityDaily {
+			return true
+		}
+	}
+	for _, f := range digestItems {
+		if strings.HasPrefix(f.ID, "fleet:review-due:") || strings.HasPrefix(f.ID, "firmware:pending:") {
+			return true
+		}
+		if strings.HasPrefix(f.ID, "fleet:update:") && f.RecommendedTiming != "Applied by scheduled nix flake-update / auto-upgrade cycle" {
+			return true
+		}
+	}
+	return false
 }
 
 func mirrorMatrixWebhook(ctx context.Context, cfg config.Config, payload notify.WebhookPayload) {
@@ -653,8 +686,8 @@ func cmdEvaluate(args []string) error {
 	if err := eng.maybeSendScheduledEmails(ctx, rec, *forceDaily, *forceDigest, *dryRun); err != nil {
 		return err
 	}
-	fmt.Printf("evaluated %d active finding(s), clean_recheck=%v, urgent_queued=%d, daily=%d, digest=%d, resolved=%d\n",
-		len(ev.Findings), ev.CleanRecheck, len(rec.UrgentToSend), len(rec.DailyCandidates), len(rec.DigestCandidates), len(rec.ResolvedToSend))
+	fmt.Printf("evaluated %d active finding(s), clean_recheck=%v, urgent_queued=%d, daily_due=%d, daily_open=%d, digest=%d, resolved=%d\n",
+		len(ev.Findings), ev.CleanRecheck, len(rec.UrgentToSend), len(rec.DailyCandidates), len(rec.DailyOpen), len(rec.DigestCandidates), len(rec.ResolvedToSend))
 	return nil
 }
 

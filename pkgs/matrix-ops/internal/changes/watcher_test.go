@@ -221,6 +221,32 @@ func TestTekaSystemQueryExcludesConnectionSMBNoise(t *testing.T) {
 	t.Fatal("missing teka-system change query")
 }
 
+func TestOPNsenseAndNixosQueriesExcludeRoutineChatter(t *testing.T) {
+	byName := make(map[string]string, len(changeQueries))
+	for _, q := range changeQueries {
+		byName[q.Name] = q.LogQL
+	}
+
+	opn, ok := byName["opnsense-config"]
+	if !ok {
+		t.Fatal("missing opnsense-config query")
+	}
+	if containsAny(opn, "|reconfigure", "|backup", "|reload") || !containsAny(opn, "config\\.xml", "configuration changed") {
+		t.Fatalf("opnsense-config LogQL still matches routine chatter or misses config changes: %s", opn)
+	}
+	if !containsAll(opn, "audit-export", "pkg audit", "check_reload_status") {
+		t.Fatalf("opnsense-config LogQL missing negative filters: %s", opn)
+	}
+
+	nix, ok := byName["nixos-upgrade"]
+	if !ok {
+		t.Fatal("missing nixos-upgrade query")
+	}
+	if containsAny(nix, "activating", "Succeeded", "Finished") || !containsAny(nix, "Failed", "rollback") {
+		t.Fatalf("nixos-upgrade LogQL should match failures/rollbacks only: %s", nix)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if !containsAny(s, sub) {

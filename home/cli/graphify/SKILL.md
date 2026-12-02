@@ -51,7 +51,7 @@ GRAPHIFY_BACKEND=none graphify path "FirstSymbol" "SecondSymbol"
 Read the relevant source and use LSP for exact definitions, references, and types.
 Graph paths can be incomplete or inferred, especially across HTTP, event buses,
 dynamic registration, and language boundaries. Use the project's verification
-harness to establish runtime behavior. Version 0.9.95 skips `.nix` and `.qml` files.
+harness to establish runtime behavior. Graphify skips `.nix` and `.qml` files.
 
 ## Optional features
 

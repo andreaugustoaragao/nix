@@ -75,13 +75,31 @@ let
           "codex"
           "pi"
           "pi-coding-agent"
-          "cursor-agent"
           "herdr-core"
           "herdr-agent-preview"
           "omp"
         ]
       ) home.home.packages
     );
+  findPackage =
+    home: pname: lib.findFirst (package: (package.pname or "") == pname) null home.home.packages;
+  desktopHomes = [
+    vmHome
+    workstationHome
+  ];
+  grok = home: findPackage home "grok-build-tui";
+  grokDesktop = home: findPackage home "grok-build-desktop";
+  hasGrok =
+    home:
+    grok home != null
+    && grokDesktop home != null
+    && findPackage home "cursor-agent" == null
+    && findPackage home "cursor" == null
+    && lib.all (name: home.home.file.".local/bin/${name}".source == lib.getExe (grok home)) [
+      "grok"
+      "agent"
+      "cursor-agent"
+    ];
 in
 assert lib.assertMsg (lib.all hasPortableSkills homes)
   "Every development host and worker must install all shared portable skills.";
@@ -102,7 +120,14 @@ assert lib.assertMsg
   ) homes)
   "vault-companion must be installed under both .agents/skills and .cursor/skills iff my.vaultV2.enable.";
 assert lib.assertMsg (same versions)
-  "VM, workstation and worker must pin identical agent and Herdr core versions.";
+  "VM, workstation and worker must pin identical shared agent and Herdr core versions.";
+assert lib.assertMsg (
+  lib.all hasGrok desktopHomes
+  && (grok vmHome).version == (grok workstationHome).version
+  && (grokDesktop vmHome).version == (grokDesktop workstationHome).version
+  && findPackage workerHome "cursor-agent" != null
+  && grok workerHome == null
+) "Both desktop hosts use the same Grok Build release, and the worker uses Cursor CLI.";
 assert lib.assertMsg (lib.all (
   home: (codexTemplate home).model_provider == "openai"
 ) homes) "Every host must default to the native OpenAI Codex provider.";

@@ -276,43 +276,9 @@ func (d *Detector) processFilterLog(msg Message, device string, now time.Time) (
 		}
 	}
 
-	// 5. Internal outbound blocked burst (e.g. blocked hardcoded DNS or botnet egress).
+	// 5. Internal outbound blocked burst (counted for Grafana/Loki telemetry; no daily finding spam).
 	if fl.Action == "block" && isPrivateRFC1918(fl.SrcIP) {
-		delta := StatsDelta{InternalOutboundBlocked: 1}
-		if isTransport && (portNum == 53 || portNum == 853) {
-			count := d.recordBurst(d.dnsBlocks, windowKey(msg.Synthetic, fl.SrcIP), now)
-			if count >= d.dnsBurstThresh {
-				return d.newSecurityFinding(
-					fmt.Sprintf("sec:opnsense:outbound-blocked-burst:%s", fl.SrcIP),
-					model.SeverityDaily,
-					device,
-					fmt.Sprintf("Repeated blocked DNS egress from %s (%d attempts)", fl.SrcIP, count),
-					fmt.Sprintf("Internal host %s hit %d blocked outbound DNS (%d) attempts in %s. Evidence: %s",
-						fl.SrcIP, count, portNum, d.window, RedactEvidence(msg.Body)),
-					fmt.Sprintf("Check DNS configuration on %s (or expected IoT telemetry block)", fl.SrcIP),
-					"Review in daily security notice",
-					[]string{"opnsense-filterlog"},
-					now,
-				), delta
-			}
-		} else {
-			count := d.recordBurst(d.outboundBlocks, windowKey(msg.Synthetic, fl.SrcIP), now)
-			if count >= d.blockBurstThresh {
-				return d.newSecurityFinding(
-					fmt.Sprintf("sec:opnsense:outbound-blocked-burst:%s", fl.SrcIP),
-					model.SeverityDaily,
-					device,
-					fmt.Sprintf("Repeated blocked outbound traffic from %s (%d attempts)", fl.SrcIP, count),
-					fmt.Sprintf("Internal host %s hit %d blocked outbound attempts in %s (latest %s:%s). Evidence: %s",
-						fl.SrcIP, count, d.window, fl.DstIP, fl.DstPort, RedactEvidence(msg.Body)),
-					fmt.Sprintf("Review firewall filter logs and host %s", fl.SrcIP),
-					"Review in daily security notice",
-					[]string{"opnsense-filterlog"},
-					now,
-				), delta
-			}
-		}
-		return nil, delta
+		return nil, StatsDelta{InternalOutboundBlocked: 1}
 	}
 
 	return nil, StatsDelta{}

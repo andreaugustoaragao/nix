@@ -323,7 +323,7 @@ in
         mesa-demos # glxinfo for OpenGL debugging
         # Bitwarden CLI is Linux-only (mac-work uses Bitwarden Desktop
         # without local CLI credentials).
-        bitwarden-cli
+        (if hostName == "workstation" then unstable-pkgs.bitwarden-cli else bitwarden-cli)
         # Snacks.image Mermaid renderer (`mmdc`, pulls a second Chromium).
         mermaid-cli
       ]

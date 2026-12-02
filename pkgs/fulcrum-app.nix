@@ -5,7 +5,7 @@
 #   - Stages Fulcrum v2 server, importer, prebuilt web SPA, config, scripts, docs/README.md
 #   - Links cached production node_modules (fulcrum-node-modules) for server runtime
 #   - Emits release.json bound to the pinned flake input revision
-#   - Verifies release.json, v2/server/src/main.ts, and built v2/web/dist assets in installCheckPhase
+#   - Verifies the installed dependencies, release identity, and built web assets
 {
   lib,
   stdenvNoCC,
@@ -153,6 +153,12 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
+    # A cached fixed-output dependency build can bypass its own validation.
+    # Check the linked node_modules against the lockfile in this release.
+    (
+      cd "$out/share/vault-services"
+      bun --no-env-file "${src}/scripts/verify-installed-dependencies.ts" --production
+    )
     test -s "$out/share/vault-services/v2/server/src/main.ts"
     test -s "$out/share/vault-services/v2/importer/src/cli.ts"
     test -s "$out/share/vault-services/v2/web/dist/index.html"
