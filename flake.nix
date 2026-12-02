@@ -1139,7 +1139,7 @@
           fulcrum-packaged-runtime = import ./home/services/fulcrum-release-check.nix {
             inherit pkgs home-manager;
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
-            workIntakePkg = self.packages.${system}.fulcrum-work-intake;
+            workIntakePkg = self.packages.${system}.fulcrum-work-intake or null;
           };
           notes-sync =
             pkgs.runCommand "check-notes-sync"

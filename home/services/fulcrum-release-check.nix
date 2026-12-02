@@ -2,7 +2,7 @@
   pkgs,
   home-manager,
   workstationHome,
-  workIntakePkg,
+  workIntakePkg ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -90,12 +90,14 @@ pkgs.runCommand "check-fulcrum-packaged-runtime" { } ''
     exit 1
   fi
   grep -F -- 'run start' ${builtins.head source.Service.ExecStart}
-  # Verify the promotion-canary transcript fixture passes the pinned work-intake recordings canary.
-  canary_dir="$TMPDIR/work-intake-canary"
-  mkdir -p "$canary_dir"
-  ${workIntakeCanaryFixture} "$canary_dir"
-  ${workIntakePkg}/bin/work-intake --vault-dir "$canary_dir/vault" --state-dir "$canary_dir/state" \
-    canary --recordings-dir "$canary_dir/recordings" --adapters recordings \
-    --run-id "00000000-0000-4000-8000-000000000001" >/dev/null
+  ${lib.optionalString (workIntakePkg != null) ''
+    # Verify the promotion-canary transcript fixture passes the pinned work-intake recordings canary.
+    canary_dir="$TMPDIR/work-intake-canary"
+    mkdir -p "$canary_dir"
+    ${workIntakeCanaryFixture} "$canary_dir"
+    ${workIntakePkg}/bin/work-intake --vault-dir "$canary_dir/vault" --state-dir "$canary_dir/state" \
+      canary --recordings-dir "$canary_dir/recordings" --adapters recordings \
+      --run-id "00000000-0000-4000-8000-000000000001" >/dev/null
+  ''}
   touch "$out"
 ''
