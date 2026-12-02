@@ -40,6 +40,7 @@ let
     inherit (config.home) homeDirectory;
     inherit (config.my) displays;
     showTemperatures = !isVm;
+    showLargeReadouts = hostName == "workstation";
     allowEmptyPassword = hostName == "workstation";
   };
   rawConfig = (pkgs.formats.toml { }).generate "config.toml" settings;

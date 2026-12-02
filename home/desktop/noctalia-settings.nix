@@ -9,11 +9,30 @@
   homeDirectory ? null,
   preview ? false,
   showTemperatures ? false,
+  showLargeReadouts ? false,
   allowEmptyPassword ? false,
 }:
 let
   barScale = 0.825;
   portraitBarScale = barScale * 1.1;
+  landscapeWidth = 3072.0;
+  readoutInset = 10.0;
+  clockWidth = 380.0;
+  weatherWidth = 360.0;
+  readout = {
+    output = displays.dp1;
+    # Noctalia saves back the entire widget layout when it first learns the
+    # output size, which would make those copies override future Nix changes.
+    placement_width = landscapeWidth;
+    placement_height = 1728.0;
+    cy = 30.0;
+    box_height = 60.0;
+    settings = {
+      background = false;
+      color = "#282828";
+      shadow = false;
+    };
+  };
 in
 lib.recursiveUpdate
   (lib.recursiveUpdate (builtins.fromTOML (builtins.readFile ./noctalia-personal.toml)) {
@@ -109,12 +128,50 @@ lib.recursiveUpdate
     };
   })
   (
-    import ./noctalia-toolbar.nix {
-      inherit
-        lib
-        displays
-        personalOnly
-        showTemperatures
-        ;
-    }
+    lib.recursiveUpdate
+      (import ./noctalia-toolbar.nix {
+        inherit
+          lib
+          displays
+          personalOnly
+          showTemperatures
+          ;
+      })
+      (
+        lib.optionalAttrs showLargeReadouts {
+          weather = {
+            enabled = true;
+            unit = "metric";
+          };
+          # Independent, non-reserving Wayland surfaces for the 3072 px logical
+          # landscape output. The 60 px strip is the existing 50 px toolbar
+          # reservation plus the compositor's 10 px top gap.
+          desktop_widgets = {
+            enabled = true;
+            schema_version = 2;
+            widget_order = [
+              "top-clock"
+              "top-weather"
+            ];
+            widget.top-clock = readout // {
+              type = "clock";
+              cx = readoutInset + clockWidth / 2.0;
+              box_width = clockWidth;
+              settings = readout.settings // {
+                format = "{:%-I:%M %p}";
+                center_text = false;
+              };
+            };
+            widget.top-weather = readout // {
+              type = "weather";
+              cx = landscapeWidth - readoutInset - weatherWidth / 2.0;
+              box_width = weatherWidth;
+              settings = readout.settings // {
+                show_forecast = false;
+                align_right = true;
+              };
+            };
+          };
+        }
+      )
   )

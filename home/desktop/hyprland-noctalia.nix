@@ -6,6 +6,7 @@
   wallpapers,
   personalOnly,
   appearance,
+  hostName,
   isVm ? false,
   useDms ? false,
   useNoctalia ? false,
@@ -30,6 +31,7 @@ let
       inherit (config.my) displays;
       preview = true;
       showTemperatures = !isVm;
+      showLargeReadouts = hostName == "workstation";
     }
   );
   previewNiriConfig = pkgs.writeText "noctalia-preview.kdl" ''

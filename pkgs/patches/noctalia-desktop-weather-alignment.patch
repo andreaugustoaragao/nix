@@ -1,0 +1,160 @@
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index e02ec3b..138e888 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -697,6 +697,7 @@
+         "show-events": "Show Events",
+         "show-events-location": "Show Event Location",
+         "show-forecast": "Show Forecast",
++      "align-right": "Align right",
+         "show-keyboard-layout": "Keyboard Layout",
+         "show-label": "Show Label",
+         "show-login-button": "Login Button",
+diff --git a/src/shell/desktop/desktop_widget.cpp b/src/shell/desktop/desktop_widget.cpp
+index 4e90624..949aefb 100644
+--- a/src/shell/desktop/desktop_widget.cpp
++++ b/src/shell/desktop/desktop_widget.cpp
+@@ -236,7 +236,13 @@ void DesktopWidget::applyBackground() {
+   const float boxH = boxed ? m_boxHeight : contentH + 2.0F * pad;
+
+   // Place content inside the tile according to the widget's horizontal alignment policy.
+-  const float contentX = contentAlignsToStart() ? pad : (boxW - contentW) * 0.5F;
++  const float freeWidth = boxW - contentW;
++  float contentX = freeWidth * 0.5F;
++  switch (contentAlignment()) {
++    case ContentAlignment::Start: contentX = pad; break;
++    case ContentAlignment::Center: break;
++    case ContentAlignment::End: contentX = freeWidth - pad; break;
++  }
+   m_contentRoot->setPosition(std::round(contentX), std::round((boxH - contentH) * 0.5F));
+
+   if (m_bgEnabled && m_bgBox != nullptr) {
+diff --git a/src/shell/desktop/desktop_widget.h b/src/shell/desktop/desktop_widget.h
+index 19a8417..37fbd57 100644
+--- a/src/shell/desktop/desktop_widget.h
++++ b/src/shell/desktop/desktop_widget.h
+@@ -134,9 +134,8 @@ protected:
+     (void)family;
+     (void)renderer;
+   }
+-  // Content is centered in boxed desktop widgets by default. Widgets with text that should be
+-  // start-aligned can opt into the tile's leading edge without changing their intrinsic size.
+-  virtual bool contentAlignsToStart() const noexcept { return false; }
++  enum class ContentAlignment { Start, Center, End };
++  virtual ContentAlignment contentAlignment() const noexcept { return ContentAlignment::Center; }
+
+   // Outer node released to the host: background wrapper when enabled, otherwise content.
+   Node* presentationRoot() const noexcept;
+diff --git a/src/shell/desktop/desktop_widget_factory.cpp b/src/shell/desktop/desktop_widget_factory.cpp
+index fc8231f..aaa6e04 100644
+--- a/src/shell/desktop/desktop_widget_factory.cpp
++++ b/src/shell/desktop/desktop_widget_factory.cpp
+@@ -303,6 +303,7 @@ std::unique_ptr<DesktopWidget> DesktopWidgetFactory::create(
+             .shadow = getBoolSetting(settings, "shadow", true),
+             .showForecast = getBoolSetting(settings, "show_forecast", false),
+             .forecastDays = getIntSetting(settings, "forecast_days", 3),
++            .alignRight = getBoolSetting(settings, "align_right", false),
+         }
+     );
+     applyCommonSettings(*widget, settings);
+diff --git a/src/shell/desktop/desktop_widget_settings_registry.cpp b/src/shell/desktop/desktop_widget_settings_registry.cpp
+index 7b55902..d1bf69e 100644
+--- a/src/shell/desktop/desktop_widget_settings_registry.cpp
++++ b/src/shell/desktop/desktop_widget_settings_registry.cpp
+@@ -328,6 +328,7 @@ namespace desktop_settings {
+       add(colorSpec("color", "on_surface"));
+       add(fontFamilySpec());
+       add(boolSpec("shadow", true));
++      add(boolSpec("align_right", false));
+       add(boolSpec("show_forecast", false));
+       auto forecastDays = stepperIntSpec("forecast_days", 3, 1.0, 6.0, 1.0);
+       forecastDays.visibleWhen = WidgetSettingVisibility{"show_forecast", {"true"}};
+diff --git a/src/shell/desktop/widgets/desktop_clock_widget.h b/src/shell/desktop/widgets/desktop_clock_widget.h
+index 00e6cb4..a0f5160 100644
+--- a/src/shell/desktop/widgets/desktop_clock_widget.h
++++ b/src/shell/desktop/widgets/desktop_clock_widget.h
+@@ -42,7 +42,9 @@ private:
+   void doLayout(Renderer& renderer) override;
+   void doUpdate(Renderer& renderer) override;
+   void onFontFamilyChanged(const std::string& family, Renderer& renderer) override;
+-  bool contentAlignsToStart() const noexcept override { return !m_centerText; }
++  ContentAlignment contentAlignment() const noexcept override {
++    return m_centerText ? ContentAlignment::Center : ContentAlignment::Start;
++  }
+   void applyShadow();
+   void syncStyleVisibility();
+   void syncCircleVisibility();
+diff --git a/src/shell/desktop/widgets/desktop_weather_widget.cpp b/src/shell/desktop/widgets/desktop_weather_widget.cpp
+index 6abe2f9..59ec7f1 100644
+--- a/src/shell/desktop/widgets/desktop_weather_widget.cpp
++++ b/src/shell/desktop/widgets/desktop_weather_widget.cpp
+@@ -70,7 +70,8 @@ namespace {
+
+ DesktopWeatherWidget::DesktopWeatherWidget(const WeatherService* weather, Options options)
+     : m_weather(weather), m_color(options.color), m_shadow(options.shadow), m_showForecast(options.showForecast),
+-      m_forecastDays(std::clamp(options.forecastDays, 1, static_cast<int>(kMaxForecastRows))) {}
++      m_forecastDays(std::clamp(options.forecastDays, 1, static_cast<int>(kMaxForecastRows))),
++      m_alignRight(options.alignRight) {}
+
+ void DesktopWeatherWidget::create() {
+   auto rootNode = ui::node({});
+@@ -177,6 +178,14 @@ bool DesktopWeatherWidget::applySetting(
+     }
+     return false;
+   }
++  if (key == "align_right") {
++    if (const auto* v = std::get_if<bool>(&value)) {
++      m_alignRight = *v;
++      requestLayout();
++      return true;
++    }
++    return false;
++  }
+   if (key == "show_forecast") {
+     if (const auto* v = std::get_if<bool>(&value)) {
+       m_showForecast = *v;
+@@ -302,9 +311,12 @@ void DesktopWeatherWidget::doLayout(Renderer& renderer) {
+   m_glyph->setPosition(currentX, std::round((currentHeight - m_glyph->height()) * 0.5F));
+
+   float y = std::round((currentHeight - textHeight) * 0.5F);
+-  m_temperature->setPosition(currentX + textX, y);
++  const auto labelX = [&](const Label& label) {
++    return currentX + (m_alignRight ? currentWidth - label.width() : textX);
++  };
++  m_temperature->setPosition(labelX(*m_temperature), y);
+   y += std::round(m_temperature->height() + lineGap);
+-  m_condition->setPosition(currentX + textX, y);
++  m_condition->setPosition(labelX(*m_condition), y);
+
+   const float rowHeight = kForecastRowHeight * scale;
+   const float forecastStartY = currentHeight + kForecastSectionGap * scale;
+diff --git a/src/shell/desktop/widgets/desktop_weather_widget.h b/src/shell/desktop/widgets/desktop_weather_widget.h
+index 445c26e..39a8dfe 100644
+--- a/src/shell/desktop/widgets/desktop_weather_widget.h
++++ b/src/shell/desktop/widgets/desktop_weather_widget.h
+@@ -19,6 +19,7 @@ public:
+     bool shadow = true;
+     bool showForecast = false;
+     int forecastDays = 3;
++    bool alignRight = false;
+   };
+
+   DesktopWeatherWidget(const WeatherService* weather, Options options);
+@@ -42,6 +43,9 @@ private:
+   void doLayout(Renderer& renderer) override;
+   void doUpdate(Renderer& renderer) override;
+   void onFontFamilyChanged(const std::string& family, Renderer& renderer) override;
++  ContentAlignment contentAlignment() const noexcept override {
++    return m_alignRight ? ContentAlignment::End : ContentAlignment::Center;
++  }
+   bool sync();
+   bool syncForecast(Renderer& renderer);
+   void applyShadow();
+@@ -53,6 +57,7 @@ private:
+   bool m_shadow;
+   bool m_showForecast;
+   int m_forecastDays;
++  bool m_alignRight;
+
+   Glyph* m_glyph = nullptr;
+   Label* m_temperature = nullptr;
