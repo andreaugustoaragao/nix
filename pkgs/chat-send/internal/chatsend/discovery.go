@@ -57,12 +57,7 @@ const sidebarScanScript = `(() => {
     return [...out];
   };
   const byURL = new Map();
-  for (const a of document.querySelectorAll('a[href*="/app/"]')) {
-    if (!visible(a) || !inNav(a)) continue;
-    const c = canon(a.getAttribute("href") || a.href);
-    if (!c) continue;
-    const title = (a.getAttribute("aria-label") || a.textContent || "").replace(/\s+/g, " ").trim();
-    const emails = collectEmails(a);
+  const upsert = (c, title, emails) => {
     let rec = byURL.get(c.url);
     if (!rec) {
       rec = {url: c.url, title, kind: c.kind, emails: new Set()};
@@ -71,6 +66,24 @@ const sidebarScanScript = `(() => {
       rec.title = title;
     }
     for (const e of emails) rec.emails.add(e);
+  };
+  for (const a of document.querySelectorAll('a[href*="/app/"]')) {
+    if (!visible(a) || !inNav(a)) continue;
+    const c = canon(a.getAttribute("href") || a.href);
+    if (!c) continue;
+    const title = (a.getAttribute("aria-label") || a.textContent || "").replace(/\s+/g, " ").trim();
+    upsert(c, title, collectEmails(a));
+  }
+  for (const el of document.querySelectorAll('[data-group-id]')) {
+    if (!visible(el) || !inNav(el)) continue;
+    const gid = (el.getAttribute("data-group-id") || "").trim();
+    const gm = gid.match(/^(dm|chat|space|room)\/([a-zA-Z0-9_-]{4,128})$/);
+    if (!gm) continue;
+    const kind = (gm[1] === "space" || gm[1] === "room") ? "space" : "dm";
+    const urlKind = kind === "dm" ? "chat" : "space";
+    const c = {kind, id: gm[2], url: "https://chat.google.com/app/" + urlKind + "/" + gm[2]};
+    const title = (el.getAttribute("aria-label") || el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    upsert(c, title, collectEmails(el));
   }
   const dms = [];
   const spaces = [];
@@ -667,6 +680,89 @@ func resolveRouteTarget(opts Options) (chatTarget, error) {
 	}, nil
 }
 
+func resolveURLTarget(opts Options, sess *discoverySession, live []chatTarget) (chatTarget, error) {
+	input := strings.TrimSpace(opts.URL)
+	if input == "" {
+		return chatTarget{}, Stop("target_not_found")
+	}
+	canon, ok := CanonicalChatURL(input)
+	if !ok {
+		return chatTarget{}, Stop("target_not_found")
+	}
+	kind := kindFromCanonicalURL(canon)
+	if kind != "dm" && kind != "space" {
+		return chatTarget{}, Stop("target_not_found")
+	}
+	acct := effectiveAccount(opts)
+	target := chatTarget{URL: canon, Kind: kind, Account: acct}
+	if _, statErr := os.Stat(opts.RoutesFile); statErr == nil {
+		if routes, rerr := loadAllRoutes(opts.RoutesFile); rerr == nil {
+			var matchedAliases []string
+			for alias, route := range routes {
+				routeAccount, _ := asString(route["account"])
+				if !strings.EqualFold(strings.TrimSpace(routeAccount), acct) {
+					continue
+				}
+				rURL, _ := asString(route["url"])
+				rCanon, rok := CanonicalChatURL(rURL)
+				if !rok || rCanon != canon {
+					continue
+				}
+				matchedAliases = append(matchedAliases, alias)
+			}
+			sort.Strings(matchedAliases)
+			if len(matchedAliases) == 1 {
+				alias := matchedAliases[0]
+				route := routes[alias]
+				target.Alias = alias
+				target.Title = stringVal(route["title"])
+				target.ConfigTitle = stringVal(route["title"])
+				target.Email = routePeerEmail(route)
+				target.AccountLabel = stringVal(route["account_label"])
+			}
+		}
+	}
+	for _, lt := range live {
+		if lt.URL != canon {
+			continue
+		}
+		if target.Email == "" && lt.Email != "" {
+			target.Email = lt.Email
+		}
+		if lt.PeerCount > target.PeerCount {
+			target.PeerCount = lt.PeerCount
+		}
+		break
+	}
+	if err := sess.navigate(canon); err != nil {
+		return chatTarget{}, err
+	}
+	dom, err := sess.probe()
+	if err != nil {
+		return chatTarget{}, err
+	}
+	if err := verifyDOMURL(dom); err != nil {
+		return chatTarget{}, err
+	}
+	if lbl, err := verifySingleAccount(dom, acct); err != nil {
+		return chatTarget{}, err
+	} else if target.AccountLabel == "" {
+		target.AccountLabel = lbl
+	}
+	pageURL, _ := asString(dom["url"])
+	canonPage, ok := CanonicalChatURL(pageURL)
+	if !ok || canonPage != canon {
+		return chatTarget{}, Stop("target_not_found")
+	}
+	liveTitle, _ := asString(dom["title"])
+	liveTitle = strings.TrimSpace(liveTitle)
+	target.PageTitle = liveTitle
+	if target.ConfigTitle == "" {
+		target.Title = liveTitle
+	}
+	return target, nil
+}
+
 func countTargetSelectors(opts Options) int {
 	n := 0
 	if opts.Route != "" {
@@ -676,6 +772,9 @@ func countTargetSelectors(opts Options) int {
 		n++
 	}
 	if opts.Space != "" {
+		n++
+	}
+	if opts.URL != "" {
 		n++
 	}
 	return n
@@ -719,6 +818,8 @@ func ResolveTarget(opts Options) map[string]any {
 			target, err = resolveDMTarget(opts, sess, live)
 		case opts.Space != "":
 			target, err = resolveSpaceTarget(opts, sess, live)
+		case opts.URL != "":
+			target, err = resolveURLTarget(opts, sess, live)
 		}
 		if err != nil {
 			return nil, err
@@ -824,6 +925,8 @@ func ReadRecent(opts Options) map[string]any {
 			target, err = resolveDMTarget(opts, sess, live)
 		case opts.Space != "":
 			target, err = resolveSpaceTarget(opts, sess, live)
+		case opts.URL != "":
+			target, err = resolveURLTarget(opts, sess, live)
 		default:
 			return nil, Stop("target_not_found")
 		}
@@ -964,7 +1067,7 @@ func discoveryAlias(target chatTarget) string {
 }
 
 func resolveRouteForSend(opts Options) (alias string, route map[string]any, err error) {
-	if opts.DM == "" && opts.Space == "" {
+	if opts.DM == "" && opts.Space == "" && opts.URL == "" {
 		if opts.Route == "" {
 			return "", nil, Stop("route_and_message_required")
 		}
@@ -979,7 +1082,7 @@ func resolveRouteForSend(opts Options) (alias string, route map[string]any, err 
 		}
 		return opts.Route, route, nil
 	}
-	if opts.Route != "" || (opts.DM != "" && opts.Space != "") {
+	if countTargetSelectors(opts) != 1 {
 		return "", nil, Stop("route_dm_space_mutually_exclusive")
 	}
 	res := ResolveTarget(opts)

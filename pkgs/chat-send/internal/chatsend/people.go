@@ -17,10 +17,12 @@ const (
 
 var (
 	rePersonYAMLName      = regexp.MustCompile(`(?i)^name:\s*(.+?)\s*$`)
+	rePersonYAMLTitle     = regexp.MustCompile(`(?i)^title:\s*(.+?)\s*$`)
 	rePersonYAMLEmail     = regexp.MustCompile(`(?i)^email:\s*(.+?)\s*$`)
 	rePersonYAMLEmails    = regexp.MustCompile(`(?i)^emails:\s*(.*?)\s*$`)
 	rePersonYAMLAliases   = regexp.MustCompile(`(?i)^aliases:\s*(.*?)\s*$`)
-	rePersonBodyEmail     = regexp.MustCompile(`(?i)^\*\*Email:\*\*\s*(.+?)\s*$`)
+	rePersonBodyEmail     = regexp.MustCompile(`(?i)^(?:[-*]\s+)?\*\*Email:\*\*\s*(.+?)\s*$`)
+	rePersonH1Heading     = regexp.MustCompile(`^#\s+(.+?)\s*$`)
 	reEmailBracketWrapped = regexp.MustCompile(`^<([^<>]+)>$`)
 )
 
@@ -121,7 +123,8 @@ func loadPersonRecords(peopleDir string) ([]personRecord, error) {
 	}
 	var out []personRecord
 	for _, fi := range fis {
-		if fi.IsDir() || !strings.HasSuffix(fi.Name(), ".md") {
+		lowerName := strings.ToLower(fi.Name())
+		if fi.IsDir() || !strings.HasSuffix(lowerName, ".md") || strings.HasSuffix(lowerName, ".meta.md") {
 			continue
 		}
 		path := filepath.Join(peopleDir, fi.Name())
@@ -196,21 +199,33 @@ func parsePersonMarkdown(path string) (personRecord, bool, error) {
 		return personRecord{}, false, nil
 	}
 	lines := strings.Split(string(data), "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	if len(lines) == 0 {
 		return personRecord{}, false, nil
 	}
 	var (
-		name      string
-		emails    []string
-		aliases   []string
-		inAliases bool
-		inEmails  bool
-		inBody    bool
-		sawClose  bool
+		name           string
+		title          string
+		emails         []string
+		aliases        []string
+		inAliases      bool
+		inEmails       bool
+		inBody         bool
+		fenceChar      byte
+		fenceLen       int
+		inProfileScope = true
+		sawClose       bool
+		sawH1          bool
 	)
-	for _, line := range lines[1:] {
+	hasFrontmatter := strings.TrimSpace(lines[0]) == "---"
+	startIdx := 0
+	if hasFrontmatter {
+		startIdx = 1
+	} else {
+		inBody = true
+	}
+	for _, line := range lines[startIdx:] {
 		trim := strings.TrimSpace(line)
-		if !inBody && (line == "---" || line == "---\r") {
+		if hasFrontmatter && !inBody && (line == "---" || line == "---\r") {
 			inBody = true
 			sawClose = true
 			continue
@@ -243,6 +258,11 @@ func parsePersonMarkdown(path string) (personRecord, bool, error) {
 			if m := rePersonYAMLName.FindStringSubmatch(line); m != nil && name == "" {
 				inAliases, inEmails = false, false
 				name = yamlUnquote(m[1])
+				continue
+			}
+			if m := rePersonYAMLTitle.FindStringSubmatch(line); m != nil && title == "" {
+				inAliases, inEmails = false, false
+				title = yamlUnquote(m[1])
 				continue
 			}
 			if m := rePersonYAMLAliases.FindStringSubmatch(line); m != nil {
@@ -281,21 +301,85 @@ func parsePersonMarkdown(path string) (personRecord, bool, error) {
 			}
 			continue
 		}
-		if m := rePersonBodyEmail.FindStringSubmatch(trim); m != nil {
-			if em := normalizeBodyEmail(m[1]); em != "" {
-				emails = append(emails, em)
+		if ch, flen, rest, ok := parseFenceMarker(line); ok {
+			if fenceLen == 0 {
+				fenceChar, fenceLen = ch, flen
+				continue
+			}
+			if ch == fenceChar && flen >= fenceLen && strings.TrimSpace(rest) == "" {
+				fenceChar, fenceLen = 0, 0
+				continue
+			}
+		}
+		if fenceLen > 0 {
+			continue
+		}
+		if strings.HasPrefix(trim, "## ") {
+			heading := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trim, "## ")))
+			inProfileScope = heading == "profile"
+			continue
+		}
+		if !sawH1 && name == "" && title == "" {
+			if m := rePersonH1Heading.FindStringSubmatch(trim); m != nil {
+				sawH1 = true
+				name = strings.TrimSpace(m[1])
+				continue
+			}
+		}
+		if inProfileScope {
+			if m := rePersonBodyEmail.FindStringSubmatch(trim); m != nil {
+				if em := normalizeBodyEmail(m[1]); em != "" {
+					emails = append(emails, em)
+				}
 			}
 		}
 	}
-	if !sawClose {
+	if hasFrontmatter && !sawClose {
 		return personRecord{}, false, nil
 	}
 	emails = personEmailsValid(emails)
+	if !hasFrontmatter && (!sawH1 || len(emails) == 0) {
+		return personRecord{}, false, nil
+	}
+	if name == "" && title != "" {
+		name = title
+	}
 	stem := strings.TrimSuffix(filepath.Base(path), ".md")
 	if name == "" {
 		name = strings.ReplaceAll(stem, "_", " ")
 	}
 	return personRecord{emails: emails, name: name, aliases: aliases, stem: stem}, true, nil
+}
+
+func parseFenceMarker(line string) (byte, int, string, bool) {
+	s := strings.TrimRight(line, "\r")
+	indent := 0
+	for indent < len(s) && s[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 || indent >= len(s) {
+		return 0, 0, "", false
+	}
+	s = s[indent:]
+	if len(s) < 3 {
+		return 0, 0, "", false
+	}
+	ch := s[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, "", false
+	}
+	n := 0
+	for n < len(s) && s[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, "", false
+	}
+	rest := s[n:]
+	if ch == '`' && strings.ContainsRune(rest, '`') {
+		return 0, 0, "", false
+	}
+	return ch, n, rest, true
 }
 
 func splitYAMLList(val string) []string {

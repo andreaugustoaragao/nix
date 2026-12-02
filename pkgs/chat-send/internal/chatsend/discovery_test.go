@@ -981,3 +981,129 @@ func TestDMConfiguredVsLiveURLConflict(t *testing.T) {
 		t.Fatalf("configured vs live url: %+v", res)
 	}
 }
+
+func TestResolvePersonMarkdownProfileAndTitle(t *testing.T) {
+	dir := t.TempDir()
+	people := filepath.Join(dir, "people")
+	if err := os.MkdirAll(people, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Shared Vault v2 person note without YAML frontmatter (H1 heading + bulleted **Email:**)
+	writePerson(t, dir, "example_person.md", "# Example Person\n\n## Profile\n- **Role:** Engineer\n- **Email:** person@example.org\n")
+	// Companion .meta.md sidecar must be skipped so it never causes duplicate ambiguity.
+	writePerson(t, dir, "example_person.meta.md", "---\ntitle: Example Person\nemail: person@example.org\n---\n")
+	// YAML frontmatter using title: must take precedence over body H1 (# Profile).
+	writePerson(t, dir, "title_only.md", "---\ntitle: Jordan Taylor\n---\n# Profile\n- **Email:** jordan.taylor@example.org\n\n## Assistant\n- **Email:** assistant@example.org\n")
+	// Nested/different fence delimiters and non-Profile sections must NOT pollute person resolution.
+	writePerson(t, dir, "fenced_person.md", "# Sam Rivera\n\n## Profile\n- **Email:** sam.rivera@example.org\n\n````markdown\n~~~\n- **Email:** nested-decoy@example.org\n```\n- **Email:** still-fenced@example.org\n````\n\n## Notes\n- **Email:** other@example.org\n")
+	writePerson(t, dir, "raw_noise.md", "name: Noise\nemail: noise@example.org\n")
+
+	got, err := ResolvePerson("Example Person", dir)
+	if err != nil || got != "person@example.org" {
+		t.Fatalf("markdown profile resolve: got %q err %v", got, err)
+	}
+	got2, err := ResolvePerson("Jordan Taylor", dir)
+	if err != nil || got2 != "jordan.taylor@example.org" {
+		t.Fatalf("yaml title resolve: got %q err %v", got2, err)
+	}
+	if _, err := ResolvePerson("Profile", dir); err == nil || !stopReason(err, "person_not_found") {
+		t.Fatalf("body H1 # Profile must not override YAML title, got %v", err)
+	}
+	got3, err := ResolvePerson("Sam Rivera", dir)
+	if err != nil || got3 != "sam.rivera@example.org" {
+		t.Fatalf("fenced/non-profile emails must be ignored: got %q err %v", got3, err)
+	}
+	if _, err := ResolvePerson("Noise", dir); err == nil || !stopReason(err, "person_not_found") {
+		t.Fatalf("raw unheaded note must fail person_not_found, got %v", err)
+	}
+
+	// PayloadParts must also reject mid-body dash/whitespace/case Fulcrum signature variants.
+	msgFile := filepath.Join(dir, "msg.json")
+	if err := AtomicWriteJSON(msgFile, map[string]any{
+		"version": 1,
+		"blocks":  []any{map[string]any{"type": "text", "text": "Part 1\n\u2014 sent by Fulcrum\nPart 2"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := PayloadParts(msgFile, nil); err == nil || !stopReason(err, "signature_or_code_must_be_a_separate_block") {
+		t.Fatalf("expected signature_or_code_must_be_a_separate_block for em-dash variant, got %v", err)
+	}
+}
+
+func TestURLSelectorResolveReadAndSend(t *testing.T) {
+	dir := t.TempDir()
+	fb := newDiscoveryFake(t)
+	// Give the sidebar entry an unread-badged label that differs from document.title;
+	// direct --url resolution and read-recent must rely on verified page title instead.
+	fb.sidebar["dms"] = []any{
+		map[string]any{
+			"url":        "https://chat.google.com/app/chat/EXAMPLE",
+			"title":      "Example Person 2 unread",
+			"kind":       "dm",
+			"email":      "peer@example.com",
+			"peer_count": 1,
+		},
+	}
+
+	opts := discoveryOpts(t, dir, fb)
+	opts.Mode = "resolve-target"
+	opts.URL = "https://chat.google.com/app/chat/EXAMPLE"
+	res := Run(opts)
+	if res["outcome"] != "ok" {
+		t.Fatalf("resolve-target --url failed: %+v", res)
+	}
+	target, _ := asMap(res["target"])
+	if target["kind"] != "dm" || target["url"] != "https://chat.google.com/app/chat/EXAMPLE" || target["title"] != "Example Person - Chat" {
+		t.Fatalf("unexpected url target: %+v", target)
+	}
+
+	// read-recent via --url succeeds even with unread-badged sidebar text
+	readOpts := discoveryOpts(t, dir, fb)
+	readOpts.Mode = "read-recent"
+	readOpts.URL = "https://chat.google.com/app/chat/EXAMPLE"
+	readRes := Run(readOpts)
+	if readRes["outcome"] != "ok" {
+		t.Fatalf("read-recent --url failed: %+v", readRes)
+	}
+
+	// Full send via --url + --expected-url using dual fake browser
+	msgFile := filepath.Join(dir, "send.json")
+	if err := AtomicWriteJSON(msgFile, map[string]any{
+		"version":      1,
+		"operation_id": "url-send-test-01",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Synthetic URL send check"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dual := newDualFake(t, dir)
+	sendOpts := discoveryOpts(t, dir, dual)
+	sendOpts.Mode = ""
+	sendOpts.URL = "https://chat.google.com/app/chat/EXAMPLE"
+	sendOpts.ExpectedURL = "https://chat.google.com/app/chat/EXAMPLE"
+	sendOpts.Message = msgFile
+	sendOpts.Send = true
+	sendOpts.Operation = "url-send-test-01"
+	sendOpts.LockDir = t.TempDir()
+	sendRes := Run(sendOpts)
+	if sendRes["outcome"] != "sent" {
+		t.Fatalf("send --url failed: %+v", sendRes)
+	}
+	// Reject non-chat URL
+	badOpts := discoveryOpts(t, dir, fb)
+	badOpts.Mode = "resolve-target"
+	badOpts.URL = "https://evil.example/app/chat/EXAMPLE"
+	badRes := Run(badOpts)
+	if badRes["outcome"] == "ok" {
+		t.Fatalf("non-chat url must be rejected: %+v", badRes)
+	}
+
+	// Reject combining --url and --dm
+	comboOpts := discoveryOpts(t, dir, fb)
+	comboOpts.Mode = "resolve-target"
+	comboOpts.URL = "https://chat.google.com/app/chat/EXAMPLE"
+	comboOpts.DM = "peer@example.com"
+	comboRes := Run(comboOpts)
+	if comboRes["reason"] != "route_dm_space_mutually_exclusive" {
+		t.Fatalf("expected mutually exclusive error, got %+v", comboRes)
+	}
+}
