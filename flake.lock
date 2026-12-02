@@ -199,11 +199,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796232306,
-        "narHash": "sha256-geDvYe9i4HZvR1ralT+e8FkC70rpikGfk0GJltQnO1w=",
+        "lastModified": 1796240973,
+        "narHash": "sha256-+Huhj2dm2fkknX5GgLdcFypSmURdlxhiPhl2RhskPmM=",
         "ref": "main",
-        "rev": "5342d4fe64b39f2b242c924a85f7830dac45a9f7",
-        "revCount": 2804,
+        "rev": "8ffe94e94df5ca39b6851d7c31ca0d879e3a33f4",
+        "revCount": 2808,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
