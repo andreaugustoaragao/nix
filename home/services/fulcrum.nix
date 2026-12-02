@@ -125,6 +125,7 @@ let
   };
   workIntakeRepoRoot = "${config.home.homeDirectory}/projects/work/fulcrum";
   personalNixFlake = "${config.home.homeDirectory}/projects/personal/nix";
+  workIntakeCanaryFixture = import ./fulcrum-canary-fixture.nix { inherit pkgs; };
   workIntakeNixPin = pkgs.writeShellScript "fulcrum-work-intake-nix-pin" ''
     set -eu
     repo="''${1:?repo root required}"
@@ -162,18 +163,10 @@ let
     fi
     # Real read-only adapter & pipeline canary executing recordings.Collect -> completeness -> normalize -> batch.
     run_id="00000000-0000-4000-8000-000000000001"
-    rec_started="$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
-    rec_dir="$canary_dir/recordings/$(date -u +%Y%m%d-%H%M%S)-canary"
-    mkdir -p "$canary_dir/vault/people" "$canary_dir/state" "$rec_dir"
-    printf '# TODO\n' > "$canary_dir/vault/TODO.md"
-    printf '# Initiatives\n' > "$canary_dir/vault/INITIATIVES.md"
-    printf '# Bookmarks\n' > "$canary_dir/vault/BOOKMARKS.md"
-    printf '{"recordingId":"canary-rec-1","revision":1,"startedAt":"%s","status":"ready","durationMs":60000,"coverage":{"complete":true,"durationMs":60000}}\n' "$rec_started" > "$rec_dir/recording.json"
-    printf 'Speaker A: Canary recording verified for promotion activation.\n' > "$rec_dir/transcript.turns.txt"
+    ${workIntakeCanaryFixture} "$canary_dir"
     "$out_path/bin/work-intake" --vault-dir "$canary_dir/vault" --state-dir "$canary_dir/state" \
       canary --chromium ${pkgs.chromium}/bin/chromium --recordings-dir "$canary_dir/recordings" \
       --adapters "''${WORK_INTAKE_CHANGED_ADAPTERS:-all}" --run-id "$run_id" >/dev/null
-    # Atomically point active-pkg at the persistent Nix GC root (never renaming away the registered root).
     ln -sfn "$gc_root" "$pin_dir/.active-pkg.tmp.$$"
     mv -T "$pin_dir/.active-pkg.tmp.$$" "$pin_dir/active-pkg"
     activated=1
