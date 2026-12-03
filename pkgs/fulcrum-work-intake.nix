@@ -34,15 +34,20 @@ buildGoModule {
   nativeBuildInputs = [ ];
 
   postInstall = ''
-    mkdir -p "$out/share/work-intake/mod"
-    cp -a ${intakeSrc}/mod/. "$out/share/work-intake/mod/"
+    mkdir -p "$out/share/work-intake"
+    if [ -d ${intakeSrc}/mod ]; then
+      mkdir -p "$out/share/work-intake/mod"
+      cp -a ${intakeSrc}/mod/. "$out/share/work-intake/mod/"
+    fi
     cp -a ${intakeSrc}/pricing.json "$out/share/work-intake/pricing.json"
   '';
 
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    "$out/bin/work-intake" herdr-view view --help 2>/dev/null || test -x "$out/bin/work-intake"
+    "$out/bin/work-intake" actions list --help >/dev/null 2>&1 \
+      || "$out/bin/work-intake" herdr-view view --help >/dev/null 2>&1 \
+      || test -x "$out/bin/work-intake"
     runHook postInstallCheck
   '';
 

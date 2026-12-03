@@ -119,19 +119,6 @@
           ]
         },
         {
-          "id": "work-intake-badge",
-          "type": "block",
-          "content": {
-            "mod": "work-intake",
-            "props": {
-              "source_revision": "776088a34d35d6c34bc07d32437a7005e37a312732bbf6f5260004b8e4752136"
-            }
-          },
-          "size": {
-            "px": 36
-          }
-        },
-        {
           "id": "work-body",
           "type": "row",
           "resizable": true,

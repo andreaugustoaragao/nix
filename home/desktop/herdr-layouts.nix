@@ -18,67 +18,10 @@ let
     src = layoutSource;
     patches = [ ./herdr-board-theme.patch ];
   };
-  customSource = builtins.path {
+  customRoot = builtins.path {
     name = "herdr-custom";
     path = ./herdr;
   };
-  workIntakePkg = config.my.vaultV2.workIntakePackage or null;
-  hasWorkIntake = workIntakePkg != null;
-  intakeMain =
-    if hasWorkIntake then
-      pkgs.replaceVars "${workIntakePkg}/share/work-intake/mod/main.js" {
-        notesRoot = "${config.home.homeDirectory}/projects/work/notes/";
-      }
-    else
-      null;
-  stripIntakeBadgeJq = ''walk(if type == "array" then [.[] | select(.id? != "work-intake-badge")] else . end)'';
-  customRoot =
-    pkgs.runCommand "herdr-custom"
-      {
-        nativeBuildInputs = [ pkgs.jq ];
-      }
-      ''
-        cp -r ${customSource} "$out"
-        chmod -R u+w "$out"
-        ${lib.optionalString hasWorkIntake ''
-          mkdir -p "$out/mods/work-intake"
-          cp ${intakeMain} "$out/mods/work-intake/main.js"
-          cp -a ${workIntakePkg}/share/work-intake/mod/model.js "$out/mods/work-intake/"
-          cp -a ${workIntakePkg}/share/work-intake/mod/mod.json "$out/mods/work-intake/" 2>/dev/null || true
-          cp -a ${workIntakePkg}/share/work-intake/mod/jsconfig.json "$out/mods/work-intake/" 2>/dev/null || true
-          cp -a ${workIntakePkg}/share/work-intake/mod/gpui-kit.d.ts "$out/mods/work-intake/" 2>/dev/null || true
-        ''}
-        ${lib.optionalString (!hasWorkIntake) ''
-          for layout in main-flat main-preview; do
-            jq '${stripIntakeBadgeJq}' "$out/layouts/$layout.json" > "$out/layouts/$layout.json.tmp"
-            mv "$out/layouts/$layout.json.tmp" "$out/layouts/$layout.json"
-          done
-        ''}
-      '';
-  activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
-  storePathRe = "^/nix/store/[0-9a-df-np-sv-z]{32}-[A-Za-z0-9._+-]+$";
-  intake =
-    if hasWorkIntake then
-      pkgs.writeShellApplication {
-        name = "herdr-intake-dashboard";
-        text = ''
-          export HERDR_INTAKE_NOTES_ROOT=${lib.escapeShellArg "${config.home.homeDirectory}/projects/work/notes"}
-          export HERDR_INTAKE_STATE_DIR=${lib.escapeShellArg "${config.home.homeDirectory}/.local/share/fulcrum-v2/work-intake"}
-          active_dir=${lib.escapeShellArg activeReleaseDir}
-          store_path_re=${lib.escapeShellArg storePathRe}
-          wi_pkg=${lib.escapeShellArg "${workIntakePkg}"}
-          if [ -L "$active_dir/work-intake" ]; then
-            cand="$(readlink -f "$active_dir/work-intake" 2>/dev/null || true)"
-            if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
-               && [ -x "$cand/bin/work-intake" ]; then
-              wi_pkg="$cand"
-            fi
-          fi
-          exec "$wi_pkg/bin/work-intake" herdr-view "$@"
-        '';
-      }
-    else
-      null;
   symlinkMods = [
     "personal-agents"
     "personal-chrome"
@@ -95,21 +38,13 @@ let
     "personal-browser"
     "personal-costs"
     "preview"
-  ]
-  ++ lib.optionals hasWorkIntake [ "work-intake" ];
+  ];
   customLayouts = [
     "main-flat"
     "main-preview"
   ];
 in
 {
-  home.packages = lib.optionals hasWorkIntake [
-    intake
-  ];
-  home.file.".local/bin/herdr-intake-dashboard" = lib.mkIf hasWorkIntake {
-    source = lib.getExe intake;
-    force = true;
-  };
   xdg.configFile = {
     "herdr-app/layouts/board.json".source = "${layouts}/board/layouts/board.json";
     "herdr-app/layouts/mission.json".source = "${layouts}/mission/layouts/mission.json";
@@ -180,6 +115,10 @@ in
       cp -rf --no-preserve=mode "$src"/. "$dst"/
     '') syncedMods
     + ''
+      retiredWorkIntakeModDir=${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/mods/work-intake"}
+      if [ -e "$retiredWorkIntakeModDir" ] || [ -L "$retiredWorkIntakeModDir" ]; then
+        run ${pkgs.coreutils}/bin/rm -rf -- "$retiredWorkIntakeModDir"
+      fi
       opencodePreviewDir=${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/mods/preview/integrations/opencode"}
       if [ -e "$opencodePreviewDir/tui.js" ] || [ -L "$opencodePreviewDir/tui.js" ]; then
         run ${pkgs.coreutils}/bin/rm -f -- "$opencodePreviewDir/tui.js"

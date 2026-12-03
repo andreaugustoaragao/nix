@@ -149,6 +149,7 @@ let
         "HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        "FULCRUM_V2_STATE_DIR",
         "FULCRUM_SYNTHESIS_API_KEY",
         "FULCRUM_SYNTHESIS_BASE_URL",
         "WORK_INTAKE_REPO_ROOT",
@@ -175,6 +176,7 @@ let
       mv -n "$report_key_file.tmp" "$report_key_file" || rm -f "$report_key_file.tmp"
     fi
     chmod 600 "$report_key_file"
+    export FULCRUM_V2_STATE_DIR="$app_state"
     export FULCRUM_SCHEDULER_TOKEN="$(cat "$key_file")"
     export FULCRUM_WORK_INTAKE_REPORT_TOKEN="$(cat "$report_key_file")"
     ${lib.optionalString (cfg.workIntakePackage != null) ''
