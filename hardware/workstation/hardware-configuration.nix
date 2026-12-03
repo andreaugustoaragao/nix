@@ -30,11 +30,12 @@
     kernelModules = [
       "kvm-amd"
       "k10temp"
-      "nct6775" # ASRock X870E Taichi Super I/O sensors for board fan RPMs
+      "nct6775" # ASRock X870E Taichi Super I/O (NCT6799D) sensors for CPU_FAN1/2, CHA_FAN1/2, AIO_PUMP
+      "nct6687" # ASRock X870E Taichi secondary Super I/O (NCT6686D) for CHA_FAN3/4 and board thermistors
       "mt7925e"
       "msr" # MSR access for CPU power management
     ];
-    extraModulePackages = [ ];
+    extraModulePackages = [ config.boot.kernelPackages.nct6687d ];
     # Use the modern AMD P-State driver in active mode (EPP-based) for the 9950X
     # instead of acpi-cpufreq — gives finer-grained boost behavior on Zen 5.
     kernelParams = [ "amd_pstate=active" ];
@@ -115,7 +116,8 @@
   # See: https://skatterbencher.com/2024/09/06/undervolt-ryzen-9000/
   powerManagement.cpuFreqGovernor = "powersave";
 
-  # Power Profiles Daemon — performance mode for now (was power-saver).
+  # Power Profiles Daemon — balanced mode avoids pinning idle clocks at ~4.9 GHz
+  # under amd_pstate=active while still boosting cleanly under load.
   services.power-profiles-daemon.enable = true;
 
   # Force profile on every boot. ExecStartPost (not a separate oneshot with
@@ -123,59 +125,12 @@
   # saver → daemon → multi-user.target that previously left the daemon
   # unstarted and the profile call seeing an empty profile list.
   systemd.services.power-profiles-daemon.serviceConfig.ExecStartPost = [
-    "-${pkgs.power-profiles-daemon}/bin/powerprofilesctl set performance"
+    "-${pkgs.power-profiles-daemon}/bin/powerprofilesctl set balanced"
   ];
 
-  # Thermald for proactive thermal management.
-  # Zen 5 (Family 26h) is not in thermald's CPU whitelist — force it to run.
-  services.thermald.enable = true;
-  services.thermald.ignoreCpuidCheck = true;
-
-  # Fan control via lm_sensors for nct6775 Super I/O.
-  # CPU fan (pwm1) auto curve: 40C=50%, 50C=60%, 65C=80%, 80C=100%
-  # Case fan (pwm2) auto curve: 35C=50%, 50C=70%, 65C=90%, 75C=100%
-  #
-  # nct6775's hwmon index depends on i2c/spd5118 enumeration order and shifts
-  # across kernel builds (was hwmon6 on cachyos-latest, hwmon10 on stock
-  # linuxPackages_latest 6.18). Pinning the index makes fancontrol abort with
-  # "Device path of hwmonN has changed" after a kernel update. We instead use
-  # an @HWMON@ placeholder and resolve it at service-start time.
-  hardware.fancontrol = {
-    enable = true;
-    config = ''
-      INTERVAL=10
-      DEVPATH=@HWMON@=devices/platform/nct6775.656
-      DEVNAME=@HWMON@=nct6799
-      FCTEMPS=@HWMON@/device/pwm1=@HWMON@/device/temp1_input @HWMON@/device/pwm2=@HWMON@/device/temp2_input
-      FCFANS=@HWMON@/device/pwm1=@HWMON@/device/fan1_input @HWMON@/device/pwm2=@HWMON@/device/fan2_input
-      MINTEMP=@HWMON@/device/pwm1=40 @HWMON@/device/pwm2=35
-      MAXTEMP=@HWMON@/device/pwm1=80 @HWMON@/device/pwm2=75
-      MINSTART=@HWMON@/device/pwm1=150 @HWMON@/device/pwm2=150
-      MINSTOP=@HWMON@/device/pwm1=0 @HWMON@/device/pwm2=0
-    '';
-  };
-
-  # Stage the templated config on /etc so ExecStartPre can read it without
-  # recomputing the upstream module's `writeText` derivation path.
-  environment.etc."fancontrol.template".text = config.hardware.fancontrol.config;
-
-  systemd.services.fancontrol.serviceConfig = {
-    RuntimeDirectory = "fancontrol";
-    ExecStartPre = pkgs.writeShellScript "fancontrol-resolve-hwmon" ''
-      set -eu
-      for h in /sys/class/hwmon/hwmon*; do
-        if [ "$(cat "$h/name" 2>/dev/null)" = "nct6799" ]; then
-          idx=''${h##*hwmon}
-          ${pkgs.gnused}/bin/sed "s/@HWMON@/hwmon$idx/g" \
-            /etc/fancontrol.template > /run/fancontrol/fancontrol.conf
-          exit 0
-        fi
-      done
-      echo "fancontrol: nct6799 not found in /sys/class/hwmon" >&2
-      exit 1
-    '';
-    ExecStart = lib.mkForce "${lib.getExe' pkgs.lm_sensors "fancontrol"} /run/fancontrol/fancontrol.conf";
-  };
-
+  # Rely on ASRock X870E Taichi BIOS SmartFan IV (nct6799 pwm*_enable = 5,
+  # tracking SMBUSMASTER 0 / CPU die temperature) rather than lm_sensors
+  # fancontrol (which bound CPU_FAN1/pwm2 to motherboard CPUTIN and stalled
+  # fan speeds) or thermald (Intel DPTF/thermal_zone daemon; no-op on Zen 5).
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
 }

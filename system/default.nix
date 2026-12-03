@@ -1,4 +1,5 @@
 {
+  config,
   lib,
   isServer,
   hostName,
@@ -80,28 +81,74 @@
     ./server
   ];
 
-  config = {
-    # Set hostname and state version from metadata
-    networking.hostName = hostName;
-    system.stateVersion = stateVersion;
+  config =
+    let
+      isAmdHost =
+        config.hardware.cpu.amd.updateMicrocode || builtins.elem "kvm-amd" config.boot.kernelModules;
+      lines = lib.splitString "\n" config.hardware.fancontrol.config;
+      extractTokens =
+        prefix:
+        lib.concatMap (
+          line:
+          let
+            m = builtins.match "^[[:space:]]*${prefix}=(.*)$" line;
+          in
+          if m == null then [ ] else builtins.filter (s: s != "") (lib.splitString " " (lib.head m))
+        ) lines;
+      devnamePairs = map (tok: lib.splitString "=" tok) (extractTokens "DEVNAME");
+      nct6799Aliases = map builtins.head (
+        builtins.filter (
+          pair: builtins.length pair == 2 && builtins.elemAt pair 1 == "nct6799"
+        ) devnamePairs
+      );
+      fctempsPairs = map (tok: lib.splitString "=" tok) (extractTokens "FCTEMPS");
+      cpuPwmUsesSameNctCputin =
+        hostName == "workstation"
+        && config.hardware.fancontrol.enable
+        && builtins.any (
+          alias:
+          let
+            esc = lib.escapeRegex alias;
+          in
+          builtins.any (
+            pair:
+            builtins.length pair == 2
+            && builtins.match "^(.*/)?${esc}(/device)?/pwm2$" (builtins.head pair) != null
+            && builtins.match "^(.*/)?${esc}(/device)?/temp2_input$" (builtins.elemAt pair 1) != null
+          ) fctempsPairs
+        ) nct6799Aliases;
+    in
+    {
+      # Set hostname and state version from metadata
+      networking.hostName = hostName;
+      system.stateVersion = stateVersion;
 
-    # Common configuration
-    time.timeZone = "America/Denver";
-    i18n.defaultLocale = "en_US.UTF-8";
-  };
+      # Common configuration
+      time.timeZone = "America/Denver";
+      i18n.defaultLocale = "en_US.UTF-8";
 
-  # Corporate internal CAs + the MITM TLS-intercepting proxy root.
-  # Required for curl/git/openssl to validate connections that go
-  # through the corporate egress proxy or hit internal services.
-  config.security.pki.certificateFiles = lib.optionals (!personalOnly) (
-    [
-      ../certs/internal-root-2.pem
-      ../certs/internal-root-1.pem
-      ../certs/internal-intermediate.pem
-      ../certs/proxy-root.pem
-      ../certs/netskope-root.pem
-    ]
-    ++ lib.optionals (hostName == "prl-dev-vm") [ ../certs/tracker-local-ca.pem ]
-  );
-
+      assertions = [
+        {
+          assertion = !(isAmdHost && config.services.thermald.enable);
+          message = "services.thermald is an Intel thermal/DPTF daemon and a no-op on AMD hosts; disable services.thermald.enable.";
+        }
+        {
+          assertion = !cpuPwmUsesSameNctCputin;
+          message = "workstation hardware.fancontrol must not map nct6799 CPU_FAN1 (pwm2) to temp2_input (CPUTIN) on the same nct6799 device; use k10temp Tctl, TSI0_TEMP, or BIOS SmartFan.";
+        }
+      ];
+      # Corporate internal CAs + the MITM TLS-intercepting proxy root.
+      # Required for curl/git/openssl to validate connections that go
+      # through the corporate egress proxy or hit internal services.
+      security.pki.certificateFiles = lib.optionals (!personalOnly) (
+        [
+          ../certs/internal-root-2.pem
+          ../certs/internal-root-1.pem
+          ../certs/internal-intermediate.pem
+          ../certs/proxy-root.pem
+          ../certs/netskope-root.pem
+        ]
+        ++ lib.optionals (hostName == "prl-dev-vm") [ ../certs/tracker-local-ca.pem ]
+      );
+    };
 }
