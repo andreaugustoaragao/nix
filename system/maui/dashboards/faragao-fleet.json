@@ -42,7 +42,7 @@
     {
       "id": 101,
       "type": "stat",
-      "title": "Infra Sources UP (of 8)",
+      "title": "Infra UP",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -56,7 +56,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count((fleet_expected_source{tier=\"infra\"} == 1) and on(device) ((max by (device) (up{job=~\"node|node_remote\"} == 1)) or (max by (device) (probe_success{job=\"blackbox_icmp\"} == 1))))",
+          "expr": "count(label_replace(fleet_expected_source{tier=\"infra\"} == 1, \"device\", \"$1\", \"exported_device\", \"(.+)\") and on(device) ((max by (device) (up{job=~\"node|node_remote\"} == 1)) or (max by (device) (probe_success{job=\"blackbox_icmp\"} == 1))))",
           "legendFormat": "infra_up"
         }
       ],
@@ -100,7 +100,7 @@
     {
       "id": 102,
       "type": "stat",
-      "title": "Prometheus Targets UP",
+      "title": "Targets UP",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -154,7 +154,7 @@
     {
       "id": 103,
       "type": "stat",
-      "title": "Firing Alerts",
+      "title": "Alerts",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -208,7 +208,7 @@
     {
       "id": 104,
       "type": "stat",
-      "title": "Failed Systemd Units",
+      "title": "Failed Units",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -262,7 +262,7 @@
     {
       "id": 105,
       "type": "stat",
-      "title": "Min TLS Cert Expiry",
+      "title": "Min TLS (d)",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -296,7 +296,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "d",
+          "unit": "suffix: d",
           "decimals": 1,
           "thresholds": {
             "mode": "absolute",
@@ -321,7 +321,7 @@
     {
       "id": 106,
       "type": "stat",
-      "title": "netwatch Urgent Findings",
+      "title": "Urgent",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -375,7 +375,7 @@
     {
       "id": 107,
       "type": "stat",
-      "title": "Loki Devices Active (24h)",
+      "title": "Loki Active",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -429,7 +429,7 @@
     {
       "id": 108,
       "type": "stat",
-      "title": "WAN Throughput (Total)",
+      "title": "WAN Traffic",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -684,7 +684,7 @@
     {
       "id": 112,
       "type": "stat",
-      "title": "Wave 9 netwatch · Heartbeat, Audit Age & Findings",
+      "title": "netwatch · Heartbeat, Audit & Findings",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -704,12 +704,17 @@
         {
           "refId": "B",
           "expr": "(time() - netwatch_snapshot_timestamp_seconds) / 3600",
-          "legendFormat": "opnsense_audit_age_h"
+          "legendFormat": "audit_age_h"
         },
         {
           "refId": "C",
-          "expr": "sum(netwatch_open_findings)",
-          "legendFormat": "open_findings"
+          "expr": "sum(netwatch_open_findings{severity=\"urgent\"}) or vector(0)",
+          "legendFormat": "urgent"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(netwatch_open_findings{severity=\"daily\"}) or vector(0)",
+          "legendFormat": "daily"
         }
       ],
       "options": {
@@ -738,7 +743,107 @@
               }
             ]
           }
-        }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "heartbeat_ok"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "red",
+                        "text": "FAIL"
+                      },
+                      "1": {
+                        "color": "green",
+                        "text": "OK"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "urgent"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "daily"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -777,11 +882,6 @@
           "refId": "B",
           "expr": "probe_success{job=\"blackbox_icmp\"}",
           "legendFormat": "icmp:{{device}} ({{role}})"
-        },
-        {
-          "refId": "C",
-          "expr": "fleet_expected_source{tier=\"conditional\"}",
-          "legendFormat": "conditional:{{device}}"
         }
       ],
       "options": {
@@ -805,8 +905,8 @@
               "type": "value",
               "options": {
                 "0": {
-                  "color": "yellow",
-                  "text": "OFF/IDLE"
+                  "color": "red",
+                  "text": "DOWN"
                 },
                 "1": {
                   "color": "green",
@@ -868,7 +968,7 @@
         }
       ],
       "options": {
-        "displayMode": "gradient",
+        "displayMode": "basic",
         "orientation": "horizontal",
         "reduceOptions": {
           "calcs": [
@@ -882,7 +982,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "d",
+          "unit": "suffix: d",
           "decimals": 1,
           "min": 0,
           "max": 95,
@@ -922,27 +1022,22 @@
         "x": 0,
         "y": 18,
         "w": 8,
-        "h": 6
+        "h": 8
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "100 * btrfs_filesystem_free_estimated_bytes{mount=\"/data\"} / btrfs_filesystem_size_bytes{mount=\"/data\"}",
-          "legendFormat": "maui /data (Btrfs)"
-        },
-        {
-          "refId": "B",
-          "expr": "100 * node_filesystem_avail_bytes{fstype!~\"tmpfs|ramfs|squashfs|overlay|fuse.*|nfs4\",mountpoint!~\"/boot.*|/run.*\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|ramfs|squashfs|overlay|fuse.*|nfs4\",mountpoint!~\"/boot.*|/run.*\"}",
+          "expr": "100 * node_filesystem_avail_bytes{fstype!~\"tmpfs|ramfs|squashfs|overlay|fuse.*|nfs4\",mountpoint!~\"/boot.*|/run.*|/nix/store\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|ramfs|squashfs|overlay|fuse.*|nfs4\",mountpoint!~\"/boot.*|/run.*|/nix/store\"}",
           "legendFormat": "{{device}} {{mountpoint}}"
         },
         {
-          "refId": "C",
+          "refId": "B",
           "expr": "100 * synoRaidFreeSizeBytes{device=\"teka\"} / synoRaidTotalSizeBytes{device=\"teka\"}",
           "legendFormat": "teka {{raidName}}"
         }
       ],
       "options": {
-        "displayMode": "gradient",
+        "displayMode": "basic",
         "orientation": "horizontal",
         "reduceOptions": {
           "calcs": [
@@ -983,7 +1078,7 @@
     {
       "id": 204,
       "type": "stat",
-      "title": "SMART Health, Temps & Btrfs Errors",
+      "title": "Drive & RAID Faults",
       "datasource": {
         "type": "prometheus",
         "uid": "faragao-prometheus"
@@ -992,32 +1087,27 @@
         "x": 8,
         "y": 18,
         "w": 8,
-        "h": 6
+        "h": 3
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "smart_device_healthy",
-          "legendFormat": "smart_ok:{{device}} {{exported_device}}"
+          "expr": "count(smart_device_healthy == 0) or vector(0)",
+          "legendFormat": "SMART failed"
         },
         {
           "refId": "B",
-          "expr": "smart_device_temperature_celsius",
-          "legendFormat": "tempC:{{device}} {{exported_device}}"
+          "expr": "(sum(btrfs_device_errors_total{mount=\"/data\"}) or vector(0)) + (sum(btrfs_device_missing{mount=\"/data\"}) or vector(0))",
+          "legendFormat": "Btrfs errors"
         },
         {
           "refId": "C",
-          "expr": "synoDiskTemperature{device=\"teka\"}",
-          "legendFormat": "tempC:teka {{diskID}}"
-        },
-        {
-          "refId": "D",
-          "expr": "(sum(btrfs_device_errors_total{mount=\"/data\"}) or vector(0)) + (sum(btrfs_device_missing{mount=\"/data\"}) or vector(0))",
-          "legendFormat": "maui_btrfs_errs"
+          "expr": "count(synoRaidStatus{device=\"teka\"} != 1) or vector(0)",
+          "legendFormat": "teka RAID"
         }
       ],
       "options": {
-        "colorMode": "value",
+        "colorMode": "background",
         "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
@@ -1032,13 +1122,17 @@
       },
       "fieldConfig": {
         "defaults": {
-          "decimals": 1,
+          "decimals": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
               }
             ]
           }
@@ -1047,6 +1141,75 @@
     },
     {
       "id": 205,
+      "type": "bargauge",
+      "title": "Drive Temps (°C)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "faragao-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 21,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "smart_device_temperature_celsius",
+          "legendFormat": "{{device}} {{exported_device}}"
+        },
+        {
+          "refId": "B",
+          "expr": "synoDiskTemperature{device=\"teka\"}",
+          "legendFormat": "teka {{diskID}}"
+        }
+      ],
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "valueMode": "color"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "decimals": 0,
+          "min": 20,
+          "max": 70,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 52
+              },
+              {
+                "color": "orange",
+                "value": 58
+              },
+              {
+                "color": "red",
+                "value": 64
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 206,
       "type": "timeseries",
       "title": "tamatoa Key Uplink Traffic (bps)",
       "datasource": {
@@ -1057,7 +1220,7 @@
         "x": 16,
         "y": 18,
         "w": 8,
-        "h": 6
+        "h": 8
       },
       "targets": [
         {
@@ -1073,12 +1236,8 @@
       ],
       "options": {
         "legend": {
-          "calcs": [
-            "lastNotNull",
-            "mean",
-            "max"
-          ],
-          "displayMode": "table",
+          "calcs": [],
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
         },
@@ -1112,7 +1271,7 @@
       "title": "3. Centralized Log Retention & Pipeline Health",
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 26,
         "w": 24,
         "h": 1
       },
@@ -1128,7 +1287,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 27,
         "w": 12,
         "h": 6
       },
@@ -1175,7 +1334,123 @@
               "url": "/explore?left=%7B%22datasource%22%3A%22faragao-loki%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22expr%22%3A%22%7Bdevice%3D%5C%22${__field.labels.exported_device}%5C%22%7D%22%7D%5D%7D"
             }
           ]
-        }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "chief-tui"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "blue",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "blue",
+                        "text": "0 (standby)"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tamatoa"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "blue",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "blue",
+                        "text": "0 (quiet)"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "teka"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "blue",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "blue",
+                        "text": "0 (quiet)"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -1188,7 +1463,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 25,
+        "y": 27,
         "w": 12,
         "h": 6
       },
@@ -1253,9 +1528,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 31,
+        "y": 33,
         "w": 12,
-        "h": 6
+        "h": 8
       },
       "targets": [
         {
@@ -1271,12 +1546,8 @@
       ],
       "options": {
         "legend": {
-          "calcs": [
-            "lastNotNull",
-            "mean",
-            "max"
-          ],
-          "displayMode": "table",
+          "calcs": [],
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
         },
@@ -1314,9 +1585,9 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 31,
+        "y": 33,
         "w": 12,
-        "h": 6
+        "h": 8
       },
       "targets": [
         {

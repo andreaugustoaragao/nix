@@ -462,7 +462,7 @@ let
           }
           {
             alert = "ExpectedSourceUnconfigured";
-            expr = ''fleet_expected_source{tier="infra"} == 1 unless on(device) ((max by (device) (up{job=~"node|node_remote"})) or (max by (device) (probe_success{job="blackbox_icmp"})))'';
+            expr = ''label_replace(fleet_expected_source{tier="infra"} == 1, "device", "$1", "exported_device", "(.+)") unless on(device) ((max by (device) (up{job=~"node|node_remote"})) or (max by (device) (probe_success{job="blackbox_icmp"})))'';
             "for" = "5m";
             labels.severity = "warning";
             annotations = {
