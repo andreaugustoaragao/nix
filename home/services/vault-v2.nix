@@ -141,6 +141,7 @@ let
       timeout_sec = 900
       memory_max_mb = 1024
       intake_state_dir = "${cfg.stateRoot}/work-intake"
+      action_locks_dir = "${cfg.stateRoot}/app/action-locks"
       extra_args = ["run"]
       fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
       fulcrum_token_env = "FULCRUM_WORK_INTAKE_REPORT_TOKEN"
@@ -161,9 +162,10 @@ let
   schedulerStart = pkgs.writeShellScript "ai-task-scheduler-start" ''
     set -eu
     app_state=${lib.escapeShellArg "${cfg.stateRoot}/app"}
+    action_locks="$app_state/action-locks"
     intake_state=${lib.escapeShellArg "${cfg.stateRoot}/work-intake"}
-    mkdir -p "$app_state" "$intake_state"
-    chmod 700 "$app_state" "$intake_state"
+    mkdir -p "$app_state" "$action_locks" "$intake_state"
+    chmod 700 "$app_state" "$action_locks" "$intake_state"
     key_file="$app_state/scheduler-dispatch.key"
     if [ ! -f "$key_file" ]; then
       (umask 077 && ${pkgs.openssl}/bin/openssl rand -hex 32 > "$key_file.tmp")
