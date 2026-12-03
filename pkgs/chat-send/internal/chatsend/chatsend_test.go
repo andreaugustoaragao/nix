@@ -652,3 +652,88 @@ process.stdout.write(JSON.stringify(out));
 		t.Fatalf("unexpected composer_attachments from real dom_probe.js: %+v", atts)
 	}
 }
+
+func TestSendPreflightStopsBeforeDraftOrUploadWhenPublicationIdentityUnsupported(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(dom map[string]any)
+	}{
+		{
+			name: "publication_supported_false",
+			mutate: func(dom map[string]any) {
+				dom["publication_supported"] = false
+			},
+		},
+		{
+			name: "no_prior_sender_identity",
+			mutate: func(dom map[string]any) {
+				dom["identities"] = []any{}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fb := newFakeBrowser(t, dir)
+			tc.mutate(fb.dom)
+			attPath := filepath.Join(dir, "brief.pdf")
+			if err := os.WriteFile(attPath, []byte("%PDF-1.4\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			routes, msg, state := setupRoutesAndMsg(t, dir, map[string]any{
+				"version":      1,
+				"operation_id": "op-preflight-" + tc.name,
+				"blocks":       []any{map[string]any{"type": "text", "text": "hello ruby"}},
+			})
+			res := Run(Options{
+				Route:      "example",
+				Message:    msg,
+				Send:       true,
+				Operation:  "op-preflight-" + tc.name,
+				Attach:     []string{attPath},
+				RoutesFile: routes,
+				StateDir:   state,
+				Runner:     fb,
+				FastTests:  true,
+			})
+			if res["outcome"] == "sent" {
+				t.Fatalf("expected non-sent outcome when preflight fails, got res=%+v", res)
+			}
+			if res["reason"] != "publication_identity_not_supported" {
+				t.Fatalf("expected publication_identity_not_supported, got %+v", res)
+			}
+			if res["draft_written"] != false || res["upload_attempted"] != false || res["send_attempted"] != false {
+				t.Fatalf("preflight stop must not mutate composer or attempt upload/send: %+v", res)
+			}
+			for _, act := range fb.actions {
+				if act["type"] == "fill" || act["type"] == "upload" {
+					t.Fatalf("preflight stop must never invoke %v action", act["type"])
+				}
+			}
+		})
+	}
+}
+
+func TestPreviewModeAllowsDraftWhenPublicationUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	fb := newFakeBrowser(t, dir)
+	fb.dom["publication_supported"] = false
+	routes, msg, state := setupRoutesAndMsg(t, dir, map[string]any{
+		"version":      1,
+		"operation_id": "op-preview-no-pub",
+		"blocks":       []any{map[string]any{"type": "text", "text": "preview text"}},
+	})
+	res := Run(Options{
+		Route:      "example",
+		Message:    msg,
+		Send:       false,
+		Operation:  "op-preview-no-pub",
+		RoutesFile: routes,
+		StateDir:   state,
+		Runner:     fb,
+		FastTests:  true,
+	})
+	if res["outcome"] != "preview" {
+		t.Fatalf("preview mode should still draft when publication_supported=false, got res=%+v", res)
+	}
+}

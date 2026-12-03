@@ -1168,6 +1168,14 @@ func (o *Operation) Execute(mode string, send bool) error {
 	} else if !Empty(ed0, dom) {
 		return Stop("foreign_draft")
 	} else {
+		if send {
+			if _, err := o.Sender(dom); err != nil {
+				return err
+			}
+			if _, err := validateBaselineIDs(dom); err != nil {
+				return err
+			}
+		}
 		o.Record["draft_written"] = true
 		if err := o.Save(); err != nil {
 			return err
@@ -1234,20 +1242,9 @@ func (o *Operation) Execute(mode string, send bool) error {
 	if err != nil {
 		return err
 	}
-	baseRaw, bok := asSlice(dom["message_ids"])
-	seenIDs := make(map[string]struct{}, len(baseRaw))
-	for _, raw := range baseRaw {
-		s, sok := asString(raw)
-		if !sok || s == "" {
-			return Stop("publication_ids_ambiguous")
-		}
-		if _, dup := seenIDs[s]; dup {
-			return Stop("publication_ids_ambiguous")
-		}
-		seenIDs[s] = struct{}{}
-	}
-	if !bok {
-		return Stop("publication_ids_ambiguous")
+	baseRaw, err := validateBaselineIDs(dom)
+	if err != nil {
+		return err
 	}
 	o.Record["send_attempted"] = true
 	o.Record["submit_method"] = "focused_button_space"
@@ -1281,20 +1278,43 @@ func Summary(o *Operation) map[string]any {
 	ac, _ := asInt64(o.Record["action_count"])
 	am, _ := asInt64(o.Record["action_ms"])
 	sa, _ := asBool(o.Record["send_attempted"])
+	dw, _ := asBool(o.Record["draft_written"])
+	ua, _ := asBool(o.Record["upload_attempted"])
 	out := map[string]any{
-		"outcome":        outcome,
-		"reason":         reason,
-		"operation_id":   o.Record["operation_id"],
-		"receipt":        o.Path,
-		"task":           o.Record["task"],
-		"action_count":   ac,
-		"action_ms":      am,
-		"send_attempted": sa,
+		"outcome":          outcome,
+		"reason":           reason,
+		"operation_id":     o.Record["operation_id"],
+		"receipt":          o.Path,
+		"task":             o.Record["task"],
+		"action_count":     ac,
+		"action_ms":        am,
+		"send_attempted":   sa,
+		"draft_written":    dw,
+		"upload_attempted": ua,
 	}
 	if ed, ok := asString(o.Record["external_digest"]); ok && ed != "" {
 		out["external_digest"] = ed
 	}
 	return out
+}
+
+func validateBaselineIDs(dom map[string]any) ([]any, error) {
+	baseRaw, bok := asSlice(dom["message_ids"])
+	if !bok {
+		return nil, Stop("publication_ids_ambiguous")
+	}
+	seenIDs := make(map[string]struct{}, len(baseRaw))
+	for _, raw := range baseRaw {
+		s, sok := asString(raw)
+		if !sok || s == "" {
+			return nil, Stop("publication_ids_ambiguous")
+		}
+		if _, dup := seenIDs[s]; dup {
+			return nil, Stop("publication_ids_ambiguous")
+		}
+		seenIDs[s] = struct{}{}
+	}
+	return baseRaw, nil
 }
 
 func operationHasBinding(rec map[string]any) bool {
