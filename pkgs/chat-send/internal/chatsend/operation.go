@@ -28,6 +28,7 @@ type Options struct {
 	LockDir    string
 	Limit          int
 	ExpectedURL    string
+	ExpectedKind   string
 	ExternalDigest string
 	Runner         BrowserRunner
 	ProbeJS        string
@@ -199,6 +200,14 @@ func (o *Operation) Bind(request map[string]any, sources []AttachmentSource) err
 	return o.Save()
 }
 
+func isRouteOwnerFilename(name string) bool {
+	if !strings.HasPrefix(name, "route-") || !strings.HasSuffix(name, ".json") {
+		return false
+	}
+	key := strings.TrimSuffix(strings.TrimPrefix(name, "route-"), ".json")
+	return ExternalDigestRe.MatchString(key)
+}
+
 func (o *Operation) Reserve() error {
 	req, _ := asMap(o.Record["request"])
 	route, _ := asMap(req["route"])
@@ -207,7 +216,9 @@ func (o *Operation) Reserve() error {
 	if err != nil {
 		return err
 	}
+	myCanon, myCanonOK := CanonicalChatURL(rawURL)
 	o.OwnerPath = filepath.Join(o.Root, "route-"+key+".json")
+	alreadyOwned := false
 	if _, statErr := os.Stat(o.OwnerPath); statErr == nil {
 		owner, rerr := ReadJSON(o.OwnerPath, true)
 		if rerr != nil {
@@ -216,24 +227,93 @@ func (o *Operation) Reserve() error {
 		if owner["operation_id"] != o.Record["operation_id"] {
 			return Stop("route_owned_by_another_operation")
 		}
+		alreadyOwned = true
+	}
+	// Check any legacy/alternate-key route-*.json owner files whose persisted receipt targets this conversation
+	// BEFORE granting or resuming ownership.
+	if myCanonOK {
+		entries, derr := os.ReadDir(o.Root)
+		if derr != nil {
+			return derr
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !isRouteOwnerFilename(name) {
+				continue
+			}
+			candidate := filepath.Join(o.Root, name)
+			if candidate == o.OwnerPath {
+				continue
+			}
+			owner, rerr := ReadJSON(candidate, true)
+			if rerr != nil {
+				return rerr
+			}
+			ownerOpID, _ := asString(owner["operation_id"])
+			if ownerOpID == o.Record["operation_id"] {
+				continue
+			}
+			if !TokenRe.MatchString(ownerOpID) {
+				return Stop("route_owned_by_another_operation")
+			}
+			ownerRec, rerr := ReadReceiptJSON(filepath.Join(o.Root, ownerOpID, "receipt.json"))
+			if rerr != nil {
+				return Stop("route_owned_by_another_operation")
+			}
+			ownerReq, _ := asMap(ownerRec["request"])
+			ownerRoute, _ := asMap(ownerReq["route"])
+			ownerURL, _ := asString(ownerRoute["url"])
+			ownerCanon, ok := CanonicalChatURL(ownerURL)
+			if !ok || SameChatConversation(ownerCanon, myCanon) {
+				return Stop("route_owned_by_another_operation")
+			}
+		}
+	}
+	if alreadyOwned {
 		return nil
 	}
 	return AtomicWriteJSON(o.OwnerPath, map[string]any{"operation_id": o.Record["operation_id"]})
 }
 
 func (o *Operation) Release() error {
-	if o.OwnerPath == "" {
+	releaseFile := func(path string) error {
+		if path == "" {
+			return nil
+		}
+		if _, statErr := os.Stat(path); statErr != nil {
+			return nil
+		}
+		owner, err := ReadJSON(path, true)
+		if err != nil {
+			return err
+		}
+		if owner["operation_id"] == o.Record["operation_id"] {
+			return os.Remove(path)
+		}
 		return nil
 	}
-	if _, statErr := os.Stat(o.OwnerPath); statErr != nil {
-		return nil
-	}
-	owner, err := ReadJSON(o.OwnerPath, true)
-	if err != nil {
+	if err := releaseFile(o.OwnerPath); err != nil {
 		return err
 	}
-	if owner["operation_id"] == o.Record["operation_id"] {
-		return os.Remove(o.OwnerPath)
+	entries, derr := os.ReadDir(o.Root)
+	if derr != nil {
+		if os.IsNotExist(derr) {
+			return nil
+		}
+		return derr
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isRouteOwnerFilename(name) {
+			continue
+		}
+		candidate := filepath.Join(o.Root, name)
+		if candidate == o.OwnerPath {
+			continue
+		}
+		if err := releaseFile(candidate); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -249,7 +329,8 @@ func (o *Operation) Checked() (map[string]any, error) {
 	routeURL, _ := asString(route["url"])
 	domCanon, domOK := CanonicalChatURL(domURL)
 	routeCanon, routeOK := CanonicalChatURL(routeURL)
-	if !domOK || !routeOK || domCanon != routeCanon || dom["title"] != route["title"] {
+	routeKind, _ := asString(route["kind"])
+	if !domOK || !routeOK || !AudienceMatchesLandingURL(routeKind, routeCanon, domCanon) || dom["title"] != route["title"] {
 		return nil, Stop("route_or_title_changed")
 	}
 	rawAccounts, _ := asSlice(dom["accounts"])
@@ -279,12 +360,75 @@ func (o *Operation) Checked() (map[string]any, error) {
 		return nil, Stop("dialog_requires_attention")
 	}
 	if dom["composer_boundary"] != "supported" {
+		if diag := sanitizedBoundaryDiagnostics(dom); diag != nil {
+			o.Record["boundary_diagnostics"] = diag
+		}
 		return nil, Stop("composer_boundary_unsupported")
 	}
 	if _, aok := asSlice(dom["composer_attachments"]); !aok {
+		if diag := sanitizedBoundaryDiagnostics(dom); diag != nil {
+			o.Record["boundary_diagnostics"] = diag
+		}
 		return nil, Stop("composer_boundary_unsupported")
 	}
 	return dom, nil
+}
+
+var allowedBoundaryStatuses = map[string]bool{
+	"recognized": true,
+	"withheld":   true,
+	"absent":     true,
+}
+
+var allowedBoundaryAnomalies = map[string]bool{
+	"malformed_card_or_marker": true,
+	"card_shell_invalid":       true,
+	"filename_invalid":         true,
+	"label_ungrounded":         true,
+	"image_invalid":            true,
+	"title_invalid":            true,
+	"remove_invalid":           true,
+	"ancestor_bad":             true,
+	"marked_bad":               true,
+	"duplicate_card_name":      true,
+}
+
+// sanitizedBoundaryDiagnostics extracts only allowlisted, bounded status/code fields from dom_probe attachment_diagnostics.
+func sanitizedBoundaryDiagnostics(dom map[string]any) map[string]any {
+	raw, ok := asMap(dom["attachment_diagnostics"])
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	if v, ok := asBool(raw["preconditions_ok"]); ok {
+		out["preconditions_ok"] = v
+	}
+	if v, ok := asString(raw["status"]); ok && allowedBoundaryStatuses[v] {
+		out["status"] = v
+	}
+	if arr, ok := asSlice(raw["anomalies"]); ok {
+		seen := make(map[string]struct{}, 8)
+		codes := make([]string, 0, 8)
+		for _, item := range arr {
+			s, sok := asString(item)
+			if !sok || !allowedBoundaryAnomalies[s] {
+				continue
+			}
+			if _, dup := seen[s]; dup {
+				continue
+			}
+			seen[s] = struct{}{}
+			codes = append(codes, s)
+			if len(codes) >= 8 {
+				break
+			}
+		}
+		out["anomalies"] = codes
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (o *Operation) expectedBlocks() []map[string]any {
@@ -1295,6 +1439,9 @@ func Summary(o *Operation) map[string]any {
 	if ed, ok := asString(o.Record["external_digest"]); ok && ed != "" {
 		out["external_digest"] = ed
 	}
+	if diag, ok := asMap(o.Record["boundary_diagnostics"]); ok && len(diag) > 0 {
+		out["boundary_diagnostics"] = diag
+	}
 	return out
 }
 
@@ -1405,8 +1552,23 @@ func Run(opts Options) map[string]any {
 				return failTop(Stop("target_url_mismatch"), nullableOp(opts.Operation))
 			}
 			got, ok := CanonicalChatURL(stringVal(route["url"]))
-			if !ok || got != want {
+			if !ok || !SameChatConversation(got, want) {
 				return failTop(Stop("target_url_mismatch"), nullableOp(opts.Operation))
+			}
+		}
+		if opts.ExpectedKind != "" {
+			wantKind := strings.ToLower(strings.TrimSpace(opts.ExpectedKind))
+			if wantKind == "chat" {
+				wantKind = "dm"
+			} else if wantKind == "group" {
+				wantKind = "space"
+			}
+			if wantKind != "dm" && wantKind != "space" {
+				return failTop(Stop("target_kind_mismatch"), nullableOp(opts.Operation))
+			}
+			gotKind := routeAudienceKind(route, stringVal(route["url"]))
+			if gotKind != wantKind {
+				return failTop(Stop("target_kind_mismatch"), nullableOp(opts.Operation))
 			}
 		}
 		if opts.ExternalDigest != "" && !ExternalDigestRe.MatchString(opts.ExternalDigest) {

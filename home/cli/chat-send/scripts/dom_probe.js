@@ -194,24 +194,45 @@
     const groundedLabel = (name, node) => {
       const title = (node?.getAttribute('title') || '').trim();
       const aria = node?.getAttribute('aria-label') || '';
-      return !!name && name === title && [name + ', .', name + ', PDF.', name + ', Image', name + ', Image.'].includes(aria);
+      return !!name && name === title && [
+        name + ', .',
+        name + ', PDF.',
+        name + ', PDF',
+        name + ', Image',
+        name + ', Image.',
+        'Image, ' + name,
+        'Image, ' + name + '.',
+        'PDF, ' + name + '.',
+        'Text, ' + name + '.',
+        name + ', PNG.',
+        name + ', PNG',
+        name + ', JPEG.',
+        name + ', JPEG',
+        name + ', JPG.',
+        name + ', JPG',
+        name + ', GIF.',
+        name + ', GIF',
+        name + ', WEBP.',
+        name + ', WEBP'
+      ].includes(aria);
     };
     const removeOk = (name, control) => control?.tagName === 'BUTTON' && control.getAttribute('aria-label') === 'Remove ' + name &&
       (control.getAttribute('jscontroller') === null || control.getAttribute('jscontroller') === 'PIVayb');
     const cards = [];
     const anomalies = [];
     const accepted = new Set();
-    const fail = () => { anomalies.push('malformed_card_or_marker'); cards.length = 0; };
+    const fail = (code = 'malformed_card_or_marker') => { anomalies.push(code); cards.length = 0; };
     if (preconditions) {
       for (const card of all(boundary, '[jsname="BThTkd"]')) {
-        if (card.tagName !== 'DIV' || card.getAttribute('role') != null || !boundary.contains(card) || editors[0].contains(card)) { fail(); continue; }
+        if (card.tagName !== 'DIV' || card.getAttribute('role') != null || !boundary.contains(card) || editors[0].contains(card)) { fail('card_shell_invalid'); continue; }
         const filenames = all(card, '[jsname="XPtOyb"]').filter(node => node.parentElement === card && node.tagName === 'DIV');
         const filename = filenames.length === 1 ? filenames[0] : null;
         const name = filename ? diagnosticName(filename) : '';
         const images = filename ? all(filename, '[jscontroller="nqzCif"]').filter(node => node.tagName === 'IMG') : [];
-        const imageValid = !images.length || (images.length === 1 && images[0].getAttribute('title') === name &&
+        const imageValid = !images.length || (images.length === 1 &&
+          (images[0].getAttribute('title') == null || images[0].getAttribute('title') === name) &&
           images[0].getAttribute('jsname') == null &&
-          (images[0].getAttribute('alt') == null || images[0].getAttribute('alt') === name));
+          (images[0].getAttribute('alt') == null || images[0].getAttribute('alt') === '' || images[0].getAttribute('alt') === name || images[0].getAttribute('alt') === 'Image, ' + name + '.'));
         const titled = all(card, '[title]');
         const titleValid = titled.every(node => node === filename || images.includes(node));
         const removes = all(card, '[jsname="ua35De"]').filter(node => removeOk(name, node) && depth(node, card) >= 1 && depth(node, card) <= 4);
@@ -231,11 +252,22 @@
         const exact = filenames.length === 1 && !!name && labelOk && filename.getAttribute('jsname') === 'XPtOyb' && imageValid && titleValid &&
           removes.length === 1 && remove && !filename.contains(remove) && removes.filter(node => (node.getAttribute('aria-label') || '').includes('Remove ' + name)).length === 1 &&
           !ancestorBad && !marked && card.getAttribute('jsname') === 'BThTkd';
-        if (!exact) { fail(); continue; }
+        if (!exact) {
+          const reason = !filename || !name ? 'filename_invalid'
+            : !labelOk ? 'label_ungrounded'
+            : !imageValid ? 'image_invalid'
+            : !titleValid ? 'title_invalid'
+            : !(removes.length === 1 && remove && !filename.contains(remove)) ? 'remove_invalid'
+            : ancestorBad ? 'ancestor_bad'
+            : marked ? 'marked_bad'
+            : 'malformed_card_or_marker';
+          fail(reason);
+          continue;
+        }
         cards.push({name, shape: 'bth_xpt_ua35_card', pending, error, removable: !pending && !error});
         [card, filename, remove, ...images].forEach(node => accepted.add(node));
       }
-      if (new Set(cards.map(card => card.name)).size !== cards.length) fail();
+      if (new Set(cards.map(card => card.name)).size !== cards.length) fail('duplicate_card_name');
     }
     const attachmentSelectors = ['[jsname="BThTkd"]', '[jsname="XPtOyb"]', '[jsname="ua35De"]', '[jscontroller="nqzCif"]', '[data-composer-attachment]', '[data-attachment-name]', '[data-attachment-card]'];
     for (const selector of attachmentSelectors) {

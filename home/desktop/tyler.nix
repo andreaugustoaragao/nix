@@ -1,4 +1,5 @@
 {
+  config,
   inputs,
   lib,
   pkgs,
@@ -48,7 +49,7 @@
             "hypr/xdph.conf".text = ''
               # Tyler Wayland screen-share picker configuration for xdg-desktop-portal-hyprland
               screencopy {
-                  custom_picker_binary = ${tylerPkg}/bin/tyler-share-picker
+                  custom_picker_binary = /etc/profiles/per-user/${config.home.username}/bin/tyler-share-picker
                   allow_token_by_default = true
               }
             '';

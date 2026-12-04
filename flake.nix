@@ -445,6 +445,7 @@
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
           nix-flake-check = pkgs.callPackage ./pkgs/nix-flake-check.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
+          pi-race-bench = pkgs.callPackage ./pkgs/pi-race-bench.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
@@ -1002,8 +1003,10 @@
                 JS
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/browser-companion/companion.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 touch "$out"
               '';
+          pi-race-bench = self.packages.${system}.pi-race-bench;
           agent-host-context = pkgs.runCommand "check-agent-host-context" { } ''
             ${pkgs.python3}/bin/python3 ${self.outPath}/home/cli/agent-host-context.test.py
             touch "$out"

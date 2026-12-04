@@ -73,15 +73,15 @@ rustPlatform.buildRustPackage {
 
     wrapProgram "$out/bin/shared-vault" \
       --prefix LD_LIBRARY_PATH : "${runtimeLibs}" \
-      --set-default FULCRUM_ONNXRUNTIME_LIBRARY "${onnxruntimeLib}"
+      --set-default FULCRUM_ONNXRUNTIME_LIBRARY "${onnxruntimeLib}" \
+      --set-default FULCRUM_EXTRACT_WORKER_BIN "$out/bin/.vault-extract-wrapped"
 
     wrapProgram "$out/bin/vault-extract" \
+      --set-default FULCRUM_EXTRACT_WORKER_BIN "$out/bin/.vault-extract-wrapped" \
       --set-default FULCRUM_BWRAP_EXEC "${pkgs.bubblewrap}/bin/bwrap" \
-      --set-default FULCRUM_PDFTOTEXT_EXEC "${pkgs.poppler-utils}/bin/pdftotext" \
       --set-default FULCRUM_PDFTOPPM_EXEC "${pkgs.poppler-utils}/bin/pdftoppm" \
       --set-default FULCRUM_OCR_EXEC "${pkgs.tesseract}/bin/tesseract" \
       --set-default TESSDATA_PREFIX "${pkgs.tesseract}/share/tessdata"
-
     wrapProgram "$out/bin/ai-task-scheduler" \
       --set-default FULCRUM_BWRAP_EXEC "${pkgs.bubblewrap}/bin/bwrap"
 

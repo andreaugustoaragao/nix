@@ -32,9 +32,10 @@ func parseArgs(argv []string) (chatsend.Options, error) {
 		RoutesFile: defaultPath("XDG_CONFIG_HOME", ".config", "chat-send/routes.json"),
 		StateDir:   defaultPath("XDG_STATE_HOME", ".local/state", "chat-send"),
 		Account:    "",
-		VaultRoot:  defaultVaultRoot(),
-		Limit:      20,
-		FastTests:  os.Getenv("CHAT_SEND_FAST_TESTS") == "1",
+		VaultRoot:    defaultVaultRoot(),
+		Limit:        20,
+		ExpectedKind: strings.TrimSpace(os.Getenv("CHAT_SEND_EXPECTED_KIND")),
+		FastTests:    os.Getenv("CHAT_SEND_FAST_TESTS") == "1",
 	}
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]
@@ -201,6 +202,15 @@ func parseArgs(argv []string) (chatsend.Options, error) {
 				}
 			}
 			opts.ExpectedURL = val
+		case "--expected-kind":
+			if !hasEq {
+				var err error
+				val, err = nextVal()
+				if err != nil {
+					return opts, err
+				}
+			}
+			opts.ExpectedKind = val
 		case "--digest":
 			if !hasEq {
 				var err error
@@ -221,10 +231,10 @@ Discovery modes (read-only):
 Send:
   chat-send [--route ALIAS | --dm EMAIL|PERSON | --space NAME|URL | --url URL] --message FILE [--attach FILE] [--send] [--operation ID]
 Options:
-  --account EMAIL      (default empty; discovery uses aragao@avaya.com)
-  --expected-url URL   optional canonical URL binding
-  --digest HEX         optional 64-char lowercase external digest
-  --vault-root DIR     (default $FULCRUM_VAULT_DIR or ~/projects/work/notes)
+  --account EMAIL         (default empty; discovery uses aragao@avaya.com)
+  --expected-url URL      optional canonical URL binding
+  --expected-kind KIND    optional audience kind binding (dm|space|group)
+  --digest HEX            optional 64-char lowercase external digest
   --lock-dir DIR
   --routes-file FILE
   --state-dir DIR`)
