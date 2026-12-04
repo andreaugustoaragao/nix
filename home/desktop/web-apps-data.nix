@@ -16,6 +16,7 @@
 #   profile  Brave profile name ("Personal" / "Work")
 #   dropdownKey  optional function key for the desktop dropdown
 #   tylerProfile optional Tyler profile name used on Linux hosts with useTyler
+#   tylerNewWindow optional bool; when true with tylerProfile, open a new window if already running
 [
   {
     key = "teams";
@@ -82,6 +83,7 @@
     mode = "app";
     profile = "Work";
     tylerProfile = "work";
+    tylerNewWindow = true;
   }
   {
     key = "google-meet";

@@ -59,7 +59,17 @@ let
       # profile, for symmetry) so URLs with query strings are valid.
       exec =
         if usesTyler app then
-          ''tyler "--profile=${app.tylerProfile}" "${app.url}"''
+          if app.tylerNewWindow or false then
+            toString (
+              pkgs.writeShellScript "tyler-window-${app.key}" ''
+                if tylerctl --profile ${lib.escapeShellArg app.tylerProfile} new-window ${lib.escapeShellArg app.url} >/dev/null 2>&1; then
+                  exit 0
+                fi
+                exec tyler --profile=${lib.escapeShellArg app.tylerProfile} ${lib.escapeShellArg app.url}
+              ''
+            )
+          else
+            ''tyler "--profile=${app.tylerProfile}" "${app.url}"''
         else
           let
             cmd = if app.mode == "app" then "browser-app" else "browser-default";
