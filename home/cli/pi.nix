@@ -860,6 +860,8 @@ in
     );
     # User-facing task lifecycle UI; uses the managed browser-task CLI above.
     home.file.".pi/agent/extensions/browser-companion".source = ./pi-extensions/browser-companion;
+    # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
+    home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
     home.file.".pi/agent/extensions/pi-rs-rewrite.ts".source =
       "${piManagedExtensions}/pi-rs-rewrite.ts";
 

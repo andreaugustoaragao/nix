@@ -27,6 +27,10 @@
     "pi-extensions/code-hash.ts",
     "pi-extensions/mcp-nixos.ts",
     "pi-extensions/lib/lifecycle.ts",
+    "pi-extensions/race/engine.ts",
+    "pi-extensions/race/recall.ts",
+    "pi-extensions/race/index.ts",
+    "pi-extensions/race/race.test.ts",
     "pi-extensions-lifecycle.test.ts"
   ]
 }
