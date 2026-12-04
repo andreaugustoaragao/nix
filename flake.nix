@@ -1257,12 +1257,22 @@
                   self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
             in
             pkgs.runCommand "check-ssh-config" { } ''
-              ! grep -n '/nix/store/' ${wsCfg} ${macCfg} ${vmCfg}
+              if grep -niE '^[[:space:]]*Include([[:space:]]|=).*/nix/store/' ${wsCfg} ${macCfg} ${vmCfg}; then
+                echo "forbidden /nix/store Include in SSH config" >&2
+                exit 1
+              fi
+              if grep -n '/nix/store/' ${wsCfg} ${macCfg} ${vmCfg}; then
+                echo "unexpected /nix/store path in SSH config" >&2
+                exit 1
+              fi
               grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}
               grep -qxF 'Include /Users/${metadata.user.name}/.config/rex/ssh_config' ${macCfg}
               grep -q 'SetEnv TERM=xterm-256color' ${wsCfg}
               grep -q 'SetEnv TERM=xterm-256color' ${macCfg}
-              ! grep -qE 'Include|SetEnv' ${vmCfg}
+              if grep -niE '^[[:space:]]*(Include|SetEnv|Match([[:space:]]|=))' ${vmCfg}; then
+                echo "unexpected Rex SSH directive on non-Rex VM host" >&2
+                exit 1
+              fi
               touch "$out"
             '';
           kubernetes-vm = import ./system/kubernetes/check.nix {
