@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  inputs,
   kubernetesVmAddress,
   ...
 }:
@@ -78,11 +79,22 @@ let
       fi
     fi
   '';
+
+  hasRexPackage =
+    config.programs ? rex && config.programs.rex.enable && config.programs.rex.package != null;
 in
 {
+  # Rex's upstream sshGuard adds `${cfg.package}/share/rex/ssh_config.d/50-rex.conf`
+  # to programs.ssh.includes. Inside user-namespaced sandboxes where UID 0 is
+  # unmapped (e.g. bwrap/OMP), /nix/store paths appear owned by nobody (65534)
+  # and OpenSSH aborts with "Bad owner or permissions". Disable the upstream
+  # store Include, keep the user's own `~/.config/rex/ssh_config` Include, and
+  # inline the pinned input's `50-rex.conf` into the materialized 0600 config.
   programs.ssh = {
     enable = true;
     enableDefaultConfig = false;
+    includes = lib.mkIf hasRexPackage [ "${config.home.homeDirectory}/.config/rex/ssh_config" ];
+    extraConfig = lib.mkIf hasRexPackage (builtins.readFile "${inputs.rex}/50-rex.conf");
 
     # ForwardAgent is intentionally NOT enabled globally: the agent holds
     # non-expiring personal + work GitHub keys, and forwarding it to every
@@ -278,9 +290,15 @@ in
       )
     fi
   '';
-
   # Declarative known_hosts file for peers. Separate from the default
   # ~/.ssh/known_hosts so interactive ssh additions to ad-hoc hosts
   # (e.g. via accept-new) don't get clobbered on rebuild.
   home.file.".ssh/known_hosts_peers".text = knownHostsText;
+
+  assertions = [
+    {
+      assertion = !(lib.any (lib.hasPrefix "/nix/store/") config.programs.ssh.includes);
+      message = "programs.ssh.includes must not reference /nix/store paths (OpenSSH rejects store-owned Include targets inside user-namespaced sandboxes).";
+    }
+  ];
 }

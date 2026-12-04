@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   isServer,
@@ -38,8 +39,9 @@
 
     # polkit authorizes interactive privilege escalation (niri/Hyprland
     # auth-agents, GUI tools). Headless servers have no agent registered.
+    # NixOS 26.11 moved the setuid pkexec wrapper behind enablePkexecWrapper.
     polkit.enable = lib.mkDefault (!isServer);
-
+    polkit.enablePkexecWrapper = lib.mkDefault (!isServer);
     # Raise the file-descriptor ceiling for sudo'd processes (PAM session
     # limits). Without this, `sudo nixos-rebuild switch` hits "Too many open
     # files" while evaluating the large flake closure.
@@ -294,6 +296,13 @@
       DefaultLimitCORE = "0";
     };
   };
+
+  assertions = [
+    {
+      assertion = !config.security.polkit.enable || (config.security.wrappers.pkexec.enable or false);
+      message = "Graphical NixOS hosts with polkit enabled must enable security.wrappers.pkexec (security.polkit.enablePkexecWrapper) for noctalia-nix-rebuild and GUI privilege elevation.";
+    }
+  ];
 
   # Enable kernel lockdown mode (requires recent kernel)
   # boot.kernelParams = [ "lockdown=integrity" ];

@@ -357,6 +357,7 @@
                 home-manager.users.${metadata.user.name} = {
                   imports = [ inputs.rex.homeManagerModules.default ];
                   programs.rex.enable = true;
+                  programs.rex.sshGuard = false;
                   services.rex.enable = true;
                 };
               }
@@ -401,6 +402,7 @@
                   home-manager.users.${metadata.user.name} = {
                     imports = [ inputs.rex.homeManagerModules.default ];
                     programs.rex.enable = true;
+                    programs.rex.sshGuard = false;
                   };
                 }
               ];
@@ -1242,6 +1244,27 @@
             inherit pkgs;
             workstation = self.nixosConfigurations.workstation;
           };
+          ssh-config =
+            let
+              wsCfg =
+                pkgs.writeText "ws-ssh-config"
+                  self.nixosConfigurations.workstation.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
+              macCfg =
+                pkgs.writeText "mac-ssh-config"
+                  self.darwinConfigurations.mac-work.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
+              vmCfg =
+                pkgs.writeText "vm-ssh-config"
+                  self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
+            in
+            pkgs.runCommand "check-ssh-config" { } ''
+              ! grep -n '/nix/store/' ${wsCfg} ${macCfg} ${vmCfg}
+              grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}
+              grep -qxF 'Include /Users/${metadata.user.name}/.config/rex/ssh_config' ${macCfg}
+              grep -q 'SetEnv TERM=xterm-256color' ${wsCfg}
+              grep -q 'SetEnv TERM=xterm-256color' ${macCfg}
+              ! grep -qE 'Include|SetEnv' ${vmCfg}
+              touch "$out"
+            '';
           kubernetes-vm = import ./system/kubernetes/check.nix {
             inherit pkgs;
             hostConfig = self.nixosConfigurations.prl-k8s-vm.config;

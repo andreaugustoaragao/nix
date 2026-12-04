@@ -32,6 +32,9 @@ assert lib.assertMsg (rejects "host K3s must be disabled" (
 assert lib.assertMsg (rejects "must use the unprivileged daemon" (
   { lib, ... }: { virtualisation.docker.enable = lib.mkForce true; }
 )) "Rootful Docker must stay disabled on the workstation.";
+assert lib.assertMsg (rejects "security.wrappers.pkexec" (
+  { lib, ... }: { security.polkit.enablePkexecWrapper = lib.mkForce false; }
+)) "Disabling the setuid pkexec wrapper on the workstation must stay rejected.";
 pkgs.runCommand "check-workstation-security" { } ''
   touch "$out"
 ''
