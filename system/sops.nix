@@ -209,14 +209,6 @@
         group = "users";
         mode = "0400";
       };
-
-      # Anthropic API key for desktop apps like Zed. The Zed wrapper
-      # reads this at launch and exports ANTHROPIC_API_KEY.
-      "anthropic_api_key" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
     }
     //
       lib.optionalAttrs

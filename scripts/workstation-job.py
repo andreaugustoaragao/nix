@@ -125,7 +125,7 @@ def execute(directory):
         "RUSTC_WRAPPER": shutil.which("sccache"),
         "SCCACHE_BASEDIRS": str(source),
     })
-    for variable, filename in (("ANTHROPIC_API_KEY", "anthropic_api_key"), ("OPENAI_API_KEY", "open_ai_key")):
+    for variable, filename in (("OPENAI_API_KEY", "open_ai_key"),):
         secret = Path("/run/secrets") / filename
         if secret.is_file() and variable not in environment:
             value = secret.read_text().strip()

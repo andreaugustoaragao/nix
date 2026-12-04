@@ -102,10 +102,6 @@
         owner = owner.name;
         mode = "0400";
       };
-      anthropic_api_key = {
-        owner = owner.name;
-        mode = "0400";
-      };
 
       # Matrix bot credentials for the auto-upgrade launchd daemon
       # (darwin/auto-upgrade.nix). The daemon runs as root and reads

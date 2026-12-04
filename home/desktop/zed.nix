@@ -7,7 +7,7 @@
 }:
 let
 
-  # Keep secret loading in a separate wrapper so it does not rebuild Zed.
+  # Expose the `zed` CLI alias beside `zeditor` without rebuilding Zed.
   zedWrapped =
     let
       zedPkg =
@@ -19,10 +19,7 @@ let
     pkgs.symlinkJoin {
       name = "zed-editor-${zedPkg.version}-wrapped";
       paths = [ zedPkg ];
-      nativeBuildInputs = [ pkgs.makeWrapper ];
       postBuild = ''
-        wrapProgram $out/bin/zeditor \
-          --run 'if [ -z "''${ANTHROPIC_API_KEY:-}" ] && [ -r /run/secrets/anthropic_api_key ]; then zed_anthropic_key="$(cat /run/secrets/anthropic_api_key)"; case "$zed_anthropic_key" in ANTHROPIC_API_KEY=*) export ANTHROPIC_API_KEY="''${zed_anthropic_key#ANTHROPIC_API_KEY=}" ;; *) export ANTHROPIC_API_KEY="$zed_anthropic_key" ;; esac; unset zed_anthropic_key; fi'
         # Convenience alias: the cached nixpkgs build only ships
         # `zeditor`, but historical muscle memory + the desktop file
         # both expect `zed` to work too.

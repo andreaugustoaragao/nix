@@ -145,20 +145,13 @@ in
       # Clear them during init so command execution does not echo aliases/functions.
       unsetopt xtrace verbose 2>/dev/null || true
 
-      # Match fish.nix: expose AI credentials from sops for interactive
-      # zsh sessions too. This is the default shell on mac-work, so pi
-      # would otherwise miss the built-in Anthropic provider even though
-      # /run/secrets/anthropic_api_key exists.
+      # Match fish.nix: expose LiteLLM credentials from sops for interactive
+      # zsh sessions too.
       ${lib.optionalString (!personalOnly) ''
         if [[ -z "''${LITELLM_API_KEY:-}" && -r /run/secrets/litellm_api_key ]]; then
           export LITELLM_API_KEY="$(</run/secrets/litellm_api_key)"
         fi
       ''}
-      if [[ -z "''${ANTHROPIC_API_KEY:-}" && -r /run/secrets/anthropic_api_key ]]; then
-        anthropic_key_raw="$(</run/secrets/anthropic_api_key)"
-        export ANTHROPIC_API_KEY="''${anthropic_key_raw#ANTHROPIC_API_KEY=}"
-        unset anthropic_key_raw
-      fi
 
       # Double-ESC toggles `sudo ` at the start of the current command line
       # (replaces oh-my-zsh's sudo plugin without OMZ's startup overhead).
