@@ -15,6 +15,7 @@
 }:
 let
   cfg = config.my.vaultV2;
+  supportsSelfImprovement = cfg.package.supportsSelfImprovement or false;
   vaultSocket = "${cfg.runtimeDir}/shared-vault-v2/api.sock";
   schedulerSocket = "${cfg.runtimeDir}/ai-task-scheduler/api.sock";
   activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
@@ -127,19 +128,21 @@ let
     memory_max_mb = 512
     fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
     fulcrum_token_env = "FULCRUM_SCHEDULER_TOKEN"
+    ${lib.optionalString supportsSelfImprovement ''
 
-    [[profiles]]
-    id = "self-improvement"
-    description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
-    runner_kind = "self_improvement"
-    allowed_roots = ["${cfg.notesDir}"]
-    working_dir = "${cfg.notesDir}"
-    allow_network = false
-    unattended = true
-    timeout_sec = 900
-    memory_max_mb = 512
-    fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
-    fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
+      [[profiles]]
+      id = "self-improvement"
+      description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
+      runner_kind = "self_improvement"
+      allowed_roots = ["${cfg.notesDir}"]
+      working_dir = "${cfg.notesDir}"
+      allow_network = false
+      unattended = true
+      timeout_sec = 900
+      memory_max_mb = 512
+      fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
+      fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
+    ''}
     ${lib.optionalString (cfg.workIntakePackage != null) ''
       [[profiles]]
       id = "work-intake"
@@ -190,16 +193,20 @@ let
       mv -n "$report_key_file.tmp" "$report_key_file" || rm -f "$report_key_file.tmp"
     fi
     chmod 600 "$report_key_file"
-    si_key_file="$app_state/self-improvement-trigger.key"
-    if [ ! -f "$si_key_file" ]; then
-      (umask 077 && ${pkgs.openssl}/bin/openssl rand -hex 32 > "$si_key_file.tmp")
-      mv -n "$si_key_file.tmp" "$si_key_file" || rm -f "$si_key_file.tmp"
-    fi
-    chmod 600 "$si_key_file"
+    ${lib.optionalString supportsSelfImprovement ''
+      si_key_file="$app_state/self-improvement-trigger.key"
+      if [ ! -f "$si_key_file" ]; then
+        (umask 077 && ${pkgs.openssl}/bin/openssl rand -hex 32 > "$si_key_file.tmp")
+        mv -n "$si_key_file.tmp" "$si_key_file" || rm -f "$si_key_file.tmp"
+      fi
+      chmod 600 "$si_key_file"
+    ''}
     export FULCRUM_V2_STATE_DIR="$app_state"
     export FULCRUM_SCHEDULER_TOKEN="$(cat "$key_file")"
     export FULCRUM_WORK_INTAKE_REPORT_TOKEN="$(cat "$report_key_file")"
-    export FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN="$(cat "$si_key_file")"
+    ${lib.optionalString supportsSelfImprovement ''
+      export FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN="$(cat "$si_key_file")"
+    ''}
     ${lib.optionalString (cfg.workIntakePackage != null) ''
       api_key_secret=${osConfig.sops.secrets.litellm_api_key.path}
       base_url_secret=${osConfig.sops.secrets.litellm_base_url.path}
