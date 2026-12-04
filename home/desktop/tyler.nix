@@ -24,6 +24,7 @@
 
           [vault]
           server_url = "https://vw.faragao.net"
+          email = "andre@faragao.net"
           auto_lock_minutes = 15
 
           [tabs.tree]
