@@ -1257,23 +1257,49 @@
                   self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
             in
             pkgs.runCommand "check-ssh-config" { } ''
-              if grep -niE '^[[:space:]]*Include([[:space:]]|=).*/nix/store/' ${wsCfg} ${macCfg} ${vmCfg}; then
-                echo "forbidden /nix/store Include in SSH config" >&2
-                exit 1
-              fi
-              if grep -n '/nix/store/' ${wsCfg} ${macCfg} ${vmCfg}; then
-                echo "unexpected /nix/store path in SSH config" >&2
-                exit 1
-              fi
-              grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}
-              grep -qxF 'Include /Users/${metadata.user.name}/.config/rex/ssh_config' ${macCfg}
-              grep -q 'SetEnv TERM=xterm-256color' ${wsCfg}
-              grep -q 'SetEnv TERM=xterm-256color' ${macCfg}
-              if grep -niE '^[[:space:]]*(Include|SetEnv|Match([[:space:]]|=))' ${vmCfg}; then
-                echo "unexpected Rex SSH directive on non-Rex VM host" >&2
-                exit 1
-              fi
-              touch "$out"
+                            check_no_store_include() {
+                              if grep -niE '^[[:space:]]*Include([[:space:]]|=).*/nix/store/' "$1"; then
+                                echo "forbidden /nix/store Include in $1" >&2
+                                return 1
+                              fi
+                            }
+                            check_no_rex_guard() {
+                              if grep -nE '/\.config/rex/ssh_config|xxterm-rex' "$1"; then
+                                echo "unexpected Rex SSH guard in $1" >&2
+                                return 1
+                              fi
+                            }
+
+                            for cfg in ${wsCfg} ${macCfg} ${vmCfg}; do
+                              check_no_store_include "$cfg"
+                            done
+                            grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}
+                            grep -qxF 'Include /Users/${metadata.user.name}/.config/rex/ssh_config' ${macCfg}
+                            grep -q 'SetEnv TERM=xterm-256color' ${wsCfg}
+                            grep -q 'SetEnv TERM=xterm-256color' ${macCfg}
+                            check_no_rex_guard ${vmCfg}
+
+                            # Positive fixture: store-backed ProxyCommand and non-Rex Match must pass.
+                            good_cfg=$(mktemp)
+                            bad_cfg=$(mktemp)
+                            trap 'rm -f "$good_cfg" "$bad_cfg"' EXIT
+                            cat > "$good_cfg" <<'EOF'
+              Host jump
+                ProxyCommand /nix/store/deadbeef-helper/bin/proxy %h %p
+              Match host *.example
+                User builder
+              EOF
+                            check_no_store_include "$good_cfg"
+                            check_no_rex_guard "$good_cfg"
+
+                            # Negative fixture: store-backed Include must fail.
+                            printf 'Include /nix/store/deadbeef-rex/share/rex/ssh_config.d/50-rex.conf\n' > "$bad_cfg"
+                            if check_no_store_include "$bad_cfg" 2>/dev/null; then
+                              echo "expected check_no_store_include to reject /nix/store Include" >&2
+                              exit 1
+                            fi
+
+                            touch "$out"
             '';
           kubernetes-vm = import ./system/kubernetes/check.nix {
             inherit pkgs;
