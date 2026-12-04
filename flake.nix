@@ -446,6 +446,7 @@
           nix-flake-check = pkgs.callPackage ./pkgs/nix-flake-check.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
+          git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           uml-viewer = umlViewer;
         }
@@ -1359,6 +1360,7 @@
               self.checks.${system}.drv-isolation
             ];
           } ''touch "$out"'';
+          git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = self.packages.${system}.vaultctl;

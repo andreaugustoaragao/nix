@@ -1,0 +1,229 @@
+// Package main implements the Git pre-push hook guard that blocks
+// non-fast-forward or diverged branch pushes and protected branch deletions.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+type pushUpdate struct {
+	LocalRef  string
+	LocalOID  string
+	RemoteRef string
+	RemoteOID string
+}
+
+func isZeroOID(oid string) bool {
+	if len(oid) < 40 {
+		return false
+	}
+	for i := range len(oid) {
+		if oid[i] != '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func shortOID(oid string) string {
+	if len(oid) <= 7 {
+		return oid
+	}
+	return oid[:7]
+}
+
+func gitOutput(repoDir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return stdout.String(), nil
+}
+
+func parseLeftRightCounts(repoDir, remoteOID, localOID string) (behind, ahead int, err error) {
+	out, err := gitOutput(repoDir, "rev-list", "--left-right", "--count", remoteOID+"..."+localOID)
+	if err != nil {
+		return 0, 0, err
+	}
+	fields := strings.Fields(out)
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("unexpected rev-list --count output %q", strings.TrimSpace(out))
+	}
+	behind, err = strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, 0, err
+	}
+	ahead, err = strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, 0, err
+	}
+	return behind, ahead, nil
+}
+
+func countCherryStatus(repoDir, remoteOID, localOID string) (dupOnRemote, uniqueLocal int, err error) {
+	out, err := gitOutput(repoDir, "cherry", remoteOID, localOID)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "- ") {
+			dupOnRemote++
+		} else if strings.HasPrefix(line, "+ ") {
+			uniqueLocal++
+		}
+	}
+	return dupOnRemote, uniqueLocal, nil
+}
+
+func checkUpdate(repoDir, remoteName string, protected map[string]bool, u pushUpdate) error {
+	if !strings.HasPrefix(u.RemoteRef, "refs/heads/") {
+		return nil
+	}
+	branch := strings.TrimPrefix(u.RemoteRef, "refs/heads/")
+
+	if isZeroOID(u.LocalOID) {
+		if protected[u.RemoteRef] {
+			return fmt.Errorf("pre-push guard: refusing deletion of protected branch %s/%s (%s)", remoteName, branch, u.RemoteRef)
+		}
+		return nil
+	}
+	if isZeroOID(u.RemoteOID) || u.LocalOID == u.RemoteOID {
+		return nil
+	}
+
+	if _, err := gitOutput(repoDir, "cat-file", "-e", u.RemoteOID+"^{commit}"); err != nil {
+		return fmt.Errorf(
+			"pre-push guard: refusing push to %s/%s\n"+
+				"  local:  %s (%s)\n"+
+				"  remote: %s (%s, commit not present locally)\n"+
+				"  fix:    git fetch %s && git rebase %s/%s",
+			remoteName, branch,
+			u.LocalRef, shortOID(u.LocalOID),
+			u.RemoteRef, shortOID(u.RemoteOID),
+			remoteName, remoteName, branch,
+		)
+	}
+
+	if _, err := gitOutput(repoDir, "merge-base", "--is-ancestor", u.RemoteOID, u.LocalOID); err == nil {
+		return nil
+	}
+
+	behind, ahead, countErr := parseLeftRightCounts(repoDir, u.RemoteOID, u.LocalOID)
+	dupOnRemote, uniqueLocal, cherryErr := countCherryStatus(repoDir, u.RemoteOID, u.LocalOID)
+	statusLine := "diverged (non-fast-forward)"
+	if countErr == nil && cherryErr == nil {
+		statusLine = fmt.Sprintf(
+			"ahead %d, behind %d (%d patch-equivalent already on remote, %d unique local)",
+			ahead, behind, dupOnRemote, uniqueLocal,
+		)
+	} else if countErr == nil {
+		statusLine = fmt.Sprintf("ahead %d, behind %d", ahead, behind)
+	}
+
+	return fmt.Errorf(
+		"pre-push guard: refusing non-fast-forward/diverged push to %s/%s\n"+
+			"  local:  %s (%s)\n"+
+			"  remote: %s (%s)\n"+
+			"  status: %s\n"+
+			"  fix:    git fetch %s && git cherry -v %s/%s %s\n"+
+			"          then reconcile/rebase onto %s/%s (use --no-verify only for intentional non-main force-push)",
+		remoteName, branch,
+		u.LocalRef, shortOID(u.LocalOID),
+		u.RemoteRef, shortOID(u.RemoteOID),
+		statusLine,
+		remoteName, remoteName, branch, u.LocalRef,
+		remoteName, branch,
+	)
+}
+
+func parseUpdates(r io.Reader) ([]pushUpdate, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var updates []pushUpdate
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("pre-push guard: malformed pre-push input line %d: %q", lineNo, line)
+		}
+		updates = append(updates, pushUpdate{
+			LocalRef:  fields[0],
+			LocalOID:  fields[1],
+			RemoteRef: fields[2],
+			RemoteOID: fields[3],
+		})
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("pre-push guard: read stdin: %w", err)
+	}
+	return updates, nil
+}
+
+func run(args []string, stdin io.Reader, stderr io.Writer) error {
+	fs := flag.NewFlagSet("git-pre-push-guard", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repoDir := fs.String("C", ".", "repository directory")
+	protectedCSV := fs.String("protected", "refs/heads/main,refs/heads/master", "comma-separated protected refs")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	remoteName := "origin"
+	if fs.NArg() >= 1 && strings.TrimSpace(fs.Arg(0)) != "" {
+		remoteName = fs.Arg(0)
+	}
+
+	protected := make(map[string]bool)
+	for _, ref := range strings.Split(*protectedCSV, ",") {
+		if trimmed := strings.TrimSpace(ref); trimmed != "" {
+			protected[trimmed] = true
+		}
+	}
+
+	updates, err := parseUpdates(stdin)
+	if err != nil {
+		return err
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+
+	var failures []string
+	for _, u := range updates {
+		if err := checkUpdate(*repoDir, remoteName, protected, u); err != nil {
+			failures = append(failures, err.Error())
+		}
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%s", strings.Join(failures, "\n\n"))
+	}
+	return nil
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stdin, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

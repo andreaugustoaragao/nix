@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+set -eu
+
+# Guard against diverged or non-fast-forward branch pushes (reads Git's pre-push stdin).
+if command -v git-pre-push-guard >/dev/null 2>&1; then
+  exec git-pre-push-guard "$@"
+fi
+
+exec nix run --builders '' .#git-pre-push-guard -- "$@"
