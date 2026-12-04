@@ -10,12 +10,13 @@
   preview ? false,
   showTemperatures ? false,
   showLargeReadouts ? false,
+  landscapeWidth ? 3072.0,
+  landscapeHeight ? 1728.0,
   allowEmptyPassword ? false,
 }:
 let
   barScale = 0.825;
   portraitBarScale = barScale * 1.1;
-  landscapeWidth = 3072.0;
   readoutInset = 10.0;
   clockWidth = 380.0;
   weatherWidth = 360.0;
@@ -24,7 +25,7 @@ let
     # Noctalia saves back the entire widget layout when it first learns the
     # output size, which would make those copies override future Nix changes.
     placement_width = landscapeWidth;
-    placement_height = 1728.0;
+    placement_height = landscapeHeight;
     cy = 30.0;
     box_height = 60.0;
     settings = {

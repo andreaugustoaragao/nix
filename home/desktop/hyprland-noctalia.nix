@@ -31,7 +31,12 @@ let
       inherit (config.my) displays;
       preview = true;
       showTemperatures = !isVm;
-      showLargeReadouts = hostName == "workstation";
+      showLargeReadouts = builtins.elem hostName [
+        "workstation"
+        "prl-dev-vm"
+      ];
+      landscapeWidth = if hostName == "prl-dev-vm" then 1645.0 else 3072.0;
+      landscapeHeight = if hostName == "prl-dev-vm" then 1032.0 else 1728.0;
     }
   );
   previewNiriConfig = pkgs.writeText "noctalia-preview.kdl" ''

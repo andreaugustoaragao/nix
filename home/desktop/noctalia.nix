@@ -40,7 +40,12 @@ let
     inherit (config.home) homeDirectory;
     inherit (config.my) displays;
     showTemperatures = !isVm;
-    showLargeReadouts = hostName == "workstation";
+    showLargeReadouts = builtins.elem hostName [
+      "workstation"
+      "prl-dev-vm"
+    ];
+    landscapeWidth = if hostName == "prl-dev-vm" then 1645.0 else 3072.0;
+    landscapeHeight = if hostName == "prl-dev-vm" then 1032.0 else 1728.0;
     allowEmptyPassword = hostName == "workstation";
   };
   rawConfig = (pkgs.formats.toml { }).generate "config.toml" settings;

@@ -199,20 +199,20 @@ export default class Tabs extends View {
 
     const panelButton = (id, label, iconPath) => {
       const on = panel && !panel.hidden && body?.active === id;
-      return h_flex()
+      return div()
         .id(`panel-${id}`)
-        .h(26)
-        .px(8)
-        .gap(5)
+        .size(26)
         .flex_none()
+        .flex()
         .items_center()
+        .justify_center()
         .rounded(6)
-        .text_size(12)
         .cursor_pointer()
         .when(!flat, (el) => el.border(1).border_color(on ? t.input : t.chrome))
         .bg(on ? activeFill : t.chrome)
         .text_color(on ? t.foreground : t.muted)
         .hover((s) => s.bg(on ? activeFill : t.hover).text_color(t.foreground))
+        .tooltip(label)
         .on_mouse_down("left", stop)
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
@@ -221,8 +221,7 @@ export default class Tabs extends View {
             run("layout.show", { id: "panel" });
           }
         })
-        .child(svg(iconPath).size(13.5))
-        .child(label);
+        .child(svg(iconPath).size(14.5));
     };
 
     return h_flex()
