@@ -213,6 +213,7 @@ func (d *Detector) processFilterLog(msg Message, device string, now time.Time) (
 	if !ok {
 		return nil, StatsDelta{}
 	}
+	srcPortNum, _ := strconv.Atoi(fl.SrcPort)
 	portNum, _ := strconv.Atoi(fl.DstPort)
 	isTransport := fl.Proto == "tcp" || fl.Proto == "udp"
 
@@ -226,7 +227,10 @@ func (d *Detector) processFilterLog(msg Message, device string, now time.Time) (
 	}
 
 	// 2. Unexpected WAN inbound pass rule match on non-allowed port.
-	if fl.Interface == d.wanInterface && fl.Action == "pass" && fl.Dir == "in" && isTransport && portNum > 0 && !d.allowedWANPorts[portNum] {
+	// OPNsense's built-in WAN DHCPv4 client rule permits ISP DHCP replies (udp src 67 -> dst 68)
+	// on boot and lease renewals; exempt only that exact proto/src/dst signature.
+	isWANDHCPv4Reply := fl.Proto == "udp" && srcPortNum == 67 && portNum == 68
+	if fl.Interface == d.wanInterface && fl.Action == "pass" && fl.Dir == "in" && isTransport && portNum > 0 && !d.allowedWANPorts[portNum] && !isWANDHCPv4Reply {
 		return d.newSecurityFinding(
 			fmt.Sprintf("sec:opnsense:wan-pass:%s:%d", fl.Proto, portNum),
 			model.SeverityUrgent,

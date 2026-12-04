@@ -95,6 +95,24 @@ func TestDetectorPoliciesAndSyntheticIsolation(t *testing.T) {
 		t.Fatalf("expected unexpected WAN pass urgent finding, got %+v", fwp)
 	}
 
+	// 4b. Routine ISP WAN DHCPv4 client reply (udp src 67 -> dst 68) -> NO finding,
+	// whereas arbitrary src->68 or TCP 67->68 still triggers urgent.
+	wanDHCP, _ := ParseLine(`<134>1 2026-12-03T10:36:29Z chief-tui-opn.faragao.net filterlog 59460 - [meta sequenceId="1139"] 16,,,f994f615e00b8be0042263f86c79913f,igc1,match,pass,in,4,0xc0,,255,0,0,none,17,udp,307,207.225.112.17,174.16.196.251,67,68,287`, now)
+	wanDHCP.ReceivedAt = now
+	if fd, _ := det.Process(wanDHCP, false); fd != nil {
+		t.Fatalf("expected standard WAN DHCPv4 UDP 67->68 reply to be exempt, got %+v", fd)
+	}
+	wanSpoof68, _ := ParseLine(`<134>1 2026-12-03T10:36:30Z chief-tui-opn filterlog 59460 - - 16,,,bb,igc1,match,pass,in,4,0x0,,64,0,0,none,17,udp,60,198.51.100.5,174.16.196.251,55555,68,40`, now)
+	wanSpoof68.ReceivedAt = now
+	if fs68, _ := det.Process(wanSpoof68, false); fs68 == nil || fs68.Severity != model.SeverityUrgent || fs68.ID != "sec:opnsense:wan-pass:udp:68" {
+		t.Fatalf("expected non-67 UDP->68 WAN pass to still trigger urgent finding, got %+v", fs68)
+	}
+	wanTCP68, _ := ParseLine(`<134>1 2026-12-03T10:36:31Z chief-tui-opn filterlog 59460 - - 16,,,bb,igc1,match,pass,in,4,0x0,,64,0,0,none,6,tcp,60,198.51.100.5,174.16.196.251,67,68,0`, now)
+	wanTCP68.ReceivedAt = now
+	if ft68, _ := det.Process(wanTCP68, false); ft68 == nil || ft68.Severity != model.SeverityUrgent || ft68.ID != "sec:opnsense:wan-pass:tcp:68" {
+		t.Fatalf("expected TCP 67->68 WAN pass to still trigger urgent finding, got %+v", ft68)
+	}
+
 	// 5. High-risk outbound port (:4444) -> Urgent
 	outHR, _ := ParseLine(`<134>1 2026-11-27T19:00:04Z chief-tui-opn filterlog 10 - - 40,,,cc,ix0,match,pass,in,4,0x0,,64,1,0,DF,6,tcp,60,192.168.30.44,203.0.113.88,55000,4444`, now)
 	outHR.ReceivedAt = now
