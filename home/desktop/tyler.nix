@@ -8,9 +8,7 @@
 {
   config = lib.mkIf (hostName == "workstation") (
     let
-      tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler.overrideAttrs (old: {
-        buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.sqlite ];
-      });
+      tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
     in
     {
       home.packages = [ tylerPkg ];
