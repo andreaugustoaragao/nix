@@ -17,26 +17,134 @@ let
     inherit (unstable-pkgs) chromium;
   };
 
+  openboxConfig = pkgs.writeText "agent-browser-openbox.xml" ''
+    <?xml version="1.0" encoding="UTF-8"?>
+    <openbox_config xmlns="http://openbox.org/3.4/rc">
+      <applications>
+        <application type="normal">
+          <decor>no</decor>
+          <maximized>yes</maximized>
+        </application>
+      </applications>
+    </openbox_config>
+  '';
+
   launch =
     role: profile:
-    pkgs.writeShellScript "agent-browser-${role}" ''
-      set -eu
-      data_home="''${XDG_DATA_HOME:-$HOME/.local/share}"
-      profile_dir="$data_home/agent-browsers/${role}"
-      ${pkgs.coreutils}/bin/install -d -m 0700 "$profile_dir"
-      exec ${chromium}/bin/chromium \
-        ${
-          if profile.headless then "--headless" else "--ozone-platform=wayland --class=${profile.appId}"
-        } \
-        --hide-crash-restore-bubble \
-        --password-store=gnome-libsecret \
-        --no-first-run \
-        --no-default-browser-check \
-        --user-data-dir="$profile_dir" \
-        --remote-debugging-address=127.0.0.1 \
-        --remote-debugging-port=${toString profile.port} \
-        about:blank
-    '';
+    if profile.headless then
+      pkgs.writeShellScript "agent-browser-${role}" ''
+        set -eu
+        data_home="''${XDG_DATA_HOME:-$HOME/.local/share}"
+        profile_dir="$data_home/agent-browsers/${role}"
+        ${pkgs.coreutils}/bin/install -d -m 0700 "$profile_dir"
+        exec ${chromium}/bin/chromium \
+          --headless \
+          --hide-crash-restore-bubble \
+          --password-store=gnome-libsecret \
+          --no-first-run \
+          --no-default-browser-check \
+          --user-data-dir="$profile_dir" \
+          --remote-debugging-address=127.0.0.1 \
+          --remote-debugging-port=${toString profile.port} \
+          about:blank
+      ''
+    else
+      pkgs.writeShellScript "agent-browser-${role}" ''
+        set -eu
+        data_home="''${XDG_DATA_HOME:-$HOME/.local/share}"
+        profile_dir="$data_home/agent-browsers/${role}"
+        runtime_dir="''${XDG_RUNTIME_DIR:?A desktop user session is required}/agent-browsers/${role}"
+        vnc_sock="$runtime_dir/vnc.sock"
+        xauth_file="$runtime_dir/Xauthority"
+        ${pkgs.coreutils}/bin/install -d -m 0700 "$profile_dir" "$runtime_dir"
+        ${pkgs.coreutils}/bin/rm -f "$vnc_sock" "$xauth_file"
+
+        xvnc_pid=""
+        ob_pid=""
+        vc_pid=""
+        chrome_pid=""
+        cleanup() {
+          for pid in "$chrome_pid" "$vc_pid" "$ob_pid" "$xvnc_pid"; do
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+              kill "$pid" 2>/dev/null || true
+            fi
+          done
+          ${pkgs.coreutils}/bin/rm -f "$vnc_sock" "$xauth_file"
+        }
+        trap cleanup EXIT INT TERM
+
+        cookie=$(${pkgs.util-linux}/bin/mcookie)
+        disp_num=""
+        for cand in $(${pkgs.coreutils}/bin/seq 40 99); do
+          if [ -e "/tmp/.X11-unix/X$cand" ] || [ -e "/tmp/.X$cand-lock" ]; then
+            continue
+          fi
+          : > "$xauth_file"
+          ${pkgs.coreutils}/bin/chmod 0600 "$xauth_file"
+          ${pkgs.xauth}/bin/xauth -f "$xauth_file" add ":$cand" . "$cookie"
+          ${pkgs.tigervnc}/bin/Xvnc \
+            ":$cand" \
+            -auth "$xauth_file" \
+            -desktop "agent-browser-${role}" \
+            -geometry 1440x900 \
+            -dpms \
+            -s 0 \
+            -nolisten tcp \
+            -rfbport -1 \
+            -SecurityTypes None \
+            -AlwaysShared=1 \
+            -rfbunixpath "$vnc_sock" \
+            -rfbunixmode 0600 &
+          xvnc_pid=$!
+          ready=0
+          for _ in $(${pkgs.coreutils}/bin/seq 1 50); do
+            if ! kill -0 "$xvnc_pid" 2>/dev/null; then
+              break
+            fi
+            if [ -S "$vnc_sock" ] && [ -S "/tmp/.X11-unix/X$cand" ]; then
+              ready=1
+              break
+            fi
+            ${pkgs.coreutils}/bin/sleep 0.1
+          done
+          if [ "$ready" -eq 1 ]; then
+            disp_num="$cand"
+            break
+          fi
+          kill "$xvnc_pid" 2>/dev/null || true
+          wait "$xvnc_pid" 2>/dev/null || true
+          xvnc_pid=""
+        done
+        if [ -z "$disp_num" ]; then
+          echo "agent-browser-${role}: failed to start private Xvnc display" >&2
+          exit 1
+        fi
+
+        export DISPLAY=":$disp_num"
+        export XAUTHORITY="$xauth_file"
+        unset WAYLAND_DISPLAY
+
+        ${pkgs.openbox}/bin/openbox --config-file ${openboxConfig} &
+        ob_pid=$!
+        ${pkgs.tigervnc}/bin/vncconfig -nowin &
+        vc_pid=$!
+
+        ${chromium}/bin/chromium \
+          --ozone-platform=x11 \
+          --class=${profile.appId} \
+          --disable-backgrounding-occluded-windows \
+          --disable-renderer-backgrounding \
+          --hide-crash-restore-bubble \
+          --password-store=gnome-libsecret \
+          --no-first-run \
+          --no-default-browser-check \
+          --user-data-dir="$profile_dir" \
+          --remote-debugging-address=127.0.0.1 \
+          --remote-debugging-port=${toString profile.port} \
+          about:blank &
+        chrome_pid=$!
+        wait "$chrome_pid"
+      '';
 
   browserMode = pkgs.writeShellApplication {
     name = "agent-browser-mode";
@@ -122,6 +230,66 @@ let
     '';
   };
 
+  browserViewer = pkgs.writeShellApplication {
+    name = "agent-browser-viewer";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.systemd
+      pkgs.tigervnc
+      pkgs.util-linux
+    ];
+    text = ''
+      role="''${1:-accounts}"
+      case "$role" in
+        accounts|development) ;;
+        *) echo "Usage: agent-browser-viewer [accounts|development]" >&2; exit 2 ;;
+      esac
+      : "''${XDG_RUNTIME_DIR:?A desktop user session is required}"
+      runtime_dir="$XDG_RUNTIME_DIR/agent-browsers/$role"
+      vnc_sock="$runtime_dir/vnc.sock"
+      mkdir -p "$runtime_dir"
+      exec 9>"$runtime_dir/viewer.lock"
+      if ! flock -n 9; then
+        exit 0
+      fi
+      systemctl --user start "agent-browser-$role.service"
+      for _ in $(seq 1 100); do
+        if [ -S "$vnc_sock" ]; then
+          exec vncviewer \
+            -Shared=1 \
+            -ReconnectOnError=0 \
+            -AcceptClipboard=1 \
+            -SendClipboard=1 \
+            -RemoteResize=1 \
+            -PreferredEncoding=Raw \
+            "$vnc_sock"
+        fi
+        sleep 0.1
+      done
+      echo "Timed out waiting for $vnc_sock (is $role running in visible mode?)" >&2
+      exit 1
+    '';
+  };
+
+  browserToggle = pkgs.writeShellApplication {
+    name = "agent-browser-toggle";
+    runtimeInputs = [
+      browserViewer
+    ];
+    text = ''
+      role="''${1:-accounts}"
+      if command -v niri-dropdown >/dev/null 2>&1 && [ -n "''${NIRI_SOCKET:-}" ]; then
+        exec niri-dropdown \
+          --app-id '(?i)^vncviewer$' \
+          --title "^agent-browser-$role - TigerVNC" \
+          --width-pct 72 \
+          --height-pct 78 \
+          -- agent-browser-viewer "$role"
+      fi
+      exec agent-browser-viewer "$role"
+    '';
+  };
+
   service = role: profile: {
     Unit = {
       Description = "Agent browser (${role})";
@@ -144,6 +312,8 @@ in
     browserTask
     browserAssist
     browserMode
+    browserViewer
+    browserToggle
   ];
 
   systemd.user.services =

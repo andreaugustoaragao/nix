@@ -36,14 +36,15 @@ let
   # version the guest 3D driver doesn't expose.
   term = import ./default-terminal.nix { inherit isVm; };
   browserProfiles = import ../../pkgs/browser-profiles.nix;
-  headedBrowserProfiles = lib.filterAttrs (_: profile: !profile.headless) browserProfiles;
-  browserWindowRules = lib.mapAttrsToList (role: profile: {
+  browserWindowRules = lib.mapAttrsToList (role: _: {
     name = "agent_browser_${role}";
-    "match:class" = "^${profile.appId}$";
-    workspace = "name:agent-browser-${role} silent";
-    no_initial_focus = true;
-    suppress_event = "activate activatefocus";
-  }) headedBrowserProfiles;
+    "match:class" = "(?i)^vncviewer$";
+    "match:title" = "^agent-browser-${role} - TigerVNC";
+    workspace = "special:agent-browser-${role}";
+    float = true;
+    size = "monitor_w*0.72 monitor_h*0.78";
+    center = true;
+  }) browserProfiles;
 
   # DMS Settings window: float + size to match the Niri equivalent.
   dmsWindowRules = lib.optionals useDms [
@@ -195,6 +196,7 @@ let
     ++ [
       "special:vereda, on-created-empty:${fileManager}"
       "special:bitwarden, on-created-empty:bitwarden"
+      "special:agent-browser-accounts, on-created-empty:agent-browser-viewer accounts"
     ]
     ++ map (
       app:
@@ -697,6 +699,7 @@ in
       ++ [
         "$mainMod, F2, exec, ${hyprDropdown}/bin/hypr-dropdown --special vereda --class '${fileManagerClass}'"
         "$mainMod, F3, exec, ${hyprDropdown}/bin/hypr-dropdown --special bitwarden --class '(?i)^bitwarden$'"
+        "$mainMod, F10, exec, ${hyprDropdown}/bin/hypr-dropdown --special agent-browser-accounts --class '(?i)^vncviewer$' --title '^agent-browser-accounts - TigerVNC' --width-pct 72 --height-pct 78"
         "$mainMod SHIFT, T, exec, ${fileManager}"
         "$mainMod SHIFT, B, exec, browser-default"
         "$mainMod, backslash, exec, bitwarden"

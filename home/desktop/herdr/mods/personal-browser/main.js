@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { exec, appHome, theme, settings, layout } from "herdr";
 import { readFile, writeFile, mkdir, unlink } from "fs/promises";
-import { reconcileTaskSelection, resolveSubmitTarget } from "./state.js";
+import { reconcileTaskSelection, resolvePopOutAction, resolveSubmitTarget } from "./state.js";
 
 function find(node, id) {
   if (!node) return null;
@@ -352,6 +352,36 @@ export default class PersonalBrowser extends View {
     });
   }
 
+  popOutWindow(cx) {
+    if (this.busy) return;
+    const task = this.selectedTask();
+    const plan = resolvePopOutAction({ task, page: this.selectedPage });
+    this.busy = true;
+    this.error = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        if (plan.kind === "show") {
+          if (plan.cancelAssist) {
+            const cancelRes = await exec("browser-task", ["assist-cancel", plan.task], { timeout: 10000 });
+            if (cancelRes.code !== 0) throw new Error(cancelRes.stderr || cancelRes.stdout || "Could not cancel assistance");
+          }
+          const res = await exec("browser-task", ["show", plan.task, "--page", plan.page], { timeout: 10000 });
+          if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Could not show browser window");
+        } else {
+          const res = await exec("agent-browser-toggle", ["accounts"], { timeout: 10000 });
+          if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Could not toggle Accounts Browser");
+        }
+        await this.refreshTasks(cx, true);
+      } catch (e) {
+        this.error = String(e?.message || e).slice(0, 220);
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
   queueScroll(dy, cx) {
     this.scrollAccumY += dy;
     if (this.scrollTimer) return;
@@ -514,6 +544,9 @@ export default class PersonalBrowser extends View {
           )
           .when(Boolean(task) && !inHandoff, (el) =>
             el.child(this.pillButton(t, "br-assist", "Assist", (_e, cx) => this.launchAssist(cx), false, this.busy)),
+          )
+          .when(!task || task.profile === "accounts", (el) =>
+            el.child(this.pillButton(t, "br-chromium", "Chromium", (_e, cx) => this.popOutWindow(cx), false, this.busy)),
           ),
       )
       // Task strip (active + kept tasks only, fixed compact height)

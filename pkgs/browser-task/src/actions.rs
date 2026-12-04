@@ -1233,6 +1233,15 @@ fn screenshot(
     if full_page {
         params["clip"] = json!({"x":0,"y":0,"width":width,"height":height,"scale":1});
     }
+    // Headed X11/Xvnc browsers freeze compositor frames for background tabs until activated.
+    let _ = checked_call(
+        cdp,
+        "Page.bringToFront",
+        json!({}),
+        session,
+        capture_deadline,
+        cancel,
+    );
     let response = checked_call(
         cdp,
         "Page.captureScreenshot",

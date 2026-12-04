@@ -58,6 +58,7 @@ pub enum Work {
     Frame,
     Act(Value),
     End(bool),
+    PopOut,
 }
 
 pub enum Outcome {
@@ -77,7 +78,7 @@ pub struct Backend {
 }
 
 impl Backend {
-    fn run(&self, args: &[&str], input: Option<&Value>) -> Result<Value, String> {
+    fn run_raw(&self, args: &[&str], input: Option<&Value>) -> Result<Vec<u8>, String> {
         let mut child = Command::new(&self.command)
             .args(&self.args)
             .args(args)
@@ -151,6 +152,11 @@ impl Backend {
         if bytes.len() > 24 * 1024 * 1024 {
             return Err("Browser reply exceeds the size limit.".into());
         }
+        Ok(bytes)
+    }
+
+    fn run(&self, args: &[&str], input: Option<&Value>) -> Result<Value, String> {
+        let bytes = self.run_raw(args, input)?;
         serde_json::from_slice(&bytes).map_err(|_| "Browser returned an invalid reply.".into())
     }
 
@@ -251,6 +257,19 @@ impl Backend {
                         )?;
                         session = None;
                     }
+                    Ok(Outcome::End)
+                }
+                Work::PopOut => {
+                    let active = session
+                        .as_ref()
+                        .ok_or("Select a browser task first.")?
+                        .clone();
+                    self.run(
+                        &["assist-end", &active.task, "--result", "cancel"],
+                        Some(&json!(active.token)),
+                    )?;
+                    session = None;
+                    self.run_raw(&["show", &active.task, "--page", &active.page], None)?;
                     Ok(Outcome::End)
                 }
             })();

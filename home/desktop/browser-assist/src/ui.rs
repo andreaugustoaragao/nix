@@ -598,6 +598,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 |s, _| s.automatic = !s.automatic,
             ))
             .child(el().grow(1.0))
+            .child(button("popout", "Open in Chromium", p, !s.busy, |s, _| {
+                s.clear_input();
+                s.queue(Work::PopOut);
+            }))
             .child(button("cancel", "Keep paused", p, !s.busy, |s, _| {
                 s.clear_input();
                 s.queue(Work::End(false));
@@ -699,6 +703,10 @@ mod tests {
         rt.frame(0.1);
         click(&mut rt, "continue");
         assert!(matches!(work.try_recv().unwrap(), Work::End(true)));
+        rt.update(|s, _| s.busy = false);
+        rt.frame(0.1);
+        click(&mut rt, "popout");
+        assert!(matches!(work.try_recv().unwrap(), Work::PopOut));
     }
 
     #[test]

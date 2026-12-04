@@ -2,7 +2,7 @@
   accounts = {
     port = 9331;
     appId = "agent-browser-accounts";
-    headless = true;
+    headless = false;
   };
   development = {
     port = 9332;

@@ -60,6 +60,7 @@ struct Options {
     hyprctl: Option<String>,
     swaymsg: Option<String>,
     fuzzel: Option<String>,
+    notify_send: Option<String>,
     mode_helper: Option<String>,
     positional: Vec<String>,
 }
@@ -91,6 +92,9 @@ fn parse_args_from<I: IntoIterator<Item = String>>(iter: I) -> Result<Options, S
             "--hyprctl" => options.hyprctl = Some(args.next().ok_or("--hyprctl needs a command")?),
             "--swaymsg" => options.swaymsg = Some(args.next().ok_or("--swaymsg needs a command")?),
             "--fuzzel" => options.fuzzel = Some(args.next().ok_or("--fuzzel needs a command")?),
+            "--notify-send" => {
+                options.notify_send = Some(args.next().ok_or("--notify-send needs a command")?)
+            }
             "--mode-helper" => {
                 options.mode_helper = Some(args.next().ok_or("--mode-helper needs a command")?)
             }
@@ -425,6 +429,13 @@ fn cli(options: &Options, registry: &mut Registry) -> Result<Option<Value>, Stri
                 registry.assist_end(id()?, None, false, deadline)?;
                 return Err(error);
             }
+            let notify_cmd = options.notify_send.as_deref().unwrap_or("notify-send");
+            let _ = Command::new(notify_cmd)
+                .args(["-a", "Browser assistance", "Browser assistance needed", &handoff.prompt])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
             json!({"task":id()?,"assistance":"requested","page":handoff.page})
         }
         "assist-begin" => serde_json::to_value(
@@ -508,7 +519,151 @@ fn process(command: &str, args: &[&str], input: Option<&str>) -> Result<String, 
     }
 }
 
-fn focus_window(options: &Options, app_id: &str, title: &str) -> Result<(), String> {
+fn vnc_socket_path(profile: &str) -> Option<PathBuf> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR")?;
+    let path = PathBuf::from(runtime)
+        .join("agent-browsers")
+        .join(profile)
+        .join("vnc.sock");
+    path.exists().then_some(path)
+}
+
+fn find_viewer_windows<'a>(
+    windows: impl Iterator<Item = &'a Value>,
+    profile: Option<&str>,
+    class_key: &str,
+    title_key: &str,
+) -> Vec<&'a Value> {
+    let Some(role) = profile else {
+        return Vec::new();
+    };
+    let prefix = format!("agent-browser-{role} - TigerVNC");
+    windows
+        .filter(|w| {
+            let is_viewer = w[class_key]
+                .as_str()
+                .is_some_and(|cls| cls.eq_ignore_ascii_case("vncviewer"));
+            let has_caption = w[title_key]
+                .as_str()
+                .is_some_and(|text| text.starts_with(&prefix))
+                || w["name"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(&prefix));
+            is_viewer && has_caption
+        })
+        .collect()
+}
+
+fn focus_niri_window(
+    command: &str,
+    profile: Option<&str>,
+    app_id: &str,
+    title: &str,
+) -> Result<(), String> {
+    let value: Value =
+        serde_json::from_str(&process(command, &["msg", "--json", "windows"], None)?)
+            .map_err(|error| error.to_string())?;
+    let mut matches = matching_windows(&value, "app_id", app_id, title);
+    if matches.is_empty() {
+        matches = find_viewer_windows(
+            value.as_array().into_iter().flatten(),
+            profile,
+            "app_id",
+            "title",
+        );
+    }
+    if matches.is_empty() {
+        if let Some(role) = profile {
+            if vnc_socket_path(role).is_some() {
+                let mut cmd = Command::new("agent-browser-viewer");
+                cmd.arg(role)
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                cmd.spawn().map_err(|error| {
+                    format!("Cannot start agent-browser-viewer for {role}: {error}")
+                })?;
+                return Ok(());
+            }
+        }
+    }
+    if matches.len() != 1 {
+        return Err("Cannot identify a unique browser window; task is kept. Select it in your window switcher".to_owned());
+    }
+    let target = matches[0];
+    let id = target["id"].to_string();
+    if let Ok(ws_raw) = process(command, &["msg", "--json", "workspaces"], None) {
+        if let Ok(workspaces) = serde_json::from_str::<Vec<Value>>(&ws_raw) {
+            let focused_ws = workspaces
+                .iter()
+                .find(|ws| ws["is_focused"] == true)
+                .or_else(|| workspaces.iter().find(|ws| ws["is_active"] == true));
+            if let Some(ws) = focused_ws {
+                let same_ws = ws["id"].as_u64().is_some()
+                    && target["workspace_id"].as_u64() == ws["id"].as_u64();
+                if !same_ws && ws["name"].as_str() != Some("scratch") {
+                    let reference = ws["name"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| ws["idx"].as_u64().map(|idx| idx.to_string()));
+                    if let Some(reference) = reference {
+                        let _ = process(
+                            command,
+                            &[
+                                "msg",
+                                "action",
+                                "move-window-to-workspace",
+                                "--window-id",
+                                &id,
+                                "--focus",
+                                "false",
+                                &reference,
+                            ],
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if target["is_floating"] != true {
+        let _ = process(
+            command,
+            &["msg", "action", "move-window-to-floating", "--id", &id],
+            None,
+        );
+    }
+    let _ = process(
+        command,
+        &["msg", "action", "set-window-width", "--id", &id, "72%"],
+        None,
+    );
+    let _ = process(
+        command,
+        &["msg", "action", "set-window-height", "--id", &id, "78%"],
+        None,
+    );
+    let _ = process(
+        command,
+        &["msg", "action", "center-window", "--id", &id],
+        None,
+    );
+    process(
+        command,
+        &["msg", "action", "focus-window", "--id", &id],
+        None,
+    )?;
+    Ok(())
+}
+
+fn focus_window(
+    options: &Options,
+    profile: Option<&str>,
+    app_id: &str,
+    title: &str,
+) -> Result<(), String> {
     let desktop = env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .to_lowercase();
@@ -526,25 +681,41 @@ fn focus_window(options: &Options, app_id: &str, title: &str) -> Result<(), Stri
         );
     }
     if niri {
-        let command = options.niri.as_deref().unwrap_or("niri");
-        let value: Value =
-            serde_json::from_str(&process(command, &["msg", "--json", "windows"], None)?)
-                .map_err(|error| error.to_string())?;
-        let matches = matching_windows(&value, "app_id", app_id, title);
-        if matches.len() != 1 {
-            return Err("Cannot identify a unique browser window; task is kept. Select it in your window switcher".to_owned());
-        }
-        let id = matches[0]["id"].to_string();
-        process(
-            command,
-            &["msg", "action", "focus-window", "--id", &id],
-            None,
+        focus_niri_window(
+            options.niri.as_deref().unwrap_or("niri"),
+            profile,
+            app_id,
+            title,
         )?;
     } else if hyprland {
         let command = options.hyprctl.as_deref().unwrap_or("hyprctl");
         let value: Value = serde_json::from_str(&process(command, &["-j", "clients"], None)?)
             .map_err(|error| error.to_string())?;
-        let matches = matching_windows(&value, "class", app_id, title);
+        let mut matches = matching_windows(&value, "class", app_id, title);
+        if matches.is_empty() {
+            matches = find_viewer_windows(
+                value.as_array().into_iter().flatten(),
+                profile,
+                "class",
+                "title",
+            );
+        }
+        if matches.is_empty() {
+            if let Some(role) = profile {
+                if vnc_socket_path(role).is_some() {
+                    let mut cmd = Command::new("agent-browser-viewer");
+                    cmd.arg(role)
+                        .process_group(0)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    cmd.spawn().map_err(|error| {
+                        format!("Cannot start agent-browser-viewer for {role}: {error}")
+                    })?;
+                    return Ok(());
+                }
+            }
+        }
         if matches.len() != 1 {
             return Err("Cannot identify a unique browser window; task is kept. Select it in your window switcher".to_owned());
         }
@@ -616,7 +787,7 @@ fn show(options: &Options, registry: &Registry, args: &[String]) -> Result<(), S
             deadline,
             &INTERRUPTED,
         )?;
-        focus_window(options, &registry.profiles[&profile].app_id, &title)?;
+        focus_window(options, Some(&profile), &registry.profiles[&profile].app_id, &title)?;
     } else {
         let profile_filter = option(args, "--profile");
         if let Some(profile) = profile_filter {
@@ -700,7 +871,7 @@ fn show(options: &Options, registry: &Registry, args: &[String]) -> Result<(), S
             deadline,
             &INTERRUPTED,
         )?;
-        focus_window(options, &registry.profiles[profile].app_id, title)?;
+        focus_window(options, Some(profile), &registry.profiles[profile].app_id, title)?;
     }
     println!("Browser shown. Managed tasks are kept until you explicitly resume and finish them.");
     Ok(())
@@ -1129,6 +1300,102 @@ mod desktop_tests {
         assert!(!profiles["accounts"].headless);
         assert!(profiles["development"].headless);
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn niri_focus_window_pulls_scratch_window_to_focused_workspace() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "browser-task-niri-focus-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let log_path = root.join("niri-calls.log");
+        let script_path = root.join("mock-niri");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$*" >> {log}
+if [ "$1" = "msg" ] && [ "$2" = "--json" ] && [ "$3" = "windows" ]; then
+  echo '[{{"id":77,"app_id":"agent-browser-accounts","title":"Sign in","workspace_id":99,"is_floating":false}}]'
+  exit 0
+fi
+if [ "$1" = "msg" ] && [ "$2" = "--json" ] && [ "$3" = "workspaces" ]; then
+  echo '[{{"id":99,"idx":10,"name":"scratch","is_active":false,"is_focused":false}},{{"id":1,"idx":1,"name":"1","is_active":true,"is_focused":true}}]'
+  exit 0
+fi
+exit 0
+"#,
+            log = log_path.display()
+        );
+        fs::write(&script_path, script).unwrap();
+        let mut perms = fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script_path, perms).unwrap();
+
+        focus_niri_window(
+            &script_path.to_string_lossy(),
+            Some("accounts"),
+            "agent-browser-accounts",
+            "Sign in",
+        )
+        .unwrap();
+        let calls = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            calls.contains("msg action move-window-to-workspace --window-id 77 --focus false 1"),
+            "{calls}"
+        );
+        assert!(calls.contains("msg action move-window-to-floating --id 77"), "{calls}");
+        assert!(calls.contains("msg action center-window --id 77"), "{calls}");
+        assert!(calls.contains("msg action focus-window --id 77"), "{calls}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn niri_focus_window_matches_vnc_viewer_title_on_scratch() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "browser-task-niri-viewer-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let log_path = root.join("niri-calls.log");
+        let script_path = root.join("mock-niri");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$*" >> {log}
+if [ "$1" = "msg" ] && [ "$2" = "--json" ] && [ "$3" = "windows" ]; then
+  echo '[{{"id":90,"app_id":"firefox","title":"agent-browser-accounts - TigerVNC","workspace_id":1,"is_floating":false}},{{"id":88,"app_id":"Vncviewer","title":"agent-browser-accounts - TigerVNC","workspace_id":99,"is_floating":true}}]'
+  exit 0
+fi
+if [ "$1" = "msg" ] && [ "$2" = "--json" ] && [ "$3" = "workspaces" ]; then
+  echo '[{{"id":99,"idx":10,"name":"scratch","is_active":false,"is_focused":false}},{{"id":1,"idx":1,"name":"1","is_active":true,"is_focused":true}}]'
+  exit 0
+fi
+exit 0
+"#,
+            log = log_path.display()
+        );
+        fs::write(&script_path, script).unwrap();
+        let mut perms = fs::metadata(&script_path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script_path, perms).unwrap();
+
+        focus_niri_window(
+            &script_path.to_string_lossy(),
+            Some("accounts"),
+            "agent-browser-accounts",
+            "Sign in",
+        )
+        .unwrap();
+        let calls = fs::read_to_string(&log_path).unwrap();
+        assert!(
+            calls.contains("msg action move-window-to-workspace --window-id 88 --focus false 1"),
+            "{calls}"
+        );
+        assert!(calls.contains("msg action focus-window --id 88"), "{calls}");
         fs::remove_dir_all(&root).unwrap();
     }
 }

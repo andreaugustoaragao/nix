@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reconcileTaskSelection, resolveSubmitTarget } from "./state.js";
+import { reconcileTaskSelection, resolvePopOutAction, resolveSubmitTarget } from "./state.js";
 
 test("starting an accounts task while editing a development URL keeps selection pinned and never redirects accounts", () => {
   const devTask = {
@@ -94,4 +94,25 @@ test("unfocused poll auto-selects newly started active task", () => {
   });
   assert.equal(next.selectedTaskId, newTask.task);
   assert.equal(next.switched, true);
+});
+
+test("resolvePopOutAction uses task show when active/assisting and falls back to toggling accounts viewer", () => {
+  assert.deepEqual(resolvePopOutAction({ task: null, page: "main" }), {
+    kind: "toggle",
+    profile: "accounts",
+  });
+  assert.deepEqual(
+    resolvePopOutAction({
+      task: { task: "acct-1", state: "assisting", pages: { login: "P1" }, assistance: { prompt: "Sign in" } },
+      page: "main",
+    }),
+    { kind: "show", task: "acct-1", page: "login", cancelAssist: true },
+  );
+  assert.deepEqual(
+    resolvePopOutAction({
+      task: { task: "acct-2", state: "active", pages: { main: "P1", oauth: "P2" }, assistance: null },
+      page: "oauth",
+    }),
+    { kind: "show", task: "acct-2", page: "oauth", cancelAssist: false },
+  );
 });

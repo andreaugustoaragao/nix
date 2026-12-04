@@ -55,3 +55,17 @@ export function resolveSubmitTarget({ tasks, pinnedTarget, selectedTaskId, selec
   }
   return { mode: "start", profile: "development" };
 }
+
+export function resolvePopOutAction({ task, page }) {
+  if (!task || task.state === "finished") {
+    return { kind: "toggle", profile: "accounts" };
+  }
+  const pageNames = Object.keys(task.pages || {});
+  const resolvedPage = page && task.pages?.[page] ? page : (pageNames.includes("main") ? "main" : (pageNames[0] || "main"));
+  return {
+    kind: "show",
+    task: task.task,
+    page: resolvedPage,
+    cancelAssist: Boolean(task.assistance),
+  };
+}

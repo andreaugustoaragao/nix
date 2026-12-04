@@ -149,6 +149,84 @@ class HyprDropdownTests(unittest.TestCase):
         self.assertIn("dispatch resizewindowpixel exact 1997 1123,address:0x999", cmds)
         self.assertIn("dispatch movewindowpixel exact 1978 302,address:0x999", cmds)
 
+    def test_accounts_viewer_cold_launch_reopen_and_hide(self):
+        from unittest import mock
+
+        argv = [
+            "--special",
+            "agent-browser-accounts",
+            "--class",
+            "(?i)^vncviewer$",
+            "--title",
+            "^agent-browser-accounts - TigerVNC",
+            "--width-pct",
+            "72",
+            "--height-pct",
+            "78",
+        ]
+        dispatched = []
+        # 1. Cold launch (no viewer window yet -> toggles special workspace to trigger on-created-empty)
+        with mock.patch.object(MOD, "hyprctl_json", side_effect=[[], MONITORS]), mock.patch.object(
+            MOD.subprocess, "run", side_effect=lambda cmd, **_: dispatched.append(cmd)
+        ):
+            rc = MOD.main(argv)
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            dispatched,
+            [["hyprctl", "--batch", "dispatch togglespecialworkspace agent-browser-accounts"]],
+        )
+
+        # 2. Hidden -> shown (existing viewer on special:agent-browser-accounts, special workspace closed)
+        # Focused DP-2 logical size = 1440 x 2560 -> 72% = 1037, 78% = 1997, center = (202, 282)
+        dispatched.clear()
+        clients = [
+            {
+                "address": "0x555",
+                "class": "Vncviewer",
+                "title": "agent-browser-accounts - TigerVNC",
+                "floating": True,
+                "workspace": {"id": -97, "name": "special:agent-browser-accounts"},
+                "focusHistoryID": 0,
+            }
+        ]
+        with mock.patch.object(MOD, "hyprctl_json", side_effect=[clients, MONITORS]), mock.patch.object(
+            MOD.subprocess, "run", side_effect=lambda cmd, **_: dispatched.append(cmd)
+        ):
+            rc = MOD.main(argv)
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            dispatched,
+            [
+                [
+                    "hyprctl",
+                    "--batch",
+                    "; ".join(
+                        [
+                            "dispatch togglespecialworkspace agent-browser-accounts",
+                            "dispatch focuswindow address:0x555",
+                            "dispatch resizewindowpixel exact 1037 1997,address:0x555",
+                            "dispatch movewindowpixel exact 202 282,address:0x555",
+                        ]
+                    ),
+                ]
+            ],
+        )
+
+        # 3. Shown -> hidden (special:agent-browser-accounts already active on focused monitor)
+        dispatched.clear()
+        monitors = [
+            MONITORS[0],
+            {**MONITORS[1], "specialWorkspace": {"id": -97, "name": "special:agent-browser-accounts"}},
+        ]
+        with mock.patch.object(MOD, "hyprctl_json", side_effect=[clients, monitors]), mock.patch.object(
+            MOD.subprocess, "run", side_effect=lambda cmd, **_: dispatched.append(cmd)
+        ):
+            rc = MOD.main(argv)
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            dispatched,
+            [["hyprctl", "--batch", "dispatch togglespecialworkspace agent-browser-accounts"]],
+        )
 
 if __name__ == "__main__":
     unittest.main()

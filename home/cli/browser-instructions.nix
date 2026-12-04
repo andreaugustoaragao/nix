@@ -48,20 +48,18 @@
   registered pages. An action ending, idle time, and an agent turn ending
   do not mean the task is complete. Active tasks have no expiry.
 
-  Both profiles run headless by default. For interactive workflows (such as
-  sign-in, CAPTCHAs, checkout, or user review in a real window), start directly
-  with `browser-task start ROLE --visible --label "..." [--url URL]` or switch
-  modes with `browser-task mode ROLE visible` (equivalent to
-  `agent-browser-mode ROLE visible`). Switching modes applies a temporary
-  desktop-session override to that profile's service, preserving cookies and
-  storage and starting a clean window without restoring previous tabs.
-  `browser-task` automatically picks up the live runtime mode, so
-  `browser-task show TASK --page main` focuses the visible window and marks the
-  task `kept` without requiring `--config`. If a mode switch restarted the
-  browser, old task IDs are stale; start a new task at the requested URL.
-  Wait for the user to finish interacting and return control in chat, then
-  resume with `browser-task resume TASK` (or restore headless background
-  operation with `browser-task mode ROLE headless` when done).
+  `development` runs headless by default. `accounts` runs inside a private
+  always-rendering virtual display (`Xvnc` over a user-only Unix socket) with
+  no window on the desktop until summoned, so background screenshots, `browser-assist`,
+  and agent automation work without throttling and opening the interactive viewer
+  never restarts Chromium or loses tabs. For interactive workflows (sign-in,
+  passkeys, CAPTCHAs, checkout, or user review in a real window), call
+  `browser-task show TASK --page main` on `accounts` (or let the user toggle the
+  viewer anytime via `Mod+F10` / Herdr / `browser-assist`).
+  For `development` interactive inspection, start with `--visible` or switch with
+  `browser-task mode development visible` (switching modes restarts that profile's
+  browser, making old task IDs stale). Wait for the user to finish interacting
+  and return control in chat, then resume with `browser-task resume TASK`.
   Do not ask for passwords or codes in chat or pass them through agent tools.
 
   Use the Browser assistance app only when the user requests it. Run

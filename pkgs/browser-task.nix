@@ -7,6 +7,7 @@
   python3,
   writeText,
   fuzzel,
+  libnotify,
   niri,
   hyprland,
   sway-unwrapped,
@@ -31,6 +32,8 @@ let
     "${sway-unwrapped}/bin/swaymsg"
     "--fuzzel"
     (lib.getExe fuzzel)
+    "--notify-send"
+    (lib.getExe libnotify)
   ];
 in
 rustPlatform.buildRustPackage (finalAttrs: {

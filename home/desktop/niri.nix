@@ -76,18 +76,17 @@ let
   # logic and per-consumer string forms).
   term = import ./default-terminal.nix { inherit isVm; };
   browserProfiles = import ../../pkgs/browser-profiles.nix;
-  headedBrowserProfiles = lib.filterAttrs (_: profile: !profile.headless) browserProfiles;
-  browserWorkspaces = lib.concatStringsSep "\n" (
-    lib.mapAttrsToList (role: _: ''workspace "agent-browser-${role}"'') headedBrowserProfiles
-  );
   browserWindowRules = lib.concatStringsSep "\n" (
-    lib.mapAttrsToList (role: profile: ''
+    lib.mapAttrsToList (role: _: ''
       window-rule {
-          match app-id="${profile.appId}"
-          open-on-workspace "agent-browser-${role}"
-          open-focused false
+          match app-id="(?i)^vncviewer$" title="^agent-browser-${role} - TigerVNC"
+          open-floating true
+          default-column-width { proportion 0.72; }
+          default-window-height { proportion 0.78; }
+          open-on-output "current"
+          opacity 1.0
       }
-    '') headedBrowserProfiles
+    '') browserProfiles
   );
 
   quakeTerminal = pkgs.writeShellApplication {
@@ -237,7 +236,6 @@ in
   xdg.configFile."niri/config.kdl".text = appearance.render ''
     ${workspaceBlock}
     ${scratchWorkspaceBlock}
-    ${browserWorkspaces}
 
     // Monitor/Output configuration. Virtual-* scaling accounts for both
     // the hypervisor's Retina rendering and the desired on-screen size;
@@ -411,7 +409,7 @@ in
 
     // Keep browser, video playback, and capture windows opaque when unfocused
     window-rule {
-        match app-id=r#"^(brave|tyler-|mpv|com\.obsproject\.Studio)"#
+        match app-id=r#"^(brave|tyler-|agent-browser-|mpv|com\.obsproject\.Studio)"#
         opacity 1.0
     }
 
@@ -584,6 +582,7 @@ in
         Mod+F2 repeat=false hotkey-overlay-title="Toggle Vereda" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "${fileManagerAppId}" "--" "${fileManager}"; }
         Mod+F3 repeat=false hotkey-overlay-title="Toggle Bitwarden" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "(?i)^bitwarden$" "--" "bitwarden"; }
         ${lib.optionalString hasHerdr ''Mod+F5 repeat=false hotkey-overlay-title="Toggle Herdr focus" { spawn "${herdrFocus}" "niri"; }''}
+        Mod+F10 repeat=false hotkey-overlay-title="Toggle Accounts Browser" { spawn "agent-browser-toggle"; }
         ${lib.concatMapStringsSep "\n" (app: ''
           Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^brave-${app.key}$" "--" "browser-app" "--class=brave-${app.key}" "${app.profile}" "${app.url}"; }
         '') webDropdowns}
