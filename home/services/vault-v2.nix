@@ -68,108 +68,114 @@ let
     }
   );
 
-  schedulerConfig = pkgs.writeText "ai-task-scheduler.toml" ''
-    state_dir = "${cfg.stateRoot}/ai-task-scheduler"
-    socket_path = "${schedulerSocket}"
-    concurrency = 2
-    use_systemd = true
-    systemd_run_bin = "${pkgs.systemd}/bin/systemd-run"
-    systemctl_bin = "${pkgs.systemd}/bin/systemctl"
-    bwrap_bin = "${pkgs.bubblewrap}/bin/bwrap"
+  mkSchedulerConfig =
+    includeSelfImprovement:
+    pkgs.writeText "ai-task-scheduler${lib.optionalString includeSelfImprovement "-self-improvement"}.toml" ''
+      state_dir = "${cfg.stateRoot}/ai-task-scheduler"
+      socket_path = "${schedulerSocket}"
+      concurrency = 2
+      use_systemd = true
+      systemd_run_bin = "${pkgs.systemd}/bin/systemd-run"
+      systemctl_bin = "${pkgs.systemd}/bin/systemctl"
+      bwrap_bin = "${pkgs.bubblewrap}/bin/bwrap"
 
-    [[profiles]]
-    id = "vault-enrich-l0"
-    description = "Deterministic zero-LLM companion extraction catch-up"
-    runner_kind = "vault_enrich_l0"
-    executable = "${cfg.package}/bin/vault-extract"
-    allowed_roots = ["${cfg.notesDir}"]
-    working_dir = "${cfg.notesDir}"
-    allow_network = false
-    unattended = true
-    timeout_sec = 120
-    memory_max_mb = 768
-    vault_socket = "${vaultSocket}"
-    extractor_bin = "${cfg.package}/bin/vault-extract"
-
-    [[profiles]]
-    id = "codex-vault"
-    description = "Codex agent confined to Vault Directory"
-    runner_kind = "codex"
-    executable = "${cfg.codexExecutable}"
-    allowed_roots = ["${cfg.notesDir}"]
-    working_dir = "${cfg.notesDir}"
-    allow_network = true
-    unattended = true
-    timeout_sec = 900
-    memory_max_mb = 2048
-
-    [[profiles]]
-    id = "pi-vault"
-    description = "Pi agent confined to Vault Directory"
-    runner_kind = "pi"
-    executable = "${cfg.piExecutable}"
-    allowed_roots = ["${cfg.notesDir}"]
-    working_dir = "${cfg.notesDir}"
-    allow_network = true
-    unattended = true
-    timeout_sec = 900
-    memory_max_mb = 2048
-
-    [[profiles]]
-    id = "fulcrum-persona"
-    description = "Fulcrum v2 persona turn over private Unix callback socket"
-    runner_kind = "fulcrum_persona"
-    allowed_roots = ["${cfg.notesDir}"]
-    working_dir = "${cfg.notesDir}"
-    allow_network = false
-    unattended = true
-    timeout_sec = 900
-    memory_max_mb = 512
-    fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
-    fulcrum_token_env = "FULCRUM_SCHEDULER_TOKEN"
-
-    [[profiles]]
-    id = "self-improvement"
-    description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
-    runner_kind = "self_improvement"
-    allowed_roots = ["${cfg.notesDir}"]
-    working_dir = "${cfg.notesDir}"
-    allow_network = false
-    unattended = true
-    timeout_sec = 900
-    memory_max_mb = 512
-    fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
-    fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
-    ${lib.optionalString (cfg.workIntakePackage != null) ''
       [[profiles]]
-      id = "work-intake"
-      description = "External Fulcrum Work Intake host Intake Runner"
-      runner_kind = "work_intake"
-      executable = "${cfg.workIntakePackage}/bin/work-intake"
+      id = "vault-enrich-l0"
+      description = "Deterministic zero-LLM companion extraction catch-up"
+      runner_kind = "vault_enrich_l0"
+      executable = "${cfg.package}/bin/vault-extract"
+      allowed_roots = ["${cfg.notesDir}"]
+      working_dir = "${cfg.notesDir}"
+      allow_network = false
+      unattended = true
+      timeout_sec = 120
+      memory_max_mb = 768
+      vault_socket = "${vaultSocket}"
+      extractor_bin = "${cfg.package}/bin/vault-extract"
+
+      [[profiles]]
+      id = "codex-vault"
+      description = "Codex agent confined to Vault Directory"
+      runner_kind = "codex"
+      executable = "${cfg.codexExecutable}"
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = true
       unattended = true
       timeout_sec = 900
-      memory_max_mb = 1024
-      intake_state_dir = "${cfg.stateRoot}/work-intake"
-      action_locks_dir = "${cfg.stateRoot}/app/action-locks"
-      extra_args = ["run"]
+      memory_max_mb = 2048
+
+      [[profiles]]
+      id = "pi-vault"
+      description = "Pi agent confined to Vault Directory"
+      runner_kind = "pi"
+      executable = "${cfg.piExecutable}"
+      allowed_roots = ["${cfg.notesDir}"]
+      working_dir = "${cfg.notesDir}"
+      allow_network = true
+      unattended = true
+      timeout_sec = 900
+      memory_max_mb = 2048
+
+      [[profiles]]
+      id = "fulcrum-persona"
+      description = "Fulcrum v2 persona turn over private Unix callback socket"
+      runner_kind = "fulcrum_persona"
+      allowed_roots = ["${cfg.notesDir}"]
+      working_dir = "${cfg.notesDir}"
+      allow_network = false
+      unattended = true
+      timeout_sec = 900
+      memory_max_mb = 512
       fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
-      fulcrum_token_env = "FULCRUM_WORK_INTAKE_REPORT_TOKEN"
-      env_allowlist = [
-        "PATH",
-        "HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "FULCRUM_V2_STATE_DIR",
-        "FULCRUM_SYNTHESIS_API_KEY",
-        "FULCRUM_SYNTHESIS_BASE_URL",
-        "WORK_INTAKE_REPO_ROOT",
-        "WORK_INTAKE_NIX_PIN_CMD",
-      ]
-    ''}
-  '';
+      fulcrum_token_env = "FULCRUM_SCHEDULER_TOKEN"
+      ${lib.optionalString includeSelfImprovement ''
+
+        [[profiles]]
+        id = "self-improvement"
+        description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
+        runner_kind = "self_improvement"
+        allowed_roots = ["${cfg.notesDir}"]
+        working_dir = "${cfg.notesDir}"
+        allow_network = false
+        unattended = true
+        timeout_sec = 900
+        memory_max_mb = 512
+        fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
+        fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
+      ''}
+      ${lib.optionalString (cfg.workIntakePackage != null) ''
+        [[profiles]]
+        id = "work-intake"
+        description = "External Fulcrum Work Intake host Intake Runner"
+        runner_kind = "work_intake"
+        executable = "${cfg.workIntakePackage}/bin/work-intake"
+        allowed_roots = ["${cfg.notesDir}"]
+        working_dir = "${cfg.notesDir}"
+        allow_network = true
+        unattended = true
+        timeout_sec = 900
+        memory_max_mb = 1024
+        intake_state_dir = "${cfg.stateRoot}/work-intake"
+        action_locks_dir = "${cfg.stateRoot}/app/action-locks"
+        extra_args = ["run"]
+        fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
+        fulcrum_token_env = "FULCRUM_WORK_INTAKE_REPORT_TOKEN"
+        env_allowlist = [
+          "PATH",
+          "HOME",
+          "XDG_DATA_HOME",
+          "XDG_STATE_HOME",
+          "FULCRUM_V2_STATE_DIR",
+          "FULCRUM_SYNTHESIS_API_KEY",
+          "FULCRUM_SYNTHESIS_BASE_URL",
+          "WORK_INTAKE_REPO_ROOT",
+          "WORK_INTAKE_NIX_PIN_CMD",
+        ]
+      ''}
+    '';
+  schedulerConfigBase = mkSchedulerConfig false;
+  schedulerConfigWithSelfImprovement = mkSchedulerConfig true;
 
   schedulerStart = pkgs.writeShellScript "ai-task-scheduler-start" ''
     set -eu
@@ -190,16 +196,9 @@ let
       mv -n "$report_key_file.tmp" "$report_key_file" || rm -f "$report_key_file.tmp"
     fi
     chmod 600 "$report_key_file"
-    si_key_file="$app_state/self-improvement-trigger.key"
-    if [ ! -f "$si_key_file" ]; then
-      (umask 077 && ${pkgs.openssl}/bin/openssl rand -hex 32 > "$si_key_file.tmp")
-      mv -n "$si_key_file.tmp" "$si_key_file" || rm -f "$si_key_file.tmp"
-    fi
-    chmod 600 "$si_key_file"
     export FULCRUM_V2_STATE_DIR="$app_state"
     export FULCRUM_SCHEDULER_TOKEN="$(cat "$key_file")"
     export FULCRUM_WORK_INTAKE_REPORT_TOKEN="$(cat "$report_key_file")"
-    export FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN="$(cat "$si_key_file")"
     ${lib.optionalString (cfg.workIntakePackage != null) ''
       api_key_secret=${osConfig.sops.secrets.litellm_api_key.path}
       base_url_secret=${osConfig.sops.secrets.litellm_base_url.path}
@@ -240,13 +239,30 @@ let
         active_vault="$vcand"
       fi
     fi
+    scheduler_bin="$active_vault/bin/.ai-task-scheduler-wrapped"
+    if [ ! -f "$scheduler_bin" ]; then
+      scheduler_bin="$active_vault/bin/ai-task-scheduler"
+    fi
+    if ${pkgs.gnugrep}/bin/grep -a -q 'self_improvement' "$scheduler_bin"; then
+      si_key_file="$app_state/self-improvement-trigger.key"
+      if [ ! -f "$si_key_file" ]; then
+        (umask 077 && ${pkgs.openssl}/bin/openssl rand -hex 32 > "$si_key_file.tmp")
+        mv -n "$si_key_file.tmp" "$si_key_file" || rm -f "$si_key_file.tmp"
+      fi
+      chmod 600 "$si_key_file"
+      export FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN="$(cat "$si_key_file")"
+      base_cfg=${schedulerConfigWithSelfImprovement}
+    else
+      unset FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN
+      base_cfg=${schedulerConfigBase}
+    fi
     runtime_dir="$XDG_RUNTIME_DIR/ai-task-scheduler"
     runtime_cfg="$runtime_dir/scheduler.toml"
     mkdir -p "$runtime_dir"
     chmod 700 "$runtime_dir"
     tmp_cfg="$(umask 077 && ${pkgs.coreutils}/bin/mktemp "$runtime_dir/scheduler.toml.XXXXXX")"
     trap 'rm -f "$tmp_cfg"' EXIT
-    cat ${schedulerConfig} > "$tmp_cfg"
+    cat "$base_cfg" > "$tmp_cfg"
     if [ "$active_vault" != ${lib.escapeShellArg "${cfg.package}"} ]; then
       tmp_next="$(umask 077 && ${pkgs.coreutils}/bin/mktemp "$runtime_dir/scheduler.toml.XXXXXX")"
       ${pkgs.gawk}/bin/awk -v old=${lib.escapeShellArg "${cfg.package}"} -v rep="$active_vault" '{
