@@ -147,3 +147,26 @@ func TestCatchesNewPythonShebangInlineAndStaleBaseline(t *testing.T) {
 		}
 	}
 }
+
+func TestCatchesUnstableXdphCustomPickerBinary(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, "home/desktop/good.nix", "{ config, ... }: { xdg.configFile.\"hypr/xdph.conf\".text = ''\n  screencopy {\n    custom_picker_binary = /etc/profiles/per-user/${config.home.username}/bin/tyler-share-picker\n  }\n''; }\n")
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected stable profile picker path to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	writeFixture(t, root, "home/desktop/bad_store.nix", "{ tylerPkg, ... }: { xdg.configFile.\"hypr/xdph.conf\".text = ''\n  screencopy {\n    custom_picker_binary = ${tylerPkg}/bin/tyler-share-picker\n  }\n''; }\n")
+	writeFixture(t, root, "home/desktop/bad_literal.nix", "{ ... }: { xdg.configFile.\"hypr/xdph.conf\".text = ''\n  custom_picker_binary = /nix/store/abc123-tyler/bin/tyler-share-picker\n''; }\n")
+	writeFixture(t, root, "home/desktop/bad_relative.nix", "{ ... }: { xdg.configFile.\"hypr/xdph.conf\".text = ''\n  custom_picker_binary = tyler-share-picker\n''; }\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, want := range []string{
+		"home/desktop/bad_store.nix:3: [xdph-stable-picker-path]",
+		"home/desktop/bad_literal.nix:2: [xdph-stable-picker-path]",
+		"home/desktop/bad_relative.nix:2: [xdph-stable-picker-path]",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+}
