@@ -14,7 +14,7 @@
   vulkan-loader,
   wayland,
   xdg-utils,
-  herdr-core ? callPackage ./herdr-core.nix { },
+  herdrCore ? callPackage ./herdr-core.nix { },
   compatibilityRenderer ? stdenv.hostPlatform.isAarch64,
 }:
 
@@ -38,7 +38,7 @@ let
   ];
 in
 if compatibilityRenderer then
-  callPackage ./herdr-app-source.nix { inherit herdr-core; }
+  callPackage ./herdr-app-source.nix { herdr-core = herdrCore; }
 else
   stdenv.mkDerivation {
     pname = "herdr-app";
@@ -87,7 +87,7 @@ else
       install -Dm644 LICENSE "$out/share/licenses/herdr-app/LICENSE"
       install -Dm644 THIRD-PARTY-NOTICES "$out/share/licenses/herdr-app/THIRD-PARTY-NOTICES"
       wrapProgram "$out/bin/herdr-app" \
-        --prefix PATH : ${lib.makeBinPath [ herdr-core ]} \
+        --prefix PATH : ${lib.makeBinPath [ herdrCore ]} \
         --suffix PATH : ${lib.makeBinPath [ xdg-utils ]} \
         --set-default WGPU_BACKEND gl
       runHook postInstall

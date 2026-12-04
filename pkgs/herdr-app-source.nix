@@ -22,6 +22,7 @@
   vulkan-loader,
   wayland,
   xdg-utils,
+  zstd,
   herdr-core,
 }:
 let
@@ -115,6 +116,7 @@ let
       freetype
       libxcb
       libxkbcommon
+      zstd
     ]
     ++ runtimeLibs;
     preBuild = ''
