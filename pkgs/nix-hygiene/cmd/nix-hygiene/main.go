@@ -20,7 +20,9 @@ var (
 	topLevelWithRe   = regexp.MustCompile(`^with\s+(pkgs|lib)\s*;`)
 	mdLinkRe         = regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)`)
 	pythonShebangRe  = regexp.MustCompile(`^#!.*\bpython[0-9.]*\b`)
-	inlinePythonRe   = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
+	inlinePythonRe         = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
+	xdphCustomPickerLineRe = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
+	xdphStablePickerPathRe = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -125,6 +127,15 @@ func checkNixFiles(root string) []string {
 					"%s:%d: [no-impure-nix] Found `%s`; use explicit flake inputs (`inputs.nixpkgs`) and host `system` from `machines.toml`.",
 					rel, lineno, m,
 				))
+			}
+			if m := xdphCustomPickerLineRe.FindStringSubmatch(code); m != nil {
+				val := strings.Trim(strings.TrimSpace(m[1]), `"'`)
+				if !xdphStablePickerPathRe.MatchString(val) {
+					errs = append(errs, fmt.Sprintf(
+						"%s:%d: [xdph-stable-picker-path] `custom_picker_binary` must point at a stable profile path (`/etc/profiles/per-user/<user>/bin/<bin>` or `/run/current-system/sw/bin/<bin>`), not `%s`; `xdg-desktop-portal-hyprland` reads `xdph.conf` once at startup and leaves store paths stale across upgrades.",
+						rel, lineno, val,
+					))
+				}
 			}
 		}
 		return nil
