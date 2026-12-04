@@ -109,8 +109,40 @@ func Digest(v any) (string, error) {
 }
 
 func RouteKey(rawURL string) (string, error) {
+	if canon, ok := CanonicalChatURL(rawURL); ok {
+		if id, idOK := ChatURLConversationID(canon); idOK {
+			return Digest("app/chat/" + id)
+		}
+	}
 	stripped := ChatURLStripRe.ReplaceAllString(rawURL, "")
 	return Digest(stripped)
+}
+
+// LegacyRouteAliasKey preserves exact persisted alias generation for unaliased previews across upgrades.
+func LegacyRouteAliasKey(rawURL string) (string, error) {
+	stripped := ChatURLStripRe.ReplaceAllString(rawURL, "")
+	return Digest(stripped)
+}
+
+// AudienceMatchesLandingURL verifies that landingCanon belongs to the same conversation as expectedCanon
+// and does not cross from a DM target into a /app/space/ landing URL.
+func AudienceMatchesLandingURL(targetKind, expectedCanon, landingCanon string) bool {
+	if !SameChatConversation(expectedCanon, landingCanon) {
+		return false
+	}
+	effectiveKind := targetKind
+	if effectiveKind == "" {
+		if strings.HasPrefix(expectedCanon, "https://chat.google.com/app/space/") {
+			effectiveKind = "space"
+		} else {
+			effectiveKind = "dm"
+		}
+	}
+	if (effectiveKind == "dm" || effectiveKind == "chat") &&
+		strings.HasPrefix(landingCanon, "https://chat.google.com/app/space/") {
+		return false
+	}
+	return true
 }
 
 // CanonicalChatURL normalizes chat.google.com conversation URLs.
@@ -179,6 +211,30 @@ func CanonicalChatURL(raw string) (string, bool) {
 		return "", false
 	}
 	return canon, true
+}
+
+// ChatURLConversationID extracts the conversation ID from a canonical chat.google.com URL.
+func ChatURLConversationID(canon string) (string, bool) {
+	for _, prefix := range []string{"https://chat.google.com/app/chat/", "https://chat.google.com/app/space/"} {
+		if strings.HasPrefix(canon, prefix) {
+			id := strings.TrimPrefix(canon, prefix)
+			if id != "" && !strings.Contains(id, "/") && chatURLIDRe.MatchString(id) {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
+// SameChatConversation returns true when two canonical chat URLs point to the same conversation ID,
+// allowing Google Chat's /app/space/<id> <-> /app/chat/<id> route canonicalization.
+func SameChatConversation(a, b string) bool {
+	if a == b {
+		return true
+	}
+	idA, okA := ChatURLConversationID(a)
+	idB, okB := ChatURLConversationID(b)
+	return okA && okB && idA == idB
 }
 
 func NormalizeSpace(s string) string {

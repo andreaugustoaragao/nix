@@ -1107,3 +1107,620 @@ func TestURLSelectorResolveReadAndSend(t *testing.T) {
 		t.Fatalf("expected mutually exclusive error, got %+v", comboRes)
 	}
 }
+
+func TestURLSpaceRedirectPreservesKindAndNavigatesOnce(t *testing.T) {
+	dir := t.TempDir()
+	fb := newDiscoveryFake(t)
+	fb.sidebar["spaces"] = []any{
+		map[string]any{
+			"url":   "https://chat.google.com/app/space/SYNTH_SPACE_01",
+			"title": "Synth Team",
+			"kind":  "space",
+		},
+	}
+	// Wrap runner so navigating to /app/space/SYNTH_SPACE_01 redirects to /app/chat/SYNTH_SPACE_01 (modern Google Chat behavior).
+	redirectRunner := &redirectFake{inner: fb, from: "https://chat.google.com/app/space/SYNTH_SPACE_01", to: "https://chat.google.com/app/chat/SYNTH_SPACE_01", title: "Synth Team - Chat"}
+
+	opts := discoveryOpts(t, dir, redirectRunner)
+	opts.Mode = "resolve-target"
+	opts.URL = "https://chat.google.com/app/space/SYNTH_SPACE_01"
+	res := Run(opts)
+	if res["outcome"] != "ok" {
+		t.Fatalf("resolve-target --url space redirect failed: %+v", res)
+	}
+	target, _ := asMap(res["target"])
+	if target["kind"] != "space" {
+		t.Fatalf("expected space kind preserved from sidebar, got %+v", target)
+	}
+	if target["url"] != "https://chat.google.com/app/chat/SYNTH_SPACE_01" {
+		t.Fatalf("expected canonicalized live URL, got %+v", target)
+	}
+	if redirectRunner.navCount != 1 {
+		t.Fatalf("expected single navigate for --url resolve-target, got %d", redirectRunner.navCount)
+	}
+}
+
+type redirectFake struct {
+	inner    *discoveryFake
+	from     string
+	to       string
+	title    string
+	navCount int
+}
+
+func (r *redirectFake) Run(args []string, input []byte, timeout time.Duration) ([]byte, error) {
+	if len(args) > 0 && args[0] == "action" {
+		var act map[string]any
+		if err := json.Unmarshal(input, &act); err == nil && act["type"] == "navigate" {
+			r.navCount++
+			if u, _ := act["url"].(string); u == r.from {
+				r.inner.dom["url"] = r.to
+				r.inner.dom["title"] = r.title
+				return Encode(map[string]any{"ok": true})
+			}
+		}
+	}
+	return r.inner.Run(args, input, timeout)
+}
+
+func TestSummaryIncludesDraftAndUploadMutationFlagsAndDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes.json")
+	state := filepath.Join(dir, "state")
+	writeRoutes(t, routes)
+	msg := filepath.Join(dir, "msg.json")
+	if err := AtomicWriteJSON(msg, map[string]any{
+		"version":      1,
+		"operation_id": "op-boundary-diag",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Hello with PNG"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	att := filepath.Join(dir, "card.png")
+	if err := os.WriteFile(att, []byte("PNG"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fb := newFakeBrowser(t, dir)
+	fb.onAction = func(act map[string]any, b *fakeBrowser) {
+		if act["type"] == "upload" {
+			b.dom["composer_boundary"] = "unsupported"
+			b.dom["composer_attachments"] = nil
+			b.dom["attachment_diagnostics"] = map[string]any{
+				"preconditions_ok": true,
+				"status":           "withheld",
+				"anomalies":        []any{"label_ungrounded"},
+			}
+		}
+	}
+	res := Run(Options{
+		Route:      "example",
+		Message:    msg,
+		Attach:     []string{att},
+		Send:       true,
+		RoutesFile: routes,
+		StateDir:   state,
+		Operation:  "op-boundary-diag",
+		Runner:     fb,
+		FastTests:  true,
+	})
+	if res["outcome"] != "needs_attention" || res["reason"] != "composer_boundary_unsupported" {
+		t.Fatalf("unexpected outcome: %+v", res)
+	}
+	if res["draft_written"] != true || res["upload_attempted"] != true || res["send_attempted"] != false {
+		t.Fatalf("expected mutation flags in Summary, got: %+v", res)
+	}
+	diag, ok := asMap(res["boundary_diagnostics"])
+	if !ok || diag["status"] != "withheld" {
+		t.Fatalf("expected sanitized boundary_diagnostics, got: %+v", res["boundary_diagnostics"])
+	}
+}
+
+func TestRouteKeyUnifiedAcrossSpaceAndChatURLsAndReconcilesSameIDEvidence(t *testing.T) {
+	kChat, err := RouteKey("https://chat.google.com/app/chat/SYNTH_SPACE_01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kSpace, err := RouteKey("https://chat.google.com/app/space/SYNTH_SPACE_01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kChat != kSpace {
+		t.Fatalf("RouteKey must match across /app/chat/ and /app/space/ for same ID: %s != %s", kChat, kSpace)
+	}
+
+	// Even when sidebar lists a DM entry BEFORE a Space entry for the same conversation ID,
+	// resolveURLTarget must reconcile all matches and preserve kind="space".
+	dir := t.TempDir()
+	fb := newDiscoveryFake(t)
+	fb.sidebar["dms"] = []any{
+		map[string]any{
+			"url":   "https://chat.google.com/app/chat/SYNTH_SPACE_01",
+			"title": "Synth Team",
+			"kind":  "dm",
+		},
+	}
+	fb.sidebar["spaces"] = []any{
+		map[string]any{
+			"url":   "https://chat.google.com/app/space/SYNTH_SPACE_01",
+			"title": "Synth Team",
+			"kind":  "space",
+		},
+	}
+	redirectRunner := &redirectFake{inner: fb, from: "https://chat.google.com/app/chat/SYNTH_SPACE_01", to: "https://chat.google.com/app/chat/SYNTH_SPACE_01", title: "Synth Team - Chat"}
+	opts := discoveryOpts(t, dir, redirectRunner)
+	opts.Mode = "resolve-target"
+	opts.URL = "https://chat.google.com/app/chat/SYNTH_SPACE_01"
+	res := Run(opts)
+	if res["outcome"] != "ok" {
+		t.Fatalf("resolve-target failed: %+v", res)
+	}
+	target, _ := asMap(res["target"])
+	if target["kind"] != "space" {
+		t.Fatalf("expected space kind after reconciling all same-ID sidebar rows, got %+v", target)
+	}
+}
+
+func TestLegacySpaceReservationBlocksChatURLAndDMRejectsSpaceEvidence(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a legacy pre-upgrade owner record using the old algorithm on a mixed-case host + trailing slash URL.
+	legacyRawURL := "https://CHAT.google.com/app/space/EXAMPLE/"
+	legacyOldKey, err := Digest(ChatURLStripRe.ReplaceAllString(legacyRawURL, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteJSON(filepath.Join(stateDir, "route-"+legacyOldKey+".json"), map[string]any{
+		"operation_id": "legacy-space-op",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyOpDir := filepath.Join(stateDir, "legacy-space-op")
+	if err := os.MkdirAll(legacyOpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteJSON(filepath.Join(legacyOpDir, "receipt.json"), map[string]any{
+		"operation_id": "legacy-space-op",
+		"request": map[string]any{
+			"route": map[string]any{"url": legacyRawURL},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	routes := filepath.Join(dir, "routes.json")
+	writeRoutes(t, routes)
+	msg := filepath.Join(dir, "msg.json")
+	if err := AtomicWriteJSON(msg, map[string]any{
+		"version":      1,
+		"operation_id": "new-chat-op",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Should be blocked by legacy space owner"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fb := newFakeBrowser(t, dir)
+	res := Run(Options{
+		Route:      "example",
+		Message:    msg,
+		RoutesFile: routes,
+		StateDir:   stateDir,
+		Operation:  "new-chat-op",
+		Runner:     fb,
+		FastTests:  true,
+	})
+	if res["reason"] != "route_owned_by_another_operation" {
+		t.Fatalf("expected legacy space reservation to block new op, got %+v", res)
+	}
+
+	// --dm must reject when sidebar also contains space evidence for the same conversation ID.
+	dfb := newDiscoveryFake(t)
+	dfb.sidebar["spaces"] = append(dfb.sidebar["spaces"].([]any), map[string]any{
+		"url":   "https://chat.google.com/app/space/EXAMPLE",
+		"title": "Example Space",
+		"kind":  "space",
+	})
+	dopts := discoveryOpts(t, dir, dfb)
+	dopts.Mode = "resolve-target"
+	dopts.DM = "peer@example.com"
+	dres := Run(dopts)
+	if dres["reason"] != "target_ambiguous" {
+		t.Fatalf("expected --dm to reject when same-ID space evidence exists, got %+v", dres)
+	}
+}
+
+func TestSavedDMRouteRejectsSpaceLandingURLInChecked(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes.json")
+	state := filepath.Join(dir, "state")
+	writeRoutes(t, routes)
+	msg := filepath.Join(dir, "msg.json")
+	if err := AtomicWriteJSON(msg, map[string]any{
+		"version":      1,
+		"operation_id": "dm-space-landing-reject",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Must reject space landing"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fb := newFakeBrowser(t, dir)
+	fb.dom["url"] = "https://chat.google.com/app/space/EXAMPLE"
+	res := Run(Options{
+		Route:      "example",
+		Message:    msg,
+		RoutesFile: routes,
+		StateDir:   state,
+		Operation:  "dm-space-landing-reject",
+		Runner:     fb,
+		FastTests:  true,
+	})
+	if res["reason"] != "route_or_title_changed" {
+		t.Fatalf("saved DM route landing on /app/space/ must fail route_or_title_changed, got %+v", res)
+	}
+}
+
+func TestSavedSpaceRouteWithoutKindAcceptedInChecked(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes.json")
+	state := filepath.Join(dir, "state")
+	if err := AtomicWriteJSON(routes, map[string]any{
+		"version": 1,
+		"routes": map[string]any{
+			"teamspace": map[string]any{
+				"url":           "https://chat.google.com/u/0/app/space/SPACE1",
+				"title":         "Team Space - Chat",
+				"account":       "aragao@avaya.com",
+				"account_label": "Google Account: Andre Aragao (aragao@avaya.com)",
+			},
+			"groupchat": map[string]any{
+				"url":           "https://chat.google.com/app/chat/SYNTH_SPACE_01",
+				"title":         "Synth Team - Chat",
+				"kind":          "group",
+				"account":       "aragao@avaya.com",
+				"account_label": "Google Account: Andre Aragao (aragao@avaya.com)",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg := filepath.Join(dir, "msg.json")
+	if err := AtomicWriteJSON(msg, map[string]any{
+		"version":      1,
+		"operation_id": "space-kindless-ok",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Saved space route without kind"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fb := newFakeBrowser(t, dir)
+	fb.dom["url"] = "https://chat.google.com/app/space/SPACE1"
+	fb.dom["title"] = "Team Space - Chat"
+	res := Run(Options{
+		Route:        "teamspace",
+		Message:      msg,
+		RoutesFile:   routes,
+		StateDir:     state,
+		Operation:    "space-kindless-ok",
+		ExpectedKind: "space",
+		Runner:       fb,
+		FastTests:    true,
+	})
+	if res["outcome"] != "preview" {
+		t.Fatalf("saved /u/0/app/space/ route omitting kind must succeed with ExpectedKind=space, got %+v", res)
+	}
+
+	// Saved alias with kind="group" on /app/chat/<id> must resolve as kind="space" in resolve-target.
+	dfb := newDiscoveryFake(t)
+	redirectRunner := &redirectFake{
+		inner: dfb,
+		from:  "https://chat.google.com/app/chat/SYNTH_SPACE_01",
+		to:    "https://chat.google.com/app/chat/SYNTH_SPACE_01",
+		title: "Synth Team - Chat",
+	}
+	ropts := discoveryOpts(t, dir, redirectRunner)
+	ropts.Mode = "resolve-target"
+	ropts.RoutesFile = routes
+	ropts.Route = "groupchat"
+	rres := Run(ropts)
+	if rres["outcome"] != "ok" {
+		t.Fatalf("resolve-target --route groupchat failed: %+v", rres)
+	}
+	rt, _ := asMap(rres["target"])
+	if rt["kind"] != "space" {
+		t.Fatalf("saved group alias on /app/chat/ must resolve as kind=space, got %+v", rt)
+	}
+}
+
+func TestReserveFailsClosedOnInvalidOrUnreadableLegacyOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ownerOpID  string
+		writeBadRc bool
+	}{
+		{name: "traversal_op_id", ownerOpID: "../escape"},
+		{name: "unreadable_receipt", ownerOpID: "corrupt-op-1", writeBadRc: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stateDir := filepath.Join(dir, "state")
+			if err := os.MkdirAll(stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := AtomicWriteJSON(filepath.Join(stateDir, "route-"+strings.Repeat("0", 64)+".json"), map[string]any{
+				"operation_id": tc.ownerOpID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.writeBadRc {
+				opDir := filepath.Join(stateDir, tc.ownerOpID)
+				if err := os.MkdirAll(opDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(opDir, "receipt.json"), []byte("{corrupt"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			routes := filepath.Join(dir, "routes.json")
+			writeRoutes(t, routes)
+			msg := filepath.Join(dir, "msg.json")
+			if err := AtomicWriteJSON(msg, map[string]any{
+				"version":      1,
+				"operation_id": "clean-op-1",
+				"blocks":       []any{map[string]any{"type": "text", "text": "Must fail closed"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			fb := newFakeBrowser(t, dir)
+			res := Run(Options{
+				Route:      "example",
+				Message:    msg,
+				RoutesFile: routes,
+				StateDir:   stateDir,
+				Operation:  "clean-op-1",
+				Runner:     fb,
+				FastTests:  true,
+			})
+			if res["reason"] != "route_owned_by_another_operation" {
+				t.Fatalf("%s: expected fail-closed route_owned_by_another_operation, got %+v", tc.name, res)
+			}
+		})
+	}
+}
+
+func TestResumeCanonicalOwnerStillBlockedByConflictingLegacySpaceOwner(t *testing.T) {
+	dir := t.TempDir()
+	// Use a bracketed state dir name to also verify os.ReadDir does not treat stateDir as a glob pattern.
+	stateDir := filepath.Join(dir, "state[1]")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chatKey, err := RouteKey("https://chat.google.com/app/chat/EXAMPLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteJSON(filepath.Join(stateDir, "route-"+chatKey+".json"), map[string]any{
+		"operation_id": "resume-chat-op",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyRawURL := "https://chat.google.com/app/space/EXAMPLE"
+	legacyOldKey, err := Digest(ChatURLStripRe.ReplaceAllString(legacyRawURL, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteJSON(filepath.Join(stateDir, "route-"+legacyOldKey+".json"), map[string]any{
+		"operation_id": "conflicting-space-op",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyOpDir := filepath.Join(stateDir, "conflicting-space-op")
+	if err := os.MkdirAll(legacyOpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteJSON(filepath.Join(legacyOpDir, "receipt.json"), map[string]any{
+		"operation_id": "conflicting-space-op",
+		"request": map[string]any{
+			"route": map[string]any{"url": legacyRawURL},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	routes := filepath.Join(dir, "routes.json")
+	writeRoutes(t, routes)
+	msg := filepath.Join(dir, "msg.json")
+	if err := AtomicWriteJSON(msg, map[string]any{
+		"version":      1,
+		"operation_id": "resume-chat-op",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Must detect conflicting legacy space owner"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fb := newFakeBrowser(t, dir)
+	res := Run(Options{
+		Route:      "example",
+		Message:    msg,
+		RoutesFile: routes,
+		StateDir:   stateDir,
+		Operation:  "resume-chat-op",
+		Runner:     fb,
+		FastTests:  true,
+	})
+	if res["reason"] != "route_owned_by_another_operation" {
+		t.Fatalf("expected conflicting legacy space owner to block resuming canonical owner, got %+v", res)
+	}
+}
+
+func TestConfiguredDMSelectedBySpaceURLRedirectStaysDM(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes.json")
+	writeRoutes(t, routes)
+	fb := newDiscoveryFake(t)
+	redirectRunner := &redirectFake{
+		inner: fb,
+		from:  "https://chat.google.com/app/space/EXAMPLE",
+		to:    "https://chat.google.com/app/chat/EXAMPLE",
+		title: "Example Person - Chat",
+	}
+	opts := discoveryOpts(t, dir, redirectRunner)
+	opts.Mode = "resolve-target"
+	opts.RoutesFile = routes
+	opts.URL = "https://chat.google.com/app/space/EXAMPLE"
+	res := Run(opts)
+	if res["outcome"] != "ok" {
+		t.Fatalf("resolve-target failed: %+v", res)
+	}
+	target, _ := asMap(res["target"])
+	if target["kind"] != "dm" {
+		t.Fatalf("configured DM selected via redirecting /app/space/ URL must stay kind=dm, got %+v", target)
+	}
+	sendRoute := targetToRoute(mapToTarget(target), "aragao@avaya.com")
+	if sendRoute["kind"] != "dm" {
+		t.Fatalf("send route for configured DM must stay kind=dm (never group), got %+v", sendRoute)
+	}
+}
+
+func TestSpaceURLSelectorRejectsConfiguredDMAndMultiPeerRedirect(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes.json")
+	writeRoutes(t, routes)
+
+	// 1. --space with a redirecting /app/space/ URL for a configured DM must fail (never escalate to space/group).
+	fb := newDiscoveryFake(t)
+	redirectRunner := &redirectFake{
+		inner: fb,
+		from:  "https://chat.google.com/app/space/EXAMPLE",
+		to:    "https://chat.google.com/app/chat/EXAMPLE",
+		title: "Example Person - Chat",
+	}
+	spaceOpts := discoveryOpts(t, dir, redirectRunner)
+	spaceOpts.Mode = "resolve-target"
+	spaceOpts.RoutesFile = routes
+	spaceOpts.Space = "https://chat.google.com/app/space/EXAMPLE"
+	spaceRes := Run(spaceOpts)
+	if spaceRes["outcome"] == "ok" {
+		t.Fatalf("--space URL for configured DM must be rejected, got %+v", spaceRes)
+	}
+
+	// 2. Unconfigured /app/space/ -> /app/chat/ redirect with multi-peer sidebar evidence must fail target_ambiguous.
+	fb2 := newDiscoveryFake(t)
+	fb2.sidebar["dms"] = []any{
+		map[string]any{
+			"url":        "https://chat.google.com/app/chat/GROUPDM1",
+			"title":      "Group DM",
+			"kind":       "dm",
+			"peer_count": 3,
+		},
+	}
+	redirectRunner2 := &redirectFake{
+		inner: fb2,
+		from:  "https://chat.google.com/app/space/GROUPDM1",
+		to:    "https://chat.google.com/app/chat/GROUPDM1",
+		title: "Group DM - Chat",
+	}
+	urlOpts := discoveryOpts(t, dir, redirectRunner2)
+	urlOpts.Mode = "resolve-target"
+	urlOpts.URL = "https://chat.google.com/app/space/GROUPDM1"
+	urlRes := Run(urlOpts)
+	if urlRes["reason"] != "target_ambiguous" {
+		t.Fatalf("multi-peer /app/space/ -> /app/chat/ redirect must fail target_ambiguous, got %+v", urlRes)
+	}
+}
+
+func TestUnverifiedSpaceRedirectAndNamedSpaceSavedDMConflict(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Unconfigured /app/space/<id> absent from sidebar redirecting to /app/chat/<id> must fail target_ambiguous.
+	fb := newDiscoveryFake(t)
+	redirectRunner := &redirectFake{
+		inner: fb,
+		from:  "https://chat.google.com/app/space/UNKNOWN99",
+		to:    "https://chat.google.com/app/chat/UNKNOWN99",
+		title: "Unknown Chat - Chat",
+	}
+	uopts := discoveryOpts(t, dir, redirectRunner)
+	uopts.Mode = "resolve-target"
+	uopts.URL = "https://chat.google.com/app/space/UNKNOWN99"
+	ures := Run(uopts)
+	if ures["reason"] != "target_ambiguous" {
+		t.Fatalf("unverified /app/space/ -> /app/chat/ redirect must fail target_ambiguous, got %+v", ures)
+	}
+
+	// 2. --space NAME matching a sidebar space whose ID conflicts with a saved DM route must fail target_ambiguous.
+	routes := filepath.Join(dir, "routes.json")
+	writeRoutes(t, routes)
+	fb2 := newDiscoveryFake(t)
+	fb2.sidebar["spaces"] = append(fb2.sidebar["spaces"].([]any), map[string]any{
+		"url":   "https://chat.google.com/app/space/EXAMPLE",
+		"title": "Conflicting Named Space",
+		"kind":  "space",
+	})
+	sopts := discoveryOpts(t, dir, fb2)
+	sopts.Mode = "resolve-target"
+	sopts.RoutesFile = routes
+	sopts.Space = "Conflicting Named Space"
+	sres := Run(sopts)
+	if sres["reason"] != "target_ambiguous" {
+		t.Fatalf("--space NAME conflicting with saved DM route must fail target_ambiguous, got %+v", sres)
+	}
+
+	// 3. Unconfigured /app/space/ -> /app/chat/ redirect with matching sidebar row having peer_count=0 and no email
+	// must fail target_ambiguous (no verified single peer).
+	fb3 := newDiscoveryFake(t)
+	fb3.sidebar["dms"] = append(fb3.sidebar["dms"].([]any), map[string]any{
+		"url":        "https://chat.google.com/app/chat/ZEROPEER1",
+		"title":      "Unlabeled Chat",
+		"kind":       "dm",
+		"peer_count": 0,
+	})
+	redirectRunner3 := &redirectFake{
+		inner: fb3,
+		from:  "https://chat.google.com/app/space/ZEROPEER1",
+		to:    "https://chat.google.com/app/chat/ZEROPEER1",
+		title: "Unlabeled Chat - Chat",
+	}
+	zopts := discoveryOpts(t, dir, redirectRunner3)
+	zopts.Mode = "resolve-target"
+	zopts.URL = "https://chat.google.com/app/space/ZEROPEER1"
+	zres := Run(zopts)
+	if zres["reason"] != "target_ambiguous" {
+		t.Fatalf("peer_count=0 unlabeled /app/space/ -> /app/chat/ redirect must fail target_ambiguous, got %+v", zres)
+	}
+}
+
+func TestExpectedKindRejectsAudienceDriftAtDispatch(t *testing.T) {
+	dir := t.TempDir()
+	msgFile := filepath.Join(dir, "send.json")
+	if err := AtomicWriteJSON(msgFile, map[string]any{
+		"version":      1,
+		"operation_id": "expected-kind-drift-01",
+		"blocks":       []any{map[string]any{"type": "text", "text": "Must reject DM-to-space drift"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// At dispatch time, sidebar shows SYNTH_SPACE_01 as a space while operator approved kind="dm".
+	fb := newDiscoveryFake(t)
+	fb.sidebar["spaces"] = []any{
+		map[string]any{
+			"url":   "https://chat.google.com/app/space/SYNTH_SPACE_01",
+			"title": "Synth Team",
+			"kind":  "space",
+		},
+	}
+	redirectRunner := &redirectFake{
+		inner: fb,
+		from:  "https://chat.google.com/app/chat/SYNTH_SPACE_01",
+		to:    "https://chat.google.com/app/chat/SYNTH_SPACE_01",
+		title: "Synth Team - Chat",
+	}
+	opts := discoveryOpts(t, dir, redirectRunner)
+	opts.Mode = ""
+	opts.URL = "https://chat.google.com/app/chat/SYNTH_SPACE_01"
+	opts.ExpectedURL = "https://chat.google.com/app/chat/SYNTH_SPACE_01"
+	opts.ExpectedKind = "dm"
+	opts.Message = msgFile
+	opts.Send = true
+	opts.Operation = "expected-kind-drift-01"
+	opts.LockDir = t.TempDir()
+	res := Run(opts)
+	if res["reason"] != "target_kind_mismatch" {
+		t.Fatalf("expected target_kind_mismatch on DM->space audience drift, got %+v", res)
+	}
+}

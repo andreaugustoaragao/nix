@@ -35,10 +35,13 @@ const sidebarScanScript = `(() => {
     return a.offsetParent !== null || r.width > 0;
   };
   const inNav = a => {
-    if (a.closest('[role="main"], [role="group"][data-id]')) return false;
+    if (a.closest('main, [role="main"], [role="dialog"], [role="alertdialog"], [role="group"][data-id], [role="textbox"]')) return false;
     const nav = a.closest('nav, [role="navigation"]');
-    if (!nav || nav === a) return false;
-    return nav.contains(a);
+    if (nav && nav !== a && nav.contains(a)) return true;
+    const list = a.closest('[role="list"]');
+    if (!list || list === a || !list.contains(a)) return false;
+    const chatSidebar = list.parentElement?.closest('c-wiz[aria-label="Chat"]');
+    return !!chatSidebar && chatSidebar.contains(list);
   };
   const collectEmails = root => {
     const out = new Set();
@@ -574,10 +577,10 @@ func resolveDMTarget(opts Options, sess *discoverySession, live []chatTarget) (c
 		if len(routeMatches) == 1 {
 			rm := routeMatches[0]
 			for _, lt := range live {
-				if lt.URL == rm.URL && (lt.PeerCount > 1 || (lt.Email != "" && !strings.EqualFold(lt.Email, email))) {
+				if SameChatConversation(lt.URL, rm.URL) && (lt.Kind == "space" || lt.PeerCount > 1 || (lt.Email != "" && !strings.EqualFold(lt.Email, email))) {
 					return chatTarget{}, Stop("target_ambiguous")
 				}
-				if dmMatchesPeer(lt, email) && lt.URL != rm.URL {
+				if dmMatchesPeer(lt, email) && !SameChatConversation(lt.URL, rm.URL) {
 					return chatTarget{}, Stop("target_ambiguous")
 				}
 			}
@@ -596,7 +599,13 @@ func resolveDMTarget(opts Options, sess *discoverySession, live []chatTarget) (c
 	if len(liveMatches) > 1 {
 		return chatTarget{}, Stop("target_ambiguous")
 	}
-	return liveMatches[0], nil
+	chosen := liveMatches[0]
+	for _, lt := range live {
+		if SameChatConversation(lt.URL, chosen.URL) && (lt.Kind == "space" || lt.PeerCount > 1) {
+			return chatTarget{}, Stop("target_ambiguous")
+		}
+	}
+	return chosen, nil
 }
 
 func resolveSpaceTarget(opts Options, sess *discoverySession, live []chatTarget) (chatTarget, error) {
@@ -613,26 +622,17 @@ func resolveSpaceTarget(opts Options, sess *discoverySession, live []chatTarget)
 		if !ok || !strings.HasPrefix(canon, "https://chat.google.com/app/space/") {
 			return chatTarget{}, Stop("target_not_found")
 		}
-		if err := sess.navigate(canon); err != nil {
-			return chatTarget{}, err
-		}
-		dom, err := sess.probe()
+		urlOpts := opts
+		urlOpts.URL = canon
+		urlOpts.Space = ""
+		target, err := resolveURLTarget(urlOpts, sess, live)
 		if err != nil {
 			return chatTarget{}, err
 		}
-		if err := verifyDOMURL(dom); err != nil {
-			return chatTarget{}, err
-		}
-		if _, err := verifySingleAccount(dom, effectiveAccount(opts)); err != nil {
-			return chatTarget{}, err
-		}
-		pageURL, _ := asString(dom["url"])
-		canonPage, ok := CanonicalChatURL(pageURL)
-		if !ok || canonPage != canon {
+		if target.Kind != "space" {
 			return chatTarget{}, Stop("target_not_found")
 		}
-		title, _ := asString(dom["title"])
-		return chatTarget{URL: canon, Title: title, PageTitle: title, Kind: "space"}, nil
+		return target, nil
 	}
 	wantName := strings.TrimSpace(input)
 	var exact []chatTarget
@@ -645,12 +645,40 @@ func resolveSpaceTarget(opts Options, sess *discoverySession, live []chatTarget)
 		}
 	}
 	if len(exact) == 1 {
-		return exact[0], nil
+		urlOpts := opts
+		urlOpts.URL = exact[0].URL
+		urlOpts.Space = ""
+		target, err := resolveURLTarget(urlOpts, sess, live)
+		if err != nil {
+			return chatTarget{}, err
+		}
+		if target.Kind != "space" {
+			return chatTarget{}, Stop("target_not_found")
+		}
+		if target.ConfigTitle == "" && exact[0].Title != "" {
+			target.Title = exact[0].Title
+		}
+		return target, nil
 	}
 	if len(exact) > 1 {
 		return chatTarget{}, Stop("target_ambiguous")
 	}
 	return chatTarget{}, Stop("target_not_found")
+}
+
+func routeAudienceKind(route map[string]any, rawURL string) string {
+	if rk, rok := asString(route["kind"]); rok {
+		switch strings.ToLower(strings.TrimSpace(rk)) {
+		case "group", "space":
+			return "space"
+		case "dm", "chat":
+			return "dm"
+		}
+	}
+	if canon, ok := CanonicalChatURL(rawURL); ok {
+		return kindFromCanonicalURL(canon)
+	}
+	return kindFromCanonicalURL(rawURL)
 }
 
 func resolveRouteTarget(opts Options) (chatTarget, error) {
@@ -666,8 +694,11 @@ func resolveRouteTarget(opts Options) (chatTarget, error) {
 	if err := verifyRouteAccount(route, effectiveAccount(opts)); err != nil {
 		return chatTarget{}, err
 	}
-	kind := kindFromCanonicalURL(canon)
+	kind := routeAudienceKind(route, canon)
 	peer := routePeerEmail(route)
+	if kind == "space" {
+		peer = ""
+	}
 	return chatTarget{
 		URL:          canon,
 		Title:        stringVal(route["title"]),
@@ -695,9 +726,12 @@ func resolveURLTarget(opts Options, sess *discoverySession, live []chatTarget) (
 	}
 	acct := effectiveAccount(opts)
 	target := chatTarget{URL: canon, Kind: kind, Account: acct}
+	var configKind string
+	// Use shared routeAudienceKind across alias, URL, and dispatch paths.
 	if _, statErr := os.Stat(opts.RoutesFile); statErr == nil {
 		if routes, rerr := loadAllRoutes(opts.RoutesFile); rerr == nil {
 			var matchedAliases []string
+			matchedCanon := make(map[string]string)
 			for alias, route := range routes {
 				routeAccount, _ := asString(route["account"])
 				if !strings.EqualFold(strings.TrimSpace(routeAccount), acct) {
@@ -705,10 +739,11 @@ func resolveURLTarget(opts Options, sess *discoverySession, live []chatTarget) (
 				}
 				rURL, _ := asString(route["url"])
 				rCanon, rok := CanonicalChatURL(rURL)
-				if !rok || rCanon != canon {
+				if !rok || !SameChatConversation(rCanon, canon) {
 					continue
 				}
 				matchedAliases = append(matchedAliases, alias)
+				matchedCanon[alias] = rCanon
 			}
 			sort.Strings(matchedAliases)
 			if len(matchedAliases) == 1 {
@@ -719,21 +754,56 @@ func resolveURLTarget(opts Options, sess *discoverySession, live []chatTarget) (
 				target.ConfigTitle = stringVal(route["title"])
 				target.Email = routePeerEmail(route)
 				target.AccountLabel = stringVal(route["account_label"])
+				configKind = routeAudienceKind(route, matchedCanon[alias])
+				target.Kind = configKind
+			} else if len(matchedAliases) > 1 {
+				var commonTitle string
+				for i, alias := range matchedAliases {
+					route := routes[alias]
+					tTitle := strings.TrimSpace(stringVal(route["title"]))
+					tKind := routeAudienceKind(route, matchedCanon[alias])
+					if i == 0 {
+						commonTitle = tTitle
+						configKind = tKind
+					} else if tTitle != commonTitle || tKind != configKind {
+						return chatTarget{}, Stop("target_ambiguous")
+					}
+				}
+				target.Kind = configKind
+				if commonTitle != "" {
+					target.Title = commonTitle
+					target.ConfigTitle = commonTitle
+				}
 			}
 		}
 	}
+	var matchedEmails []string
+	sidebarHasSpace := false
+	sidebarHasSinglePeerDM := false
 	for _, lt := range live {
-		if lt.URL != canon {
+		if !SameChatConversation(lt.URL, canon) {
 			continue
 		}
-		if target.Email == "" && lt.Email != "" {
-			target.Email = lt.Email
+		if lt.Kind == "space" {
+			sidebarHasSpace = true
+			if configKind == "dm" {
+				return chatTarget{}, Stop("target_ambiguous")
+			}
+			target.Kind = "space"
+		} else if lt.PeerCount == 1 && lt.Email != "" {
+			sidebarHasSinglePeerDM = true
+		}
+		if lt.Email != "" {
+			matchedEmails = append(matchedEmails, lt.Email)
 		}
 		if lt.PeerCount > target.PeerCount {
 			target.PeerCount = lt.PeerCount
 		}
-		break
 	}
+	if configKind == "dm" && target.PeerCount > 1 {
+		return chatTarget{}, Stop("target_ambiguous")
+	}
+	// Reconcile target.Email after landing-page target.Kind is finalized below.
 	if err := sess.navigate(canon); err != nil {
 		return chatTarget{}, err
 	}
@@ -751,12 +821,36 @@ func resolveURLTarget(opts Options, sess *discoverySession, live []chatTarget) (
 	}
 	pageURL, _ := asString(dom["url"])
 	canonPage, ok := CanonicalChatURL(pageURL)
-	if !ok || canonPage != canon {
+	if !ok || !SameChatConversation(canonPage, canon) {
 		return chatTarget{}, Stop("target_not_found")
 	}
+	if strings.HasPrefix(canonPage, "https://chat.google.com/app/space/") {
+		if configKind == "dm" || (target.ConfigTitle != "" && isDMKind(target.Kind)) {
+			return chatTarget{}, Stop("target_not_found")
+		}
+		target.Kind = "space"
+	} else if configKind == "" && !sidebarHasSpace {
+		if target.PeerCount > 1 {
+			return chatTarget{}, Stop("target_ambiguous")
+		}
+		// Cross-prefix /app/space/ -> /app/chat/ redirect with neither configured nor sidebar evidence is ambiguous.
+		if kind == "space" && !sidebarHasSinglePeerDM {
+			return chatTarget{}, Stop("target_ambiguous")
+		}
+		target.Kind = "dm"
+	}
+	if target.Kind == "space" {
+		target.Email = ""
+	} else if target.Email == "" && len(matchedEmails) == 1 {
+		target.Email = matchedEmails[0]
+	}
+	target.URL = canonPage
 	liveTitle, _ := asString(dom["title"])
 	liveTitle = strings.TrimSpace(liveTitle)
 	target.PageTitle = liveTitle
+	if target.ConfigTitle != "" && (liveTitle == "" || !titlesCompatible(target.ConfigTitle, liveTitle)) {
+		return chatTarget{}, Stop("route_or_title_changed")
+	}
 	if target.ConfigTitle == "" {
 		target.Title = liveTitle
 	}
@@ -827,7 +921,7 @@ func ResolveTarget(opts Options) map[string]any {
 		if target.AccountLabel == "" {
 			target.AccountLabel = accountLabel
 		}
-		if isDMKind(target.Kind) || target.Kind == "space" {
+		if opts.URL == "" && opts.Space == "" && (isDMKind(target.Kind) || target.Kind == "space") {
 			if err := sess.navigate(target.URL); err != nil {
 				return nil, err
 			}
@@ -845,9 +939,10 @@ func ResolveTarget(opts Options) map[string]any {
 			}
 			pageURL, _ := asString(page["url"])
 			canon, ok := CanonicalChatURL(pageURL)
-			if !ok || canon != target.URL {
+			if !ok || !AudienceMatchesLandingURL(target.Kind, target.URL, canon) {
 				return nil, Stop("target_not_found")
 			}
+			target.URL = canon
 			liveTitle, _ := asString(page["title"])
 			liveTitle = strings.TrimSpace(liveTitle)
 			target.PageTitle = liveTitle
@@ -933,8 +1028,10 @@ func ReadRecent(opts Options) map[string]any {
 		if err != nil {
 			return nil, err
 		}
-		if err := sess.navigate(target.URL); err != nil {
-			return nil, err
+		if opts.URL == "" && opts.Space == "" {
+			if err := sess.navigate(target.URL); err != nil {
+				return nil, err
+			}
 		}
 		dom, err := sess.probe()
 		if err != nil {
@@ -948,9 +1045,10 @@ func ReadRecent(opts Options) map[string]any {
 		}
 		pageURL, _ := asString(dom["url"])
 		canon, ok := CanonicalChatURL(pageURL)
-		if !ok || canon != target.URL {
+		if !ok || !AudienceMatchesLandingURL(target.Kind, target.URL, canon) {
 			return nil, Stop("target_not_found")
 		}
+		target.URL = canon
 		title, _ := asString(dom["title"])
 		if target.Title != "" {
 			okTitle := title == target.Title || strings.HasPrefix(title, target.Title+" - ")
@@ -1056,7 +1154,7 @@ func discoveryAlias(target chatTarget) string {
 	if target.Alias != "" && TokenRe.MatchString(target.Alias) {
 		return target.Alias
 	}
-	key, err := RouteKey(target.URL)
+	key, err := LegacyRouteAliasKey(target.URL)
 	if err != nil {
 		return "auto"
 	}
