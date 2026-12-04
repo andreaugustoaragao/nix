@@ -738,7 +738,10 @@ let
           "lib/lifecycle.ts"
         ];
         compilerOptions = {
-          baseUrl = "${agents.pi}/lib/node_modules";
+          paths = {
+            "typebox/value" = [ "${agents.pi}/lib/node_modules/typebox/build/value/index.d.mts" ];
+            "*" = [ "${agents.pi}/lib/node_modules/*" ];
+          };
           typeRoots = [ "${agents.pi}/lib/node_modules/@types" ];
         };
       }

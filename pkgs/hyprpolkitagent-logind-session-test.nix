@@ -1,27 +1,30 @@
 {
   stdenv,
   pkg-config,
-  qt6,
+  sdbus-cpp_2,
+  systemd,
   dbus,
   src,
   patches,
 }:
 stdenv.mkDerivation {
   pname = "hyprpolkitagent-logind-session-test";
-  version = "1";
+  version = "2";
   inherit src patches;
 
   nativeBuildInputs = [
     pkg-config
     dbus
   ];
-  buildInputs = [ qt6.qtbase ];
-  dontWrapQtApps = true;
+  buildInputs = [
+    sdbus-cpp_2
+    systemd
+  ];
 
   buildPhase = ''
     runHook preBuild
-    $CXX -std=c++17 -fPIC -I. ${./hyprpolkitagent-logind-session.test.cpp} \
-      -o logind-session-test $(pkg-config --cflags --libs Qt6Core Qt6DBus)
+    $CXX -std=c++23 -fPIC -I. ${./hyprpolkitagent-logind-session.test.cpp} \
+      -o logind-session-test $(pkg-config --cflags --libs sdbus-c++ libsystemd)
     runHook postBuild
   '';
 

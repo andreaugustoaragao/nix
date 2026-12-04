@@ -2,7 +2,7 @@
   description = "NixOS + nix-darwin configuration for a handful of personal hosts ";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # Pin ttfx to the upstream revision used by the screensaver.
     ttfx-src = {
       url = "github:omacom/ttfx/921bd551c308c235e01c5867f0199efe0691c271";
@@ -17,7 +17,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
-    # Tracks nixpkgs-unstable for packages we want fresher than 26.05
+    # Tracks nixpkgs-unstable for packages we want fresher than 26.11
     # (niri, zellij, pipewire). See `unstable-pkgs` consumers across
     # system/ and home/.
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -33,7 +33,7 @@
     nixpkgs-gnome48.url = "github:NixOS/nixpkgs/nixos-25.05";
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -43,7 +43,7 @@
     };
 
     nix-darwin = {
-      url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+      url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -891,6 +891,18 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/system/niri-session.test.py
                 touch "$out"
               '';
+          display-manager =
+            pkgs.runCommand "check-display-manager"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.python3
+                ];
+              }
+              ''
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/system/display-manager.test.py
+                touch "$out"
+              '';
           dev-browser-mcp = self.packages.${system}.browser-task.tests.protocol;
           browser-task-failures = self.packages.${system}.browser-task.tests.failure-modes;
           pi-task =
@@ -925,16 +937,23 @@
                 PI_MANAGED_EXTENSIONS = piManagedExtensions;
               }
               ''
-                tsc -p ${self.outPath}/home/cli/tsconfig.json --noEmit \
-                  --baseUrl "$PI_EXTENSION_NODE_MODULES" --typeRoots "$PI_EXTENSION_NODE_MODULES/@types"
-                python3 - ${self.outPath}/home/cli/tsconfig.json "$PI_MANAGED_EXTENSIONS" "$PI_EXTENSION_NODE_MODULES" <<'PYTHON'
-                import json, pathlib, sys
-                config = json.loads(pathlib.Path(sys.argv[1]).read_text())
-                config["files"] = [str(path) for path in pathlib.Path(sys.argv[2]).glob("*.ts")]
-                config["compilerOptions"]["baseUrl"] = sys.argv[3]
-                config["compilerOptions"]["typeRoots"] = [sys.argv[3] + "/@types"]
-                pathlib.Path("tsconfig.rendered.json").write_text(json.dumps(config))
+                python3 - ${self.outPath}/home/cli/tsconfig.json ${self.outPath}/home/cli "$PI_MANAGED_EXTENSIONS" "$PI_EXTENSION_NODE_MODULES" <<'PYTHON'
+                import copy, json, pathlib, sys
+                base = json.loads(pathlib.Path(sys.argv[1]).read_text())
+                src_dir, managed_dir, node_modules = sys.argv[2:5]
+                base["compilerOptions"]["paths"] = {
+                    "typebox/value": [f"{node_modules}/typebox/build/value/index.d.mts"],
+                    "*": [f"{node_modules}/*"],
+                }
+                base["compilerOptions"]["typeRoots"] = [f"{node_modules}/@types"]
+                src_cfg = copy.deepcopy(base)
+                src_cfg["files"] = [f"{src_dir}/{f}" for f in base["files"]]
+                pathlib.Path("tsconfig.source.json").write_text(json.dumps(src_cfg))
+                rendered_cfg = copy.deepcopy(base)
+                rendered_cfg["files"] = [str(p) for p in pathlib.Path(managed_dir).glob("*.ts")]
+                pathlib.Path("tsconfig.rendered.json").write_text(json.dumps(rendered_cfg))
                 PYTHON
+                tsc -p tsconfig.source.json --noEmit
                 tsc -p tsconfig.rendered.json --noEmit
                 ${pkgs.lib.getExe browserTask} schema > browser-schema.json
                 node --input-type=module - "$PI_EXTENSION_NODE_MODULES" "$PI_MANAGED_EXTENSIONS" <<'JS'
@@ -1284,6 +1303,17 @@
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = self.packages.${system}.vaultctl;
+          niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
+          fulcrum-vault-v2 = self.packages.${system}.fulcrum-vault-v2;
+          lan-mouse = builtins.head (
+            builtins.filter (p: (p.pname or "") == "lan-mouse")
+              (
+                if system == "x86_64-linux" then
+                  self.nixosConfigurations.workstation
+                else
+                  self.nixosConfigurations.prl-dev-vm
+              ).config.home-manager.users.aragao.home.packages
+          );
           drv-isolation =
             let
               vaultPkg = self.packages.${system}.fulcrum-vault-v2;
@@ -1347,6 +1377,14 @@
               test ! -e ${wiPkg.filteredSrc}/services/shared-vault
               touch "$out"
             '';
+        }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          tyler = builtins.head (
+            builtins.filter (
+              p: (p.pname or "") == "tyler"
+            ) self.nixosConfigurations.workstation.config.home-manager.users.aragao.home.packages
+          );
+          nix-flake-check = self.packages.${system}.nix-flake-check;
         }
       );
     };

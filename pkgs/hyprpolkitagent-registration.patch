@@ -1,172 +1,149 @@
---- a/src/core/Agent.cpp
-+++ b/src/core/Agent.cpp
-@@ -3,6 +3,9 @@
- #include <polkitagent/polkitagent.h>
- #include <print>
- #include <QtCore/QString>
-+#include <QtCore/QTimer>
-+#include <algorithm>
-+#include "LogindSession.hpp"
- using namespace Qt::Literals::StringLiterals;
- 
- #include "Agent.hpp"
-@@ -17,10 +20,8 @@
- }
- 
- bool CAgent::start() {
--    sessionSubject = makeShared<PolkitQt1::UnixSessionSubject>(getpid());
--
--    listener.registerListener(*sessionSubject, "/org/hyprland/PolicyKit1/AuthenticationAgent");
--
-+    // QApplication installs Qt's glib dispatcher before registration, so the
-+    // system-bus connection and a retry timer share that event loop.
-     int          argc = 1;
-     char*        argv = (char*)"hyprpolkitagent";
-     QApplication app(argc, &argv);
-@@ -28,6 +29,48 @@
-     app.setApplicationName("Hyprland Polkit Agent");
-     QGuiApplication::setQuitOnLastWindowClosed(false);
- 
-+    // Retry only a failed initial registerListener. Success leaves Polkit's
-+    // notify::owner handler in place; a second register would replace it.
-+    QTimer registrationTimer;
-+    registrationTimer.setSingleShot(true);
-+    int delayMs = 1000;
-+
-+    const auto tryRegister = [&]() -> bool {
-+        sessionSubject = makeShared<PolkitQt1::UnixSessionSubject>(getpid());
-+        if (!sessionSubject->isValid()) {
-+            // hidepid can hide /proc/1/cgroup, which libsystemd needs even
-+            // to resolve our own PID. Ask logind for this PID's session;
-+            // never trust XDG_SESSION_ID or choose another user's display.
-+            const QString id = logindSessionForProcess(getpid());
-+            if (!id.isEmpty())
-+                sessionSubject = makeShared<PolkitQt1::UnixSessionSubject>(id);
-+        }
-+        if (!sessionSubject->isValid()) {
-+            std::print(stderr, "hyprpolkitagent: no logind session subject; authentication agent registration failed\n");
-+            return false;
-+        }
-+        if (listener.registerListener(*sessionSubject, "/org/hyprland/PolicyKit1/AuthenticationAgent")) {
-+            std::print(stderr, "hyprpolkitagent: authentication agent registered\n");
-+            return true;
-+        }
-+        std::print(stderr, "hyprpolkitagent: authentication agent registration failed\n");
-+        return false;
-+    };
-+
-+    if (!tryRegister()) {
-+        registrationTimer.callOnTimeout(&registrationTimer, [&] {
-+            if (tryRegister()) {
-+                registrationTimer.stop();
-+                return;
-+            }
-+            delayMs = std::min(delayMs * 2, 30000);
-+            registrationTimer.setInterval(delayMs);
-+            registrationTimer.start();
-+        });
-+        registrationTimer.setInterval(delayMs);
-+        registrationTimer.start();
-+    }
-+
-     app.exec();
- 
-     return true;
---- /dev/null
-+++ b/src/core/LogindSession.hpp
-@@ -0,0 +1,87 @@
+diff -r a/src/core/LogindSession.hpp b/src/core/LogindSession.hpp
+--- a/src/core/LogindSession.hpp	1969-12-31 17:00:00.000000000 -0700
++++ b/src/core/LogindSession.hpp	2026-12-04 08:15:30.650144315 -0700
+@@ -0,0 +1,89 @@
 +#pragma once
 +
-+#include <QtCore/QString>
-+#include <QtDBus/QDBusArgument>
-+#include <QtDBus/QDBusConnection>
-+#include <QtDBus/QDBusMessage>
-+#include <QtDBus/QDBusObjectPath>
-+#include <QtDBus/QDBusReply>
-+#include <QtDBus/QDBusVariant>
++#include <chrono>
++#include <cstdint>
++#include <sdbus-c++/sdbus-c++.h>
++#include <string>
 +
-+inline QString logindSessionIdFromPath(const QDBusConnection &bus, const QString &sessionPath) {
-+    if (sessionPath.isEmpty() || sessionPath == QStringLiteral("/"))
-+        return {};
++namespace {
++    inline std::string logindSessionIdFromPath(sdbus::IConnection& conn, const std::string& sessionPath) {
++        if (sessionPath.empty() || sessionPath == "/")
++            return {};
 +
-+    auto properties = QDBusMessage::createMethodCall(
-+        QStringLiteral("org.freedesktop.login1"), sessionPath,
-+        QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
-+    properties << QStringLiteral("org.freedesktop.login1.Session") << QStringLiteral("Id");
-+    const QDBusReply<QDBusVariant> id = bus.call(properties, QDBus::Block, 5000);
-+    if (!id.isValid() || id.value().variant().metaType().id() != QMetaType::QString)
-+        return {};
-+
-+    return id.value().variant().toString();
-+}
++        try {
++            auto proxy = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.login1"}, sdbus::ObjectPath{sessionPath});
++            sdbus::Variant v;
++            proxy->callMethod("Get")
++                .onInterface("org.freedesktop.DBus.Properties")
++                .withTimeout(std::chrono::seconds(5))
++                .withArguments(std::string{"org.freedesktop.login1.Session"}, std::string{"Id"})
++                .storeResultsTo(v);
++            if (v.isEmpty() || v.peekValueType() == nullptr || !v.containsValueOfType<std::string>())
++                return {};
++            return v.get<std::string>();
++        } catch (const sdbus::Error&) {
++            return {};
++        }
++    }
++} // namespace
 +
 +// Resolve only the requested PID through the trusted system-bus logind.
-+// Mirrors polkit_unix_session_new_for_process_sync: first look up a direct
-+// session for the PID (session-N.scope), then on NoSessionForPID fall back
-+// to the PID owner's Display session (UWSM / systemd user services under
-+// user@UID.service) and verify Session.Id at the referenced object path.
-+// Polkit still verifies the caller's session on register.
-+inline QString logindSessionForProcess(quint32 pid) {
-+    const auto bus = QDBusConnection::systemBus();
-+    auto lookup = QDBusMessage::createMethodCall(
-+        QStringLiteral("org.freedesktop.login1"),
-+        QStringLiteral("/org/freedesktop/login1"),
-+        QStringLiteral("org.freedesktop.login1.Manager"),
-+        QStringLiteral("GetSessionByPID"));
-+    lookup << pid;
-+    const QDBusReply<QDBusObjectPath> session = bus.call(lookup, QDBus::Block, 5000);
-+    if (session.isValid())
-+        return logindSessionIdFromPath(bus, session.value().path());
++// Mirrors polkit_unix_session_new_for_process_sync without trusting
++// XDG_SESSION_ID or touching /proc/1/cgroup (which hidepid=2 hides):
++// first look up a direct session for the PID (session-N.scope), then on
++// NoSessionForPID only fall back to the PID owner's Display session
++// (UWSM / systemd user services under user@UID.service) and verify
++// Session.Id at the referenced object path. Fail closed on any error,
++// empty value, root path "/", or type/ID mismatch.
++inline std::string logindSessionForProcess(sdbus::IConnection& conn, uint32_t pid) {
++    try {
++        auto mgr = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.login1"}, sdbus::ObjectPath{"/org/freedesktop/login1"});
++        sdbus::ObjectPath sessionPath;
++        mgr->callMethod("GetSessionByPID")
++            .onInterface("org.freedesktop.login1.Manager")
++            .withTimeout(std::chrono::seconds(5))
++            .withArguments(pid)
++            .storeResultsTo(sessionPath);
++        return logindSessionIdFromPath(conn, sessionPath);
++    } catch (const sdbus::Error& e) {
++        if (e.getName() != "org.freedesktop.login1.NoSessionForPID")
++            return {};
++    }
 +
-+    if (session.error().name() != QStringLiteral("org.freedesktop.login1.NoSessionForPID"))
++    try {
++        auto mgr = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.login1"}, sdbus::ObjectPath{"/org/freedesktop/login1"});
++        sdbus::ObjectPath userPath;
++        mgr->callMethod("GetUserByPID")
++            .onInterface("org.freedesktop.login1.Manager")
++            .withTimeout(std::chrono::seconds(5))
++            .withArguments(pid)
++            .storeResultsTo(userPath);
++        if (userPath.empty() || userPath == "/")
++            return {};
++
++        auto user = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.login1"}, userPath);
++        sdbus::Variant display;
++        user->callMethod("Get")
++            .onInterface("org.freedesktop.DBus.Properties")
++            .withTimeout(std::chrono::seconds(5))
++            .withArguments(std::string{"org.freedesktop.login1.User"}, std::string{"Display"})
++            .storeResultsTo(display);
++        if (display.isEmpty() || display.peekValueType() == nullptr ||
++            !display.containsValueOfType<sdbus::Struct<std::string, sdbus::ObjectPath>>())
++            return {};
++
++        const auto  disp       = display.get<sdbus::Struct<std::string, sdbus::ObjectPath>>();
++        const auto& displayId  = disp.get<0>();
++        const auto& sessionObj = disp.get<1>();
++        if (displayId.empty() || sessionObj.empty() || sessionObj == "/")
++            return {};
++
++        const auto sessionId = logindSessionIdFromPath(conn, sessionObj);
++        if (sessionId.empty() || sessionId != displayId)
++            return {};
++
++        return sessionId;
++    } catch (const sdbus::Error&) {
 +        return {};
-+
-+    auto userLookup = QDBusMessage::createMethodCall(
-+        QStringLiteral("org.freedesktop.login1"),
-+        QStringLiteral("/org/freedesktop/login1"),
-+        QStringLiteral("org.freedesktop.login1.Manager"),
-+        QStringLiteral("GetUserByPID"));
-+    userLookup << pid;
-+    const QDBusReply<QDBusObjectPath> user = bus.call(userLookup, QDBus::Block, 5000);
-+    if (!user.isValid() || user.value().path().isEmpty() || user.value().path() == QStringLiteral("/"))
-+        return {};
-+
-+    auto displayProp = QDBusMessage::createMethodCall(
-+        QStringLiteral("org.freedesktop.login1"), user.value().path(),
-+        QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
-+    displayProp << QStringLiteral("org.freedesktop.login1.User") << QStringLiteral("Display");
-+    const QDBusReply<QDBusVariant> display = bus.call(displayProp, QDBus::Block, 5000);
-+    if (!display.isValid())
-+        return {};
-+
-+    const QVariant value = display.value().variant();
-+    if (value.metaType().id() != qMetaTypeId<QDBusArgument>())
-+        return {};
-+
-+    const auto arg = value.value<QDBusArgument>();
-+    if (arg.currentType() != QDBusArgument::StructureType ||
-+        arg.currentSignature() != QStringLiteral("(so)"))
-+        return {};
-+
-+    QString         displayId;
-+    QDBusObjectPath sessionPath;
-+    arg.beginStructure();
-+    arg >> displayId >> sessionPath;
-+    arg.endStructure();
-+    if (displayId.isEmpty())
-+        return {};
-+
-+    const QString sessionId = logindSessionIdFromPath(bus, sessionPath.path());
-+    if (sessionId.isEmpty() || sessionId != displayId)
-+        return {};
-+
-+    return sessionId;
++    }
 +}
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -11,1 +11,1 @@
--find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Quick QuickControls2)
-+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Quick QuickControls2 DBus)
-@@ -46,1 +46,1 @@
--    PRIVATE Qt6::Widgets Qt6::Quick Qt6::Gui Qt6::QuickControls2 PkgConfig::deps
-+    PRIVATE Qt6::Widgets Qt6::Quick Qt6::Gui Qt6::QuickControls2 Qt6::DBus PkgConfig::deps
+diff -r a/src/core/PolkitListener.cpp b/src/core/PolkitListener.cpp
+--- a/src/core/PolkitListener.cpp	2026-12-04 08:15:30.649418353 -0700
++++ b/src/core/PolkitListener.cpp	2026-12-04 08:15:30.665973954 -0700
+@@ -1,6 +1,7 @@
+ #include "PolkitListener.hpp"
+ 
+ #include "Agent.hpp"
++#include "LogindSession.hpp"
+ 
+ #include <cerrno>
+ #include <cstdlib>
+@@ -158,39 +159,11 @@
+ }
+ 
+ std::string CPolkitListener::getOwnSessionId() {
+-    // 1) env var, fast path. pam_systemd sets it, but the user manager may not import it.
+-    if (const char* env = getenv("XDG_SESSION_ID"); env && *env)
+-        return env;
+-
+-    // 2) our pid's session, via cgroup. only works if we're in a session.scope.
+-    try {
+-        auto              proxy = sdbus::createProxy(*m_conn, sdbus::ServiceName{LOGIND_BUS}, sdbus::ObjectPath{LOGIND_MGR_OBJ});
+-        sdbus::ObjectPath path;
+-        proxy->callMethod("GetSessionByPID").onInterface(LOGIND_MGR_IFACE).withArguments((uint32_t)getpid()).storeResultsTo(path);
+-
+-        auto           sproxy = sdbus::createProxy(*m_conn, sdbus::ServiceName{LOGIND_BUS}, path);
+-        sdbus::Variant v;
+-        sproxy->callMethod("Get").onInterface("org.freedesktop.DBus.Properties").withArguments(std::string{LOGIND_SESSION}, std::string{"Id"}).storeResultsTo(v);
+-        return v.get<std::string>();
+-    } catch (const sdbus::Error&) {}
+-
+-    // 3) user's active display session, via logind User.Display. survives user@.service cgroup.
+-    try {
+-        auto              mgr = sdbus::createProxy(*m_conn, sdbus::ServiceName{LOGIND_BUS}, sdbus::ObjectPath{LOGIND_MGR_OBJ});
+-        sdbus::ObjectPath userPath;
+-        mgr->callMethod("GetUser").onInterface(LOGIND_MGR_IFACE).withArguments((uint32_t)getuid()).storeResultsTo(userPath);
+-
+-        auto           user = sdbus::createProxy(*m_conn, sdbus::ServiceName{LOGIND_BUS}, userPath);
+-        sdbus::Variant v;
+-        user->callMethod("Get").onInterface("org.freedesktop.DBus.Properties").withArguments(std::string{"org.freedesktop.login1.User"}, std::string{"Display"}).storeResultsTo(v);
+-        const auto disp = v.get<sdbus::Struct<std::string, sdbus::ObjectPath>>();
+-        if (!disp.get<0>().empty())
+-            return disp.get<0>();
+-    } catch (const sdbus::Error& e) {
+-        std::print(stderr, "logind session lookup failed: {}\n", e.what());
+-    }
+-
+-    return {};
++    // Never trust XDG_SESSION_ID or widen to GetUser(getuid()). Query
++    // logind over the system bus for this PID's session, falling back on
++    // NoSessionForPID only to GetUserByPID -> User.Display cross-checked
++    // against Session.Id (ADR 0005).
++    return logindSessionForProcess(*m_conn, static_cast<uint32_t>(getpid()));
+ }
+ 
+ bool CPolkitListener::isSessionLocked() {

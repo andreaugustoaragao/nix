@@ -66,6 +66,7 @@ rustPlatform.buildRustPackage {
   doCheck = false;
 
   nativeBuildInputs = [ pkgs.makeWrapper ];
+  buildInputs = [ pkgs.sqlite ];
 
   postInstall = ''
     rm -f "$out/bin/vault-v2-schema-gen"

@@ -68,6 +68,24 @@ func prepareFulcrumSource() error {
 	return nil
 }
 
+func buildFlakeCheckArgs(args []string) []string {
+	buildChecks := false
+	forwarded := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--build" {
+			buildChecks = true
+			continue
+		}
+		forwarded = append(forwarded, arg)
+	}
+	nixArgs := []string{"flake", "check"}
+	if !buildChecks {
+		nixArgs = append(nixArgs, "--no-build")
+	}
+	nixArgs = append(nixArgs, "--no-write-lock-file")
+	return append(nixArgs, forwarded...)
+}
+
 func check(args []string) error {
 	if _, err := os.Stat("flake.nix"); err != nil {
 		return fmt.Errorf("run from the Nix repository root: %w", err)
@@ -81,7 +99,7 @@ func check(args []string) error {
 		return err
 	}
 
-	cmd = exec.Command("nix", append([]string{"flake", "check", "--no-build", "--no-write-lock-file"}, args...)...)
+	cmd = exec.Command("nix", buildFlakeCheckArgs(args)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

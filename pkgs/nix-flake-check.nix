@@ -15,6 +15,7 @@ buildGoModule {
     path = ./nix-flake-check;
   };
   vendorHash = null;
+  doCheck = true;
   nativeBuildInputs = [ makeWrapper ];
 
   postFixup = ''

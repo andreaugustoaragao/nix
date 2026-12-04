@@ -70,6 +70,7 @@ let
     "$systemctl" --user reset-failed xdg-desktop-portal.service xdg-desktop-portal-gnome.service xdg-desktop-portal-gtk.service 2>/dev/null || true
     "$systemctl" --user try-restart xdg-desktop-portal.service
   '';
+  niriPolkitAgent = lib.getExe (pkgs.callPackage ../../pkgs/niri-polkit-agent.nix { });
 
   # Daily-driver terminal (see ./default-terminal.nix for selection
   # logic and per-consumer string forms).
@@ -289,7 +290,7 @@ in
     // to graphical-session.target (see programs.dank-material-shell.systemd
     // in home/desktop/quickshell.nix), which gives it Restart=on-failure
     // and journal logging that a spawn-at-startup launch cannot.
-    spawn-at-startup "${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent"
+    spawn-at-startup "${niriPolkitAgent}" "--agent" "${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent"
     // niri runs in the logind session scope (not niri.service), so the
     // user-systemd graphical-session.target is never armed and any unit
     // with Requisite=graphical-session.target (e.g. xdg-desktop-portal-gnome)

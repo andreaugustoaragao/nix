@@ -11,10 +11,12 @@
     "types": [
       "node"
     ],
-    "baseUrl": "../../node_modules",
     "paths": {
       "typebox/value": [
-        "typebox/build/value/index.d.mts"
+        "../../node_modules/typebox/build/value/index.d.mts"
+      ],
+      "*": [
+        "../../node_modules/*"
       ]
     }
   },

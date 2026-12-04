@@ -35,6 +35,27 @@ def json_number(value):
     return number
 
 
+MAX_CONFIG_DEPTH = 512
+
+
+def check_max_depth(root, limit=MAX_CONFIG_DEPTH):
+    stack = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > limit:
+            raise ValueError("nesting-too-deep")
+        if isinstance(node, dict):
+            next_depth = depth + 1
+            for child in node.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
+        elif isinstance(node, list):
+            next_depth = depth + 1
+            for child in node:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
+
+
 def parse(text, kind):
     try:
         if not text:
@@ -47,6 +68,7 @@ def parse(text, kind):
             result = json.loads(text, object_pairs_hook=object_pairs, parse_float=json_number, parse_constant=json_number)
         if not isinstance(result, dict):
             raise Conflict("invalid-object")
+        check_max_depth(result)
         return result
     except (ValueError, TypeError, RecursionError, tomlkit.exceptions.TOMLKitError) as error:
         raise Conflict("invalid-configuration") from error

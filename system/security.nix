@@ -289,10 +289,10 @@
       DefaultLimitNOFILE = "1048576";
       DefaultLimitCORE = "0";
     };
-    user.extraConfig = ''
-      DefaultLimitNOFILE=1048576
-      DefaultLimitCORE=0
-    '';
+    user.settings.Manager = {
+      DefaultLimitNOFILE = "1048576";
+      DefaultLimitCORE = "0";
+    };
   };
 
   # Enable kernel lockdown mode (requires recent kernel)

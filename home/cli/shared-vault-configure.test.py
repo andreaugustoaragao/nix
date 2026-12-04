@@ -391,6 +391,25 @@ class RegistrationTests(unittest.TestCase):
                     self.assertEqual(self.target.read_text(), content)
                     self.assertEqual(list(state.iterdir()), [])
 
+    def test_nesting_depth_boundary_matches_across_check_and_prepare(self):
+        client = {"kind": "claude", "target": str(self.target), "desired": None}
+
+        def nested_json(depth):
+            # Root dict is depth 0; `depth` nested lists reach depth `depth`.
+            return '{"mcpServers":{},"nested":' + ('[' * depth) + '0' + (']' * depth) + '}\n'
+
+        self.target.write_text(nested_json(configure.MAX_CONFIG_DEPTH))
+        self.assertEqual(configure.reconcile(client, "shared-vault", self.state, "check"), "absent")
+        self.assertEqual(configure.reconcile(client, "shared-vault", self.state, "prepare"), "ready")
+        for depth in (configure.MAX_CONFIG_DEPTH + 1, 10000):
+            for mode in ("check", "prepare", "apply"):
+                with self.subTest(depth=depth, mode=mode):
+                    state = self.root / f"depth-state-{depth}-{mode}"
+                    state.mkdir(mode=0o700, exist_ok=True)
+                    self.target.write_text(nested_json(depth))
+                    with self.assertRaisesRegex(configure.Conflict, "invalid-configuration"):
+                        configure.reconcile(self.client, "shared-vault", state, mode)
+
     def test_mutable_retry_keeps_recovery_after_crash_at_next_journal(self):
         for index, desired in enumerate((self.entry("v2"), self.entry("v3"), None)):
             with self.subTest(desired=desired):

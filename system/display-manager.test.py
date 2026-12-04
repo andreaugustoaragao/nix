@@ -15,8 +15,7 @@ NIRI = ROOT / "home" / "desktop" / "niri.nix"
 HYPRLAND = ROOT / "home" / "desktop" / "hyprland.nix"
 DOC = ROOT / "docs" / "polkit-gui.md"
 PATCH = ROOT / "pkgs" / "hyprpolkitagent-registration.patch"
-POLKIT_QT_PATCH = ROOT / "pkgs" / "polkit-qt-registration-init.patch"
-POLKIT_QT_TEST = ROOT / "pkgs" / "polkit-qt-listener-init.test.cpp"
+TEST_SRC = ROOT / "pkgs" / "hyprpolkitagent-logind-session.test.cpp"
 
 
 def _block(text, name):
@@ -37,8 +36,7 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
         self.hyprland = HYPRLAND.read_text()
         self.doc = DOC.read_text()
         self.patch = PATCH.read_text()
-        self.polkit_qt_patch = POLKIT_QT_PATCH.read_text()
-        self.polkit_qt_test = POLKIT_QT_TEST.read_text()
+        self.test_src = TEST_SRC.read_text()
 
     def test_autologin_is_initial_user_session_not_greeter(self):
         self.assertNotIn("if autoLogin then", self.source)
@@ -104,7 +102,11 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
 
     def test_compositor_still_owns_the_auth_agent(self):
         self.assertIn(
-            'spawn-at-startup "${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent"',
+            'spawn-at-startup "${niriPolkitAgent}" "--agent" "${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent"',
+            self.niri,
+        )
+        self.assertIn(
+            "niriPolkitAgent = lib.getExe (pkgs.callPackage ../../pkgs/niri-polkit-agent.nix { });",
             self.niri,
         )
         self.assertIn("graphical logind session", self.niri)
@@ -115,69 +117,38 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
             self.hyprland,
         )
 
-    def test_registration_patch_retries_only_the_failed_initial_call(self):
-        self.assertIn("prev.hyprpolkitagent.override {", self.source)
-        self.assertIn("hyprpolkitagent-registration.patch", self.source)
-        self.assertLess(
-            self.source.index("prev.hyprpolkitagent.override {"),
-            self.source.index("hyprpolkitagent-registration.patch"),
-        )
+    def test_logind_lookup_preserves_proc_hardening_and_authentication(self):
+        self.assertIn("prev.hyprpolkitagent.overrideAttrs", self.source)
         self.assertIn("(old.patches or [ ]) ++ [", self.source)
         self.assertIn("../pkgs/hyprpolkitagent-registration.patch", self.source)
         self.assertIn("gnome-keyring = prev.gnome-keyring.overrideAttrs", self.source)
         self.assertEqual(self.source.count("nixpkgs.overlays = ["), 1)
         for phrase in (
-            "QTimer",
-            "setSingleShot(true)",
-            "callOnTimeout",
-            "sessionSubject->isValid()",
-            "registerListener",
-            "registrationTimer.stop()",
-            "authentication agent registration failed",
+            "logindSessionForProcess(*m_conn, static_cast<uint32_t>(getpid()))",
+            "org.freedesktop.login1.Manager",
+            "GetSessionByPID",
+            "GetUserByPID",
+            "org.freedesktop.login1.NoSessionForPID",
+            "org.freedesktop.login1.User",
+            '"Display"',
+            "org.freedesktop.DBus.Properties",
+            '"Id"',
+            "sdbus::Struct<std::string, sdbus::ObjectPath>",
         ):
             self.assertIn(phrase, self.patch)
-        self.assertNotIn("password", self.patch.lower())
-        self.assertNotIn("auth_admin", self.patch)
-        self.assertIn("QTimer", self.doc)
-        self.assertIn("does not prove the live registration error", self.doc)
-        self.assertIn("saturates at 30s", self.doc)
-
-    def test_logind_lookup_preserves_proc_hardening_and_authentication(self):
-        self.assertIn("logindSessionForProcess(getpid())", self.patch)
-        self.assertIn("org.freedesktop.login1.Manager", self.patch)
-        self.assertIn("GetSessionByPID", self.patch)
-        self.assertIn("GetUserByPID", self.patch)
-        self.assertIn("org.freedesktop.login1.NoSessionForPID", self.patch)
-        self.assertIn("org.freedesktop.login1.User", self.patch)
-        self.assertIn('QStringLiteral("Display")', self.patch)
-        self.assertIn("org.freedesktop.DBus.Properties", self.patch)
-        self.assertIn('QStringLiteral("Id")', self.patch)
-        self.assertIn("QDBusConnection::systemBus()", self.patch)
-        self.assertIn("QDBusReply<QDBusObjectPath>", self.patch)
-        self.assertIn("QDBusReply<QDBusVariant>", self.patch)
-        self.assertIn("QMetaType::QString", self.patch)
-        self.assertNotIn("qEnvironmentVariable", self.patch)
-        self.assertNotIn("setSessionId", self.patch)
+        for forbidden in ("getenv", "XDG_SESSION_ID", "GetUser\""):
+            # Ensure the added C++ code does not read XDG_SESSION_ID or call GetUser(uid).
+            added = "\n".join(
+                line[1:]
+                for line in self.patch.splitlines()
+                if line.startswith("+") and not line.startswith("+++") and not line[1:].lstrip().startswith("//")
+            )
+            self.assertNotIn(forbidden, added)
         self.assertIn("tests.logind-session", self.source)
         self.assertIn('"/proc".options = [ "hidepid=2" ];',
                       (ROOT / "system/security.nix").read_text())
-
-    def test_retry_delay_saturates_at_cap(self):
-        self.assertIn("#include <algorithm>", self.patch)
-        self.assertNotIn("delayMs < 30000 ? delayMs * 2", self.patch)
-        initial = int(re.search(r"int delayMs = (\d+);", self.patch).group(1))
-        cap = int(re.search(
-            r"delayMs = std::min\(delayMs \* 2, (\d+)\);",
-            self.patch,
-        ).group(1))
-        delay = initial
-        scheduled = []
-        for _ in range(8):
-            scheduled.append(delay)
-            delay = min(delay * 2, cap)
-        self.assertEqual(scheduled, [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000])
-        self.assertLessEqual(max(scheduled), cap)
-        self.assertEqual(cap, 30000)
+        self.assertIn("untrusted-session", self.test_src)
+        self.assertIn("user-display-session-id-mismatch", self.test_src)
 
     def test_doc_records_pending_relogin(self):
         for phrase in (
@@ -200,29 +171,6 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
             self.assertIn(phrase, self.doc)
         self.assertNotIn("passwordless", self.doc.lower())
         self.assertNotIn("If that process later exits", self.doc)
-
-    def test_listener_handle_starts_null_only_for_the_agent(self):
-        overlay = self.source.split("nixpkgs.overlays", 1)[1]
-        self.assertEqual(overlay.count("kdePackages = prev.kdePackages //"), 1)
-        self.assertLess(
-            overlay.index("prev.hyprpolkitagent.override {"),
-            overlay.index("kdePackages = prev.kdePackages //"),
-        )
-        self.assertIn(
-            "polkit-qt-1 = prev.kdePackages.polkit-qt-1.overrideAttrs",
-            overlay,
-        )
-        self.assertEqual(overlay.count("nixpkgs.overlays"), 0)
-        self.assertIn("agent/polkitqt1-agent-listener.cpp", self.polkit_qt_patch)
-        self.assertIn("void *registeredHandle = nullptr;", self.polkit_qt_patch)
-        self.assertNotIn("polkit_agent_listener_register", self.polkit_qt_patch)
-        self.assertNotIn("password", self.polkit_qt_patch.lower())
-        self.assertIn("QCoreApplication", self.polkit_qt_test)
-        self.assertNotRegex(self.polkit_qt_test, r"registerListener\s*\(")
-        self.assertNotRegex(self.polkit_qt_test, r"(?<!Core)QApplication")
-        self.assertNotIn("QGuiApplication", self.polkit_qt_test)
-        self.assertIn("registeredHandle", self.doc)
-        self.assertIn("does not pass a null subject", self.doc)
 
     def test_greeter_fallback_requires_a_living_daemon(self):
         self.assertIn("while this greetd process is still running", self.source)

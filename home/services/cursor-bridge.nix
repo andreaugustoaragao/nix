@@ -14,7 +14,7 @@
 # opens. The workstation cannot address the VM, so nothing listens there.
 let
   bridge = pkgs.callPackage ../../pkgs/cursor-bridge.nix { };
-  lanMouse = pkgs.lan-mouse.overrideAttrs (old: {
+  lanMouse = (pkgs.callPackage ../../pkgs/lan-mouse-0_10.nix { }).overrideAttrs (old: {
     nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
     postPatch = (old.postPatch or "") + ''
       # P1-1: Force both UDP binds in lan-mouse 0.10.0 onto 127.0.0.1.

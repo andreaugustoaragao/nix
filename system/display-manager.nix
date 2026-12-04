@@ -107,18 +107,6 @@ in
   # https://gitlab.gnome.org/GNOME/gnome-keyring/-/merge_requests/112
   nixpkgs.overlays = [
     (final: prev: {
-      # dms-greeter 2.1.0's go.mod requires go >= 1.27.3. This nixpkgs pin
-      # only ships go_1_27 1.27.1, and the unstable Go binary is linked
-      # against a newer glibc than this system, so rebuild the patch release
-      # with the pinned stdenv. The greeter selects pkgs.go_1_27 from the
-      # major.minor in go.mod.
-      go_1_27 = prev.go_1_27.overrideAttrs (_: {
-        version = "1.27.3";
-        src = prev.fetchurl {
-          url = "https://go.dev/dl/go1.27.3.src.tar.gz";
-          hash = "sha256-bndJA1zzYPBrJXXRYup535/ajvZxiJ5cN1+OUHd/Jrs=";
-        };
-      });
       gnome-keyring = prev.gnome-keyring.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           (prev.fetchurl {
@@ -133,38 +121,25 @@ in
           })
         ];
       });
-      # Failed initial registerListener only. A successful registration keeps
-      # Polkit's notify::owner path. polkit-qt-1 is patched only in the
-      # kdePackages set passed to this package. The logind D-Bus fallback
-      # also resolves sessions when hidepid hides /proc/1/cgroup from the
-      # unprivileged agent. No procfs exception or Polkit grant is needed.
-      hyprpolkitagent =
-        (prev.hyprpolkitagent.override {
-          kdePackages = prev.kdePackages // {
-            polkit-qt-1 = prev.kdePackages.polkit-qt-1.overrideAttrs (old: {
-              patches = (old.patches or [ ]) ++ [
-                ../pkgs/polkit-qt-registration-init.patch
-              ];
-            });
-          };
-        }).overrideAttrs
-          (
-            old:
-            let
-              patches = (old.patches or [ ]) ++ [
-                ../pkgs/hyprpolkitagent-registration.patch
-              ];
-            in
-            {
+      # Replace upstream 0.2.0's untrusted XDG_SESSION_ID / GetUser(getuid())
+      # lookup with ADR 0005's fail-closed logind D-Bus resolver.
+      hyprpolkitagent = prev.hyprpolkitagent.overrideAttrs (
+        old:
+        let
+          patches = (old.patches or [ ]) ++ [
+            ../pkgs/hyprpolkitagent-registration.patch
+          ];
+        in
+        {
+          inherit patches;
+          passthru = lib.recursiveUpdate (old.passthru or { }) {
+            tests.logind-session = final.callPackage ../pkgs/hyprpolkitagent-logind-session-test.nix {
+              inherit (old) src;
               inherit patches;
-              passthru = lib.recursiveUpdate (old.passthru or { }) {
-                tests.logind-session = final.callPackage ../pkgs/hyprpolkitagent-logind-session-test.nix {
-                  inherit (old) src;
-                  inherit patches;
-                };
-              };
-            }
-          );
+            };
+          };
+        }
+      );
     })
   ];
 
