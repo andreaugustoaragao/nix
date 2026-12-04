@@ -42,6 +42,7 @@ in
     # header for the workflow.
     ./brave-profiles.nix
     ./google-chrome.nix
+    ./tyler.nix
     ./zed.nix
     ./folio.nix
     ./waybar.nix

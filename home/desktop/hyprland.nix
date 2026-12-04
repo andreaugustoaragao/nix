@@ -620,7 +620,7 @@ in
               tag = "+floating-window";
             };
             chromium_tag = {
-              "match:class" = "([cC]hrom(e|ium)|[bB]rave-browser|Microsoft-edge|Vivaldi-stable)";
+              "match:class" = "([cC]hrom(e|ium)|[bB]rave-browser|Microsoft-edge|Vivaldi-stable|^tyler-)";
               tag = "+chromium-based-browser";
             };
             firefox_tag = {

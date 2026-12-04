@@ -82,6 +82,11 @@
       flake = false;
     };
 
+    tyler = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/tyler.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =

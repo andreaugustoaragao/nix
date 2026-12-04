@@ -406,7 +406,8 @@
         "rex": "rex",
         "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix",
-        "ttfx-src": "ttfx-src"
+        "ttfx-src": "ttfx-src",
+        "tyler": "tyler"
       }
     },
     "rust-overlay": {
@@ -464,6 +465,27 @@
         "repo": "ttfx",
         "rev": "921bd551c308c235e01c5867f0199efe0691c271",
         "type": "github"
+      }
+    },
+    "tyler": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796353548,
+        "narHash": "sha256-xaH5bVGkJtusR/35Fihsy0ojN+2JlIBeBLUtHmZw/Ks=",
+        "ref": "main",
+        "rev": "16fc1bf57b2b83e6b943a227d2e34835272f65c2",
+        "revCount": 63,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       }
     }
   },
