@@ -35,7 +35,7 @@ def json_number(value):
     return number
 
 
-MAX_CONFIG_DEPTH = 512
+MAX_CONFIG_DEPTH = 200
 
 
 def check_max_depth(root, limit=MAX_CONFIG_DEPTH):
