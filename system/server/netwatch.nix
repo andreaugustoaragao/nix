@@ -29,12 +29,12 @@ let
           role = "services-hub";
           vendor = "NixOS";
           product = "NixOS 26.11 (Zokor) + Grafana 13.3.1 / Vaultwarden / Continuwuity";
-          running_version = "26.11.20261127.3068c73";
+          running_version = "26.11.20261203.dd3cfca";
           version_source = "verified_inventory";
           update_channel = "nixos-26.11";
           cadence = "Sun 03:00 switch (no auto-reboot)";
           auto_update = true;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-04T00:00:00Z";
           review_interval_days = 30;
           notes = "DEF-04 resolved on nixos-26.11; overridden live by maui-fleet-versions";
         }
@@ -42,11 +42,11 @@ let
           device = "tala";
           role = "security-host";
           vendor = "NixOS";
-          product = "NixOS 26.05 (Yarara)";
-          update_channel = "nixos-26.05";
+          product = "NixOS 26.11 (Zokor)";
+          update_channel = "nixos-26.11";
           cadence = "Sun 03:00 switch (no auto-reboot)";
           auto_update = true;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-04T00:00:00Z";
           review_interval_days = 30;
           notes = "Live version read from local /etc/os-release + nixos-upgrade.service";
         }
@@ -54,14 +54,14 @@ let
           device = "workstation";
           role = "admin-workstation";
           vendor = "NixOS";
-          product = "NixOS 26.05 (Yarara)";
-          running_version = "26.05.20261122.0dc498b";
-          kernel_version = "7.2.9";
+          product = "NixOS 26.11 (Zokor)";
+          running_version = "26.11.20261203.dd3cfca";
+          kernel_version = "7.3.6";
           version_source = "verified_inventory";
-          update_channel = "nixos-26.05";
+          update_channel = "nixos-26.11";
           cadence = "manual interactive rebuild";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-04T00:00:00Z";
           review_interval_days = 30;
           notes = "Intentionally excluded from auto-upgrade and unscraped across Work/Servers boundary";
         }

@@ -1445,7 +1445,7 @@ in
       {
         job_name = "snmp_teka";
         scrape_interval = "60s";
-        scrape_timeout = "20s";
+        scrape_timeout = "45s";
         metrics_path = "/snmp";
         params = {
           module = [ "synology" ];

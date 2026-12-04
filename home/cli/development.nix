@@ -4,6 +4,7 @@
   lib,
   unstable-pkgs,
   hostName,
+  isServer ? false,
   isBuildWorker ? false,
   isCloudAgent ? false,
   ...
@@ -185,7 +186,13 @@ in
       ]
       ++
         lib.optionals
-          (hostName != "prl-dev-vm" && hostName != "workstation" && !isBuildWorker && !isCloudAgent)
+          (
+            hostName != "prl-dev-vm"
+            && hostName != "workstation"
+            && !isBuildWorker
+            && !isCloudAgent
+            && !isServer
+          )
           [
             pkgs.lazydocker
             (pkgs.callPackage ../../pkgs/uml-viewer.nix { })
@@ -226,7 +233,13 @@ in
         lib.optionals
           (
             pkgs.stdenv.hostPlatform.isLinux
-            && (hostName != "prl-dev-vm" && hostName != "workstation" && !isBuildWorker && !isCloudAgent)
+            && (
+              hostName != "prl-dev-vm"
+              && hostName != "workstation"
+              && !isBuildWorker
+              && !isCloudAgent
+              && !isServer
+            )
           )
           (
             with pkgs;
@@ -262,7 +275,13 @@ in
     }
     //
       lib.optionalAttrs
-        (hostName != "prl-dev-vm" && hostName != "workstation" && !isBuildWorker && !isCloudAgent)
+        (
+          hostName != "prl-dev-vm"
+          && hostName != "workstation"
+          && !isBuildWorker
+          && !isCloudAgent
+          && !isServer
+        )
         {
           PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
         };

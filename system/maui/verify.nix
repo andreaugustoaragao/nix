@@ -94,7 +94,7 @@ let
       curl -fsS --max-time 20 http://127.0.0.1:6167/_matrix/client/versions | jq -e '.versions | length > 0' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9099/healthz | jq -e '.ok == true' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:8000/alive >/dev/null
-      curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 20 http://127.0.0.1:2342/api/health | jq -e '.database == "ok"' >/dev/null
+      curl -fsS --retry 30 --retry-delay 2 --retry-connrefused --max-time 20 http://127.0.0.1:2342/api/health | jq -e '.database == "ok"' >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9090/-/ready >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9093/-/ready >/dev/null
       curl -fsS --max-time 20 http://127.0.0.1:9116/metrics >/dev/null
