@@ -41,10 +41,6 @@ let
       in
       includesRelPath rel;
   };
-  schedulerContract = "${src}/services/vault-v2-contract/src/scheduler.rs";
-  supportsSelfImprovement =
-    builtins.pathExists schedulerContract
-    && lib.hasInfix "SelfImprovement" (builtins.readFile schedulerContract);
   runtimeLibs = lib.makeLibraryPath [
     pkgs.stdenv.cc.cc.lib
     pkgs.zlib
@@ -102,7 +98,7 @@ rustPlatform.buildRustPackage {
   '';
 
   passthru = {
-    inherit includesRelPath rustSrc supportsSelfImprovement;
+    inherit includesRelPath rustSrc;
   };
 
   meta = {
