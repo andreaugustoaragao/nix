@@ -2,6 +2,7 @@
   pkgs,
   lib,
   personalOnly,
+  useTyler ? false,
   ...
 }:
 # Web apps are exposed as ordinary XDG desktop entries so they show up
@@ -35,21 +36,36 @@ let
   # per app so the shell maps the window back to this very desktop entry
   # (via StartupWMClass) — turning the bar label from the auto-generated
   # `brave-meet.google.com__-Default` into the friendly `name` below.
-  appClass = app: "brave-${app.key}";
+  usesTyler = app: useTyler && app ? tylerProfile;
+
+  appClass = app: if usesTyler app then "tyler-${app.tylerProfile}" else "brave-${app.key}";
 
   mkEntry =
     app:
+    let
+      dedicatedWmClass =
+        if usesTyler app then
+          !(builtins.elem app.tylerProfile [
+            "personal"
+            "work"
+          ])
+        else
+          app.mode == "app";
+    in
     {
       inherit (app) name;
       # Per the freedesktop .desktop spec, Exec reserves characters
       # like `?`, `&`, `#`, `;` outside of quotes — quote the URL (and
       # profile, for symmetry) so URLs with query strings are valid.
       exec =
-        let
-          cmd = if app.mode == "app" then "browser-app" else "browser-default";
-          classArg = lib.optionalString (app.mode == "app") ''"--class=${appClass app}" '';
-        in
-        ''${cmd} ${classArg}"${app.profile}" "${app.url}"'';
+        if usesTyler app then
+          ''tyler "--profile=${app.tylerProfile}" "${app.url}"''
+        else
+          let
+            cmd = if app.mode == "app" then "browser-app" else "browser-default";
+            classArg = lib.optionalString (app.mode == "app") ''"--class=${appClass app}" '';
+          in
+          ''${cmd} ${classArg}"${app.profile}" "${app.url}"'';
       type = "Application";
       terminal = false;
       categories = [ "Network" ];
@@ -57,9 +73,9 @@ let
     // lib.optionalAttrs (resolveIcon app.icon != null) {
       icon = resolveIcon app.icon;
     }
-    // lib.optionalAttrs (app.mode == "app") {
-      # Match the window's --class app_id so the shell resolves it to this
-      # entry's name/icon instead of the raw Brave-generated app_id.
+    // lib.optionalAttrs dedicatedWmClass {
+      # Match the window's --class / app_id so the shell resolves it to this
+      # entry's name/icon instead of the raw browser app_id.
       settings.StartupWMClass = appClass app;
     };
 in

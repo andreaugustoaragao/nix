@@ -14,6 +14,7 @@ autoLogin = false
 desktopShell = "noctalia"
 colorScheme = "gruvbox"
 useFulcrumV2 = true
+useTyler = true
 
 [machines.hp-laptop]
 hostName = "hp-laptop"
@@ -38,6 +39,7 @@ autoLogin = false
 desktopShell = "noctalia"
 colorScheme = "gruvbox"
 useFulcrumV2 = true
+useTyler = true
 # Portrait framebuffer 2160x3840 at Niri scale 1.5 (Retina stays enabled).
 dp2Dimensions = { width = 1440, height = 2560 }
 

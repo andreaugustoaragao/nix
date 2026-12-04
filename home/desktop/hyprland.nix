@@ -9,6 +9,7 @@
   useDms ? false,
   useNoctalia ? false,
   useFulcrumV2 ? false,
+  useTyler ? false,
   lockScreen ? false,
   isVm ? false,
   ...
@@ -27,6 +28,24 @@ let
       import ./web-apps-data.nix
     )
   );
+  webAppClass =
+    app: if useTyler && app ? tylerProfile then "tyler-${app.tylerProfile}" else "brave-${app.key}";
+  webAppCommand =
+    app:
+    if useTyler && app ? tylerProfile then
+      "tyler ${
+        lib.escapeShellArgs [
+          "--profile=${app.tylerProfile}"
+          app.url
+        ]
+      }"
+    else
+      "browser-app --class=brave-${app.key} ${
+        lib.escapeShellArgs [
+          app.profile
+          app.url
+        ]
+      }";
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
@@ -198,16 +217,7 @@ let
       "special:bitwarden, on-created-empty:bitwarden"
       "special:agent-browser-accounts, on-created-empty:agent-browser-viewer accounts"
     ]
-    ++ map (
-      app:
-      "special:${app.key}, on-created-empty:browser-app --class=brave-${app.key} ${
-        lib.escapeShellArgs [
-          app.profile
-          app.url
-        ]
-      }"
-    ) webDropdowns;
-
+    ++ map (app: "special:${app.key}, on-created-empty:${webAppCommand app}") webDropdowns;
   workspaceRules =
     lib.optionals (hostName == "workstation") workstationWorkspaceRules ++ dropdownWorkspaceRules;
 
@@ -669,13 +679,12 @@ in
         ++ browserWindowRules
         ++ map (app: {
           name = "web_dropdown_${app.key}";
-          "match:class" = "^brave-${app.key}$";
+          "match:class" = "^${webAppClass app}$";
           workspace = "special:${app.key}";
           float = true;
           center = true;
           size = "monitor_w*0.65 monitor_h*0.65";
         }) webDropdowns;
-
       # Layer-shell rules. Currently only used to apply blur to the DMS
       # bar — DMS handles its own backdrop blur for popouts/modals.
       layerrule = dmsLayerRules;
@@ -694,7 +703,7 @@ in
       ++ lib.optional hasHerdr "$mainMod, F5, exec, ${herdrFocus} hyprland"
       ++ map (
         app:
-        "$mainMod, ${app.dropdownKey}, exec, ${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^brave-${app.key}$'"
+        "$mainMod, ${app.dropdownKey}, exec, ${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^${webAppClass app}$'"
       ) webDropdowns
       ++ [
         "$mainMod, F2, exec, ${hyprDropdown}/bin/hypr-dropdown --special vereda --class '${fileManagerClass}'"

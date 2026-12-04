@@ -12,6 +12,7 @@
   useDms ? false,
   useNoctalia ? false,
   useFulcrumV2 ? false,
+  useTyler ? false,
   ...
 }:
 
@@ -31,6 +32,14 @@ let
       import ./web-apps-data.nix
     )
   );
+  webAppClass =
+    app: if useTyler && app ? tylerProfile then "tyler-${app.tylerProfile}" else "brave-${app.key}";
+  webAppSpawnArgs =
+    app:
+    if useTyler && app ? tylerProfile then
+      ''"tyler" "--profile=${app.tylerProfile}" "${app.url}"''
+    else
+      ''"browser-app" "--class=brave-${app.key}" "${app.profile}" "${app.url}"'';
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
@@ -469,7 +478,7 @@ in
 
     ${lib.concatMapStringsSep "\n" (app: ''
       window-rule {
-          match app-id="^brave-${app.key}$"
+          match app-id="^${webAppClass app}$"
           open-floating true
           default-column-width { proportion 0.65; }
           default-window-height { proportion 0.65; }
@@ -584,7 +593,7 @@ in
         ${lib.optionalString hasHerdr ''Mod+F5 repeat=false hotkey-overlay-title="Toggle Herdr focus" { spawn "${herdrFocus}" "niri"; }''}
         Mod+F10 repeat=false hotkey-overlay-title="Toggle Accounts Browser" { spawn "agent-browser-toggle"; }
         ${lib.concatMapStringsSep "\n" (app: ''
-          Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^brave-${app.key}$" "--" "browser-app" "--class=brave-${app.key}" "${app.profile}" "${app.url}"; }
+          Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^${webAppClass app}$" "--" ${webAppSpawnArgs app}; }
         '') webDropdowns}
         Mod+Shift+T { spawn "${fileManager}"; }
         Mod+Shift+B { spawn "browser-default"; }

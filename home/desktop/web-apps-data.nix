@@ -15,6 +15,7 @@
 #                       default browser
 #   profile  Brave profile name ("Personal" / "Work")
 #   dropdownKey  optional function key for the desktop dropdown
+#   tylerProfile optional Tyler profile name used on Linux hosts with useTyler
 [
   {
     key = "teams";
@@ -81,6 +82,7 @@
     mode = "app";
     profile = "Work";
     dropdownKey = "F7";
+    tylerProfile = "google-chat";
   }
   {
     key = "google-meet";
@@ -89,6 +91,7 @@
     url = "https://meet.google.com";
     mode = "app";
     profile = "Work";
+    tylerProfile = "work";
   }
   {
     key = "google-docs";

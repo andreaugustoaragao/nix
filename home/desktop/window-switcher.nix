@@ -57,6 +57,7 @@
 
                 icon = app_id ",application-x-executable"
                 if (app_id ~ /^brave-/) icon = "brave-browser,brave,web-browser"
+                else if (app_id ~ /^tyler-/) icon = "tyler,web-browser"
                 else if (app_id ~ /^chromium/) icon = "chromium-browser,chromium,web-browser"
                 else if (app_id ~ /^dev\.zed\.Zed/) icon = "zed,dev.zed.Zed,dev.zed.Zed-Nightly,text-editor"
                 else if (app_id == "com.mitchellh.ghostty") icon = "com.mitchellh.ghostty,ghostty,utilities-terminal"
@@ -122,6 +123,7 @@
 
                     icon = app_id ",application-x-executable"
                     if (app_id ~ /^brave-/) icon = "brave-browser,brave,web-browser"
+                    else if (app_id ~ /^tyler-/) icon = "tyler,web-browser"
                     else if (app_id ~ /^chromium/) icon = "chromium-browser,chromium,web-browser"
                     else if (app_id ~ /^dev\.zed\.Zed/) icon = "zed,dev.zed.Zed,dev.zed.Zed-Nightly,text-editor"
                     else if (app_id == "com.mitchellh.ghostty") icon = "com.mitchellh.ghostty,ghostty,utilities-terminal"

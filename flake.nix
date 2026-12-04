@@ -183,6 +183,7 @@
         useDms = desktopShellFor host == "dms";
         useNoctalia = desktopShellFor host == "noctalia";
         useFulcrumV2 = host.useFulcrumV2 or false;
+        useTyler = host.useTyler or false;
         fulcrumSourceInput = fulcrumInputFor host.platform;
         # Per-host connector name map. The DMS config (and anywhere else
         # this flake references monitor outputs by name) thinks in

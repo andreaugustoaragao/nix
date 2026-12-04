@@ -1,27 +1,50 @@
 {
+  useTyler ? false,
   pkgs,
   ...
 }:
 
 {
   home.packages = [
-    (pkgs.writeShellScriptBin "browser-default" ''
-      #!/usr/bin/env bash
-      set -euo pipefail
+    (pkgs.writeShellScriptBin "browser-default" (
+      if useTyler then
+        ''
+          #!/usr/bin/env bash
+          set -euo pipefail
 
-      # Usage:
-      #   browser-default                    # new tab, Personal profile
-      #   browser-default <url>              # tab at url, Personal profile
-      #   browser-default <profile> <url>    # explicit profile (Personal/Work)
-      if [[ $# -ge 2 ]]; then
-        profile="$1"
-        url="$2"
-        exec brave --profile-directory="$profile" "$url"
-      elif [[ $# -eq 1 ]]; then
-        exec brave --profile-directory=Personal "$1"
+          # Usage:
+          #   browser-default                    # new window / default session, personal profile
+          #   browser-default <url>              # tab at url, personal profile
+          #   browser-default <profile> <url>    # explicit profile (personal/work)
+          if [[ $# -ge 2 ]]; then
+            profile="''${1,,}"
+            url="$2"
+            exec tyler --profile="$profile" "$url"
+          elif [[ $# -eq 1 ]]; then
+            exec tyler --profile=personal "$1"
+          else
+            exec tyler --profile=personal
+          fi
+        ''
       else
-        exec brave --profile-directory=Personal brave://newtab/
-      fi
-    '')
+        ''
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          # Usage:
+          #   browser-default                    # new tab, Personal profile
+          #   browser-default <url>              # tab at url, Personal profile
+          #   browser-default <profile> <url>    # explicit profile (Personal/Work)
+          if [[ $# -ge 2 ]]; then
+            profile="$1"
+            url="$2"
+            exec brave --profile-directory="$profile" "$url"
+          elif [[ $# -eq 1 ]]; then
+            exec brave --profile-directory=Personal "$1"
+          else
+            exec brave --profile-directory=Personal brave://newtab/
+          fi
+        ''
+    ))
   ];
 }

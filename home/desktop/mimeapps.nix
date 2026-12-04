@@ -4,11 +4,13 @@
   hostName,
   pkgs,
   useDms ? false,
+  useTyler ? false,
   ...
 }:
 
 let
   system = pkgs.stdenv.hostPlatform.system;
+  defaultBrowser = if useTyler then "tyler.desktop" else "brave-browser.desktop";
   fileManager =
     if config.programs.vereda.enable then "io.github.andrearagao.vereda.desktop" else "thunar.desktop";
   textEditor =
@@ -166,16 +168,17 @@ in
     defaultApplications = {
       "inode/directory" = fileManager;
 
-      # Web browser - normal Brave windows. App mode is reserved for the
-      # dedicated web-app launchers above; using it as the generic URL
-      # handler causes xdg-open links to open as blank standalone windows.
+      # Web browser - Tyler on hosts that ship it, normal Brave windows elsewhere.
+      # App mode is reserved for dedicated web-app launchers; using it as the
+      # generic URL handler causes xdg-open links to open standalone windows.
       "application/pdf" = "brave-browser.desktop";
-      "text/html" = "brave-browser.desktop";
-      "x-scheme-handler/http" = "brave-browser.desktop";
-      "x-scheme-handler/https" = "brave-browser.desktop";
-      "x-scheme-handler/about" = "brave-browser.desktop";
-      "x-scheme-handler/unknown" = "brave-browser.desktop";
-
+      "text/html" = defaultBrowser;
+      "text/xml" = defaultBrowser;
+      "application/xhtml+xml" = defaultBrowser;
+      "x-scheme-handler/http" = defaultBrowser;
+      "x-scheme-handler/https" = defaultBrowser;
+      "x-scheme-handler/about" = defaultBrowser;
+      "x-scheme-handler/unknown" = defaultBrowser;
       "text/markdown" = textViewer;
       "text/plain" = textEditor;
 
