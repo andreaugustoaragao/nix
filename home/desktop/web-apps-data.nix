@@ -81,8 +81,7 @@
     url = "https://chat.google.com/app/home";
     mode = "app";
     profile = "Work";
-    dropdownKey = "F7";
-    tylerProfile = "google-chat";
+    tylerProfile = "work";
   }
   {
     key = "google-meet";
