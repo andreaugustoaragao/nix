@@ -33,11 +33,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796505557,
-        "narHash": "sha256-IpaSPUs4pieKIUa2DhMF9T/lJ0EXKS00yQO6W22tFYk=",
+        "lastModified": 1796505880,
+        "narHash": "sha256-LombGmnSLg19UdFPq2dCZ+RJvcUz8TunKgfc04Tp4pw=",
         "ref": "main",
-        "rev": "58de61a93c21551626c86da13814ed0b9a8420c6",
-        "revCount": 9,
+        "rev": "966a9da5e20de68458816ce85b17c9d7303f52fd",
+        "revCount": 10,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
       },
