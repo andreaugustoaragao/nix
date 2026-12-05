@@ -58,6 +58,7 @@
     "ctrl-shift-z": "pane.zoom",
     "ctrl-shift-l": "layout.switch",
     "f2": "tab.rename",
+    "ctrl-f2": "auto-namer.retitle",
     "shift-f2": "space.rename"
   },
   "terminal": {

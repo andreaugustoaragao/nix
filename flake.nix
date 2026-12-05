@@ -471,6 +471,7 @@
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
+          herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -1040,9 +1041,25 @@
               }
               ''
                 node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/rules.test.mjs
+                node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/llm.test.mjs
+                node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/controller.test.mjs
                 node --test ${self.outPath}/home/desktop/herdr/mods/personal-browser/state.test.mjs
                 touch "$out"
               '';
+          herdr-mods =
+            pkgs.runCommand "check-herdr-mods"
+              {
+                nativeBuildInputs = [
+                  pkgs.findutils
+                  pkgs.nodejs
+                ];
+              }
+              ''
+                find ${self.outPath}/home/desktop/herdr/mods -type f \( -name '*.js' -o -name '*.mjs' \) -print0 \
+                  | xargs -0 -n1 node --check
+                touch "$out"
+              '';
+          herdr-mod-sync = self.packages.${system}.herdr-mod-sync;
           chat-send = inputs.google-ws-tools.checks.${system}.chat-send;
           email-send = inputs.google-ws-tools.checks.${system}.email-send;
           chat-send-worker = inputs.google-ws-tools.checks.${system}.chat-send-worker;
@@ -1337,6 +1354,7 @@
               self.checks.${system}.statix
               self.checks.${system}.deadnix
               self.checks.${system}.nix-hygiene
+              self.checks.${system}.herdr-mods
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation

@@ -507,6 +507,276 @@ func checkNoNewPythonScripts(root string) []string {
 	}
 	return errs
 }
+var (
+	nextCmdAssignRe = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+nextCommand\s*\(\s*\)`)
+	herdrBuiltins   = map[string]bool{
+		"agent.focus":          true,
+		"agent.next":           true,
+		"agent.prev":           true,
+		"app.check_updates":    true,
+		"app.feedback":         true,
+		"app.help":             true,
+		"app.hide":             true,
+		"app.hide_others":      true,
+		"app.palette":          true,
+		"app.quit":             true,
+		"app.reset":            true,
+		"app.settings":         true,
+		"app.show_all":         true,
+		"app.theme":            true,
+		"app.update":           true,
+		"app.update_core":      true,
+		"app.welcome":          true,
+		"app.whats_new":        true,
+		"app.zoom_in":          true,
+		"app.zoom_out":         true,
+		"app.zoom_reset":       true,
+		"layout.clone":         true,
+		"layout.hide":          true,
+		"layout.reset":         true,
+		"layout.resize":        true,
+		"layout.select":        true,
+		"layout.set":           true,
+		"layout.show":          true,
+		"layout.switch":        true,
+		"layout.toggle":        true,
+		"mod.clone":            true,
+		"mod.open":             true,
+		"overlay.close":        true,
+		"pane.close":           true,
+		"pane.focus":           true,
+		"pane.go":              true,
+		"pane.split":           true,
+		"pane.swap":            true,
+		"pane.zoom":            true,
+		"space.close":          true,
+		"space.move":           true,
+		"space.new":            true,
+		"space.next":           true,
+		"space.prev":           true,
+		"space.rename":         true,
+		"space.select":         true,
+		"tab.close":            true,
+		"tab.move":             true,
+		"tab.new":              true,
+		"tab.next":             true,
+		"tab.prev":             true,
+		"tab.rename":           true,
+		"tab.select":           true,
+		"tab.settle":           true,
+		"tab.unsettle":         true,
+		"terminal.copy":        true,
+		"terminal.keep":        true,
+		"terminal.kill":        true,
+		"terminal.open":        true,
+		"terminal.park":        true,
+		"terminal.paste":       true,
+		"terminal.paste_image": true,
+		"terminal.peek":        true,
+		"terminal.pin":         true,
+		"terminal.right_click": true,
+		"terminal.scroll":      true,
+		"terminal.search":      true,
+		"terminal.show":        true,
+		"window.close":         true,
+		"window.maximize":      true,
+		"window.minimize":      true,
+	}
+)
+
+func discoverModCommands(modDir string) map[string]bool {
+	cmds := map[string]bool{}
+	if raw, err := os.ReadFile(filepath.Join(modDir, "mod.json")); err == nil {
+		var meta struct {
+			Focusable bool `json:"focusable"`
+		}
+		if json.Unmarshal(raw, &meta) == nil && meta.Focusable {
+			cmds["focus"] = true
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(modDir, "main.js"))
+	if err != nil {
+		return cmds
+	}
+	src := string(raw)
+	for _, m := range nextCmdAssignRe.FindAllStringSubmatch(src, -1) {
+		ident := regexp.QuoteMeta(m[1])
+		eqRe := regexp.MustCompile(`\b` + ident + `\s*===?\s*["']([A-Za-z0-9._-]+)["']`)
+		for _, cm := range eqRe.FindAllStringSubmatch(src, -1) {
+			cmds[cm[1]] = true
+		}
+		swRe := regexp.MustCompile(`switch\s*\(\s*` + ident + `\s*\)\s*\{([^}]*)\}`)
+		caseRe := regexp.MustCompile(`\bcase\s+["']([A-Za-z0-9._-]+)["']\s*:`)
+		for _, sw := range swRe.FindAllStringSubmatch(src, -1) {
+			for _, cm := range caseRe.FindAllStringSubmatch(sw[1], -1) {
+				cmds[cm[1]] = true
+			}
+		}
+	}
+	return cmds
+}
+
+func validateHerdrCommand(sec, key, cmd string, customMods map[string]bool, modCommands map[string]map[string]bool) string {
+	if herdrBuiltins[cmd] {
+		return ""
+	}
+	if modName, subCmd, hasDot := strings.Cut(cmd, "."); hasDot && customMods[modName] {
+		if modCommands[modName][subCmd] {
+			return ""
+		}
+		return fmt.Sprintf(
+			"home/desktop/herdr/keys.json: [herdr-keys-mod-command] Binding %s[%q] references unsupported command %q for custom mod %q.",
+			sec, key, subCmd, modName,
+		)
+	}
+	return fmt.Sprintf(
+		"home/desktop/herdr/keys.json: [herdr-keys-unknown-command] Binding %s[%q] references unknown Herdr command %q.",
+		sec, key, cmd,
+	)
+}
+
+func checkHerdrDesktop(root string) []string {
+	herdrRoot := filepath.Join(root, "home", "desktop", "herdr")
+	fi, err := os.Stat(herdrRoot)
+	if err != nil || !fi.IsDir() {
+		return nil
+	}
+
+	var errs []string
+	customMods := map[string]bool{}
+	modCommands := map[string]map[string]bool{}
+	modsDir := filepath.Join(herdrRoot, "mods")
+	if entries, err := os.ReadDir(modsDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			customMods[name] = true
+			modDir := filepath.Join(modsDir, name)
+			mainPath := filepath.Join(modDir, "main.js")
+			if st, err := os.Stat(mainPath); err != nil || st.IsDir() {
+				errs = append(errs, fmt.Sprintf(
+					"home/desktop/herdr/mods/%s: [herdr-mod-entrypoint] Custom mod directory is missing `main.js`.",
+					name,
+				))
+			} else {
+				modCommands[name] = discoverModCommands(modDir)
+			}
+		}
+	}
+
+	keysPath := filepath.Join(herdrRoot, "keys.json")
+	if data, err := os.ReadFile(keysPath); err == nil {
+		var sections map[string]map[string]any
+		if err := json.Unmarshal(data, &sections); err != nil {
+			errs = append(errs, fmt.Sprintf("home/desktop/herdr/keys.json: [herdr-keys-json] Invalid JSON (%v).", err))
+		} else {
+			sectionNames := make([]string, 0, len(sections))
+			for sec := range sections {
+				sectionNames = append(sectionNames, sec)
+			}
+			slices.Sort(sectionNames)
+			for _, sec := range sectionNames {
+				if sec != "global" && sec != "terminal" && !strings.HasPrefix(sec, "layout:") && !strings.HasPrefix(sec, "mod:") {
+					errs = append(errs, fmt.Sprintf(
+						"home/desktop/herdr/keys.json: [herdr-keys-section] Unknown key section %q (expected global, terminal, layout:<name>, or mod:<name>).",
+						sec,
+					))
+				}
+				bindings := sections[sec]
+				keys := make([]string, 0, len(bindings))
+				for k := range bindings {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				for _, k := range keys {
+					val := bindings[k]
+					switch action := val.(type) {
+					case string:
+						trimmed := strings.TrimSpace(action)
+						if trimmed == "" {
+							errs = append(errs, fmt.Sprintf(
+								"home/desktop/herdr/keys.json: [herdr-keys-action] Empty action for %s[%q].",
+								sec, k,
+							))
+							continue
+						}
+						if trimmed == "terminal" {
+							continue
+						}
+						if payload, isSend := strings.CutPrefix(action, "send:"); isSend {
+							if payload == "" {
+								errs = append(errs, fmt.Sprintf(
+									"home/desktop/herdr/keys.json: [herdr-keys-action] Empty `send:` payload for %s[%q].",
+									sec, k,
+								))
+							}
+							continue
+						}
+						cmdName, argVal, hasColon := strings.Cut(trimmed, ":")
+						if hasColon && customMods[cmdName] {
+							errs = append(errs, fmt.Sprintf(
+								"home/desktop/herdr/keys.json: [herdr-keys-mod-separator] Binding %s[%q] uses %q; mod commands must use dot syntax %q.",
+								sec, k, trimmed, cmdName+"."+argVal,
+							))
+							continue
+						}
+						if msg := validateHerdrCommand(sec, k, cmdName, customMods, modCommands); msg != "" {
+							errs = append(errs, msg)
+						}
+					case map[string]any:
+						cmd, _ := action["command"].(string)
+						cmd = strings.TrimSpace(cmd)
+						if cmd == "" {
+							errs = append(errs, fmt.Sprintf(
+								"home/desktop/herdr/keys.json: [herdr-keys-action] Object binding %s[%q] must define a non-empty string `command`.",
+								sec, k,
+							))
+							continue
+						}
+						if rawArgs, hasArgs := action["args"]; hasArgs {
+							if _, ok := rawArgs.(map[string]any); !ok {
+								errs = append(errs, fmt.Sprintf(
+									"home/desktop/herdr/keys.json: [herdr-keys-action] Object binding %s[%q] `args` must be a JSON object.",
+									sec, k,
+								))
+							}
+						}
+						if msg := validateHerdrCommand(sec, k, cmd, customMods, modCommands); msg != "" {
+							errs = append(errs, msg)
+						}
+					default:
+						errs = append(errs, fmt.Sprintf(
+							"home/desktop/herdr/keys.json: [herdr-keys-action] Invalid binding value type for %s[%q].",
+							sec, k,
+						))
+					}
+				}
+			}
+		}
+	}
+
+	layoutsDir := filepath.Join(herdrRoot, "layouts")
+	if entries, err := os.ReadDir(layoutsDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+				continue
+			}
+			p := filepath.Join(layoutsDir, e.Name())
+			data, err := os.ReadFile(p)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("home/desktop/herdr/layouts/%s: [herdr-layout-json] Unreadable (%v).", e.Name(), err))
+				continue
+			}
+			var parsed any
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				errs = append(errs, fmt.Sprintf("home/desktop/herdr/layouts/%s: [herdr-layout-json] Invalid JSON (%v).", e.Name(), err))
+			}
+		}
+	}
+	return errs
+}
 
 func runAllChecks(root string) []string {
 	var errs []string
@@ -516,6 +786,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkPortableSkills(root)...)
 	errs = append(errs, checkDomainDocsAndScratch(root)...)
 	errs = append(errs, checkNoNewPythonScripts(root)...)
+	errs = append(errs, checkHerdrDesktop(root)...)
 	return errs
 }
 

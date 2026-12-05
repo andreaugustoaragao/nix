@@ -32,8 +32,9 @@ them explicitly instead of leaving numbered defaults or unnamed sessions:
   `<repo> · <worktree-or-branch>` for linked worktrees; disambiguate if another
   space already uses `<repo>`.
 - **Tabs (`tab.new` / `tab.rename`):** `lead` for the primary coordinator tab;
-  concise topic/task name for other tabs (e.g. `Auth review`,
-  `T020 · Fast startup`), never generic `"1"` or bare agent names.
+  lowercase dash-separated words at most 20 characters long for other tabs
+  (e.g. `auth-review`, `fast-startup`; append `-2`, `-3`, … on conflict),
+  never generic `"1"`, opaque IDs (`t2w1`), or bare agent names.
 - **Splits & `hc` terminals (`hc run --name`, `hc label`):** kebab-case
   `<topic-or-task>-<role>` (e.g. `t020-impl`, `auth-review`, `nix-check`). When
   creating or adopting a Desktop split (`pane.split`, `terminal.open`,

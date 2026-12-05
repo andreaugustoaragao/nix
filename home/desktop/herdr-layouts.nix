@@ -45,6 +45,10 @@ let
   ];
 in
 {
+  home.packages = [
+    (pkgs.callPackage ../../pkgs/herdr-mod-sync.nix { })
+  ];
+
   xdg.configFile = {
     "herdr-app/layouts/board.json".source = "${layouts}/board/layouts/board.json";
     "herdr-app/layouts/mission.json".source = "${layouts}/mission/layouts/mission.json";
