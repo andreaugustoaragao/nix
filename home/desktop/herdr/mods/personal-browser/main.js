@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { exec, appHome, theme, settings, layout } from "herdr";
-import { readFile, writeFile, mkdir, unlink } from "fs/promises";
+import { readFile, writeFile, mkdir, unlink, readdir } from "fs/promises";
 import { reconcileTaskSelection, resolvePopOutAction, resolveSubmitTarget } from "./state.js";
 
 function find(node, id) {
@@ -73,9 +73,15 @@ export default class PersonalBrowser extends View {
     this.scrollTimer = null;
     this.reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     this.reqSeq = 0;
-
+    this.selectionGen = 0;
+    this.opSeq = 0;
+    this.frameMeta = null;
+    this.lastScreencastSeq = 0;
+    this.ownedFrames = new Set();
     this.viewportFocus = cx.focus_handle();
     this.urlInput = InputState.new({ placeholder: "URL or search…", value: "" });
+    // Clean up any stale preview/request files left over from a prior session.
+    this.sweepStaleFiles();
     this.urlInput.on("focus", () => {
       this.urlFocused = true;
       this.pinnedTarget = this.selectedTaskId ? { task: this.selectedTaskId, page: this.selectedPage } : null;
@@ -108,17 +114,50 @@ export default class PersonalBrowser extends View {
     return this.tasks.find((t) => t.task === this.selectedTaskId) || null;
   }
 
+  async sweepStaleFiles() {
+    try {
+      const dir = `${appHome()}/data/personal-browser`;
+      const entries = await readdir(dir);
+      for (const name of entries) {
+        if (/^(view|req)-.*\.(png|jpg|json)$/.test(name)) {
+          await unlink(`${dir}/${name}`).catch(() => {});
+        }
+      }
+    } catch {}
+  }
+
+  clearPreview(cx) {
+    const had = this.framePath !== null || this.frameMeta !== null || this.loc.url !== "";
+    this.framePath = null;
+    this.frameMeta = null;
+    this.lastScreencastSeq = 0;
+    this.lastDomSig = "";
+    this.lastShotAt = 0;
+    this.loc = { url: "", title: "", width: 1280, height: 800 };
+    for (const abs of this.ownedFrames) {
+      unlink(abs).catch(() => {});
+    }
+    this.ownedFrames.clear();
+    if (had && cx) cx.notify();
+  }
+
   async runTaskWithInput(args, payload) {
+    if (payload === null || payload === undefined) {
+      return await exec("browser-task", args, { timeout: 25000 });
+    }
+    // Pass action payloads over stdin from a 0600 temp file (never in process argv).
     const dir = `${appHome()}/data/personal-browser`;
     await mkdir(dir, { recursive: true });
-    const tmp = `${dir}/req-${this.reqId}-${++this.reqSeq}.json`;
+    const reqPath = `${dir}/req-${this.reqId}-${++this.reqSeq}.json`;
+    await writeFile(reqPath, JSON.stringify(payload), { mode: 0o600 });
     try {
-      await writeFile(tmp, JSON.stringify(payload), { mode: 0o600 });
-      return await exec("sh", ["-c", 'in="$1"; shift; exec browser-task "$@" < "$in"', "bt-wrap", tmp, ...args], {
-        timeout: 25000,
-      });
+      return await exec(
+        "sh",
+        ["-c", 'f="$1"; shift; exec browser-task "$@" < "$f"', "bt", reqPath, ...args],
+        { timeout: 25000 },
+      );
     } finally {
-      await unlink(tmp).catch(() => {});
+      await unlink(reqPath).catch(() => {});
     }
   }
 
@@ -126,16 +165,11 @@ export default class PersonalBrowser extends View {
     if (this.polling || this.busy) return;
     await this.refreshTasks(cx, false);
     const task = this.selectedTask();
-    if (!task) return;
-    if (task.assistance) {
-      if (this.framePath !== null) {
-        this.framePath = null;
-        cx.notify();
-      }
+    if (!task || task.assistance || task.state !== "active") {
+      this.clearPreview(cx);
       return;
     }
     if (!isBrowserPanelVisible()) return;
-    if (task.state !== "active") return;
     const now = Date.now();
     if (now - this.lastMetaAt < 2200) return;
     await this.checkAndRefresh(task, cx, !this.framePath);
@@ -161,15 +195,17 @@ export default class PersonalBrowser extends View {
       this.knownTaskIds = next.knownTaskIds;
       this.tasks = all;
       if (next.switched) {
-        this.framePath = null;
-        this.lastDomSig = "";
-        this.lastShotAt = 0;
+        this.selectionGen++;
+        this.clearPreview(null);
       }
       this.selectedTaskId = next.selectedTaskId;
       this.selectedPage = next.selectedPage;
       const cur = this.selectedTask();
-      if (cur?.assistance && this.framePath !== null) {
-        this.framePath = null;
+      if (!cur || cur.assistance || cur.state !== "active") {
+        if (this.framePath !== null || this.frameMeta !== null) {
+          this.selectionGen++;
+          this.clearPreview(null);
+        }
       }
       if (initial || sigBefore !== JSON.stringify(this.tasks)) {
         cx.notify();
@@ -186,29 +222,66 @@ export default class PersonalBrowser extends View {
     this.urlInput.set_value(url);
   }
 
-  async publishFrameFromPath(srcPath) {
+  async publishFrameBytes(bytes, ext, expected) {
     const dir = `${appHome()}/data/personal-browser`;
     await mkdir(dir, { recursive: true });
     const seq = ++this.frameSeq;
-    const rel = `data/personal-browser/view-${this.reqId}-${seq}.png`;
+    const rel = `data/personal-browser/view-${this.reqId}-${seq}.${ext}`;
     const abs = `${appHome()}/${rel}`;
-    await writeFile(abs, await readFile(srcPath), { mode: 0o600 });
+    await writeFile(abs, bytes, { mode: 0o600 });
+    // Recheck identity, generation, and active state AFTER the final await.
+    if (
+      this.selectionGen !== expected.gen ||
+      this.selectedTaskId !== expected.task ||
+      this.selectedPage !== expected.page ||
+      this.selectedTask()?.assistance ||
+      this.selectedTask()?.state !== "active"
+    ) {
+      await unlink(abs).catch(() => {});
+      return false;
+    }
+    this.ownedFrames.add(abs);
     // Keep relative path inside appHome() so gpui-kit image() always resolves it.
     this.framePath = rel;
+    this.frameMeta = {
+      task: expected.task,
+      page: expected.page,
+      gen: expected.gen,
+      domSig: expected.domSig || "",
+      cssWidth: expected.cssWidth,
+      cssHeight: expected.cssHeight,
+    };
     if (seq > 2) {
-      await unlink(`${dir}/view-${this.reqId}-${seq - 2}.png`).catch(() => {});
+      for (const oldExt of ["png", "jpg"]) {
+        const oldAbs = `${dir}/view-${this.reqId}-${seq - 2}.${oldExt}`;
+        this.ownedFrames.delete(oldAbs);
+        await unlink(oldAbs).catch(() => {});
+      }
     }
+    return true;
+  }
+
+  async publishFrameFromPath(srcPath, expected) {
+    const bytes = await readFile(srcPath);
+    const ext = srcPath.endsWith(".jpg") || srcPath.endsWith(".jpeg") ? "jpg" : "png";
+    return this.publishFrameBytes(bytes, ext, expected);
   }
 
   async checkAndRefresh(task, cx, forceShot = false) {
     if (!task || task.assistance || task.state !== "active") return;
+    const gen = this.selectionGen;
+    const initTask = task.task;
+    const initPage = this.selectedPage;
     this.lastMetaAt = Date.now();
     try {
-      const metaRes = await this.runTaskWithInput(["action", task.task, "--page", this.selectedPage, "--timeout", "10"], {
+      const metaRes = await this.runTaskWithInput(["action", initTask, "--page", initPage, "--timeout", "10"], {
         type: "evaluate",
         expression:
           "JSON.stringify({url:location.href,title:document.title,width:innerWidth,height:innerHeight,sx:Math.round(scrollX),sy:Math.round(scrollY),len:(document.body?.innerText||'').length,inputs:[...document.querySelectorAll('input,textarea,select')].slice(0,40).map(e=>(e.type==='password'?'*':(e.checked?'1':'0')+':'+(e.value||'').length)).join(',')})",
       });
+      if (this.selectionGen !== gen || this.selectedTaskId !== initTask || this.selectedPage !== initPage || this.selectedTask()?.assistance) {
+        return;
+      }
       if (metaRes.code !== 0) return;
       const evalOut = JSON.parse(metaRes.stdout || "{}");
       const parsed = typeof evalOut.value === "string" ? JSON.parse(evalOut.value) : evalOut.value;
@@ -224,29 +297,91 @@ export default class PersonalBrowser extends View {
       const stale = !this.lastShotAt || Date.now() - this.lastShotAt >= MAX_FRAME_AGE_MS;
       if (!forceShot && !stale && sig === this.lastDomSig && this.framePath) return;
       this.lastDomSig = sig;
-      await this.captureScreenshot(task, cx);
+      await this.captureScreenshot(task, cx, gen, initPage);
     } catch {}
   }
 
-  async captureScreenshot(task, cx) {
+  async captureScreenshot(task, cx, gen = this.selectionGen, initPage = this.selectedPage) {
     if (!task || task.assistance || task.state !== "active") return;
-    const shotRes = await this.runTaskWithInput(["action", task.task, "--page", this.selectedPage, "--timeout", "12"], {
+    const initTask = task.task;
+    // Prefer demand-driven broker screencast frames (zero screenshot file I/O) with clean fallback.
+    const scRes = await this.runTaskWithInput(["screencast", initTask, "--page", initPage, "--mode", "frame"], null);
+    if (
+      this.selectionGen !== gen ||
+      this.selectedTaskId !== initTask ||
+      this.selectedPage !== initPage ||
+      this.selectedTask()?.assistance
+    ) {
+      if (this.selectedTask()?.assistance && this.framePath !== null) {
+        this.framePath = null;
+        cx.notify();
+      }
+      return;
+    }
+    if (scRes.code === 0) {
+      try {
+        const sc = JSON.parse(scRes.stdout || "{}");
+        const f = sc.frame;
+        const freshSeq = f && typeof f.seq === "number" && f.seq > this.lastScreencastSeq;
+        const sizeMatches =
+          f &&
+          (!this.loc.width ||
+            !f.width ||
+            (Math.abs(f.width - this.loc.width) <= 2 && Math.abs(f.height - this.loc.height) <= 2));
+        if (freshSeq && sizeMatches && typeof f.data === "string" && f.data.length > 0) {
+          const ok = await this.publishFrameBytes(Buffer.from(f.data, "base64"), "jpg", {
+            gen,
+            task: initTask,
+            page: initPage,
+            domSig: this.lastDomSig,
+            cssWidth: f.width || this.loc.width,
+            cssHeight: f.height || this.loc.height,
+          });
+          if (ok) {
+            this.lastScreencastSeq = f.seq;
+            this.lastShotAt = Date.now();
+            if (f.width && f.height) {
+              this.imgSize = { width: f.width, height: f.height };
+            }
+            this.error = "";
+            cx.notify();
+            return;
+          }
+        }
+      } catch {}
+    }
+    const shotRes = await this.runTaskWithInput(["action", initTask, "--page", initPage, "--timeout", "12"], {
       type: "screenshot",
       full_page: false,
     });
-    if (this.selectedTask()?.assistance) {
-      this.framePath = null;
-      cx.notify();
+    if (
+      this.selectionGen !== gen ||
+      this.selectedTaskId !== initTask ||
+      this.selectedPage !== initPage ||
+      this.selectedTask()?.assistance
+    ) {
+      if (this.selectedTask()?.assistance && this.framePath !== null) {
+        this.clearPreview(cx);
+      }
       return;
     }
     if (shotRes.code === 0) {
       const shot = JSON.parse(shotRes.stdout || "{}");
       if (shot.path) {
-        await this.publishFrameFromPath(shot.path);
-        this.lastShotAt = Date.now();
-        if (shot.width && shot.height) this.imgSize = { width: shot.width, height: shot.height };
-        this.error = "";
-        cx.notify();
+        const ok = await this.publishFrameFromPath(shot.path, {
+          gen,
+          task: initTask,
+          page: initPage,
+          domSig: this.lastDomSig,
+          cssWidth: shot.css_width || shot.width || this.loc.width,
+          cssHeight: shot.css_height || shot.height || this.loc.height,
+        });
+        if (ok) {
+          this.lastShotAt = Date.now();
+          if (shot.width && shot.height) this.imgSize = { width: shot.width, height: shot.height };
+          this.error = "";
+          cx.notify();
+        }
       }
     }
   }
@@ -260,6 +395,7 @@ export default class PersonalBrowser extends View {
       selectedPage: this.selectedPage,
       forceNew,
     });
+    const opId = ++this.opSeq;
     this.busy = true;
     this.error = "";
     cx.notify();
@@ -270,28 +406,41 @@ export default class PersonalBrowser extends View {
             type: "navigate",
             url,
           });
+          if (this.opSeq !== opId) return;
           if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Navigation failed");
           const targetTask = this.tasks.find((t) => t.task === decision.task);
+          this.selectionGen++;
           this.selectedTaskId = decision.task;
           this.selectedPage = decision.page;
+          this.clearPreview(null);
           if (targetTask) await this.checkAndRefresh(targetTask, cx, true);
         } else {
-          const res = await exec("browser-task", ["start", "development", "--label", "Herdr browser", "--url", url], { timeout: 25000 });
+          // Start task without putting the private URL in argv, then navigate over stdin.
+          const res = await exec("browser-task", ["start", "development", "--label", "Herdr browser"], { timeout: 25000 });
+          if (this.opSeq !== opId) return;
           if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Could not start browser task");
           const created = JSON.parse(res.stdout || "{}");
+          const navRes = await this.runTaskWithInput(["action", created.task, "--page", "main", "--timeout", "25"], {
+            type: "navigate",
+            url,
+          });
+          if (this.opSeq !== opId) return;
+          if (navRes.code !== 0) throw new Error(navRes.stderr || navRes.stdout || "Navigation failed");
+          this.selectionGen++;
           this.selectedTaskId = created.task;
           this.selectedPage = "main";
-          this.lastDomSig = "";
-          this.lastShotAt = 0;
+          this.clearPreview(null);
           await this.refreshTasks(cx, true);
           const fresh = this.selectedTask();
-          if (fresh) await this.checkAndRefresh(fresh, cx, true);
+          if (fresh && this.opSeq === opId) await this.checkAndRefresh(fresh, cx, true);
         }
       } catch (e) {
-        this.error = String(e?.message || e).slice(0, 220);
+        if (this.opSeq === opId) this.error = String(e?.message || e).slice(0, 220);
       } finally {
-        this.busy = false;
-        cx.notify();
+        if (this.opSeq === opId) {
+          this.busy = false;
+          cx.notify();
+        }
       }
     });
   }
@@ -299,6 +448,9 @@ export default class PersonalBrowser extends View {
   fitViewport(cx) {
     const task = this.selectedTask();
     if (!task || task.state !== "active" || task.assistance || !this.vpSize || this.busy) return;
+    const initTask = task.task;
+    const initPage = this.selectedPage;
+    const opId = ++this.opSeq;
     const zoom = settings()?.zoom || 1;
     const w = Math.max(360, Math.min(1600, Math.round(this.vpSize.width / zoom - 12)));
     const h = Math.max(400, Math.min(1600, Math.round(this.vpSize.height / zoom - 12)));
@@ -307,18 +459,21 @@ export default class PersonalBrowser extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const res = await this.runTaskWithInput(["action", task.task, "--page", this.selectedPage, "--timeout", "12"], {
+        const res = await this.runTaskWithInput(["action", initTask, "--page", initPage, "--timeout", "12"], {
           type: "viewport",
           width: w,
           height: h,
         });
+        if (this.opSeq !== opId) return;
         if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Viewport resize failed");
         await this.checkAndRefresh(task, cx, true);
       } catch (e) {
-        this.error = String(e?.message || e).slice(0, 220);
+        if (this.opSeq === opId) this.error = String(e?.message || e).slice(0, 220);
       } finally {
-        this.busy = false;
-        cx.notify();
+        if (this.opSeq === opId) {
+          this.busy = false;
+          cx.notify();
+        }
       }
     });
   }
@@ -356,16 +511,17 @@ export default class PersonalBrowser extends View {
     if (this.busy) return;
     const task = this.selectedTask();
     const plan = resolvePopOutAction({ task, page: this.selectedPage });
+    if (plan.kind === "blocked") {
+      this.error = plan.reason;
+      cx.notify();
+      return;
+    }
     this.busy = true;
     this.error = "";
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         if (plan.kind === "show") {
-          if (plan.cancelAssist) {
-            const cancelRes = await exec("browser-task", ["assist-cancel", plan.task], { timeout: 10000 });
-            if (cancelRes.code !== 0) throw new Error(cancelRes.stderr || cancelRes.stdout || "Could not cancel assistance");
-          }
           const res = await exec("browser-task", ["show", plan.task, "--page", plan.page], { timeout: 10000 });
           if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Could not show browser window");
         } else {
@@ -405,6 +561,7 @@ export default class PersonalBrowser extends View {
   selectTask(task, cx) {
     if (task.task === this.selectedTaskId) return;
     cx.spawn(async (cx) => {
+      this.selectionGen++;
       this.selectedTaskId = task.task;
       const pageNames = Object.keys(task.pages || {});
       this.selectedPage = pageNames.includes("main") ? "main" : (pageNames[0] || "main");
@@ -414,6 +571,28 @@ export default class PersonalBrowser extends View {
       this.error = "";
       if (task.state === "active" && !task.assistance) await this.checkAndRefresh(task, cx, true);
       cx.notify();
+    });
+  }
+
+  runHistoryAction(kind, cx) {
+    const task = this.selectedTask();
+    if (!task || task.state !== "active" || task.assistance || this.busy) return;
+    this.busy = true;
+    this.error = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await this.runTaskWithInput(["action", task.task, "--page", this.selectedPage, "--timeout", "20"], {
+          type: kind,
+        });
+        if (res.code !== 0) throw new Error(res.stderr || res.stdout || `${kind} failed`);
+        await this.checkAndRefresh(task, cx, true);
+      } catch (e) {
+        this.error = String(e?.message || e).slice(0, 220);
+      } finally {
+        this.busy = false;
+        cx.notify();
+      }
     });
   }
 
@@ -481,6 +660,11 @@ export default class PersonalBrowser extends View {
           .items_center()
           .border_b(1)
           .border_color(t.border)
+          .when(active, (el) =>
+            el
+              .child(this.pillButton(t, "br-back", "←", (_e, cx) => this.runHistoryAction("back", cx), false, this.busy))
+              .child(this.pillButton(t, "br-fwd", "→", (_e, cx) => this.runHistoryAction("forward", cx), false, this.busy)),
+          )
           .child(
             this.iconButton(
               t,
@@ -488,7 +672,7 @@ export default class PersonalBrowser extends View {
               "refresh-cw",
               "Reload",
               (_e, cx) => {
-                if (active) this.checkAndRefresh(task, cx, true);
+                if (active) this.runHistoryAction("reload", cx);
                 else this.refreshTasks(cx, true);
               },
               this.busy,
@@ -601,7 +785,11 @@ export default class PersonalBrowser extends View {
                     .bg(pName === this.selectedPage ? t.accent : t.raised)
                     .text_color(pName === this.selectedPage ? t.accent_foreground : t.muted)
                     .on_click((_e, cx) => {
+                      this.selectionGen++;
                       this.selectedPage = pName;
+                      this.framePath = null;
+                      this.frameMeta = null;
+                      cx.notify();
                       if (task?.state === "active" && !task.assistance) this.checkAndRefresh(task, cx, true);
                     })
                     .child(pName),
@@ -644,7 +832,7 @@ export default class PersonalBrowser extends View {
             }
           })
           .child(
-            !inHandoff && this.framePath
+            active && !inHandoff && this.framePath
               ? div()
                   .id("br-viewport")
                   .w(dispW)
@@ -653,9 +841,54 @@ export default class PersonalBrowser extends View {
                   .border_color(this.viewportFocus.is_focused() ? t.accent : t.border)
                   .cursor_pointer()
                   .track_focus(this.viewportFocus)
-                  .on_mouse_down("left", (_e, cx) => {
+                  .on_mouse_down("left", (e, cx) => {
                     cx.stop_propagation();
                     this.viewportFocus.focus();
+                    const fm = this.frameMeta;
+                    const lx = e?.local_position?.x;
+                    const ly = e?.local_position?.y;
+                    if (
+                      task?.profile === "development" &&
+                      active &&
+                      !this.busy &&
+                      fm &&
+                      fm.task === task.task &&
+                      fm.page === this.selectedPage &&
+                      fm.gen === this.selectionGen &&
+                      fm.domSig === this.lastDomSig &&
+                      lx >= 0 &&
+                      ly >= 0 &&
+                      lx < dispW &&
+                      ly < dispH &&
+                      dispW > 0 &&
+                      dispH > 0
+                    ) {
+                      const vx = (lx / dispW) * (fm.cssWidth || this.loc.width || imgW0);
+                      const vy = (ly / dispH) * (fm.cssHeight || this.loc.height || imgH0);
+                      const opId = ++this.opSeq;
+                      this.busy = true;
+                      cx.notify();
+                      cx.spawn(async (cx) => {
+                        try {
+                          const res = await this.runTaskWithInput(["action", fm.task, "--page", fm.page, "--timeout", "10"], {
+                            type: "click",
+                            x: vx,
+                            y: vy,
+                          });
+                          if (this.opSeq !== opId) return;
+                          if (res.code !== 0) throw new Error(res.stderr || res.stdout || "Click failed");
+                          await this.checkAndRefresh(task, cx, true);
+                        } catch (err) {
+                          if (this.opSeq === opId) this.error = String(err?.message || err).slice(0, 220);
+                        } finally {
+                          if (this.opSeq === opId) {
+                            this.busy = false;
+                            cx.notify();
+                          }
+                        }
+                      });
+                      return;
+                    }
                     this.launchAssist(cx);
                   })
                   .on_scroll_wheel((e, cx) => {

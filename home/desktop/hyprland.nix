@@ -215,7 +215,7 @@ let
     ++ [
       "special:vereda, on-created-empty:${fileManager}"
       "special:bitwarden, on-created-empty:bitwarden"
-      "special:agent-browser-accounts, on-created-empty:agent-browser-viewer accounts"
+      "special:agent-browser-accounts, on-created-empty:agent-browser-viewer --view-only accounts"
     ]
     ++ map (app: "special:${app.key}, on-created-empty:${webAppCommand app}") webDropdowns;
   workspaceRules =
@@ -708,7 +708,7 @@ in
       ++ [
         "$mainMod, F2, exec, ${hyprDropdown}/bin/hypr-dropdown --special vereda --class '${fileManagerClass}'"
         "$mainMod, F3, exec, ${hyprDropdown}/bin/hypr-dropdown --special bitwarden --class '(?i)^bitwarden$'"
-        "$mainMod, F10, exec, ${hyprDropdown}/bin/hypr-dropdown --special agent-browser-accounts --class '(?i)^vncviewer$' --title '^agent-browser-accounts - TigerVNC' --width-pct 72 --height-pct 78"
+        "$mainMod, F10, exec, agent-browser-toggle accounts"
         "$mainMod SHIFT, T, exec, ${fileManager}"
         "$mainMod SHIFT, B, exec, browser-default"
         "$mainMod, backslash, exec, bitwarden"
@@ -867,4 +867,5 @@ in
       ];
     };
   };
+  home.packages = [ hyprDropdown ];
 }

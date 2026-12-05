@@ -1,87 +1,25 @@
 ''
   # Browser control
 
-  Use `browser-task` for browser work. It manages two persistent profiles:
-  `accounts` for signed-in services and `development` for local apps, test
-  accounts, and frontend checks. Each has its own browser process and data.
-  Never auto-discover a browser or attach to the everyday browser. Desktop
-  services are configured on Linux; their presence on macOS is not assumed.
+  Use `browser-task` (or MCP tools `browser_task` + `dev_browser` in Codex/Pi) for browser work.
+  Two isolated persistent profiles exist: `accounts` (signed-in services) and `development` (local apps, frontend checks, test accounts); both run in private Xvnc virtual displays with on-demand viewers (toggling visibility never restarts Chromium or invalidates tasks).
+  Never auto-discover or attach to the everyday Brave/Chrome browser, and never bypass `browser-task` with raw CDP.
 
-  Start with `browser-task start ROLE --label "short task description"`
-  (optionally `--url URL`, `--visible` or `--headless`, `--viewport WIDTHxHEIGHT`,
-  `--locale TAG`, `--timezone ID`) and retain the returned task UUID. Reuse that
-  task while working. `browser-task list` and `browser-task info TASK` inspect
-  ownership and state. Create additional pages with
-  `browser-task open TASK --page NAME [--url URL] [--viewport WIDTHxHEIGHT]`.
+  ## Lifecycle & Ownership
+  - Start once with `browser_task` (`command: "start"`, `profile: "accounts"|"development"`, `label`) or `browser-task start ROLE --label "..."` and reuse the returned task UUID.
+  - Open extra pages with `open` (`--page NAME`). Inspect with `list`/`info`; check managed vs unmanaged tab counts with `browser-task audit`.
+  - Finish only when all browser work is done (`finish`); completed tabs expire after 5 minutes (active and `kept` tasks do not expire).
+  - Use `keep` to protect a task for user review, and `resume` before continuing a `kept` or `finished` task.
 
-  For browser navigation, reading, clicking, filling, and screenshots, use
-  the `dev_browser` tool in Codex and Pi with `task`, `action`, optional
-  `page` (default `main`), and optional `timeout` (default 30 seconds).
-  Other clients send one JSON action on stdin:
+  ## Actions (`dev_browser` / `browser-task action`)
+  - Prefer `snapshot` (`mode: "compact"` default, or `"interactive"`, `"full"`, `root`, `diff: true`). Snapshots return short stable refs (`@e1`, `@e2`) and non-secret state badges (`[has_value]`, `[checked]`, `[disabled]`, `[expanded]`, `[focused]`) — never raw input values.
+  - Combine multi-step flows (fill/type/click/wait + trailing `snapshot`) into one `batch` action to stay inside a single session and minimize turns.
+  - Supported actions: `navigate`, `back`, `forward`, `reload`, `snapshot`, `extract` (`markdown`|`text`|`tables`|`links`), `pdf`, `evaluate` (sync by default; optional `await_promise`), `click`, `hover`, `drag`, `focus`, `fill`, `type` (`clear`, `keystrokes`, `submit_key`), `select`, `key`, `wait` (`target` | `selector` | `text` | `url` | `expression` | `network_idle_ms`), `scroll`, `viewport`, `screenshot` (`format: "png"|"jpeg"|"webp"`, `inline: true` for single-turn MCP image return; background capture never steals focus unless `allow_foreground_retry: true`), `upload` (1–20 files, ≤100 MiB, regular non-symlink files), `download` (explicit `url`; click `trigger` is disabled on shared browser contexts and requires an isolated BrowserContext), `console` / `network` (opt-in redacted ring buffers via broker), `dialog` (inspect/accept/dismiss JS dialogs), `screencast`, and `batch`.
+  - CLI callers may pass `--json '<payload>'` or pipe JSON on stdin. Multi-window popups can be inspected with `spawned` and adopted via `adopt`.
 
-  `printf '%s\n' '{"type":"snapshot"}' | browser-task action TASK --page main --timeout 30`
-
-  Actions include `navigate`, `snapshot`, `evaluate`, `click`, `fill`, `key`,
-  `wait`, `scroll`, `viewport`, `screenshot`, and `upload`. Read the tool schema
-  or run `browser-task schema` for their exact arguments. `upload` sets files on
-  one connected, enabled file input in the top document, including a hidden
-  input selected by a unique CSS selector. It accepts 1–4 absolute regular-file
-  paths, at most 25 MiB in total, and rejects symlinks and non-regular files
-  before changing the page. A snapshot returns live
-  opaque refs. Use a ref or a unique accessible role and name for `click`,
-  `fill`, and `wait`. Take a new snapshot after navigation or page changes;
-  a later snapshot or navigation invalidates earlier refs. Inspect page
-  state before retrying a failed action.
-
-  `evaluate` accepts a synchronous JavaScript expression in the owned page
-  and returns its value. It has no host bindings or host filesystem API.
-  Page globals remain until navigation. Do not pass a Promise or use it for browser navigation or
-  input. Use typed actions for those operations. The native tool does not
-  expose persistent console or network event listeners. Use a screenshot
-  action to inspect layout and styling. It returns a private PNG artifact
-  path. Capture the screenshot before keeping the task.
-  Never create or select tabs through raw browser, CDP, or controller APIs.
-  Preserve unrelated, manually opened, and login tabs.
-
-  Run `browser-task finish TASK` only when the browser work is complete.
-  Completed task pages remain for one hour, then cleanup closes only those
-  registered pages. An action ending, idle time, and an agent turn ending
-  do not mean the task is complete. Active tasks have no expiry.
-
-  `development` runs headless by default. `accounts` runs inside a private
-  always-rendering virtual display (`Xvnc` over a user-only Unix socket) with
-  no window on the desktop until summoned, so background screenshots, `browser-assist`,
-  and agent automation work without throttling and opening the interactive viewer
-  never restarts Chromium or loses tabs. For interactive workflows (sign-in,
-  passkeys, CAPTCHAs, checkout, or user review in a real window), call
-  `browser-task show TASK --page main` on `accounts` (or let the user toggle the
-  viewer anytime via `Mod+F10` / Herdr / `browser-assist`).
-  For `development` interactive inspection, start with `--visible` or switch with
-  `browser-task mode development visible` (switching modes restarts that profile's
-  browser, making old task IDs stale). Wait for the user to finish interacting
-  and return control in chat, then resume with `browser-task resume TASK`.
-  Do not ask for passwords or codes in chat or pass them through agent tools.
-
-  Use the Browser assistance app only when the user requests it. Run
-  `browser-task assist TASK --page main --prompt "Explain what the user needs to do"`.
-  This opens the native Rune Browser assistance app with an interactive screenshot
-  and private input fields. Agent actions and lifecycle changes are blocked while the
-  user has control. Wait until `browser-task info TASK` no longer reports
-  `assistance`, then take a fresh snapshot before continuing. Returning control
-  does not itself prove a login succeeded; check the page. Closing the app keeps
-  the task paused. If the app crashed, the user can run `browser-task assist-cancel
-  TASK`, then explicitly resume; never cancel a user's handoff to bypass the pause.
-  Some authentication challenges require browser or OS dialogs that the assistance
-  app cannot display. Report that limitation without attaching to another profile.
-
-  For user review without interaction, capture a screenshot, then run
-  `browser-task keep TASK` to protect the task indefinitely. `show` requires
-  a visible browser (started with `--visible` or switched via `browser-task mode`).
-  Use `browser-task resume TASK` before further automation or `finish` on
-  a kept task. Resume completed tasks before continuing them as well.
-
-  If a managed profile or task is unavailable, report the specific failure.
-  Do not fall back to an everyday browser, install browsers, or make persistent
-  profile or launch changes for a temporary handoff. Fulcrum's built-in browser is separate from this
-  workflow.
+  ## Interactive Handoff & Trust Boundary
+  - Never ask for passwords, OTPs, or codes in chat or pass them through agent tools.
+  - Prefer page-scoped `assist` for credential sign-in or sensitive prompts (suppresses the profile viewer, pauses agent actions, and invalidates telemetry). Wait until `info` clears `assistance`, then take a fresh snapshot; never cancel a user's handoff to bypass pause.
+  - Reserve `show` (interactive viewer + marks task `kept`) for browser chrome, passkeys, or native dialogs that `assist` cannot drive. `Mod+F10` opens a view-only inspection viewer (clipboard off) and does not pause automation.
+  - Task isolation prevents accidental cross-tab interference among cooperating agents; it is not a security boundary against hostile local processes running under the same Unix UID. If a managed profile is unavailable, report the failure; do not fall back to the everyday browser. Fulcrum's built-in browser is separate.
 ''

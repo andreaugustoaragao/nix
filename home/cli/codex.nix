@@ -1,5 +1,6 @@
 {
   config,
+  inputs,
   lib,
   hostName,
   isBuildWorker ? false,
@@ -23,7 +24,10 @@ let
   codeLsp = pkgs.callPackage ../../pkgs/codex-lsp.nix {
     inherit (unstable-pkgs) go gopls;
   };
-  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix { };
+  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix {
+    browser-task-unwrapped =
+      inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+  };
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
   frontendDesignSkill = pkgs.runCommand "frontend-design-skill" { } ''
     cp -r ${./codex-skills/frontend-design} "$out"

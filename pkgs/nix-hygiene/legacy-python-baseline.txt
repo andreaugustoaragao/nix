@@ -86,10 +86,6 @@ memory/unevictable-memory-chart.py
 overlays/replace-workspace-values.py
 pkgs/browser-system-theme.py
 pkgs/browser-system-theme.test.py
-pkgs/browser-task/tests/assistance.py
-pkgs/browser-task/tests/failure_modes.py
-pkgs/browser-task/tests/live.py
-pkgs/browser-task/tests/protocol.py
 scripts/codex-lsp-check.py
 scripts/peers-kubeconfig.py
 scripts/peers-kubeconfig.test.py

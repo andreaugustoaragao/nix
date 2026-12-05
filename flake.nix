@@ -97,6 +97,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    browser-task = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/browser-task.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     google-ws-tools = {
       url = "git+ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git?ref=main";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -448,8 +453,12 @@
           inherit (agents) codex pi cursor-agent;
           workstation-job = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).client;
           workstation-worker-enroll = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).enroll;
-          dev-browser-mcp = pkgs.callPackage ./pkgs/dev-browser-mcp.nix { };
-          browser-task = pkgs.callPackage ./pkgs/browser-task.nix { };
+          browser-task = pkgs.callPackage ./pkgs/browser-task.nix {
+            browser-task-unwrapped = inputs.browser-task.packages.${system}.browser-task;
+          };
+          dev-browser-mcp = pkgs.callPackage ./pkgs/dev-browser-mcp.nix {
+            browser-task = self.packages.${system}.browser-task;
+          };
           chat-send = inputs.google-ws-tools.lib.mkChatSend {
             inherit pkgs;
             browser-task = self.packages.${system}.browser-task;
@@ -1008,7 +1017,7 @@
                   const result = await loadExtensions(paths, process.cwd());
                   assert.deepEqual(result.errors, []);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["dev_browser", "lsp", "nixos"]);
+                  assert.deepEqual(tools, ["browser_task", "dev_browser", "lsp", "nixos"]);
                   assert.equal(spawns, 0);
                   const require = createRequire(join(modules, "package.json"));
                   const jiti = require("jiti").createJiti(join(modules, "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"), {
@@ -1021,7 +1030,7 @@
                   });
                   const browser = await jiti.import(join(bundle, "browser-mcp.ts"));
                   assert.equal(browser.DEV_BROWSER_SCHEMA, (await readFile("browser-schema.json", "utf8")).trim());
-                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["dev_browser", "lsp", "nixos"], spawns }));
+                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["browser_task", "dev_browser", "lsp", "nixos"], spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts

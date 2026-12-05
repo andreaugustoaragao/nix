@@ -1811,7 +1811,9 @@ for line in sys.stdin:
 `, { mode: 0o700 });
   const nix = await fs.readFile(join(sourceRoot, "pi.nix"), "utf8");
   const template = /browserMcpTemplate = pkgs.writeText "browser-mcp-template.ts" ''\n([\s\S]*?)\n  '';/.exec(nix); assert.ok(template);
+  const lifecycleSchema = { type: "object", properties: { command: { type: "string" } }, required: ["command"] };
   const source = template[1].replace(/__DEV_BROWSER_SCHEMA__/, JSON.stringify(JSON.stringify(schema)))
+    .replace(/__BROWSER_TASK_SCHEMA__/, JSON.stringify(JSON.stringify(lifecycleSchema)))
     .replace(/const BROWSER_TASK = .*;/, "const BROWSER_TASK = " + JSON.stringify(binary) + ";")
     .replace('"./lib/lifecycle.ts"', JSON.stringify(join(sourceRoot, "pi-extensions/lib/lifecycle.ts")));
   const path = join(dir, "browser-mcp.ts"); await fs.writeFile(path, source);

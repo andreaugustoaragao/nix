@@ -26,6 +26,27 @@
         "url": "https://codeberg.org/wvhulle/bootvine"
       }
     },
+    "browser-task": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796514960,
+        "narHash": "sha256-pHxGmbKwOqfTtqzb2dP7YXUAUtyQ57bjzykFr3RW/MU=",
+        "ref": "main",
+        "rev": "cc4aadcee52519d879bf1942a02ab3601c9b6646",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/browser-task.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/browser-task.git"
+      }
+    },
     "call-recorder": {
       "inputs": {
         "nixpkgs": [
@@ -279,11 +300,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796502999,
-        "narHash": "sha256-jzUEDUtckrPNnndGt9S6tfiT/s1ei952cvvdOoCn7Q4=",
+        "lastModified": 1796514960,
+        "narHash": "sha256-n2jev7esGyB8i7jbr14SHRUYHBdyWy5POfcuixAhOg0=",
         "ref": "main",
-        "rev": "c7a977edbe061795241911c8b5a3d126e3feb0fe",
-        "revCount": 2,
+        "rev": "fdee65ace4f6a80e631938e4d44ff337b072e96e",
+        "revCount": 3,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
       },
@@ -454,6 +475,7 @@
     "root": {
       "inputs": {
         "bootvine": "bootvine",
+        "browser-task": "browser-task",
         "call-recorder": "call-recorder",
         "cursor-bridge": "cursor-bridge",
         "dank-greeter": "dank-greeter",

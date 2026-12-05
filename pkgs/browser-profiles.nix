@@ -7,6 +7,6 @@
   development = {
     port = 9332;
     appId = "agent-browser-development";
-    headless = true;
+    headless = false;
   };
 }
