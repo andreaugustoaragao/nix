@@ -37,6 +37,8 @@ struct RecordCallDiarizer {
         let modelConfig = MLModelConfiguration()
         if environment["RECORD_CALL_DIARIZER_CPU_ONLY"] == "1" {
             modelConfig.computeUnits = .cpuOnly
+        } else if environment["RECORD_CALL_DIARIZER_COMPUTE_UNITS"] == "cpuAndNeuralEngine" {
+            modelConfig.computeUnits = .cpuAndNeuralEngine
         }
         let modelDirectory = environment["RECORD_CALL_DIARIZER_MODEL_DIR"].map {
             URL(fileURLWithPath: $0, isDirectory: true)

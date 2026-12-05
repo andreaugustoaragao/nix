@@ -1442,7 +1442,7 @@ class Session:
         runs.append(run)
         self.persist()
         with (self.directory / f"pw-{side}.log").open("ab") as log:
-            reader = subprocess.Popen([self.config["pwRecord"], f"--target={self.state['sources'][side]}",
+            reader = subprocess.Popen([self.config["pwRecord"], "--raw", f"--target={self.state['sources'][side]}",
                                        "--format=s16", "--rate=16000", "--channels=1", "-"],
                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log)
         try:

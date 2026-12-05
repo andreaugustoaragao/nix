@@ -42,9 +42,9 @@ in
       ];
       EnvironmentVariables = {
         RECORD_CALL_DIARIZER_MODEL_DIR = "${homePrefix}/${owner.name}/.cache/record-call-diarizer/models";
-        # The CPU path is fast for this workload and leaves the GPU available
-        # to Whisper if a new call starts while an earlier call is finalizing.
-        RECORD_CALL_DIARIZER_CPU_ONLY = "1";
+        # Use Apple Silicon's dedicated Neural Engine (ANE) + CPU so diarization
+        # runs faster while keeping the Metal GPU completely free for Whisper.
+        RECORD_CALL_DIARIZER_COMPUTE_UNITS = "cpuAndNeuralEngine";
       };
       RunAtLoad = true;
       KeepAlive = true;

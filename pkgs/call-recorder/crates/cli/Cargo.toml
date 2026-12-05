@@ -1,0 +1,28 @@
+[package]
+name = "call-recorder-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+native-pipewire = ["call-recorder-capture/native-pipewire"]
+
+[[bin]]
+name = "call-recorder"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+call-recorder-backends = { path = "../backends" }
+call-recorder-capture = { path = "../capture" }
+call-recorder-core = { path = "../core" }
+call-recorder-server = { path = "../server" }
+call-recorder-vad = { path = "../vad" }
+chrono.workspace = true
+chrono-tz.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

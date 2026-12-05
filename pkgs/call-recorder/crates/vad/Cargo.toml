@@ -1,0 +1,10 @@
+[package]
+name = "call-recorder-vad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+call-recorder-core = { path = "../core" }
+ort.workspace = true
+thiserror.workspace = true

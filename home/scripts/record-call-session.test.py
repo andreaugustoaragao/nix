@@ -1586,6 +1586,74 @@ class RecorderTests(unittest.TestCase):
         long = {"rows": [{"speaker": None, "sourceOffsetMs": 0, "sourceEndMs": 50000}]}
         self.assertEqual(refine.plan(long, 60), [])
 
+    def test_refinement_planner_coalesces_nearby_turns_and_distributes_across_call(self):
+        spec = importlib.util.spec_from_file_location("refine", Path(__file__).with_name("record-call-refine.py"))
+        refine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(refine)
+        # Two turns separated by 5s gap coalesce within 6s bridge; third turn 20s later stays separate.
+        nearby = {"rows": [
+            {"speaker": None, "sourceOffsetMs": 10000, "sourceEndMs": 14000},
+            {"speaker": None, "sourceOffsetMs": 21000, "sourceEndMs": 25000},
+            {"speaker": None, "sourceOffsetMs": 60000, "sourceEndMs": 64000},
+        ]}
+        self.assertEqual(refine.plan(nearby, 120), [(8.0, 27.0), (58.0, 66.0)])
+        # When capped by max_requests, windows span early, mid, and late call.
+        spread_rows = [
+            {"speaker": None, "sourceOffsetMs": i * 60000, "sourceEndMs": i * 60000 + 6000}
+            for i in range(1, 31)
+        ]
+        spread_report = {"rows": spread_rows}
+        windows = refine.plan(spread_report, 2000)
+        self.assertEqual(len(windows), 30)
+        chosen = refine.select_windows(windows, spread_report, max_requests=6, budget=300.0)
+        self.assertEqual(len(chosen), 6)
+        self.assertLess(min(s for s, _ in chosen), 200.0)
+        self.assertGreater(max(s for s, _ in chosen), 1400.0)
+        # When capped by audio budget (30 x 30s windows, max_requests=64, budget=300s),
+        # selection must still span early, middle, and late call (not just first 10).
+        budget_windows = [(i * 60.0, i * 60.0 + 30.0) for i in range(30)]
+        budget_chosen = refine.select_windows(budget_windows, max_requests=64, budget=300.0)
+        self.assertEqual(len(budget_chosen), 10)
+        self.assertLess(min(s for s, _ in budget_chosen), 180.0)
+        self.assertGreater(max(s for s, _ in budget_chosen), 1500.0)
+        # Execution order is interleaved so an early deadline still covers late call.
+        self.assertGreater(max(s for s, _ in budget_chosen[:4]), 1000.0)
+        # Budget skips oversized candidates instead of truncating the rest of the call.
+        mixed = [(0.0, 40.0), (100.0, 110.0), (200.0, 210.0)]
+        budgeted = refine.select_windows(mixed, max_requests=3, budget=25.0)
+        self.assertEqual(sorted(budgeted), [(100.0, 110.0), (200.0, 210.0)])
+    def test_refinement_skips_inverted_whisper_tokens_without_dropping_valid_clip_words(self):
+        spec = importlib.util.spec_from_file_location("refine", Path(__file__).with_name("record-call-refine.py"))
+        refine = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(refine)
+        reference = [{"text": x, "start": 10, "end": 16} for x in ["Long", "story", "short", "works"]]
+        observed = refine.timed_words({"segments": [{"words": [
+            {"word": " Long", "start": 1.72, "end": 1.64},
+            {"word": " story", "start": 1.64, "end": 2.11},
+            {"word": " short", "start": 2.21, "end": 2.78},
+            {"word": " works", "start": 2.80, "end": 3.20},
+        ]}]}, 10.0, 5.0)
+        matched = refine.match_words(reference, observed)
+        # Inverted token "Long" stays untimed (never guessed), while valid neighbors still match.
+        self.assertNotIn(0, matched)
+        self.assertEqual(sorted(matched.keys()), [1, 2, 3])
+        self.assertAlmostEqual(matched[1]["start"], 11.64)
+        self.assertAlmostEqual(matched[3]["end"], 13.20)
+        # Out-of-bounds responses still fail loudly.
+        with self.assertRaises(ValueError):
+            refine.timed_words({"segments": [{"words": [{"word": " bad", "start": 0.0, "end": 9.0}]}]}, 10.0, 5.0)
+        # Words farther than 1s outside their source segment are rejected.
+        far_ref = [{"text": x, "start": 10, "end": 12} for x in ["Alpha", "beta", "gamma"]]
+        far_obs = refine.timed_words({"segments": [{"words": [
+            {"word": " Alpha", "start": 0.2, "end": 0.5},
+            {"word": " beta", "start": 0.6, "end": 0.9},
+            {"word": " gamma", "start": 3.5, "end": 3.9},
+        ]}]}, 10.0, 5.0)
+        far_matched = refine.match_words(far_ref, far_obs)
+        self.assertEqual(sorted(far_matched.keys()), [0, 1])
+        self.assertNotIn(2, far_matched)
+
+
     def test_diarization_uses_verified_intervals_without_guessing_across_speakers(self):
         session = self.session(duration=45000)
         source = session.directory / "transcript.txt"
