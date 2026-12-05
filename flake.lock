@@ -62,6 +62,27 @@
         "type": "github"
       }
     },
+    "cursor-bridge": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796501555,
+        "narHash": "sha256-1RJqEtUeAhY43Z9W79/CcZlyEPH6ddkmjTmXyBbNklg=",
+        "ref": "main",
+        "rev": "52c6f3ee427350ec545c36b2344f6c93594d1abe",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/cursor-bridge.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/cursor-bridge.git"
+      }
+    },
     "dank-greeter": {
       "inputs": {
         "dank-qml-common": "dank-qml-common",
@@ -413,6 +434,7 @@
       "inputs": {
         "bootvine": "bootvine",
         "call-recorder": "call-recorder",
+        "cursor-bridge": "cursor-bridge",
         "dank-greeter": "dank-greeter",
         "disko": "disko",
         "dms": "dms",

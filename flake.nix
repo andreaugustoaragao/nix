@@ -92,6 +92,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    cursor-bridge = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/cursor-bridge.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =

@@ -2,6 +2,7 @@
   config,
   pkgs,
   lib,
+  inputs,
   hostName,
   osConfig,
   unstable-pkgs,
@@ -13,7 +14,7 @@
 # carries its datagrams both ways over the single QUIC connection the VM
 # opens. The workstation cannot address the VM, so nothing listens there.
 let
-  bridge = pkgs.callPackage ../../pkgs/cursor-bridge.nix { };
+  bridge = inputs.cursor-bridge.packages.${pkgs.stdenv.hostPlatform.system}.default;
   lanMouse = (pkgs.callPackage ../../pkgs/lan-mouse-0_10.nix { }).overrideAttrs (old: {
     nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.python3 ];
     postPatch = (old.postPatch or "") + ''
