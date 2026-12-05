@@ -1,16 +1,21 @@
 {
   lib,
   pkgs,
+  inputs,
   ...
 }:
 
 let
-  skill = builtins.path {
-    name = "chat-send-skill";
-    path = ./chat-send;
-  };
-  chatSendPkg = pkgs.callPackage ../../pkgs/chat-send.nix {
-    browser-task = pkgs.callPackage ../../pkgs/browser-task.nix { };
+  skill = inputs.google-ws-tools.skills.chat-send;
+  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix (
+    lib.optionalAttrs (inputs ? browser-task) {
+      browser-task-unwrapped =
+        inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+    }
+  );
+  chatSendPkg = inputs.google-ws-tools.lib.mkChatSend {
+    inherit pkgs;
+    browser-task = browserTask;
     workerExtension = "${skill}/scripts/worker.ts";
   };
   roots = [

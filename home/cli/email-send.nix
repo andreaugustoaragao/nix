@@ -1,16 +1,21 @@
 {
   lib,
   pkgs,
+  inputs,
   ...
 }:
 
 let
-  skill = builtins.path {
-    name = "email-send-skill";
-    path = ./email-send;
-  };
-  emailSendPkg = pkgs.callPackage ../../pkgs/email-send.nix {
-    browser-task = pkgs.callPackage ../../pkgs/browser-task.nix { };
+  skill = inputs.google-ws-tools.skills.email-send;
+  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix (
+    lib.optionalAttrs (inputs ? browser-task) {
+      browser-task-unwrapped =
+        inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+    }
+  );
+  emailSendPkg = inputs.google-ws-tools.lib.mkEmailSend {
+    inherit pkgs;
+    browser-task = browserTask;
   };
   roots = [
     ".agents/skills"

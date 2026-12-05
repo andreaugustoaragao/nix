@@ -97,6 +97,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    google-ws-tools = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =
@@ -445,10 +450,12 @@
           workstation-worker-enroll = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).enroll;
           dev-browser-mcp = pkgs.callPackage ./pkgs/dev-browser-mcp.nix { };
           browser-task = pkgs.callPackage ./pkgs/browser-task.nix { };
-          chat-send = pkgs.callPackage ./pkgs/chat-send.nix {
+          chat-send = inputs.google-ws-tools.lib.mkChatSend {
+            inherit pkgs;
             browser-task = self.packages.${system}.browser-task;
           };
-          email-send = pkgs.callPackage ./pkgs/email-send.nix {
+          email-send = inputs.google-ws-tools.lib.mkEmailSend {
+            inherit pkgs;
             browser-task = self.packages.${system}.browser-task;
           };
           herdr-agent-preview = pkgs.callPackage ./pkgs/herdr-agent-preview.nix { };
@@ -1036,56 +1043,9 @@
                 node --test ${self.outPath}/home/desktop/herdr/mods/personal-browser/state.test.mjs
                 touch "$out"
               '';
-          chat-send =
-            pkgs.runCommand "check-chat-send"
-              {
-                nativeBuildInputs = [
-                  pkgs.nodejs
-                  pkgs.diffutils
-                ];
-                chatSend = self.packages.${system}.chat-send;
-              }
-              ''
-                cmp -s ${self.outPath}/home/cli/chat-send/scripts/dom_probe.js ${self.outPath}/pkgs/chat-send/internal/chatsend/dom_probe.js
-                cmp -s ${self.outPath}/home/cli/chat-send/scripts/worker-system.txt ${self.outPath}/pkgs/chat-send/cmd/chat-send-task/worker-system.txt
-                node ${self.outPath}/home/cli/chat-send/tests/dom-probe.test.js
-                test -x "$chatSend/bin/chat-send"
-                test -x "$chatSend/bin/chat-send-task"
-                touch "$out"
-              '';
-          email-send =
-            pkgs.runCommand "check-email-send"
-              {
-                emailSend = self.packages.${system}.email-send;
-              }
-              ''
-                test -x "$emailSend/bin/email-send"
-                test -f ${self.outPath}/home/cli/email-send/SKILL.md
-                touch "$out"
-              '';
-          chat-send-worker =
-            pkgs.runCommand "check-chat-send-worker"
-              {
-                nativeBuildInputs = [
-                  pkgs.python3
-                  pkgs.nodejs
-                ];
-              }
-              ''
-                cp -R ${self.outPath}/home/cli/chat-send worker
-                chmod -R u+w worker
-                mkdir -p worker/node_modules/typebox
-                tar -xzf ${
-                  pkgs.fetchurl {
-                    url = "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz";
-                    hash = "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==";
-                  }
-                } -C worker/node_modules/typebox --strip-components=1
-                substituteInPlace worker/tests/fake_sender.py \
-                  --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
-                node --test worker/tests/worker.test.mjs
-                touch "$out"
-              '';
+          chat-send = inputs.google-ws-tools.checks.${system}.chat-send;
+          email-send = inputs.google-ws-tools.checks.${system}.email-send;
+          chat-send-worker = inputs.google-ws-tools.checks.${system}.chat-send-worker;
           repo-sync =
             pkgs.runCommand "check-repo-sync"
               {

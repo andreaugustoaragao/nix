@@ -272,6 +272,27 @@
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       }
     },
+    "google-ws-tools": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796502618,
+        "narHash": "sha256-lw8UV+7VxvJuF1UixxHKQaMVjHjAMrzXeMCqKyk/OdY=",
+        "ref": "main",
+        "rev": "48b01f9816d4516aa63f54cb8969cf9bea3976c6",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -440,6 +461,7 @@
         "dms": "dms",
         "fulcrum-src": "fulcrum-src",
         "fulcrum-workstation-src": "fulcrum-workstation-src",
+        "google-ws-tools": "google-ws-tools",
         "home-manager": "home-manager",
         "nix-darwin": "nix-darwin",
         "nix-index-database": "nix-index-database",

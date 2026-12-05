@@ -32,7 +32,6 @@ home/cli/agent-host-context.py
 home/cli/agent-host-context.test.py
 home/cli/agent-json-configure.py
 home/cli/agent-json-configure.test.py
-home/cli/chat-send/tests/fake_sender.py
 home/cli/codex-configure.py
 home/cli/codex-configure.test.py
 home/cli/darwin-nix-rebuild.py
