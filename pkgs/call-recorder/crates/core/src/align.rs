@@ -159,12 +159,11 @@ fn load_window_receipts(windows_dir: &Path) -> Result<WindowReceiptData> {
                     .get("text")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| CoreError::InvalidInput("invalid call ASR segment".into()))?;
-                let words = if original_clock {
-                    s.get("words").and_then(|v| v.as_array())
-                } else {
-                    None
-                };
-                spans.push((st * 1000.0, en * 1000.0, txt.to_string(), words));
+                let raw_words = s.get("words").and_then(|v| v.as_array());
+                let (eff_st, eff_en) =
+                    crate::merge::effective_segment_bounds(st, en, raw_words.map(Vec::as_slice));
+                let words = if original_clock { raw_words } else { None };
+                spans.push((eff_st * 1000.0, eff_en * 1000.0, txt.to_string(), words));
             }
         } else if let Some(trans) = data.get("transcription").and_then(|v| v.as_array()) {
             for s in trans {
@@ -811,15 +810,16 @@ pub fn align_transcript(
         }
 
         let key = (rel_ms, rest.to_string());
-        let seg_end = receipts.intervals.get(&key).copied();
+        let (seg_end, matched_words): (Option<f64>, Vec<RawWord>) =
+            if let Some(&end) = receipts.intervals.get(&key) {
+                let w = receipts.word_intervals.get(&key).cloned().unwrap_or_default();
+                (Some(end), w)
+            } else {
+                lookup_trimmed_suffix_receipt(&receipts, rel, rest)
+            };
         let spk = speaker_at(segs, rel, seg_end).map(str::to_string);
         let mut parts = if spk.is_none() {
-            let w_list = receipts
-                .word_intervals
-                .get(&key)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            refine_line(segs, rest, w_list, refined_map.get(&key).copied())?
+            refine_line(segs, rest, &matched_words, refined_map.get(&key).copied())?
         } else {
             Vec::new()
         };
@@ -920,6 +920,71 @@ pub fn write_align_outputs(out_path: &Path, output: &AlignOutput) -> Result<()> 
     Ok(())
 }
 
+fn lookup_trimmed_suffix_receipt(
+    receipts: &WindowReceiptData,
+    rel_sec: f64,
+    trimmed_text: &str,
+) -> (Option<f64>, Vec<RawWord>) {
+    let target_compact: String = trimmed_text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if target_compact.is_empty() {
+        return (None, Vec::new());
+    }
+    let mut found: Option<(f64, Vec<RawWord>)> = None;
+    for (k, words) in &receipts.word_intervals {
+        if words.is_empty() {
+            continue;
+        }
+        let full_compact: String = words
+            .iter()
+            .flat_map(|w| w.token.chars().filter(|c| !c.is_whitespace()))
+            .collect();
+        if !full_compact.ends_with(&target_compact) {
+            continue;
+        }
+        let skip_chars = full_compact.chars().count() - target_compact.chars().count();
+        let mut cursor = 0usize;
+        let mut start_idx = None;
+        for (idx, w) in words.iter().enumerate() {
+            let tok_len = w.token.chars().filter(|c| !c.is_whitespace()).count();
+            if tok_len == 0 {
+                continue;
+            }
+            if cursor == skip_chars {
+                start_idx = Some(idx);
+                break;
+            }
+            if cursor > skip_chars {
+                break;
+            }
+            cursor += tok_len;
+        }
+        let Some(si) = start_idx else {
+            continue;
+        };
+        let slice = &words[si..];
+        let Some(first_start) = slice.iter().find_map(|w| w.start) else {
+            continue;
+        };
+        if (first_start - rel_sec).abs() > 0.02 {
+            continue;
+        }
+        let Some(&end) = receipts.intervals.get(k) else {
+            continue;
+        };
+        if found.is_some() {
+            return (None, Vec::new());
+        }
+        found = Some((end, slice.to_vec()));
+    }
+    match found {
+        Some((end, w)) => (Some(end), w),
+        None => (None, Vec::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,5 +1077,88 @@ mod tests {
         assert_eq!(out.report.coverage.unresolved_remote_words, 2);
         assert!(out.rendered.contains("Unknown speaker: Hello there"));
         assert!(out.rendered.contains("Me: Hi back"));
+    }
+
+    #[test]
+    fn remote_seam_prefix_trim_advances_offset_and_preserves_new_speaker_attribution() {
+        let dir = tempfile::tempdir().unwrap();
+        let wdir = dir.path().join(".record-call/windows");
+        fs::create_dir_all(wdir.join("000001")).unwrap();
+
+        let call_json = serde_json::json!({
+            "segments": [{
+                "start": 0.83,
+                "end": 5.00,
+                "text": " that it works well, now Speaker two replies.",
+                "words": [
+                    {"word": " that", "start": 0.83, "end": 1.10},
+                    {"word": " it", "start": 1.10, "end": 1.30},
+                    {"word": " works", "start": 1.30, "end": 1.60},
+                    {"word": " well,", "start": 1.60, "end": 1.95},
+                    {"word": " now", "start": 2.20, "end": 2.60},
+                    {"word": " Speaker", "start": 2.60, "end": 3.40},
+                    {"word": " two", "start": 3.40, "end": 4.00},
+                    {"word": " replies.", "start": 4.00, "end": 5.00}
+                ]
+            }]
+        });
+        let call_raw = call_json.to_string();
+        fs::write(wdir.join("000001/call.json"), &call_raw).unwrap();
+        let ok = serde_json::json!({
+            "outputHash": crate::wav::sha256_bytes(call_raw.as_bytes()),
+            "parameters": {"startMs": 30_000.0, "endMs": 60_000.0, "emitEndMs": 60_000.0},
+            "wordTimestampsTimeline": "original"
+        });
+        fs::write(wdir.join("000001/call.ok.json"), ok.to_string()).unwrap();
+
+        let win0 = (
+            "[00:00:26] go beyond 45 seconds and that it works well.\n".to_string(),
+            vec![26_680],
+        );
+        let win1 = (
+            "[00:00:30] that it works well, now Speaker two replies.\n".to_string(),
+            vec![30_830],
+        );
+        let (reconciled, offsets) =
+            crate::merge::reconcile_window_seams_with_receipts(&[win0, win1], Some(&wdir));
+        assert_eq!(
+            offsets,
+            vec![26_680, 32_200],
+            "trimmed remote line must advance to first retained word offset"
+        );
+        assert!(reconciled.contains("now Speaker two replies."), "{reconciled}");
+        assert_eq!(
+            reconciled.to_lowercase().matches("that it works well").count(),
+            1
+        );
+
+        let transcript = dir.path().join("transcript.txt");
+        fs::write(&transcript, &reconciled).unwrap();
+        // Speaker 1 ends right at the trim (32.0s); Speaker 2 starts at 32.1s.
+        let segs = vec![
+            SpeakerSegment { start: 26.0, end: 32.0, speaker: "SPEAKER_00".into() },
+            SpeakerSegment { start: 32.1, end: 36.0, speaker: "SPEAKER_01".into() },
+        ];
+        let offs_f64: Vec<f64> = offsets.iter().map(|&v| v as f64).collect();
+        let out = align_transcript(
+            &transcript,
+            &segs,
+            1_700_000_000,
+            chrono_tz::UTC,
+            Some(&offs_f64),
+            None,
+        )
+        .unwrap();
+        assert!(
+            out.rendered
+                .contains("Speaker 1: go beyond 45 seconds and that it works well."),
+            "{}",
+            out.rendered
+        );
+        assert!(
+            out.rendered.contains("Speaker 2: now Speaker two replies."),
+            "retained remote sentence after trim must be attributed to Speaker 2, not Speaker 1:\n{}",
+            out.rendered
+        );
     }
 }

@@ -17,7 +17,7 @@ use call_recorder_core::manifest::{
     ACTIVE_STATUSES, SIDES,
 };
 use call_recorder_core::merge::{
-    assemble_window_audio_bytes, merge_window, reconcile_window_seams, validate_asr,
+    assemble_window_audio_bytes, merge_window, reconcile_window_seams_with_receipts, validate_asr,
 };
 use call_recorder_core::organize::{default_state_root, organize_recording, OrganizeRequest};
 use call_recorder_core::refine::{execute_refine_pass, WordsFile};
@@ -447,6 +447,10 @@ pub fn stop(cfg: &CaptureConfig, units: &dyn UnitManager) -> CaptureResult<Optio
     let Some(dir) = current_directory(&cfg.state_root) else {
         return Ok(None);
     };
+    let manifest = read_manifest(&dir)?;
+    if !ACTIVE_STATUSES.contains(&manifest.status.as_str()) {
+        return Ok(Some(dir));
+    }
     let state = read_worker_state(&dir)?;
     let props = units.owner_properties(&state.unit)?;
     if !recording_owner_matches(
@@ -463,7 +467,6 @@ pub fn stop(cfg: &CaptureConfig, units: &dyn UnitManager) -> CaptureResult<Optio
         )
         .into());
     }
-    let manifest = read_manifest(&dir)?;
     if manifest.status == "recording" {
         atomic_json(
             &dir.join(".record-call/stop.json"),
@@ -1968,7 +1971,8 @@ fn assemble_transcript(ctx: &mut SessionContext) -> Result<()> {
         index += 1;
     }
     atomic_write(&ctx.directory.join("transcript.raw.txt"), &raw_parts)?;
-    let (reconciled, reconciled_offsets) = reconcile_window_seams(&window_slices);
+    let (reconciled, reconciled_offsets) =
+        reconcile_window_seams_with_receipts(&window_slices, Some(&windows));
     atomic_write(&ctx.directory.join("transcript.txt"), reconciled.as_bytes())?;
     let offsets_path = ctx.directory.join("transcript.offsets.json");
     let offsets_f64: Vec<f64> = reconciled_offsets.iter().map(|&v| v as f64).collect();
@@ -3057,5 +3061,146 @@ mod tests {
         let miss_status = call_recorder_core::manifest::build_status_json(Some(&rec)).unwrap();
         assert_eq!(miss_status["diarization"]["status"], "failed");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn stop_is_idempotent_on_terminal_recording_but_fails_when_active_owner_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path(), 0.2);
+        let rec = prepare_recording(tmp.path(), 0.2);
+        fs::create_dir_all(&cfg.state_root).unwrap();
+        atomic_json(
+            &cfg.state_root.join("current.json"),
+            &json!({"directory": rec.display().to_string(), "recordingId": "test"}),
+        )
+        .unwrap();
+
+        // Active recording with inactive systemd unit -> must still report recording_owner_lost.
+        let mut manifest = read_manifest(&rec).unwrap();
+        manifest.status = "recording".into();
+        atomic_json(&rec.join("recording.json"), &manifest).unwrap();
+        let err = stop(&cfg, &MockUnits).expect_err("lost active owner must fail");
+        assert!(
+            err.to_string().contains("recording_owner_lost"),
+            "unexpected error: {err}"
+        );
+
+        // Already-ready recording whose transient unit exited -> stop is idempotent Ok(Some(dir)).
+        manifest.status = "ready".into();
+        atomic_json(&rec.join("recording.json"), &manifest).unwrap();
+        let stopped =
+            stop(&cfg, &MockUnits).expect("stop on already-ready recording must be idempotent");
+        assert_eq!(stopped, Some(rec));
+    }
+
+    #[test]
+    fn assemble_transcript_writes_reconciled_transcript_offsets_turns_and_aligns_from_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path(), 0.2);
+        let rec = prepare_recording(tmp.path(), 0.2);
+        let wdir = rec.join(".record-call/windows");
+        fs::create_dir_all(wdir.join("000000")).unwrap();
+        fs::create_dir_all(wdir.join("000001")).unwrap();
+
+        // Window 0: Speaker 1 ends with "that it works well."
+        let w0_text = "[00:00:26] go beyond 45 seconds and that it works well.\n";
+        fs::write(wdir.join("000000/text.txt"), w0_text).unwrap();
+        fs::write(wdir.join("000000/offsets.json"), "[26680]").unwrap();
+        fs::write(wdir.join("000000/done.json"), "{}").unwrap();
+
+        // Window 1: overlaps "that it works well," then switches to Speaker 2 at 32.2s.
+        let w1_call = json!({
+            "segments": [{
+                "start": 0.83,
+                "end": 5.00,
+                "text": " that it works well, now Speaker two replies.",
+                "words": [
+                    {"word": " that", "start": 0.83, "end": 1.10},
+                    {"word": " it", "start": 1.10, "end": 1.30},
+                    {"word": " works", "start": 1.30, "end": 1.60},
+                    {"word": " well,", "start": 1.60, "end": 1.95},
+                    {"word": " now", "start": 2.20, "end": 2.60},
+                    {"word": " Speaker", "start": 2.60, "end": 3.40},
+                    {"word": " two", "start": 3.40, "end": 4.00},
+                    {"word": " replies.", "start": 4.00, "end": 5.00}
+                ]
+            }]
+        });
+        let w1_call_raw = w1_call.to_string();
+        fs::write(wdir.join("000001/call.json"), &w1_call_raw).unwrap();
+        fs::write(
+            wdir.join("000001/call.ok.json"),
+            json!({
+                "outputHash": sha256_bytes(w1_call_raw.as_bytes()),
+                "parameters": {"startMs": 30_000.0, "endMs": 60_000.0, "emitEndMs": 60_000.0},
+                "wordTimestampsTimeline": "original"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let w1_text = "[00:00:30] that it works well, now Speaker two replies.\n";
+        fs::write(wdir.join("000001/text.txt"), w1_text).unwrap();
+        fs::write(wdir.join("000001/offsets.json"), "[30830]").unwrap();
+        fs::write(wdir.join("000001/done.json"), "{}").unwrap();
+
+        // Write stale raw lines into transcript.txt first to ensure assemble_transcript overwrites it.
+        fs::write(rec.join("transcript.txt"), format!("{w0_text}{w1_text}")).unwrap();
+
+        let mut ctx = SessionContext::load(&rec, &cfg).unwrap();
+        assemble_transcript(&mut ctx).unwrap();
+
+        let saved_transcript = fs::read_to_string(rec.join("transcript.txt")).unwrap();
+        let saved_offsets: Vec<f64> =
+            serde_json::from_str(&fs::read_to_string(rec.join("transcript.offsets.json")).unwrap())
+                .unwrap();
+        let saved_turns = fs::read_to_string(rec.join("transcript.turns.txt")).unwrap();
+
+        assert_eq!(
+            saved_transcript.to_lowercase().matches("that it works well").count(),
+            1,
+            "transcript.txt on disk must hold reconciled text:\n{saved_transcript}"
+        );
+        assert_eq!(saved_offsets, vec![26_680.0, 32_200.0]);
+        assert_eq!(
+            saved_turns.to_lowercase().matches("that it works well").count(),
+            1,
+            "transcript.turns.txt on disk must hold reconciled text:\n{saved_turns}"
+        );
+
+        let segs = vec![
+            call_recorder_core::align::SpeakerSegment {
+                start: 26.0,
+                end: 32.0,
+                speaker: "SPEAKER_00".into(),
+            },
+            call_recorder_core::align::SpeakerSegment {
+                start: 32.1,
+                end: 36.0,
+                speaker: "SPEAKER_01".into(),
+            },
+        ];
+        let aligned = align_transcript(
+            &rec.join("transcript.txt"),
+            &segs,
+            1_700_000_000,
+            chrono_tz::UTC,
+            Some(&saved_offsets),
+            None,
+        )
+        .unwrap();
+        assert!(
+            aligned
+                .rendered
+                .contains("Speaker 1: go beyond 45 seconds and that it works well."),
+            "{}",
+            aligned.rendered
+        );
+        assert!(
+            aligned
+                .rendered
+                .contains("Speaker 2: now Speaker two replies."),
+            "{}",
+            aligned.rendered
+        );
     }
 }

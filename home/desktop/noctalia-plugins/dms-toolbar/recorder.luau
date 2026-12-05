@@ -4,6 +4,8 @@ local polling = false
 local busy = false
 local lastPoll = 0
 local commandError = nil
+local commandErrorAction = nil
+local commandErrorRecordingId = nil
 local view = recording.view(nil, 0)
 
 local function render()
@@ -22,6 +24,14 @@ local function poll()
     local accepted = noctalia.runAsync({ "noctalia-record-call", "status", "--json" }, function(result)
         polling = false
         state = result.exitCode == 0 and noctalia.json.decode(result.stdout) or nil
+        if commandErrorAction == "stop" and type(state) == "table"
+            and (state.status == "ready" or state.status == "incomplete")
+            and (commandErrorRecordingId == nil or state.recordingId == commandErrorRecordingId)
+        then
+            commandError = nil
+            commandErrorAction = nil
+            commandErrorRecordingId = nil
+        end
         render()
     end)
     if not accepted then polling = false; state = nil; render() end
@@ -31,13 +41,19 @@ local function execute(action)
     if busy or not action then return end
     local argv = { "noctalia-record-call" }
     for _, value in ipairs(action) do table.insert(argv, value) end
+    local actionName = action[1]
+    local actionRecordingId = type(state) == "table" and state.recordingId or nil
     busy = true
     commandError = nil
+    commandErrorAction = nil
+    commandErrorRecordingId = nil
     render()
     local accepted = noctalia.runAsync(argv, function(result)
         busy = false
         if result.exitCode ~= 0 then
             commandError = "Recorder command failed: " .. string.sub(result.stderr or "", 1, 250)
+            commandErrorAction = actionName
+            commandErrorRecordingId = actionRecordingId
         end
         poll()
         render()

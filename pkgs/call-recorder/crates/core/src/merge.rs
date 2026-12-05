@@ -28,6 +28,44 @@ fn collapse_segment_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Resolve effective `(start_sec, end_sec)` for a Whisper segment.
+///
+/// When `whisper-server` runs with `vad=false` over a long utterance, it can
+/// emit collapsed segment timestamps (`[4.64, 4.74]` repeated across segments
+/// 1..N) while `segment.words` retains the true monotonic word timestamps.
+/// Fall back to the word span whenever the nominal segment interval is
+/// collapsed or disagrees with its own words.
+pub fn effective_segment_bounds(
+    seg_start: f64,
+    seg_end: f64,
+    words: Option<&[Value]>,
+) -> (f64, f64) {
+    let Some(words) = words else {
+        return (seg_start, seg_end);
+    };
+    let mut w_min = f64::INFINITY;
+    let mut w_max = f64::NEG_INFINITY;
+    for w in words {
+        let a = w.get("start").and_then(is_finite_number);
+        let b = w.get("end").and_then(is_finite_number);
+        if let (Some(a), Some(b)) = (a, b)
+            && a >= 0.0
+            && b >= a
+        {
+            w_min = w_min.min(a);
+            w_max = w_max.max(b);
+        }
+    }
+    if w_min.is_finite()
+        && w_max.is_finite()
+        && w_max >= w_min
+        && (w_min > seg_end + 0.25 || (seg_end <= seg_start + 0.25 && w_max > seg_end + 0.5))
+    {
+        return (w_min, w_max);
+    }
+    (seg_start, seg_end)
+}
+
 fn load_segments(
     data: Option<&Value>,
     prefix: &str,
@@ -68,7 +106,10 @@ fn load_segments(
                 .map(|from| from / 1000.0)
                 .unwrap_or(0.0)
         } else {
-            is_finite_number(seg.get("start").unwrap_or(&Value::Null)).unwrap_or(0.0)
+            let seg_start = is_finite_number(seg.get("start").unwrap_or(&Value::Null)).unwrap_or(0.0);
+            let seg_end = is_finite_number(seg.get("end").unwrap_or(&Value::Null)).unwrap_or(seg_start);
+            let words = seg.get("words").and_then(|v| v.as_array()).map(Vec::as_slice);
+            effective_segment_bounds(seg_start, seg_end, words).0
         };
         let text = seg
             .get("text")
@@ -428,13 +469,128 @@ fn is_same_track_seam_duplicate(a: &[String], b: &[String]) -> bool {
         && (shorter.len() as f64 / longer.len() as f64) >= 0.50
 }
 
+/// Return the length `k` of the longest exact token suffix of `prev` that equals
+/// the prefix of `cur` (`1 <= k < cur.len()`), or `0` if none.
+fn suffix_prefix_token_overlap(prev: &[String], cur: &[String]) -> usize {
+    let max_k = prev.len().min(cur.len().saturating_sub(1));
+    for k in (1..=max_k).rev() {
+        if prev[prev.len() - k..] == cur[..k] {
+            return k;
+        }
+    }
+    0
+}
+
+/// Strip the first `drop_tokens` alphanumeric-bearing whitespace words from a rendered
+/// transcript line (`[HH:MM:SS] ...` or `[HH:MM:SS] Me: ...`), preserving the header.
+fn trim_leading_line_tokens(line: &str, drop_tokens: usize) -> Option<String> {
+    let split_idx = line.find("] ")? + 2;
+    let (stamp, body) = line.split_at(split_idx);
+    let (speaker, text) = match body.strip_prefix("Me: ") {
+        Some(rest) => ("Me: ", rest),
+        None => ("", body),
+    };
+    let mut seen = 0usize;
+    let mut kept = Vec::new();
+    for word in text.split_whitespace() {
+        let has_alnum = word.chars().any(char::is_alphanumeric);
+        if seen < drop_tokens {
+            if has_alnum {
+                seen += 1;
+            }
+            continue;
+        }
+        kept.push(word);
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    Some(format!("{stamp}{speaker}{}", kept.join(" ")))
+}
+
+/// Find the absolute start offset (ms) of the first retained word after dropping
+/// `drop_tokens` leading alphanumeric words from a remote (`call`) segment in
+/// `windows/{win_idx:06}/call.json`.
+fn first_retained_remote_word_offset_ms(
+    windows_dir: &Path,
+    win_idx: usize,
+    orig_off_ms: i64,
+    orig_line: &str,
+    drop_tokens: usize,
+) -> Option<i64> {
+    let win_dir = windows_dir.join(format!("{win_idx:06}"));
+    let ok_val: Value =
+        serde_json::from_str(&fs::read_to_string(win_dir.join("call.ok.json")).ok()?).ok()?;
+    let origin_ms = ok_val
+        .get("parameters")
+        .and_then(|p| p.get("startMs"))
+        .and_then(is_finite_number)?;
+    let call_val: Value =
+        serde_json::from_str(&fs::read_to_string(win_dir.join("call.json")).ok()?).ok()?;
+    let (_, orig_body) = orig_line.split_once("] ")?;
+    let orig_norm = collapse_segment_text(orig_body);
+    let segs = call_val.get("segments")?.as_array()?;
+    for seg in segs {
+        let st = seg.get("start").and_then(is_finite_number)?;
+        let en = seg.get("end").and_then(is_finite_number).unwrap_or(st);
+        let raw_words = seg.get("words").and_then(|v| v.as_array())?;
+        let (eff_st, _) = effective_segment_bounds(st, en, Some(raw_words.as_slice()));
+        let seg_off = (origin_ms + eff_st * 1000.0).round() as i64;
+        let txt = seg
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(collapse_segment_text)?;
+        if (seg_off - orig_off_ms).abs() > 15 || txt != orig_norm {
+            continue;
+        }
+        // Map character offset of the first retained whitespace word in `orig_norm`
+        // onto `raw_words` (which may split a single word into BPE subword tokens).
+        let trimmed_line = trim_leading_line_tokens(orig_line, drop_tokens)?;
+        let (_, trimmed_body) = trimmed_line.split_once("] ")?;
+        let target_compact: String = trimmed_body.chars().filter(|c| !c.is_whitespace()).collect();
+        let full_compact: String = orig_norm.chars().filter(|c| !c.is_whitespace()).collect();
+        if !full_compact.ends_with(&target_compact) {
+            return None;
+        }
+        let skip_chars = full_compact.chars().count() - target_compact.chars().count();
+        let mut cursor = 0usize;
+        for w in raw_words {
+            let tok = w.get("word").and_then(|v| v.as_str()).unwrap_or("");
+            let tok_len = tok.chars().filter(|c| !c.is_whitespace()).count();
+            if tok_len == 0 {
+                continue;
+            }
+            if cursor >= skip_chars {
+                let ws = w.get("start").and_then(is_finite_number)?;
+                return Some((origin_ms + ws * 1000.0).round() as i64);
+            }
+            cursor += tok_len;
+        }
+    }
+    None
+}
+
 /// Reconcile same-track window-seam duplicates across consecutive sliding windows.
 ///
 /// Strictly compares ONLY the trailing line of window `k` against the leading line
-/// of window `k + 1` on the **exact same track** (`call` with `call`, `mic` with `mic`)
-/// within `<= 3_000 ms`, keeping the longer/fuller transcription. Never deletes
-/// cross-speaker turns (e.g. `Speaker 1: Yes.` + `Me: Yes.`) or genuine mid-window repeats.
+/// of window `k + 1` on the **exact same track** (`call` with `call`, `mic` with `mic`):
+/// - Full/near-duplicate within `<= 3_000 ms` keeps the longer transcription.
+/// - Exact suffix/prefix overlap across a sentence crossing the window boundary
+///   (`>= 3` tokens within `<= 12_000 ms`, or `>= 2` tokens within `<= 3_000 ms`)
+///   trims the duplicated prefix from window `k + 1`. For remote (`call`) lines,
+///   trimming only runs when `windows_dir` provides the first retained word's
+///   exact timestamp so `align_transcript` never attributes the retained suffix
+///   to a discarded prefix's speaker.
+///
+/// Never deletes cross-speaker turns (`Speaker 1: Yes.` + `Me: Yes.`) or mid-window repeats.
 pub fn reconcile_window_seams(windows: &[(String, Vec<i64>)]) -> (String, Vec<i64>) {
+    reconcile_window_seams_with_receipts(windows, None)
+}
+
+pub fn reconcile_window_seams_with_receipts(
+    windows: &[(String, Vec<i64>)],
+    windows_dir: Option<&Path>,
+) -> (String, Vec<i64>) {
     let mut out_lines: Vec<String> = Vec::new();
     let mut out_offsets: Vec<i64> = Vec::new();
 
@@ -445,17 +601,39 @@ pub fn reconcile_window_seams(windows: &[(String, Vec<i64>)]) -> (String, Vec<i6
             if win_idx > 0
                 && li == 0
                 && let (Some(prev_line), Some(&prev_off)) = (out_lines.last(), out_offsets.last())
-                && (off - prev_off).abs() <= 3_000
                 && let (Some((prev_mic, prev_toks)), Some((cur_mic, cur_toks))) =
                     (line_track_and_tokens(prev_line), line_track_and_tokens(line))
                 && prev_mic == cur_mic
-                && is_same_track_seam_duplicate(&prev_toks, &cur_toks)
             {
-                if cur_toks.len() > prev_toks.len() {
-                    *out_lines.last_mut().unwrap() = line.to_string();
-                    *out_offsets.last_mut().unwrap() = off;
+                let delta = off - prev_off;
+                if delta.abs() <= 3_000 && is_same_track_seam_duplicate(&prev_toks, &cur_toks) {
+                    if cur_toks.len() > prev_toks.len() {
+                        *out_lines.last_mut().unwrap() = line.to_string();
+                        *out_offsets.last_mut().unwrap() = off;
+                    }
+                    continue;
                 }
-                continue;
+                let overlap = suffix_prefix_token_overlap(&prev_toks, &cur_toks);
+                let min_overlap = if delta.abs() <= 3_000 { 2 } else { 3 };
+                if (-1_000..=12_000).contains(&delta)
+                    && overlap >= min_overlap
+                    && let Some(trimmed) = trim_leading_line_tokens(line, overlap)
+                {
+                    if cur_mic {
+                        out_lines.push(trimmed);
+                        out_offsets.push(off);
+                        continue;
+                    }
+                    if let Some(wdir) = windows_dir
+                        && let Some(new_off) = first_retained_remote_word_offset_ms(
+                            wdir, win_idx, off, line, overlap,
+                        )
+                    {
+                        out_lines.push(trimmed);
+                        out_offsets.push(new_off);
+                        continue;
+                    }
+                }
             }
             out_lines.push(line.to_string());
             out_offsets.push(off);
@@ -468,7 +646,6 @@ pub fn reconcile_window_seams(windows: &[(String, Vec<i64>)]) -> (String, Vec<i6
     };
     (rendered, out_offsets)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,5 +818,124 @@ mod tests {
         let (text3, offs3) = reconcile_window_seams(&seam);
         assert_eq!(text3, "[00:00:30] Let me know if you need anything else.\n");
         assert_eq!(offs3, vec![30_000]);
+    }
+
+    #[test]
+    fn merge_window_uses_word_bounds_when_whisper_collapses_segment_timestamps() {
+        // Exact pattern emitted by whisper-server with vad=false on a 45s window:
+        // segments 1..3 collapse to [4.64, 4.74] while segment.words keeps true times.
+        let win0 = serde_json::json!({
+            "segments": [
+                {
+                    "start": 0.83, "end": 4.64,
+                    "text": " Quick test.",
+                    "words": [{"word": " Quick", "start": 0.0, "end": 2.0}, {"word": " test.", "start": 2.0, "end": 4.5}]
+                },
+                {
+                    "start": 4.64, "end": 4.74,
+                    "text": " Before the seam.",
+                    "words": [{"word": " Before", "start": 26.68, "end": 28.0}, {"word": " seam.", "start": 28.0, "end": 29.5}]
+                },
+                {
+                    "start": 4.64, "end": 4.74,
+                    "text": " Past the thirty second cut.",
+                    "words": [{"word": " Past", "start": 33.90, "end": 35.0}, {"word": " cut.", "start": 35.0, "end": 37.5}]
+                }
+            ]
+        });
+        let out = merge_window(
+            None,
+            Some(&win0),
+            0.0,
+            0.0,
+            30.0,
+            30.0,
+            0.0,
+            chrono_tz::UTC,
+        )
+        .unwrap();
+        assert!(out.rendered.contains("Quick test."), "{}", out.rendered);
+        assert!(out.rendered.contains("Before the seam."), "{}", out.rendered);
+        assert!(
+            !out.rendered.contains("Past the thirty second cut."),
+            "segment whose words start at 33.9s must not leak into [0, 30s) emit window: {}",
+            out.rendered
+        );
+        assert_eq!(out.offsets_ms, vec![830, 26_680]);
+    }
+
+    #[test]
+    fn two_window_seam_reconciliation_retains_both_halves_and_emits_overlap_once() {
+        // Two-window replay matching 20261205-145830 windows 000000 + 000001:
+        // window 0 seg 6 spans 26.68..33.90s across the 30s seam; window 1 seg 0
+        // starts at 30.83s repeating "that it works well".
+        let win0 = serde_json::json!({
+            "segments": [
+                {
+                    "start": 4.64, "end": 4.74,
+                    "text": " go beyond 45 seconds and that it works well.",
+                    "words": [
+                        {"word": " go", "start": 26.68, "end": 27.2},
+                        {"word": " well.", "start": 33.1, "end": 33.9}
+                    ]
+                },
+                {
+                    "start": 4.64, "end": 4.74,
+                    "text": " It doesn't consume too much resources and it doesn't show",
+                    "words": [
+                        {"word": " It", "start": 33.9, "end": 34.2},
+                        {"word": " show", "start": 37.1, "end": 37.51}
+                    ]
+                }
+            ]
+        });
+        let win1 = serde_json::json!({
+            "segments": [
+                {
+                    "start": 0.83, "end": 4.64,
+                    "text": " that it works well, it doesn't consume too much resources,",
+                    "words": [
+                        {"word": " that", "start": 0.0, "end": 0.5},
+                        {"word": " resources,", "start": 5.0, "end": 5.64}
+                    ]
+                }
+            ]
+        });
+        let m0 = merge_window(None, Some(&win0), 0.0, 0.0, 30.0, 30.0, 0.0, chrono_tz::UTC).unwrap();
+        let m1 = merge_window(None, Some(&win1), 30.0, 30.0, 60.0, 60.0, 0.0, chrono_tz::UTC).unwrap();
+        let (reconciled, offsets) =
+            reconcile_window_seams(&[(m0.rendered, m0.offsets_ms), (m1.rendered, m1.offsets_ms)]);
+        assert!(
+            reconciled.contains("go beyond 45 seconds and"),
+            "missing window 0 prefix: {reconciled}"
+        );
+        assert!(
+            reconciled.contains("it doesn't consume too much resources,"),
+            "missing window 1 suffix: {reconciled}"
+        );
+        assert_eq!(
+            reconciled.to_lowercase().matches("that it works well").count(),
+            1,
+            "overlap phrase must appear exactly once: {reconciled}"
+        );
+        assert_eq!(offsets, vec![26_680, 30_830]);
+
+        // When the actual 20261205-145830 recording exists locally, verify read-only replay too.
+        let r0 = Path::new("/home/aragao/recordings/calls/20261205-145830/.record-call/windows/000000/mic.json");
+        let r1 = Path::new("/home/aragao/recordings/calls/20261205-145830/.record-call/windows/000001/mic.json");
+        if r0.is_file() && r1.is_file() {
+            let j0: Value = serde_json::from_str(&fs::read_to_string(r0).unwrap()).unwrap();
+            let j1: Value = serde_json::from_str(&fs::read_to_string(r1).unwrap()).unwrap();
+            let rm0 = merge_window(None, Some(&j0), 0.0, 0.0, 30.0, 30.0, 0.0, chrono_tz::UTC).unwrap();
+            let rm1 = merge_window(None, Some(&j1), 30.0, 30.0, 60.0, 60.0, 0.0, chrono_tz::UTC).unwrap();
+            let (full, _) = reconcile_window_seams(&[(rm0.rendered, rm0.offsets_ms), (rm1.rendered, rm1.offsets_ms)]);
+            assert!(full.contains("go beyond 45 seconds and"), "{full}");
+            assert!(full.contains("it doesn't consume too much resources"), "{full}");
+            assert_eq!(
+                full.to_lowercase().matches("that it works well").count(),
+                1,
+                "real 20261205-145830 replay still duplicated overlap: {full}"
+            );
+        }
     }
 }
