@@ -87,6 +87,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    call-recorder = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/call-recorder.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =

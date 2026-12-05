@@ -1,6 +1,7 @@
 {
   pkgs,
   config,
+  inputs,
   isWorkstation,
   isDarwinHost ? false,
   ...
@@ -573,7 +574,7 @@ let
     }
   );
 
-  callRecorderV2 = pkgs.callPackage ../../pkgs/call-recorder { };
+  callRecorderV2 = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.default;
 in
 {
   home.packages = [

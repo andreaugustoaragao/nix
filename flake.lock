@@ -26,6 +26,27 @@
         "url": "https://codeberg.org/wvhulle/bootvine"
       }
     },
+    "call-recorder": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796497818,
+        "narHash": "sha256-eBKK0x2I7Mtjn2MRvf8FuhzD1XwYSr2kDwjl7UCAV2Y=",
+        "ref": "main",
+        "rev": "ed125b6222fd90756ce985afa9dc575d3c39c9a1",
+        "revCount": 4,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1793836618,
@@ -391,6 +412,7 @@
     "root": {
       "inputs": {
         "bootvine": "bootvine",
+        "call-recorder": "call-recorder",
         "dank-greeter": "dank-greeter",
         "disko": "disko",
         "dms": "dms",
