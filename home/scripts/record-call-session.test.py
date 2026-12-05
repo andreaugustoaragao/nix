@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import shutil
@@ -383,7 +384,7 @@ class RecorderTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Invalid FluidAudio diarization response", result.stderr)
+                self.assertIn("Invalid diarization response", result.stderr)
 
     def test_call_fragment_concatenation_handles_quoted_paths(self):
         session = self.session()
@@ -1745,6 +1746,19 @@ class RecorderTests(unittest.TestCase):
         source = Path(__file__).with_name("record-call.nix").read_text()
         body = source.split('  diarizeScript = pkgs.writeShellScript "record-call-diarize" \'\'\n', 1)[1]
         body = textwrap.dedent(body.split("\n  '';", 1)[0])
+        # Drop the workstation-local diarization case (a nested Nix
+        # optionalString interpolation); this test exercises the curl path.
+        # Fail loudly instead of emitting a syntactically broken script if
+        # the block's shape changes, so extraction rot surfaces explicitly.
+        block_start = body.find("${pkgs.lib.optionalString isWorkstation ''")
+        if block_start != -1:
+            block_end = body.find("\n  ''}", block_start)
+            if block_end == -1:
+                self.fail("diarizeScript extraction: unclosed optionalString block")
+            body = body[:block_start] + body[block_end + len("\n  ''}"):]
+        leftovers = re.findall(r"\$\{pkgs\.|''(?!\$\{)", body)
+        if leftovers:
+            self.fail(f"diarizeScript extraction left Nix remnants: {leftovers}")
         body = body.replace('${binPath}', str(self.root)).replace("''${", "${")
         for name in ("concatCall", "diarizationResponse", "align", "refine", "turns"):
             body = body.replace('${' + name + 'Py}', shlex.quote(session.config[name]))

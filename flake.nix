@@ -1365,6 +1365,24 @@
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = self.packages.${system}.vaultctl;
           niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
+          # Recorder regression suite for the default Python record-call
+          # session state machine (opt-in Rust call-recorder v2 also exists).
+          # Hermetic: synthetic files/processes only. record-call-contract
+          # is deliberately excluded: it requires the Fulcrum TS backend.
+          record-call =
+            pkgs.runCommand "check-record-call"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.python3
+                  pkgs.ffmpeg
+                  pkgs.nodejs
+                ];
+              }
+              ''
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/scripts/record-call-session.test.py
+                touch "$out"
+              '';
           fulcrum-vault-v2 = self.packages.${system}.fulcrum-vault-v2;
           lan-mouse = builtins.head (
             builtins.filter (p: (p.pname or "") == "lan-mouse")
