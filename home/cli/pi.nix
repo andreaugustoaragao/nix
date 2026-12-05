@@ -871,6 +871,10 @@ in
     home.file.".pi/agent/extensions/code-summary.ts".source = ./pi-extensions/code-summary.ts;
     home.file.".pi/agent/extensions/code-hash.ts".source = ./pi-extensions/code-hash.ts;
 
+    # Footer status-bar throughput metric: live ~tok/s estimate while the
+    # assistant streams, replaced by the exact usage.output rate on completion.
+    home.file.".pi/agent/extensions/throughput.ts".source = ./pi-extensions/throughput.ts;
+
     # One-shot NixOS bridge supplements Pi native MCP. This tool spawns
     # the mcp-nixos server (home.packages) over stdio per call.
     home.file.".pi/agent/extensions/mcp-nixos.ts".source = "${piManagedExtensions}/mcp-nixos.ts";
