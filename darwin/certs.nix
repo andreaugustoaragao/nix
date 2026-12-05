@@ -19,7 +19,9 @@ let
   ];
 
   bundle = pkgs.runCommand "corp-ca-bundle.pem" { } ''
-    cat ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt ${builtins.concatStringsSep " " (map toString certs)} > $out
+    cat ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt ${
+      builtins.concatStringsSep " " (map (p: "${p}") certs)
+    } > $out
   '';
 in
 {

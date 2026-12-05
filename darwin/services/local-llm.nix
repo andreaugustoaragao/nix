@@ -8,18 +8,16 @@
 }:
 
 let
-  # Package Unsloth's official b12651-mix-c7059d6 macOS arm64 prebuilt
-  # (commit d426a3774): includes the inkling2 looped-layer + MoE cache +
-  # fused DSpark (device-buffer target features) + chunked/banded Metal FA
-  # PR stack. Exclusive interleaved A/B on mac-work (M5 Max) against
-  # b12588-mix-c0c3de8 + --spec-draft-n-max 3: +18-29% prefill (5K/20K),
-  # +18-24% decode (temp=1.0/greedy), and -12% short TTFT.
+  # Official ggml-org/llama.cpp b13004 macOS arm64 prebuilt (commit a105b19):
+  # includes Qwen4-35B-A3B support (#33626), lazy PLE mmap loading, and
+  # fused multi-stream Qwen4 MTP eh_proj matmul (#33702). Pure C++/Metal —
+  # executes zero Python or remote code from model repositories.
   llama-cpp-metal = pkgs.stdenvNoCC.mkDerivation {
-    pname = "llama-cpp-unsloth";
-    version = "12651-mix-c7059d6";
+    pname = "llama-cpp";
+    version = "b13004";
     src = pkgs.fetchurl {
-      url = "https://github.com/unslothai/llama.cpp/releases/download/b12651-mix-c7059d6/llama-b12651-mix-c7059d6-bin-macos-arm64.tar.gz";
-      sha256 = "fb1eb013113962d2e874e5d93b4db912549c38ddc7285acc247b49e1300e1fdd";
+      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13004/llama-b13004-bin-macos-arm64.tar.gz";
+      sha256 = "fff2280a4b4dd78344554d5c418517f9d24bbc62719bd65ae249669f63cec9ac";
     };
     dontConfigure = true;
     dontBuild = true;
@@ -33,31 +31,42 @@ let
   };
 
   model = {
-    id = "inkling-2-mini-local";
-    name = "Inkling 2 Mini Local (UD-Q4_K_XL + DSpark)";
-    repo = "unsloth/Inkling-2-Mini-GGUF";
-    # Pinned HF revision so fresh hosts download the exact benchmarked
-    # artifacts — notably the faster 402 MB padded-vocab DSpark drafter
-    # (renamed to *_Old.gguf upstream, sha256 2ec78510...) rather than
-    # the heavier 504 MB mainline drafter.
-    hfRev = "8078d149286eec7193795413b9e0643da6d11fa1";
-    file = "Inkling-2-Mini-UD-Q4_K_XL.gguf";
-    mmprojFile = "mmproj-F16.gguf";
-    draftFile = "dspark-Inkling-2-Mini-Q8_0.gguf";
-    draftRemoteFile = "dspark-Inkling-2-Mini-Q8_0_Old.gguf";
+    id = "qwen4-35b-a3b-local";
+    name = "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
+    repo = "unsloth/Qwen4-35B-A3B-GGUF";
+    # Pinned HF revision + LFS SHA-256 digests so fresh and cached loads
+    # verify exact cryptographic integrity before llama-server starts.
+    hfRev = "85a51187d937d87d799be9a10fa30732ee31432c";
+    subdir = "Qwen4-35B-A3B-UD-Q4_K_XL";
+    shard1 = {
+      remote = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
+      file = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
+      sha256 = "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8";
+      label = "shard 1/2 (~23.0GiB weights + MTP)";
+    };
+    shard2 = {
+      remote = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf";
+      file = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf";
+      sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4";
+      label = "shard 2/2 (~10.7GiB PLE engram)";
+    };
+    mmproj = {
+      remote = "mmproj-BF16.gguf";
+      file = "mmproj-BF16.gguf";
+      sha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e";
+      label = "vision projector (~861MiB)";
+    };
     contextWindow = 262144;
-    maxTokens = 8192;
+    maxTokens = 16384;
   };
 
   homeDir = "${homePrefix}/${owner.name}";
-  modelDir = "${homeDir}/.local/share/llm/models";
-  modelPath = "${modelDir}/${model.file}";
-  modelUrl = "https://huggingface.co/${model.repo}/resolve/${model.hfRev}/${model.file}?download=true";
-  mmprojPath = "${modelDir}/${model.mmprojFile}";
-  mmprojUrl = "https://huggingface.co/${model.repo}/resolve/${model.hfRev}/${model.mmprojFile}?download=true";
-  draftPath = "${modelDir}/${model.draftFile}";
-  draftUrl = "https://huggingface.co/${model.repo}/resolve/${model.hfRev}/${model.draftRemoteFile}?download=true";
-
+  modelDir = "${homeDir}/.local/share/llm/models/${model.subdir}";
+  artifactUrl =
+    remote: "https://huggingface.co/${model.repo}/resolve/${model.hfRev}/${remote}?download=true";
+  shard1Path = "${modelDir}/${model.shard1.file}";
+  shard2Path = "${modelDir}/${model.shard2.file}";
+  mmprojPath = "${modelDir}/${model.mmproj.file}";
   # Parallels Shared-network host stub — the Mac's own IP on the
   # bridge100 interface (verified via `ifconfig` on mac-work). NOT
   # 10.211.55.1: that's the virtual router endpoint prl-dev-vm uses
@@ -68,71 +77,90 @@ let
   bindHost = "10.211.55.2";
   port = 8080;
 
-  # Download the GGUF to `.tmp` and atomically rename on success. The
-  # naive `if [ -s $path ]; then exit 0` pattern accepts any partial
-  # download as "complete" — if launchd reaps curl mid-stream (sleep,
-  # crash, throttle), the next agent start skips re-downloading and
-  # llama-server bombs out with `tensor data is not within the file
-  # bounds`. Storing progress under `.tmp` keeps the final path
-  # missing until the download truly finishes, so a restart resumes
-  # via curl --continue-at - on the same .tmp file instead of
-  # trusting a truncated artifact.
+  # Download each artifact to `.tmp`, verify its pinned HF LFS SHA-256 via
+  # hardware-accelerated OpenSSL before atomically promoting it into place,
+  # and re-verify cached files before llama-server loads them so neither a
+  # truncated resume nor a corrupted/tampered cache file is ever loaded.
   ensureModel = pkgs.writeShellScript "local-llm-ensure-model" ''
     set -euo pipefail
     mkdir -p ${lib.escapeShellArg modelDir}
 
-    if [ ! -s ${lib.escapeShellArg modelPath} ]; then
-      echo "Downloading ${model.name} (~16.4GiB) -> ${modelPath}"
-      ${pkgs.curl}/bin/curl \
-        --location \
-        --fail \
-        --continue-at - \
-        --output ${lib.escapeShellArg "${modelPath}.tmp"} \
-        ${lib.escapeShellArg modelUrl}
-      mv ${lib.escapeShellArg "${modelPath}.tmp"} ${lib.escapeShellArg modelPath}
-    fi
+    sha256_of() {
+      ${pkgs.openssl}/bin/openssl dgst -sha256 -r "$1" | ${pkgs.coreutils}/bin/cut -d' ' -f1
+    }
 
-    if [ ! -s ${lib.escapeShellArg mmprojPath} ]; then
-      echo "Downloading ${model.name} vision projector (~610MiB) -> ${mmprojPath}"
-      ${pkgs.curl}/bin/curl \
-        --location \
-        --fail \
-        --continue-at - \
-        --output ${lib.escapeShellArg "${mmprojPath}.tmp"} \
-        ${lib.escapeShellArg mmprojUrl}
-      mv ${lib.escapeShellArg "${mmprojPath}.tmp"} ${lib.escapeShellArg mmprojPath}
-    fi
+    verify_or_fail() {
+      local path="$1" expected="$2" label="$3"
+      local actual
+      actual="$(sha256_of "$path")"
+      if [ "$actual" != "$expected" ]; then
+        echo "SHA-256 mismatch for $label ($path):" >&2
+        echo "  expected: $expected" >&2
+        echo "  actual:   $actual" >&2
+        return 1
+      fi
+    }
 
-    if [ ! -s ${lib.escapeShellArg draftPath} ]; then
-      echo "Downloading ${model.name} DSpark drafter (~384MiB) -> ${draftPath}"
-      ${pkgs.curl}/bin/curl \
-        --location \
-        --fail \
-        --continue-at - \
-        --output ${lib.escapeShellArg "${draftPath}.tmp"} \
-        ${lib.escapeShellArg draftUrl}
-      mv ${lib.escapeShellArg "${draftPath}.tmp"} ${lib.escapeShellArg draftPath}
-    fi
+    fetch_and_verify() {
+      local dest="$1" url="$2" expected="$3" label="$4"
+      if [ ! -s "$dest" ]; then
+        echo "Downloading ${model.name} $label -> $dest"
+        ${pkgs.curl}/bin/curl \
+          --location \
+          --fail \
+          --continue-at - \
+          --output "$dest.tmp" \
+          "$url"
+        if ! verify_or_fail "$dest.tmp" "$expected" "$label"; then
+          rm -f "$dest.tmp"
+          exit 1
+        fi
+        mv "$dest.tmp" "$dest"
+      else
+        if ! verify_or_fail "$dest" "$expected" "$label"; then
+          echo "Refusing to load unverified cached file: $dest" >&2
+          exit 1
+        fi
+      fi
+    }
+
+    fetch_and_verify \
+      ${lib.escapeShellArg shard1Path} \
+      ${lib.escapeShellArg (artifactUrl model.shard1.remote)} \
+      ${lib.escapeShellArg model.shard1.sha256} \
+      ${lib.escapeShellArg model.shard1.label}
+
+    fetch_and_verify \
+      ${lib.escapeShellArg shard2Path} \
+      ${lib.escapeShellArg (artifactUrl model.shard2.remote)} \
+      ${lib.escapeShellArg model.shard2.sha256} \
+      ${lib.escapeShellArg model.shard2.label}
+
+    fetch_and_verify \
+      ${lib.escapeShellArg mmprojPath} \
+      ${lib.escapeShellArg (artifactUrl model.mmproj.remote)} \
+      ${lib.escapeShellArg model.mmproj.sha256} \
+      ${lib.escapeShellArg model.mmproj.label}
   '';
 
-  # Inkling 2 Mini on Metal (M5 Max hill-climb):
-  # - Keep --ubatch-size 512 (beats 256/1024/2048 on prefill and bounds the
-  #   relative-bias compute buffer at 262K ctx) and F16 KV (q8_0 KV halves
-  #   Metal decode/prefill on this 8-full-layer SWA hybrid).
-  # - Use --spec-draft-n-max 1: on this 128-expert top-8 MoE, k=3 amplifies
-  #   active expert reads (~22.8% vs 6.25%) beyond temp=1.0 acceptance
-  #   (making k=3 slower than no drafter), while k=1 wins both greedy and
-  #   temp=1.0 (+18-24% vs b12588 k=3).
+  # Qwen4-35B-A3B UD-Q4_K_XL on Metal (M5 Max 128 GiB, sharing host with prl-dev-vm):
+  # - --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU keeps the
+  #   11.5 GB layer-2 PLE n-gram table lazily mmap'd on SSD (16 row lookups/token),
+  #   keeping resident RAM around ~25 GB + KV alongside the 46 GiB Parallels VM.
+  # - --spec-type draft-mtp --spec-draft-n-max 2 enables Qwen4's embedded MTP
+  #   drafter (Unsloth M5 Max optimum: ~1.4x on code).
+  # - Official Qwen4 thinking-mode sampling defaults (temp 1.0, top_p 0.95, top_k 20).
   startScript = pkgs.writeShellScript "local-llm-start" ''
     set -euo pipefail
     ${ensureModel}
     exec ${llama-cpp-metal}/bin/llama-server \
-      --model ${lib.escapeShellArg modelPath} \
+      --model ${lib.escapeShellArg shard1Path} \
       --mmproj ${lib.escapeShellArg mmprojPath} \
-      --model-draft ${lib.escapeShellArg draftPath} \
-      --spec-type draft-dspark \
-      --spec-draft-n-max 1 \
-      --n-gpu-layers-draft 99 \
+      --spec-type draft-mtp \
+      --spec-draft-n-max 2 \
+      --load-mode mmap \
+      --lazy-mode on \
+      -ot per_layer_token_embd=CPU \
       --alias ${model.id} \
       --host ${bindHost} \
       --port ${toString port} \
@@ -146,8 +174,8 @@ let
       --cont-batching \
       --jinja \
       --temp 1.0 \
-      --top-p 1.0 \
-      --top-k 0 \
+      --top-p 0.95 \
+      --top-k 20 \
       --min-p 0.0
   '';
 in
@@ -173,8 +201,8 @@ in
   # to ~/.local/share/llm/models/. Mirrors the workstation pattern
   # where `local-llm.service` is a systemd --user unit.
   #
-  # The first activation kicks off a ~17.4GiB model + projector + drafter
-  # download via curl --continue-at -; subsequent starts are instant.
+  # The first activation kicks off a ~34.6GiB split GGUF + projector download
+  # via curl --continue-at - with SHA-256 verification before promote/load.
   # launchd will restart the agent on crash; ThrottleInterval=30s
   # prevents a tight loop if `bindHost` isn't up (e.g. Parallels not
   # yet initialized post-boot).

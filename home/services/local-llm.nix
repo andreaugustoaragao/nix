@@ -11,8 +11,8 @@ let
   # Model identity differs per server:
   #   - workstation (16 GB VRAM, ROCm): forced into Q4_K_XL by
   #     `--n-cpu-moe 28`. Alias `qwen3.6-35b-a3b-local`.
-  #   - dev VMs (client → mac-work): Inkling 2 Mini UD-Q4_K_XL + DSpark,
-  #     served by the Unsloth Metal backend in darwin/services/local-llm.nix.
+  #   - dev VMs / mac-work (client → mac-work): Qwen4 35B A3B UD-Q4_K_XL + MTP,
+  #     served by the llama.cpp Metal backend in darwin/services/local-llm.nix.
   # The `repo`/`file` fields are only consulted on the server side
   # (workstation systemd unit + download script); VM clients only
   # care about `id`, `contextWindow`, `maxTokens` for models.json.
@@ -29,16 +29,16 @@ let
       }
     else
       {
-        id = "inkling-2-mini-local";
-        name = "Inkling 2 Mini Local (UD-Q4_K_XL + DSpark)";
-        repo = "unsloth/Inkling-2-Mini-GGUF";
-        file = "Inkling-2-Mini-UD-Q4_K_XL.gguf";
+        id = "qwen4-35b-a3b-local";
+        name = "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
+        repo = "unsloth/Qwen4-35B-A3B-GGUF";
+        file = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
         input = [
           "text"
           "image"
         ];
         contextWindow = 262144;
-        maxTokens = 8192;
+        maxTokens = 16384;
       };
 
   # Where the OpenAI-compat API lives from this host's POV. mac-work's
