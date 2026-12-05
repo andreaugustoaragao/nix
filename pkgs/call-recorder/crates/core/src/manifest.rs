@@ -142,6 +142,8 @@ pub struct DiarizationState {
     pub speakers: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,6 +481,7 @@ pub fn build_status_json(dir: Option<&Path>) -> Result<Value> {
         finished_at: None,
         speakers: None,
         transcript: None,
+        reason: None,
     });
     let mut status_str = manifest.status.clone();
     if status_str == "ready" && diar.status == "running" {

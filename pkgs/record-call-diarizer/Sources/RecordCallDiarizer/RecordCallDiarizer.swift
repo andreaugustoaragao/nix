@@ -45,12 +45,16 @@ struct RecordCallDiarizer {
         }
         try await manager.prepareModels(directory: modelDirectory, configuration: modelConfig)
         let samples = try AudioConverter().resampleAudioFile(path: arguments[1])
-        let result = try await manager.process(audio: samples)
         var segments: [Segment] = []
-        for segment in result.segments {
-            segments.append(Segment(start: Double(segment.startTimeSeconds),
-                                    end: Double(segment.endTimeSeconds),
-                                    speaker: segment.speakerId, quality: segment.qualityScore))
+        do {
+            let result = try await manager.process(audio: samples)
+            for segment in result.segments {
+                segments.append(Segment(start: Double(segment.startTimeSeconds),
+                                        end: Double(segment.endTimeSeconds),
+                                        speaker: segment.speakerId, quality: segment.qualityScore))
+            }
+        } catch OfflineDiarizationError.noSpeechDetected {
+            // Silent / no-speech audio is a valid empty timeline, not a worker crash.
         }
         segments.sort { left, right in
             if left.start == right.start { return left.end < right.end }

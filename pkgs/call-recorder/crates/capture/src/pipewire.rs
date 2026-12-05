@@ -245,6 +245,8 @@ impl AudioControl for PactlAudioControl {
         let inputs_out = self.run_pactl(["-f", "json", "list", "sink-inputs"])?;
         let inputs: Vec<Value> = serde_json::from_slice(&inputs_out.stdout)?;
         let mut matched = 0usize;
+        let mut failed_moves = 0usize;
+        let mut last_move_err = String::new();
         for item in inputs {
             let props = item.get("properties").and_then(|v| v.as_object());
             let binary = props
@@ -265,20 +267,44 @@ impl AudioControl for PactlAudioControl {
             {
                 continue;
             }
-            matched += 1;
             let idx = item
                 .get("index")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| CoreError::InvalidInput("sink-input missing index".into()))?
                 as u32;
             let current = item.get("sink").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            if current != target {
-                let _ = Command::new(&self.pactl)
-                    .args(["move-sink-input", &idx.to_string(), &target.to_string()])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::piped())
-                    .status();
+            if current == target {
+                matched += 1;
+                continue;
             }
+            let out = Command::new(&self.pactl)
+                .args(["move-sink-input", &idx.to_string(), &target.to_string()])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    matched += 1;
+                }
+                Ok(o) => {
+                    failed_moves += 1;
+                    last_move_err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                }
+                Err(err) => {
+                    failed_moves += 1;
+                    last_move_err = err.to_string();
+                }
+            }
+        }
+        if failed_moves > 0 {
+            return Err(CoreError::contract(
+                "capture",
+                "routing_move_failed",
+                true,
+                if last_move_err.is_empty() {
+                    format!("failed to move {failed_moves} audio stream(s) to {sink_name}")
+                } else {
+                    format!("failed to move {failed_moves} audio stream(s): {last_move_err}")
+                },
+            ));
         }
         Ok(matched)
     }
@@ -341,5 +367,65 @@ impl AudioControl for PactlAudioControl {
             }
         });
         Ok(Some(RoutingWatcherHandle { child }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_fake_pactl(dir: &std::path::Path, move_exit: i32) -> std::path::PathBuf {
+        let path = dir.join("fake-pactl");
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = "-f" ] && [ "$2" = "json" ] && [ "$3" = "list" ] && [ "$4" = "sinks" ]; then
+  echo '[{{"index": 42, "name": "record-call-test"}}]'
+  exit 0
+fi
+if [ "$1" = "-f" ] && [ "$2" = "json" ] && [ "$3" = "list" ] && [ "$4" = "sink-inputs" ]; then
+  echo '[{{"index": 99, "sink": 7, "properties": {{"application.process.binary": "brave", "application.name": "Brave"}}}}]'
+  exit 0
+fi
+if [ "$1" = "move-sink-input" ]; then
+  echo "Failure: No such entity" >&2
+  exit {move_exit}
+fi
+exit 1
+"#
+        );
+        fs::write(&path, script).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[test]
+    fn route_browser_streams_errors_when_move_sink_input_fails_and_counts_success() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let failing = PactlAudioControl {
+            pactl: write_fake_pactl(tmp.path(), 1).display().to_string(),
+            pw_record: "pw-record".into(),
+        };
+        let err = failing
+            .route_browser_streams("record-call-test")
+            .expect_err("failed move-sink-input must not report Ok(matched)");
+        assert!(
+            err.to_string().contains("routing_move_failed"),
+            "unexpected error: {err}"
+        );
+
+        let ok_dir = tempfile::tempdir().unwrap();
+        let succeeding = PactlAudioControl {
+            pactl: write_fake_pactl(ok_dir.path(), 0).display().to_string(),
+            pw_record: "pw-record".into(),
+        };
+        assert_eq!(
+            succeeding.route_browser_streams("record-call-test").unwrap(),
+            1
+        );
     }
 }

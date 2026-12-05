@@ -61,9 +61,6 @@ pub fn normalize_diarization_response(raw_json: &str) -> Result<Vec<SpeakerSegme
         .get("speaker_segments")
         .and_then(|v| v.as_array())
         .ok_or_else(|| CoreError::InvalidInput("missing speaker_segments array".into()))?;
-    if segments.is_empty() {
-        return Err(CoreError::InvalidInput("speaker_segments is empty".into()));
-    }
     let mut normalized = Vec::with_capacity(segments.len());
     for seg in segments {
         let start = seg
@@ -995,5 +992,25 @@ mod tests {
         ];
         let parts2 = refine_line(&segs_contested, "So this works now", &[], Some(&verified)).unwrap();
         assert_eq!(parts2[0].raw_speaker, None, "contested edge word must stay Unknown");
+    }
+
+    #[test]
+    fn empty_speaker_segments_response_preserves_remote_words_unattributed_without_failing() {
+        let segs = normalize_diarization_response(r#"{"speaker_segments":[]}"#).unwrap();
+        assert!(segs.is_empty());
+        assert!(normalize_diarization_response(r#"{}"#).is_err());
+        assert!(
+            normalize_diarization_response(r#"{"speaker_segments":[{"start":2.0,"end":1.0,"speaker":"S0"}]}"#)
+                .is_err()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("transcript.txt");
+        fs::write(&transcript, "[00:00:01] Hello there\n[00:00:03] Me: Hi back\n").unwrap();
+        let out = align_transcript(&transcript, &segs, 1_700_000_000, chrono_tz::UTC, Some(&[1000.0, 3000.0]), None).unwrap();
+        assert_eq!(out.report.coverage.labeled_remote_words, 0);
+        assert_eq!(out.report.coverage.unresolved_remote_words, 2);
+        assert!(out.rendered.contains("Unknown speaker: Hello there"));
+        assert!(out.rendered.contains("Me: Hi back"));
     }
 }

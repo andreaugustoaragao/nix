@@ -249,11 +249,8 @@ fn session_state_from_worker(state: &WorkerState) -> SessionState {
         finalization_stage: state.finalization_stage.clone(),
         diarization: state.diarization.clone(),
         capture_issues: state.capture_issues.clone(),
-        routing_warning: state.routing_warning.as_ref().map(|w| json!({ "code": w })),
-        mic_source_warning: state
-            .mic_source_warning
-            .as_ref()
-            .map(|w| json!({ "code": w })),
+        routing_warning: state.routing_warning.clone().map(Value::String),
+        mic_source_warning: state.mic_source_warning.clone().map(Value::String),
         last_published_transcript_sha: None,
         last_published_status: None,
         last_published_revision: None,
@@ -406,6 +403,7 @@ pub fn start(
             finished_at: None,
             speakers: None,
             transcript: None,
+            reason: None,
         }),
         capture_issues: Vec::new(),
         last_wall_ms: BTreeMap::new(),
@@ -903,6 +901,7 @@ pub fn run_worker(
                 finished_at: Some(utc_now()),
                 speakers: None,
                 transcript: None,
+                reason: None,
             });
             let _ = persist_worker_state(&ctx.directory, &ctx.state);
         } else {
@@ -1829,6 +1828,7 @@ fn finalize_session(
                 finished_at: Some(utc_now()),
                 speakers: None,
                 transcript: None,
+                reason: None,
             });
         }
     } else {
@@ -2019,12 +2019,71 @@ fn try_publish(ctx: &mut SessionContext) -> Result<()> {
     Ok(())
 }
 
+fn count_transcript_lines(path: &Path) -> Result<(usize, usize)> {
+    let text = fs::read_to_string(path)?;
+    let mut total = 0usize;
+    let mut remote = 0usize;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((_, body)) = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.split_once("] "))
+        else {
+            return Err(CoreError::InvalidInput(format!(
+                "malformed transcript line: {trimmed}"
+            )));
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        total += 1;
+        if !body.starts_with("Me: ") {
+            remote += 1;
+        }
+    }
+    Ok((total, remote))
+}
+
 fn run_diarization_pipeline(
     ctx: &mut SessionContext,
     diarizer: &dyn DiarizerBackend,
     asr: &dyn AsrBackend,
 ) -> Result<()> {
-    if ctx.state.diarization_server_url.is_empty() {
+    let prior_attempts = ctx
+        .state
+        .diarization
+        .as_ref()
+        .map(|d| d.attempts)
+        .unwrap_or(0);
+    let skip_reason = if ctx.state.diarization_server_url.is_empty() {
+        Some("disabled")
+    } else {
+        let (total_lines, remote_lines) =
+            count_transcript_lines(&ctx.directory.join("transcript.txt"))?;
+        if total_lines == 0 {
+            Some("no_speech")
+        } else if remote_lines == 0 {
+            Some("no_remote_speech")
+        } else {
+            None
+        }
+    };
+    if let Some(reason) = skip_reason {
+        ctx.state.diarization = Some(call_recorder_core::manifest::DiarizationState {
+            status: "skipped".into(),
+            attempts: prior_attempts,
+            failure: None,
+            coverage: None,
+            started_at: None,
+            finished_at: Some(utc_now()),
+            speakers: None,
+            transcript: None,
+            reason: Some(reason.into()),
+        });
+        ctx.persist_all()?;
         return Ok(());
     }
     let chunks = ctx.directory.join("chunks");
@@ -2113,6 +2172,7 @@ fn run_diarization_pipeline(
         finished_at: Some(utc_now()),
         speakers: Some(json!(unique_speakers.len())),
         transcript: ctx.manifest.source.transcript.clone(),
+        reason: None,
     });
     atomic_write(
         &ctx.directory.join("diarization.json"),
@@ -2809,5 +2869,193 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok["wordTimestampsTimeline"], "original");
+    }
+
+    #[test]
+    fn failed_routing_move_surfaces_plain_string_warning_in_status_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path(), 0.25);
+        let rec = prepare_recording(tmp.path(), 0.25);
+        let observed_warning = std::sync::Arc::new(std::sync::Mutex::new(None::<Value>));
+        let obs_clone = std::sync::Arc::clone(&observed_warning);
+
+        struct FailingRouteAudio {
+            rec: PathBuf,
+            observed: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+        }
+        impl AudioControl for FailingRouteAudio {
+            fn create_session_audio(&self, _: &str) -> Result<SessionAudioSetup> {
+                let mut module_ids = BTreeMap::new();
+                module_ids.insert("sink".into(), 101);
+                let mut sources = BTreeMap::new();
+                sources.insert("call".into(), 10);
+                sources.insert("mic".into(), 11);
+                Ok(SessionAudioSetup {
+                    module_ids,
+                    sources,
+                })
+            }
+            fn route_browser_streams(&self, _: &str) -> Result<usize> {
+                Err(CoreError::contract(
+                    "capture",
+                    "routing_move_failed",
+                    true,
+                    "move-sink-input failed",
+                ))
+            }
+            fn default_mic_source(&self) -> Result<u32> {
+                Ok(11)
+            }
+            fn cleanup_owned_modules(&self, _: &str, _: &BTreeMap<String, u32>) -> Result<()> {
+                // Snapshot status JSON during capture teardown while state.json holds the warning.
+                let status = call_recorder_core::manifest::build_status_json(Some(&self.rec))?;
+                *self.observed.lock().unwrap() = Some(status);
+                Ok(())
+            }
+            fn spawn_routing_event_watcher(
+                &self,
+                _: &str,
+                _: mpsc::Sender<crate::pipewire::RoutingEvent>,
+            ) -> Result<Option<crate::pipewire::RoutingWatcherHandle>> {
+                Ok(None)
+            }
+        }
+
+        // SAFETY: serialized test binary (`--test-threads=1`).
+        unsafe {
+            std::env::set_var("INVOCATION_ID", "test-invocation");
+        }
+        let audio = FailingRouteAudio {
+            rec: rec.clone(),
+            observed: obs_clone,
+        };
+        run_worker(&rec, WorkerMode::Capture, &cfg, &audio, &MockAsr, None).unwrap();
+
+        let status = observed_warning
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("status snapshot captured");
+        assert_eq!(
+            status["routingWarning"],
+            Value::String("routing_unavailable".into()),
+            "status JSON must emit routingWarning as a plain string for recording.luau, got: {status}"
+        );
+    }
+
+    #[test]
+    fn skips_diarization_when_transcript_has_no_remote_speech() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path(), 0.2);
+        let rec = prepare_recording(tmp.path(), 0.2);
+        // Mic-only transcript: zero remote speaker lines.
+        let transcript = "[07:33:21] Me: Testing code recording.\n[07:33:26] Me: Just a test.\n";
+        fs::write(rec.join("transcript.txt"), transcript).unwrap();
+        fs::write(rec.join("transcript.turns.txt"), transcript).unwrap();
+        let mut manifest = read_manifest(&rec).unwrap();
+        manifest.status = "ready".into();
+        manifest.source.transcript = Some(transcript_descriptor(&rec.join("transcript.turns.txt")));
+        atomic_json(&rec.join("recording.json"), &manifest).unwrap();
+        let mut state = read_worker_state(&rec).unwrap();
+        state.diarization_server_url = "http://mac-work.local:12018".into();
+        persist_worker_state(&rec, &state).unwrap();
+
+        struct FailingDiarizer(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl DiarizerBackend for FailingDiarizer {
+            fn diarize_wav(
+                &self,
+                _: &Path,
+                _: &str,
+                _: Duration,
+            ) -> std::result::Result<
+                call_recorder_backends::DiarizeResponse,
+                call_recorder_backends::BackendError,
+            > {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(call_recorder_backends::BackendError::Io(
+                    std::io::Error::other("server returned HTTP 502"),
+                ))
+            }
+        }
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let diarizer = FailingDiarizer(std::sync::Arc::clone(&calls));
+        // SAFETY: serialized test binary (`--test-threads=1`).
+        unsafe {
+            std::env::set_var("INVOCATION_ID", "test-invocation");
+        }
+        run_worker(
+            &rec,
+            WorkerMode::Diarize,
+            &cfg,
+            &MockAudio,
+            &MockAsr,
+            Some(&diarizer),
+        )
+        .unwrap();
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "mic-only recording must not call diarizer backend"
+        );
+        let status = call_recorder_core::manifest::build_status_json(Some(&rec)).unwrap();
+        assert_eq!(status["diarization"]["status"], "skipped");
+        assert_eq!(status["diarization"]["reason"], "no_remote_speech");
+        assert!(status["diarization"]["failure"].is_null());
+
+        // Valid empty transcript -> skipped with reason "no_speech".
+        fs::write(rec.join("transcript.txt"), "").unwrap();
+        run_worker(
+            &rec,
+            WorkerMode::Diarize,
+            &cfg,
+            &MockAudio,
+            &MockAsr,
+            Some(&diarizer),
+        )
+        .unwrap();
+        let empty_status = call_recorder_core::manifest::build_status_json(Some(&rec)).unwrap();
+        assert_eq!(empty_status["diarization"]["status"], "skipped");
+        assert_eq!(empty_status["diarization"]["reason"], "no_speech");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Malformed nonblank transcript -> real failure, never silently skipped.
+        fs::write(rec.join("transcript.txt"), "corrupt line without timestamp\n").unwrap();
+        let mal_err = run_worker(
+            &rec,
+            WorkerMode::Diarize,
+            &cfg,
+            &MockAudio,
+            &MockAsr,
+            Some(&diarizer),
+        )
+        .expect_err("malformed transcript must fail diarization instead of skipping");
+        assert!(
+            mal_err.to_string().contains("malformed transcript line"),
+            "unexpected error: {mal_err}"
+        );
+        let mal_status = call_recorder_core::manifest::build_status_json(Some(&rec)).unwrap();
+        assert_eq!(mal_status["diarization"]["status"], "failed");
+
+        // Missing transcript -> real I/O failure, never silently skipped.
+        fs::remove_file(rec.join("transcript.txt")).unwrap();
+        let miss_err = run_worker(
+            &rec,
+            WorkerMode::Diarize,
+            &cfg,
+            &MockAudio,
+            &MockAsr,
+            Some(&diarizer),
+        )
+        .expect_err("missing transcript must fail diarization instead of skipping");
+        assert!(
+            miss_err.to_string().contains("No such file")
+                || miss_err.to_string().contains("not found"),
+            "unexpected error: {miss_err}"
+        );
+        let miss_status = call_recorder_core::manifest::build_status_json(Some(&rec)).unwrap();
+        assert_eq!(miss_status["diarization"]["status"], "failed");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }
