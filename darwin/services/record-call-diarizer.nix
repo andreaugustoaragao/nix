@@ -35,7 +35,7 @@ in
       Label = "net.faragao.record-call-diarizer";
       ProgramArguments = [
         "${pkgs.python3}/bin/python3"
-        "${./diarization-server.py}"
+        "${inputs.call-recorder}/darwin/record-call-diarizer/diarization-server.py"
         "--worker"
         "${worker}/bin/record-call-diarizer"
         "--port"

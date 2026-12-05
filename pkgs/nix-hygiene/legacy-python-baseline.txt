@@ -19,8 +19,6 @@ benchmarks/pi-rs/fetch-codex-source.py
 benchmarks/pi-rs/summarize.py
 benchmarks/pi-rs/summarize_rtk.py
 benchmarks/vm-host-performance/run-benchmarks.py
-darwin/services/diarization-server.py
-darwin/services/diarization-server.test.py
 home/appearance/configure.py
 home/appearance/configure.test.py
 home/appearance/gtk.test.py
