@@ -7,6 +7,7 @@
 }:
 
 let
+  server = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.default;
   worker = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.record-call-diarizer;
   port = 12018;
   bridgePort = 8083;
@@ -34,12 +35,12 @@ in
     record-call-diarizer.serviceConfig = {
       Label = "net.faragao.record-call-diarizer";
       ProgramArguments = [
-        "${pkgs.python3}/bin/python3"
-        "${inputs.call-recorder}/darwin/record-call-diarizer/diarization-server.py"
-        "--worker"
+        "${server}/bin/call-recorder"
+        "serve"
+        "--bind"
+        "127.0.0.1:${toString port}"
+        "--diarizer-worker"
         "${worker}/bin/record-call-diarizer"
-        "--port"
-        (toString port)
       ];
       EnvironmentVariables = {
         RECORD_CALL_DIARIZER_MODEL_DIR = "${homePrefix}/${owner.name}/.cache/record-call-diarizer/models";
