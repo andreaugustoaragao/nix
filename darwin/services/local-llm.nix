@@ -144,12 +144,15 @@ let
   '';
 
   # Qwen4-35B-A3B UD-Q4_K_XL on Metal (M5 Max 128 GiB, sharing host with prl-dev-vm):
+  # Exclusive interleaved A/B (b13004, 4K/16K code prompts):
   # - --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU keeps the
-  #   11.5 GB layer-2 PLE n-gram table lazily mmap'd on SSD (16 row lookups/token),
-  #   keeping resident RAM around ~25 GB + KV alongside the 46 GiB Parallels VM.
-  # - --spec-type draft-mtp --spec-draft-n-max 2 enables Qwen4's embedded MTP
-  #   drafter (Unsloth M5 Max optimum: ~1.4x on code).
-  # - Official Qwen4 thinking-mode sampling defaults (temp 1.0, top_p 0.95, top_k 20).
+  #   11.5 GB layer-2 PLE n-gram table lazily mmap'd on SSD, beating non-lazy
+  #   CPU/Metal placement on both prefill and decode while saving ~10.5 GiB RSS.
+  # - --ubatch-size 2048 (vs 512) raises prefill +19.2% at 4K/16K (~2.0-2.2K tok/s)
+  #   by giving M5 Max Metal 4 tensor tiles 4x more tokens per MoE expert dispatch.
+  # - --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-sampling probabilistic
+  #   raises temp=1.0 MTP acceptance from 44.6% -> 56.1% and sampled decode +12.6%
+  #   (~102 tok/s) while keeping greedy decode (~117 tok/s) and distribution exact.
   startScript = pkgs.writeShellScript "local-llm-start" ''
     set -euo pipefail
     ${ensureModel}
@@ -158,6 +161,7 @@ let
       --mmproj ${lib.escapeShellArg mmprojPath} \
       --spec-type draft-mtp \
       --spec-draft-n-max 2 \
+      --spec-draft-sampling probabilistic \
       --load-mode mmap \
       --lazy-mode on \
       -ot per_layer_token_embd=CPU \
@@ -168,7 +172,7 @@ let
       --n-gpu-layers 99 \
       --flash-attn on \
       --batch-size 2048 \
-      --ubatch-size 512 \
+      --ubatch-size 2048 \
       --threads 6 \
       --parallel 1 \
       --cont-batching \
