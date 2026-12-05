@@ -45,17 +45,10 @@ for routine code/exploration).
 | `perf-issue` | `gpt-6.1-sol` | `gpt-6.2-sol` |
 | `hillclimb` | `gpt-6.1-sol` | `gpt-6.2-sol` |
 | `judgment and prose` | `gpt-6-astra` | `gpt-6.2-astra` |
-| `hardest tasks` | `gpt-6-astra` | `gpt-6.2-astra` |
-| `how explorer` | `gpt-6.1-sol` | `gpt-6.2-sol` |
-| `how explainer` | `gpt-6-astra` | `gpt-6.2-astra` |
-| `why investigators` | `gpt-6.1-sol` | `gpt-6.2-sol` |
-| `why synthesizer` | `gpt-6-astra` | `gpt-6.2-astra` |
-| `reflect tooling` | `gpt-6.1-sol` | `gpt-6.2-sol` |
-| `reflect judgment, divergent, synthesizer` | `gpt-6-astra` | `gpt-6.2-astra` |
+| `how` | `gpt-6-astra` | `gpt-6.2-astra` |
 | `arena runners` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.2-astra`, `gpt-6.2-sol` |
 | `arena cross-judge pool` | *(none — OpenAI-only; see below)* | *(none — OpenAI-only; see below)* |
 | `swarm workers` | `gpt-6.1-sol` | `gpt-6.2-sol` |
-| `architect runners` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.2-astra`, `gpt-6.2-sol` |
 | `interrogate reviewers` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.2-astra`, `gpt-6.2-sol` |
 
 Provider split: ChatGPT `codex-openai` accounts reject `gpt-6.2-*` IDs, so use
@@ -81,9 +74,8 @@ all belong to the `openai` family.
 Because both Astra (`gpt-6-astra` / `gpt-6.2-astra`) and Sol (`gpt-6.1-sol` /
 `gpt-6.2-sol`) are `openai` models:
 
-- Multi-runner panels (`arena runners`, `architect runners`,
-  `interrogate reviewers`) provide **within-OpenAI model diversity**, not
-  cross-family diversity.
+- Multi-runner panels (`arena runners`, `interrogate reviewers`) provide
+  **within-OpenAI model diversity**, not cross-family diversity.
 - For **Arena Phase C (Cross-judge)** and any other step that requires a
   different model family from an OpenAI parent, **no qualifying non-OpenAI
   family is available on either Codex route**. Skip Phase C, pick the base alone

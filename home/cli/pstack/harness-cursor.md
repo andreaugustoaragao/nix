@@ -2,7 +2,7 @@
 
 Apply this guide whenever any pstack skill runs in Cursor or `cursor-agent`. It
 is the authoritative source for model selection and family classification in
-Cursor, replacing upstream `claude-opus-5-5-*` defaults (Claude models are not
+Cursor, replacing upstream `claude-*` defaults (Claude models are not
 entitled in this Cursor account).
 
 ## Subagents
@@ -31,17 +31,10 @@ Allowed pstack families in Cursor: **`gemini`** and **`grok`** only.
 | `perf-issue` | `grok-4.7-xhigh` |
 | `hillclimb` | `grok-4.7-xhigh` |
 | `judgment and prose` | `gemini-4-neon-high` |
-| `hardest tasks` | `gemini-4-neon-high` |
-| `how explorer` | `cursor-grok-4.6-high-fast` |
-| `how explainer` | `gemini-4-neon-high` |
-| `why investigators` | `cursor-grok-4.6-high-fast` |
-| `why synthesizer` | `gemini-4-neon-high` |
-| `reflect tooling` | `cursor-grok-4.6-high-fast` |
-| `reflect judgment, divergent, synthesizer` | `gemini-4-neon-high` |
+| `how` | `gemini-4-neon-high` |
 | `arena runners` | `gemini-4-neon-high`, `grok-4.7-xhigh` |
 | `arena cross-judge pool` | `gemini-4-neon-high`, `grok-4.7-xhigh` |
 | `swarm workers` | `cursor-grok-4.6-high-fast` |
-| `architect runners` | `gemini-4-neon-high`, `grok-4.7-xhigh` |
 | `interrogate reviewers` | `gemini-4-neon-high`, `grok-4.7-xhigh` |
 
 ### Model families and cross-family judging
