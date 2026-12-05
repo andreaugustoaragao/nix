@@ -3,13 +3,13 @@
   inputs,
   pkgs,
   lib,
+  appearance,
   isWorkstation,
   isLaptop,
   isVm,
   isServer,
   ...
 }:
-
 {
   imports = [ inputs.bootvine.nixosModules.default ];
 
@@ -26,12 +26,34 @@
     };
   };
 
-  # Use the sample VM's readable font in the boot console, including the initrd.
-  console = lib.mkIf config.services.bootvine.enable {
-    earlySetup = lib.mkDefault true;
-    font = lib.mkDefault "${pkgs.terminus_font}/share/consolefonts/ter-v20n.psf.gz";
-  };
-
+  # Use the sample VM's readable font in the boot console, including the initrd,
+  # and match the VT 16-color palette to Gruvbox when that scheme is active.
+  console = lib.mkMerge [
+    (lib.mkIf config.services.bootvine.enable {
+      earlySetup = lib.mkDefault true;
+      font = lib.mkDefault "${pkgs.terminus_font}/share/consolefonts/ter-v20n.psf.gz";
+    })
+    (lib.mkIf appearance.isGruvbox {
+      colors = [
+        "282828"
+        "cc241d"
+        "98971a"
+        "d79921"
+        "458588"
+        "b16286"
+        "689d6a"
+        "a89984"
+        "928374"
+        "fb4934"
+        "b8bb26"
+        "fabd2f"
+        "83a598"
+        "d3869b"
+        "8ec07c"
+        "ebdbb2"
+      ];
+    })
+  ];
   boot = {
     loader = lib.mkMerge [
       # Default systemd-boot configuration for non-workstation machines
