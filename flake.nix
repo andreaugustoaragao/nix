@@ -354,14 +354,20 @@
                 home-manager.nixosModules.home-manager
                 (setHomeManagerTemplate host)
               ]
-              ++ nixpkgs.lib.optional (machineName == "workstation") {
-                home-manager.users.${metadata.user.name} = {
-                  imports = [ inputs.rex.homeManagerModules.default ];
-                  programs.rex.enable = true;
-                  programs.rex.sshGuard = false;
-                  services.rex.enable = true;
-                };
-              }
+              ++
+                nixpkgs.lib.optional
+                  (builtins.elem machineName [
+                    "workstation"
+                    "prl-dev-vm"
+                  ])
+                  {
+                    home-manager.users.${metadata.user.name} = {
+                      imports = [ inputs.rex.homeManagerModules.default ];
+                      programs.rex.enable = true;
+                      programs.rex.sshGuard = false;
+                      services.rex.enable = true;
+                    };
+                  }
           );
         }
       ) linuxMachines;
@@ -381,14 +387,12 @@
                 {
                   nixpkgs.overlays = [
                     inputs.rust-overlay.overlays.default
-                    # edencommon runs its test executables during the build
-                    # to discover GoogleTest cases. The upstream nixpkgs
-                    # package already raises the 5-second timeout on Intel
-                    # Darwin; Apple Silicon needs the same patch.
+                    # Upstream llama-cpp 1.0.0's Qwen3.6-27B quantization snapshot
+                    # test fails on aarch64-darwin (56/57 pass), blocking whisper-cpp.
                     (_final: prev: {
-                      edencommon = prev.edencommon.overrideAttrs (oldAttrs: {
-                        patches = (oldAttrs.patches or [ ]) ++ [
-                          (inputs.nixpkgs + "/pkgs/by-name/ed/edencommon/increase-test-discovery-timeout.patch")
+                      llama-cpp = prev.llama-cpp.overrideAttrs (oldAttrs: {
+                        disabledTests = (oldAttrs.disabledTests or [ ]) ++ [
+                          "test-quant-type-selection"
                         ];
                       });
                     })
@@ -1260,6 +1264,9 @@
               vmCfg =
                 pkgs.writeText "vm-ssh-config"
                   self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
+              vmwCfg =
+                pkgs.writeText "vmw-ssh-config"
+                  self.nixosConfigurations.vmw-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
             in
             pkgs.runCommand "check-ssh-config" { } ''
                             check_no_store_include() {
@@ -1275,15 +1282,16 @@
                               fi
                             }
 
-                            for cfg in ${wsCfg} ${macCfg} ${vmCfg}; do
+                            for cfg in ${wsCfg} ${macCfg} ${vmCfg} ${vmwCfg}; do
                               check_no_store_include "$cfg"
                             done
                             grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}
+                            grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${vmCfg}
                             grep -qxF 'Include /Users/${metadata.user.name}/.config/rex/ssh_config' ${macCfg}
                             grep -q 'SetEnv TERM=xterm-256color' ${wsCfg}
+                            grep -q 'SetEnv TERM=xterm-256color' ${vmCfg}
                             grep -q 'SetEnv TERM=xterm-256color' ${macCfg}
-                            check_no_rex_guard ${vmCfg}
-
+                            check_no_rex_guard ${vmwCfg}
                             # Positive fixture: store-backed ProxyCommand and non-Rex Match must pass.
                             good_cfg=$(mktemp)
                             bad_cfg=$(mktemp)

@@ -140,7 +140,6 @@ homebrewCasks = [
     "ghostty",
     "kitty",
     "herdr-app",
-    "raycast",
     "tinycast",
     "aerospace",
     "brave-browser",

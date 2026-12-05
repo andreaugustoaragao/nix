@@ -150,15 +150,16 @@ in
         User = "git";
       };
 
-      # Parallels dev VM. Reached over the Parallels Shared Network at
-      # whatever DHCP/static IP it ends up with — resolved via Bonjour
-      # so we don't have to track the address. avahi-daemon publishes
-      # `prl-dev-vm.local` from the VM (see system/mdns.nix).
+      # Parallels dev VM (static IP matches darwin/default.nix /etc/hosts and
+      # /etc/ssh/ssh_config.d/200-prl-builder.conf). Using the IP directly with
+      # HostKeyAlias avoids macOS OpenSSH's >30s Bonjour mDNS stall on `.local`
+      # (avahi was dropped from the VMs) that otherwise breaks Rex SSH tunnels.
       #
       # StrictHostKeyChecking is hard-on, with the known_hosts file
       # written declaratively from secrets/ssh_host_keys/. No TOFU.
       "prl-dev-vm" = {
-        HostName = "prl-dev-vm.local";
+        HostName = "10.211.55.4";
+        HostKeyAlias = "prl-dev-vm";
         User = "aragao";
         IdentityFile = "~/.ssh/id_ed25519_peers";
         IdentitiesOnly = true;
@@ -182,13 +183,10 @@ in
         UserKnownHostsFile = "~/.ssh/known_hosts_k8s";
       };
 
-      # VMware Fusion sibling of prl-dev-vm — same flake profile, just a
-      # different hypervisor under mac-work. mDNS publishing is enabled
-      # the same way (system/mdns.nix). Same peer-key treatment once
-      # bootstrap runs on the VMware VM (or pubkey lands via another
-      # client's bootstrap), and a hostkey is ssh-keyscanned in.
+      # VMware Fusion sibling of prl-dev-vm (static IP matches darwin/default.nix).
       "vmw-dev-vm" = {
-        HostName = "vmw-dev-vm.local";
+        HostName = "192.168.150.5";
+        HostKeyAlias = "vmw-dev-vm";
         User = "aragao";
         IdentityFile = "~/.ssh/id_ed25519_peers";
         IdentitiesOnly = true;

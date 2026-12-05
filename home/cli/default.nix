@@ -134,6 +134,9 @@ in
     # macOS counterpart to home/desktop/notes.nix's wofi flow. Pairs
     # with the notes-sync launchd agent in home/services/notes-sync-darwin.nix.
     ./notes-darwin.nix
+    # Rex client wiring: declares `prl-dev-vm` (`ssh://prl-dev-vm`) in
+    # `~/.config/rex/init.lua` and defaults bare `rex` commands to the dev VM.
+    ./rex-darwin.nix
   ];
 
   # On macOS, the sops CLI defaults to looking for its age identity

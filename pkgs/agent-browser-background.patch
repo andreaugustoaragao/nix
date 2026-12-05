@@ -1,16 +1,16 @@
 --- a/src/commands.rs
 +++ b/src/commands.rs
-@@ -1270,6 +1270,9 @@
+@@ -1696,6 +1696,9 @@
+                 None => Ok(json!({ "id": id, "action": "tab_list" })),
              }
          }
- 
++
 +        // Explicit desktop activation; normal tab selection stays in the background.
 +        "bringtofront" => Ok(json!({ "id": id, "action": "bringtofront" })),
-+
+ 
          // === Window ===
          "window" => {
-             const VALID: &[&str] = &["new"];
-@@ -3378,6 +3381,12 @@
+@@ -4756,6 +4759,12 @@
      // === Tabs ===
  
      #[test]
@@ -25,19 +25,20 @@
          assert_eq!(cmd["action"], "tab_new");
 --- a/src/native/actions.rs
 +++ b/src/native/actions.rs
-@@ -1504,11 +1504,6 @@
- async fn connect_auto_with_fresh_tab() -> Result<BrowserManager, String> {
-     let mut mgr = BrowserManager::connect_auto().await?;
+@@ -3666,11 +3666,6 @@
+         return Ok(());
+     };
      mgr.tab_new(None, None).await?;
 -    let session_id = mgr.active_session_id()?.to_string();
 -    let _ = mgr
 -        .client
 -        .send_command("Page.bringToFront", None, Some(&session_id))
 -        .await;
-     Ok(mgr)
- }
- 
-@@ -4075,7 +4070,7 @@
+     // Best effort: a failed write is retried after the next command.
+     let _ = maybe_persist_tab_binding(state);
+     Ok(())
+@@ -11631,7 +11626,7 @@
+         let create_result: super::cdp::types::CreateTargetResult = mgr
              .client
              .send_command_typed(
                  "Target.createTarget",
@@ -46,18 +47,9 @@
                  None,
              )
              .await?;
-@@ -6315,7 +6310,7 @@
-         .client
-         .send_command_typed(
-             "Target.createTarget",
--            &json!({ "url": "about:blank", "browserContextId": context_id }),
-+            &json!({ "url": "about:blank", "browserContextId": context_id, "background": true, "focus": false }),
-             None,
-         )
-         .await?;
 --- a/src/native/browser.rs
 +++ b/src/native/browser.rs
-@@ -518,9 +518,7 @@
+@@ -895,9 +895,7 @@
                  .client
                  .send_command_typed(
                      "Target.createTarget",
@@ -68,7 +60,7 @@
                      None,
                  )
                  .await?;
-@@ -894,9 +892,7 @@
+@@ -1177,9 +1175,7 @@
              .client
              .send_command_typed(
                  "Target.createTarget",
@@ -79,7 +71,18 @@
                  None,
              )
              .await?;
-@@ -1032,9 +1028,7 @@
+@@ -1767,9 +1763,7 @@
+             .client
+             .send_command_typed(
+                 "Target.createTarget",
+-                &CreateTargetParams {
+-                    url: "about:blank".to_string(),
+-                },
++                &CreateTargetParams::background("about:blank".to_string()),
+                 None,
+             )
+             .await?;
+@@ -1940,9 +1934,7 @@
              .client
              .send_command_typed(
                  "Target.createTarget",
@@ -90,9 +93,9 @@
                  None,
              )
              .await?;
-@@ -1089,11 +1083,7 @@
-         let session_id = self.pages[index].session_id.clone();
-         self.enable_domains(&session_id).await?;
+@@ -2019,11 +2011,7 @@
+         // An explicit switch re-binds the session and clears any tab_gone.
+         self.bind_active_target();
  
 -        // Bring tab to front
 -        let _ = self
@@ -101,11 +104,11 @@
 -            .await;
 +        // Selecting the automation target does not activate the desktop window.
  
-         let url = self.get_url().await.unwrap_or_default();
-         let title = self.get_title().await.unwrap_or_default();
-@@ -1722,6 +1712,93 @@
-     use super::*;
-     use tokio::time::sleep;
+         // A dialog-blocked tab cannot answer script evaluation until the dialog
+         // is resolved, so fall back to the last known url/title instead of
+@@ -3120,6 +3108,99 @@
+         .is_ok());
+     }
  
 +    #[tokio::test]
 +    async fn test_background_tab_commands_require_explicit_activation() {
@@ -162,14 +165,20 @@
 +            ignore_https_errors: false,
 +            visited_origins: HashSet::new(),
 +            next_tab_id: 2,
++            direct_page: false,
++            pin_tab: false,
++            bound_target_id: None,
++            bound_target_gone: None,
++            wedge_suspect: None,
++            headless: false,
 +        };
 +        let new_tab = manager
 +            .tab_new(Some("https://example.test"), Some("check"))
 +            .await
 +            .unwrap();
 +        assert_eq!(new_tab["tabId"], "t2");
-+        manager.tab_switch_by_id(1).await.unwrap();
-+        manager.tab_switch_by_id(2).await.unwrap();
++        manager.tab_switch_by_id(1, None).await.unwrap();
++        manager.tab_switch_by_id(2, None).await.unwrap();
 +        assert_eq!(manager.active_tab_id(), Some(2));
 +        {
 +            let commands = recorded.lock().unwrap();
@@ -199,7 +208,7 @@
          assert_eq!(format_tab_id(1), "t1");
 --- a/src/native/cdp/types.rs
 +++ b/src/native/cdp/types.rs
-@@ -141,6 +141,18 @@
+@@ -140,6 +140,18 @@
  #[serde(rename_all = "camelCase")]
  pub struct CreateTargetParams {
      pub url: String,
@@ -220,7 +229,7 @@
  #[derive(Debug, Deserialize)]
 --- a/src/native/state.rs
 +++ b/src/native/state.rs
-@@ -117,9 +117,7 @@
+@@ -118,9 +118,7 @@
      let create_result: CreateTargetResult = client
          .send_command_typed(
              "Target.createTarget",
@@ -233,7 +242,7 @@
          .await?;
 --- a/src/output.rs
 +++ b/src/output.rs
-@@ -2043,7 +2043,9 @@
+@@ -2728,7 +2728,9 @@
  
  Usage: agent-browser tab [operation] [args]
  
@@ -244,10 +253,10 @@
  `t2`, `t3`. An id is never reused within a session, so scripts can keep
  referring to the same tab across commands. Optional user-assigned labels
  (e.g. `docs`, `app`) are interchangeable with ids everywhere a tab ref is
-@@ -2071,6 +2073,17 @@
-   agent-browser tab close
-   agent-browser tab close t1
+@@ -2774,6 +2776,17 @@
    agent-browser tab close docs
+   agent-browser tab list --json                        # Includes CDP target ids
+   agent-browser tab close 4A0B7C4E1F2D3A4B5C6D7E8F90A1B2C3  # Close by target id
 +"##
 +        }
 +
@@ -262,7 +271,7 @@
  "##
          }
  
-@@ -2981,7 +2994,8 @@
+@@ -4004,7 +4007,8 @@
    storage <local|session>    Manage web storage
  
  Tabs:
