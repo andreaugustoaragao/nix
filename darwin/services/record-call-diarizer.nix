@@ -1,12 +1,13 @@
 {
   pkgs,
+  inputs,
   owner,
   homePrefix,
   ...
 }:
 
 let
-  worker = pkgs.callPackage ../../pkgs/record-call-diarizer { };
+  worker = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.record-call-diarizer;
   port = 12018;
   bridgePort = 8083;
   proxy = pkgs.writeShellScript "record-call-diarizer-proxy" ''
