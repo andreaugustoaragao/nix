@@ -204,17 +204,20 @@ class DarwinRebuilder:
             "log": str(self.log_file),
         }
 
-    def spawn_runner(self, ready_fd):
+    def spawn_runner(self, ready_fd, allow_clean=False):
+        cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--config",
+            self.config_path,
+            "run",
+            "--ready-fd",
+            str(ready_fd),
+        ]
+        if allow_clean:
+            cmd.append("--allow-clean")
         return subprocess.Popen(
-            [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "--config",
-                self.config_path,
-                "run",
-                "--ready-fd",
-                str(ready_fd),
-            ],
+            cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -222,16 +225,16 @@ class DarwinRebuilder:
             pass_fds=(ready_fd,),
         )
 
-    def start(self):
+    def start(self, allow_clean=False):
         with (self.state_dir / "launch.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if self.job_active():
                 return {"started": False, "busy": True}
-            if not self.dirty():
+            if not allow_clean and not self.dirty():
                 return {"started": False, "busy": False, "message": "Nix checkout is clean."}
             ready_r, ready_w = os.pipe()
             try:
-                proc = self.spawn_runner(ready_w)
+                proc = self.spawn_runner(ready_w, allow_clean=allow_clean)
             except BaseException:
                 os.close(ready_r)
                 os.close(ready_w)
@@ -267,7 +270,7 @@ class DarwinRebuilder:
     def activate_command_string(self, system):
         return f"{shlex.quote(self.config['activator'])} {shlex.quote(system)} 2>&1"
 
-    def run(self, ready_fd=None):
+    def run(self, ready_fd=None, allow_clean=False):
         if os.geteuid() == 0:
             raise ValueError("Run the build as your normal user, not root.")
         with self.run_lock_file.open("a") as lock:
@@ -280,7 +283,7 @@ class DarwinRebuilder:
             with self.log_file.open("w") as stream:
                 log = TimestampLog(stream)
                 try:
-                    if not self.dirty():
+                    if not allow_clean and not self.dirty():
                         self.save("idle", "Nix checkout is clean; nothing was started.")
                         return 0
                     self.save("building", "Building the nix-darwin system as your normal user.")
@@ -369,6 +372,11 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
+    parser.add_argument(
+        "--allow-clean",
+        action="store_true",
+        help="Allow building and activating even when the Nix checkout is clean.",
+    )
     parser.add_argument("action", choices=("status", "start", "run", "log"))
     parser.add_argument("--ready-fd", type=int, default=None)
     args = parser.parse_args()
@@ -377,9 +385,9 @@ def main():
         if args.action == "status":
             print(json.dumps(rebuilder.status()))
         elif args.action == "start":
-            print(json.dumps(rebuilder.start()))
+            print(json.dumps(rebuilder.start(allow_clean=args.allow_clean)))
         elif args.action == "run":
-            return rebuilder.run(ready_fd=args.ready_fd)
+            return rebuilder.run(ready_fd=args.ready_fd, allow_clean=args.allow_clean)
         else:
             return rebuilder.show_log()
         return 0

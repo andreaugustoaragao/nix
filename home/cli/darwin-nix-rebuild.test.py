@@ -207,11 +207,35 @@ class DarwinRebuildTests(unittest.TestCase):
                 finally:
                     fcntl.flock(held, fcntl.LOCK_UN)
 
-    def test_start_refuses_clean_checkout(self):
-        with patch.object(self.runner, "dirty", return_value=False):
+    def test_start_refuses_clean_checkout_unless_allow_clean(self):
+        self.git_dirty = False
+        with patch.object(self.runner, "command", side_effect=self.fake):
             res = self.runner.start()
             self.assertEqual(res["started"], False)
             self.assertEqual(res["busy"], False)
+
+        spawned = []
+
+        def fake_spawn(ready_fd, allow_clean=False):
+            spawned.append(allow_clean)
+            import os
+
+            os.write(ready_fd, b"ok")
+            return subprocess.CompletedProcess([], 0)
+
+        with patch.object(self.runner, "command", side_effect=self.fake), patch.object(
+            self.runner, "spawn_runner", side_effect=fake_spawn
+        ):
+            self.assertEqual(
+                self.runner.start(allow_clean=True), {"started": True, "busy": True}
+            )
+        self.assertEqual(spawned, [True])
+
+        self.calls = []
+        with patch.object(self.runner, "command", side_effect=self.fake):
+            self.assertEqual(self.runner.run(allow_clean=True), 0)
+        self.assertIn("nix", [name for name, _, _ in self.calls])
+        self.assertEqual(self.runner.read_state()["phase"], "done")
 
     def test_timestamp_log_and_logged_run_preserve_json_stdout(self):
         buf = io.StringIO()
