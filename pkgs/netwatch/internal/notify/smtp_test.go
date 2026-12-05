@@ -181,3 +181,37 @@ func TestFormatWeeklyDigestAndUnitAlert(t *testing.T) {
 		t.Fatalf("unexpected unit alert body:\n%s", uBody)
 	}
 }
+
+func TestFormatDailyActionPrePatchScope(t *testing.T) {
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	_, opnBody := FormatDailyAction([]model.TrackedFinding{{
+		Finding: model.Finding{
+			ID:       "firmware:pending:26.7.10->26.7.10p2",
+			Severity: model.SeverityDaily,
+			Device:   "chief-tui-opn.faragao.net",
+			Title:    "OPNsense updates available (5 items, reboot=no)",
+		},
+	}}, model.State{}, now)
+	if !strings.Contains(opnBody, "--label pre-patch") || !strings.Contains(opnBody, "/usr/local/sbin/opn-audit-export.sh") {
+		t.Fatalf("expected OPNsense pre-patch instructions in body:\n%s", opnBody)
+	}
+	if strings.Contains(opnBody, "--suffix") {
+		t.Fatalf("expected deprecated --suffix flag removed:\n%s", opnBody)
+	}
+
+	_, akBody := FormatDailyAction([]model.TrackedFinding{{
+		Finding: model.Finding{
+			ID:       "fleet:update:authentik",
+			Severity: model.SeverityDaily,
+			Device:   "authentik",
+			Title:    "Update available on authentik (Authentik OCI (tala))",
+		},
+	}}, model.State{}, now)
+	if strings.Contains(akBody, "backup capture opnsense") || strings.Contains(akBody, "opn-audit-export.sh") {
+		t.Fatalf("did not expect OPNsense boilerplate for non-OPNsense finding:\n%s", akBody)
+	}
+	if !strings.Contains(akBody, "Capture/verify a host backup before upgrading") {
+		t.Fatalf("expected generic pre-patch instruction:\n%s", akBody)
+	}
+}

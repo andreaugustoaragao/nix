@@ -33,6 +33,7 @@ let
     AUTHENTIK_POSTGRESQL__PORT = "5432";
     AUTHENTIK_POSTGRESQL__USER = "authentik";
     AUTHENTIK_POSTGRESQL__NAME = "authentik";
+    AUTHENTIK_WEB__BASE_URL = "https://auth.faragao.net";
     AUTHENTIK_ERROR_REPORTING__ENABLED = "false";
     AUTHENTIK_DISABLE_UPDATE_CHECK = "true";
     AUTHENTIK_DISABLE_STARTUP_ANALYTICS = "true";
@@ -44,7 +45,7 @@ in
 
     version = lib.mkOption {
       type = lib.types.str;
-      default = "2026.8.7";
+      default = "2026.11.0";
       description = "Pinned Authentik OCI image version tag tracked by netwatch.";
     };
 
@@ -162,6 +163,7 @@ in
         ];
         extraOptions = [
           "--network=host"
+          "--stop-timeout=45"
         ];
       };
 
@@ -182,6 +184,7 @@ in
         ];
         extraOptions = [
           "--network=host"
+          "--stop-timeout=45"
         ];
       };
     };

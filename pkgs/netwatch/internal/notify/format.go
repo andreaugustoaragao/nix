@@ -45,10 +45,23 @@ func FormatDailyAction(findings []model.TrackedFinding, st model.State, now time
 		writeFindingDetails(&b, f)
 		b.WriteString("\n")
 	}
+	hasOPNsense := false
+	for _, f := range findings {
+		dev := strings.ToLower(f.Device)
+		if strings.Contains(dev, "chief-tui-opn") || strings.HasPrefix(f.ID, "firmware:") || strings.HasPrefix(f.ID, "pkgaudit:") {
+			hasOPNsense = true
+			break
+		}
+	}
 	b.WriteString("Pre-patch procedure:\n")
 	b.WriteString("  1. Review release notes & reboot expectation above.\n")
-	b.WriteString("  2. Export backup: ./bin/netctl backup capture opnsense --pane t2r --suffix pre-patch\n")
-	b.WriteString("  3. Apply update manually in maintenance window; run /usr/local/sbin/opn-audit-export.sh to auto-close.\n")
+	if hasOPNsense {
+		b.WriteString("  2. Export backup: ./bin/netctl backup capture opnsense --pane t2r --label pre-patch\n")
+		b.WriteString("  3. Apply update manually in maintenance window; run /usr/local/sbin/opn-audit-export.sh to auto-close.\n")
+	} else {
+		b.WriteString("  2. Capture/verify a host backup before upgrading.\n")
+		b.WriteString("  3. Update the pinned version or package in a maintenance window; netwatch auto-closes on clean recheck.\n")
+	}
 	return subject, b.String()
 }
 
