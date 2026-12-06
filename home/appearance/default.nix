@@ -116,6 +116,9 @@ let
     pkgs.writeText "gruvbox-${mode}-settings.json" (
       builtins.toJSON {
         "@CONFIG@/kdeglobals" = ini toolkit.${mode}.kde;
+        "@CONFIG@/gridshot/config.json" = json {
+          theme = "gruvbox-${mode}";
+        };
       }
     )
   );
