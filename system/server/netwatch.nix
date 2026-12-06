@@ -340,6 +340,8 @@ in
 
     systemd.services."netwatch-unit-alert@" = {
       description = "Send direct SMTP alert when systemd unit %i fails on tala";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
       serviceConfig = {
         Type = "oneshot";
         User = "netwatch";

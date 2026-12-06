@@ -576,9 +576,11 @@ in
 
         nginx = {
           after = [
+            "network-online.target"
             "loki-gateway-auth.service"
             "loki.service"
           ];
+          wants = [ "network-online.target" ];
           requires = [ "loki-gateway-auth.service" ];
           onFailure = lib.mkIf config.services.faragao-netwatch.enable [
             "netwatch-unit-alert@nginx.service"

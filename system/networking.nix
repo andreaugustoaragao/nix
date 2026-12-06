@@ -150,8 +150,14 @@
     };
   };
 
-  # Disable network-wait-online for faster boot
-  systemd.services.systemd-networkd-wait-online.enable = lib.mkForce false;
+  # Disable network-wait-online on desktops/laptops/VMs for faster boot;
+  # keep it enabled on servers so NFS mounts, explicit-IP listeners (nginx :3101),
+  # and alert units wait until enp* has its static IP configured.
+  systemd.services.systemd-networkd-wait-online.enable = lib.mkIf (!isServer) (lib.mkForce false);
+  systemd.network.wait-online = lib.mkIf isServer {
+    anyInterface = true;
+    timeout = 30;
+  };
 
   # ============================================================================
   # DNS resolver — global config on systemd-resolved

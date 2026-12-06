@@ -22,6 +22,9 @@ in
         "nodev"
         "noexec"
         "nofail"
+        "_netdev"
+        "x-systemd.after=network-online.target"
+        "x-systemd.wants=network-online.target"
         "x-systemd.mount-timeout=30s"
       ];
     };
