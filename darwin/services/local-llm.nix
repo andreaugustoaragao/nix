@@ -57,7 +57,7 @@ let
       label = "vision projector (~861MiB)";
     };
     contextWindow = 262144;
-    maxTokens = 16384;
+    maxTokens = 32768;
   };
 
   homeDir = "${homePrefix}/${owner.name}";

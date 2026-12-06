@@ -308,7 +308,7 @@ in
             base_url = "http://127.0.0.1:8080/v1";
             model = "qwen4-35b-a3b-local";
             vision = true;
-            max_tokens = 16384;
+            max_tokens = 32768;
           };
         };
         description = "Declarative secret-free LLM provider entries for Tyler's [agent.providers.<name>].";

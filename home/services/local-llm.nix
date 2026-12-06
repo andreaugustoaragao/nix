@@ -23,7 +23,7 @@ let
       "image"
     ];
     contextWindow = 262144;
-    maxTokens = 16384;
+    maxTokens = 32768;
   };
 
   # Where the OpenAI-compat API lives from this host's POV. mac-work's
