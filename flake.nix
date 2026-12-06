@@ -1669,6 +1669,20 @@
               talaEval = mkLinuxHost poisonedInputs "tala" metadata.machines.tala;
               mauiEval = mkLinuxHost poisonedInputs "maui" metadata.machines.maui;
             in
+            assert talaEval.config.systemd.services.systemd-networkd-wait-online.enable;
+            assert builtins.elem "network-online.target" talaEval.config.systemd.services.nginx.after;
+            assert builtins.elem "network-online.target" talaEval.config.systemd.services.nginx.wants;
+            assert builtins.elem "network-online.target"
+              talaEval.config.systemd.services."netwatch-unit-alert@".after;
+            assert builtins.elem "network-online.target"
+              talaEval.config.systemd.services."netwatch-unit-alert@".wants;
+            assert builtins.elem "_netdev" talaEval.config.fileSystems."/srv/immich".options;
+            assert builtins.elem "x-systemd.after=network-online.target"
+              talaEval.config.fileSystems."/srv/immich".options;
+            assert talaEval.config.system.autoUpgrade.enable;
+            assert builtins.elem "github:NixOS/nixpkgs/nixos-26.11" talaEval.config.system.autoUpgrade.flags;
+            assert mauiEval.config.system.autoUpgrade.enable;
+            assert builtins.elem "github:NixOS/nixpkgs/nixos-26.11" mauiEval.config.system.autoUpgrade.flags;
             builtins.seq talaEval.config.system.build.toplevel.drvPath (
               builtins.seq mauiEval.config.system.build.toplevel.drvPath (
                 pkgs.runCommand "check-server-no-private-ssh" { } ''touch "$out"''

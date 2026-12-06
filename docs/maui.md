@@ -2,11 +2,15 @@
 
 `maui` (`192.168.40.3`) is the LAN home server running Vaultwarden, Continuwuity Matrix, Grafana + Prometheus, Nginx + ACME TLS, and Samba Time Machine backups. All configuration and secrets live declaratively in this flake (`machines.toml`, `hardware/maui/`, `system/maui/`, `secrets/maui.yaml`), with `users.mutableUsers = false`.
 
-`maui` has no build dependency on `workstation` (its profile uses `nixpkgs-unstable` and `system/maui/` directly, without importing private `fulcrum-src` inputs or workstation Home Manager modules).
+`maui` pins dedicated `nixpkgs-maui` (`nixos-26.11`) and has zero build dependency on `workstation` or private `git+ssh://` inputs (enforced at eval time by `checks.x86_64-linux.server-no-private-ssh`).
 
 ---
 
 ## Day-to-Day Updates Directly on `maui`
+
+### Autonomous Daily Security Upgrades
+
+`nixos-upgrade.timer` runs daily at `04:30 ± 15min` (`operation = "switch"`, `Persistent = true`, no auto-reboot) with `--no-write-lock-file --override-input nixpkgs-maui github:NixOS/nixpkgs/nixos-26.11`, pings Healthchecks.io, posts `nvd diff` to `#ops-changes`, and alerts Matrix on failure. Manual local rebuilds or `./bin/netctl nix upgrade --host maui` remain available on demand.
 
 Clone this repository once to `/home/adm/nix`:
 
@@ -23,7 +27,7 @@ sudo nixos-rebuild switch --flake .#maui
 maui-verify
 ```
 
-For privileged secret verification (checks all 10 decrypted files under `/run/secrets/`):
+For privileged secret verification (checks all 18 decrypted files and `13/13` service/secret/HTTPS checks in `system/maui/verify.nix`):
 
 ```bash
 sudo maui-verify
