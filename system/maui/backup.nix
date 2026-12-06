@@ -65,6 +65,54 @@ let
     ];
     text = builtins.readFile ./backup-maint.sh;
   };
+
+  tekaArchiveBackupScript = pkgs.writeShellApplication {
+    name = "maui-teka-archive-backup";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.procps
+      pkgs.restic
+      pkgs.util-linux
+    ];
+    text = ''
+      set -euo pipefail
+      umask 077
+
+      source_root=/data/personal-archive
+      repo=/data/backups/teka-nas-only-restic
+
+      if pgrep -u adm -f 'write-edition\.sh|pack-volume\.sh' >/dev/null; then
+        echo "refusing Teka archive backup while an edition writer or packer is active" >&2
+        exit 75
+      fi
+
+      if [[ "$(findmnt -n -o FSTYPE --mountpoint /data 2>/dev/null || true)" != "btrfs" ]]; then
+        echo "/data is not mounted as Btrfs" >&2
+        exit 1
+      fi
+      if [[ ! -d "$source_root" ]]; then
+        echo "archive source is missing: $source_root" >&2
+        exit 1
+      fi
+
+      # shellcheck source=/dev/null
+      source "$CREDENTIALS_DIRECTORY/maui_backup_env"
+      export RESTIC_PASSWORD
+      unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION
+
+      install -d -o root -g root -m 0700 "$repo"
+      export RESTIC_REPOSITORY="$repo"
+      export RESTIC_CACHE_DIR=/var/cache/maui-teka-archive-backup
+
+      if [[ ! -f "$repo/config" ]]; then
+        restic init
+      fi
+
+      restic backup --host maui --tag teka-nas-only "$source_root"
+      restic forget --keep-weekly 8 --keep-monthly 12 --prune
+      restic check
+    '';
+  };
 in
 {
   environment.systemPackages = [ rcloneWrapper ];
@@ -138,6 +186,38 @@ in
     timerConfig = {
       OnCalendar = "Sun *-*-* 04:00:00 America/Denver";
       Persistent = true;
+    };
+  };
+
+  systemd.services.maui-teka-archive-backup = {
+    description = "Weekly encrypted, versioned backup of the Teka archive on Maui";
+    environment.RESTIC_CACHE_DIR = "/var/cache/maui-teka-archive-backup";
+    after = [ "data.mount" ];
+    requires = [ "data.mount" ];
+    serviceConfig = {
+      Type = "oneshot";
+      Restart = "no";
+      UMask = "0077";
+      Nice = 10;
+      CPUWeight = 20;
+      IOWeight = 20;
+      IOSchedulingClass = "idle";
+      CacheDirectory = "maui-teka-archive-backup";
+      CacheDirectoryMode = "0700";
+      LoadCredential = [
+        "maui_backup_env:${config.sops.secrets."maui_backup_env".path}"
+      ];
+      ExecStart = lib.getExe tekaArchiveBackupScript;
+    };
+  };
+
+  systemd.timers.maui-teka-archive-backup = {
+    description = "Weekly encrypted Teka archive recovery point";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "Sat *-*-* 03:15:00 America/Denver";
+      Persistent = true;
+      RandomizedDelaySec = "2h";
     };
   };
 }
