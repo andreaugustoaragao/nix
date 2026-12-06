@@ -16,6 +16,7 @@
 #   profile  Browser profile name ("Personal" / "Work"); lowercased to
 #            "personal" / "work" for Tyler unless overridden via tylerProfile
 #   dropdownKey  optional function key for the desktop dropdown
+#   separateDropdown optional bool; when true, dropdownKey uses <class>-dropdown so normal launches stay tiled
 #   tylerProfile optional Tyler profile override on Linux hosts with useTyler
 [
   {
@@ -275,6 +276,7 @@
     mode = "app";
     profile = "Work";
     dropdownKey = "F4";
+    separateDropdown = true;
   }
   {
     key = "grafana";
