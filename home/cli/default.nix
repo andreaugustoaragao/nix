@@ -35,6 +35,7 @@ in
     ./repo-sync.nix
     ./chat-send.nix
     ./email-send.nix
+    ./gws.nix
     ./fastfetch.nix
     ./btop.nix
     ./nvim-lazyvim.nix

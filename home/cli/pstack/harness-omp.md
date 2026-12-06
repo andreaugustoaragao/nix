@@ -41,17 +41,10 @@ Budget: `large` (`xhigh` for judgment/panels, `high` for code/explorers).
 | `perf-issue` | `litellm/gpt-6.2-sol:high` |
 | `hillclimb` | `litellm/gpt-6.2-sol:high` |
 | `judgment and prose` | `litellm/gpt-6.2-astra:xhigh` |
-| `hardest tasks` | `litellm/gpt-6.2-astra:xhigh` |
-| `how explorer` | `litellm/gemini-4-hydrogen:high` |
-| `how explainer` | `litellm/gpt-6.2-astra:xhigh` |
-| `why investigators` | `litellm/gemini-4-hydrogen:high` |
-| `why synthesizer` | `litellm/gpt-6.2-astra:xhigh` |
-| `reflect tooling` | `litellm/gemini-4-hydrogen:high` |
-| `reflect judgment, divergent, synthesizer` | `litellm/gpt-6.2-astra:xhigh` |
+| `how` | `litellm/gpt-6.2-astra:xhigh` |
 | `arena runners` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 | `arena cross-judge pool` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 | `swarm workers` | `litellm/gemini-4-hydrogen:high` |
-| `architect runners` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 | `interrogate reviewers` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 
 ### Model families and cross-family judging

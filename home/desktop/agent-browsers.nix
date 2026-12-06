@@ -1,4 +1,5 @@
 {
+  inputs,
   lib,
   pkgs,
   unstable-pkgs,
@@ -7,7 +8,14 @@
 
 let
   profiles = import ../../pkgs/browser-profiles.nix;
-  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix { };
+  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix {
+    browser-task-unwrapped =
+      inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+  };
+  gwsPkg = inputs.google-ws-tools.lib.mkGws {
+    inherit pkgs;
+    browser-task = browserTask;
+  };
   browserAssist = pkgs.callPackage ../../pkgs/browser-assist.nix {
     zig = unstable-pkgs.zig_0_17;
     browser-task = browserTask;
@@ -233,60 +241,187 @@ let
   browserViewer = pkgs.writeShellApplication {
     name = "agent-browser-viewer";
     runtimeInputs = [
+      browserTask
       pkgs.coreutils
+      pkgs.jq
       pkgs.systemd
       pkgs.tigervnc
       pkgs.util-linux
     ];
     text = ''
+      view_only=0
+      want_mode="interactive"
+      if [ "''${1:-}" = "--view-only" ]; then
+        view_only=1
+        want_mode="view-only"
+        shift
+      fi
       role="''${1:-accounts}"
       case "$role" in
         accounts|development) ;;
-        *) echo "Usage: agent-browser-viewer [accounts|development]" >&2; exit 2 ;;
+        *) echo "Usage: agent-browser-viewer [--view-only] [accounts|development]" >&2; exit 2 ;;
       esac
       : "''${XDG_RUNTIME_DIR:?A desktop user session is required}"
       runtime_dir="$XDG_RUNTIME_DIR/agent-browsers/$role"
       vnc_sock="$runtime_dir/vnc.sock"
+      pid_file="$runtime_dir/viewer.pid"
+      mode_file="$runtime_dir/viewer.mode"
+      gate_file="$runtime_dir/viewer-gate.lock"
       mkdir -p "$runtime_dir"
+      chmod 700 "$runtime_dir"
       exec 9>"$runtime_dir/viewer.lock"
       if ! flock -n 9; then
-        exit 0
+        cur_mode=$(cat "$mode_file" 2>/dev/null || true)
+        if [ "$cur_mode" = "$want_mode" ]; then
+          exit 0
+        fi
+        old_pid=$(cat "$pid_file" 2>/dev/null || true)
+        if [ -n "$old_pid" ] && [ -r "/proc/$old_pid/cmdline" ]; then
+          cmdline=$(tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null || true)
+          case "$cmdline" in
+            *vncviewer*"$vnc_sock"*|*agent-browser-viewer*"$role"*)
+              kill "$old_pid" 2>/dev/null || true
+              ;;
+          esac
+        fi
+        if ! flock -w 2 9; then
+          exit 0
+        fi
       fi
       systemctl --user start "agent-browser-$role.service"
+      ready=0
       for _ in $(seq 1 100); do
         if [ -S "$vnc_sock" ]; then
-          exec vncviewer \
-            -Shared=1 \
-            -ReconnectOnError=0 \
-            -AcceptClipboard=1 \
-            -SendClipboard=1 \
-            -RemoteResize=1 \
-            -PreferredEncoding=Raw \
-            "$vnc_sock"
+          ready=1
+          break
         fi
         sleep 0.1
       done
-      echo "Timed out waiting for $vnc_sock (is $role running in visible mode?)" >&2
-      exit 1
+      if [ "$ready" -ne 1 ]; then
+        echo "Timed out waiting for $vnc_sock (is $role running in visible mode?)" >&2
+        exit 1
+      fi
+      # Serialize admission with browser-task assist_begin under viewer-gate.lock; fail closed on unknown state.
+      exec 8>"$gate_file"
+      if ! flock -x -w 5 8; then
+        echo "Timed out waiting for viewer gate on $role" >&2
+        exit 1
+      fi
+      if ! tasks_json=$(browser-task list); then
+        echo "Cannot verify task state for $role; refusing to open viewer" >&2
+        exit 1
+      fi
+      if ! printf '%s' "$tasks_json" | jq -e 'type == "array" and all(.[]; type == "object" and (.error == null) and (.profile | type == "string") and (.state | type == "string"))' >/dev/null 2>&1; then
+        echo "Incomplete or busy task state for $role; refusing to open viewer" >&2
+        exit 1
+      fi
+      if printf '%s' "$tasks_json" | jq -e --arg role "$role" 'any(.[]; .profile == $role and (.state == "assisting" or .assistance != null))' >/dev/null 2>&1; then
+        echo "Private browser-assist session is active on $role; finish or cancel assistance before opening the profile viewer" >&2
+        exit 1
+      fi
+      umask 077
+      printf '%s\n' "$$" > "$pid_file"
+      printf '%s\n' "$want_mode" > "$mode_file"
+      exec 8>&-
+      if [ "$view_only" -eq 1 ]; then
+        exec vncviewer \
+          -Shared=1 \
+          -ViewOnly=1 \
+          -AcceptClipboard=0 \
+          -SendClipboard=0 \
+          -ReconnectOnError=0 \
+          -RemoteResize=1 \
+          -PreferredEncoding=Raw \
+          "$vnc_sock"
+      else
+        exec vncviewer \
+          -Shared=1 \
+          -AcceptClipboard=1 \
+          -SendClipboard=1 \
+          -ReconnectOnError=0 \
+          -RemoteResize=1 \
+          -PreferredEncoding=Raw \
+          "$vnc_sock"
+      fi
     '';
   };
 
   browserToggle = pkgs.writeShellApplication {
     name = "agent-browser-toggle";
     runtimeInputs = [
+      browserTask
       browserViewer
+      pkgs.coreutils
+      pkgs.jq
+      pkgs.util-linux
     ];
     text = ''
       role="''${1:-accounts}"
+      case "$role" in
+        accounts|development) ;;
+        *) echo "Usage: agent-browser-toggle [accounts|development]" >&2; exit 2 ;;
+      esac
+      : "''${XDG_RUNTIME_DIR:?A desktop user session is required}"
+      runtime_dir="$XDG_RUNTIME_DIR/agent-browsers/$role"
+      vnc_sock="$runtime_dir/vnc.sock"
+      pid_file="$runtime_dir/viewer.pid"
+      mode_file="$runtime_dir/viewer.mode"
+      gate_file="$runtime_dir/viewer-gate.lock"
+      mkdir -p "$runtime_dir"
+      chmod 700 "$runtime_dir"
+      exec 8>"$gate_file"
+      if ! flock -x -w 5 8; then
+        echo "Timed out waiting for viewer gate on $role" >&2
+        exit 1
+      fi
+      if ! tasks_json=$(browser-task list); then
+        echo "Cannot verify task state for $role; refusing to toggle viewer" >&2
+        exit 1
+      fi
+      if ! printf '%s' "$tasks_json" | jq -e 'type == "array" and all(.[]; type == "object" and (.error == null) and (.profile | type == "string") and (.state | type == "string"))' >/dev/null 2>&1; then
+        echo "Incomplete or busy task state for $role; refusing to toggle viewer" >&2
+        exit 1
+      fi
+      if printf '%s' "$tasks_json" | jq -e --arg role "$role" 'any(.[]; .profile == $role and (.state == "assisting" or .assistance != null))' >/dev/null 2>&1; then
+        echo "Private browser-assist session is active on $role; profile viewer is suppressed" >&2
+        exit 1
+      fi
+      # Never adopt or re-show an existing interactive viewer on Mod+F10; replace it with view-only.
+      cur_mode=$(cat "$mode_file" 2>/dev/null || true)
+      if [ "$cur_mode" != "view-only" ]; then
+        old_pid=$(cat "$pid_file" 2>/dev/null || true)
+        if [ -n "$old_pid" ] && [ -r "/proc/$old_pid/cmdline" ]; then
+          cmdline=$(tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null || true)
+          case "$cmdline" in
+            *vncviewer*"$vnc_sock"*|*agent-browser-viewer*"$role"*)
+              kill "$old_pid" 2>/dev/null || true
+              for _ in $(seq 1 20); do
+                kill -0 "$old_pid" 2>/dev/null || break
+                sleep 0.1
+              done
+              rm -f "$pid_file" "$mode_file"
+              ;;
+          esac
+        fi
+      fi
+      exec 8>&-
       if command -v niri-dropdown >/dev/null 2>&1 && [ -n "''${NIRI_SOCKET:-}" ]; then
         exec niri-dropdown \
           --app-id '(?i)^vncviewer$' \
           --title "^agent-browser-$role - TigerVNC" \
           --width-pct 72 \
           --height-pct 78 \
-          -- agent-browser-viewer "$role"
+          -- agent-browser-viewer --view-only "$role"
       fi
-      exec agent-browser-viewer "$role"
+      if command -v hypr-dropdown >/dev/null 2>&1 && [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        exec hypr-dropdown \
+          --special "agent-browser-$role" \
+          --class '(?i)^vncviewer$' \
+          --title "^agent-browser-$role - TigerVNC" \
+          --width-pct 72 \
+          --height-pct 78
+      fi
+      exec agent-browser-viewer --view-only "$role"
     '';
   };
 
@@ -321,11 +456,35 @@ in
       role: profile: lib.nameValuePair "agent-browser-${role}" (service role profile)
     ) profiles
     // {
+      agent-browser-broker = {
+        Unit = {
+          Description = "Browser-task user broker daemon";
+          After = [ "graphical-session.target" ];
+          PartOf = [ "graphical-session.target" ];
+        };
+        Service = {
+          Slice = "background.slice";
+          OOMScoreAdjust = 200;
+          UMask = "0077";
+          ExecStart = "${browserTask}/bin/browser-task broker";
+          Restart = "on-failure";
+          RestartSec = 2;
+        };
+        Install.WantedBy = [ "graphical-session.target" ];
+      };
       agent-browser-cleanup = {
         Unit.Description = "Clean completed agent browser tabs";
         Service = {
           Type = "oneshot";
           ExecStart = "${browserTask}/bin/browser-task cleanup";
+        };
+      };
+      gws-session-prune = {
+        Unit.Description = "Unload and retire idle gws warm browser tabs";
+        Service = {
+          Type = "oneshot";
+          Slice = "background.slice";
+          ExecStart = "${gwsPkg}/bin/gws session prune --idle 10m";
         };
       };
     };
@@ -334,6 +493,14 @@ in
     Unit.Description = "Clean completed agent browser tabs every minute";
     Timer = {
       OnCalendar = "minutely";
+      Persistent = true;
+    };
+    Install.WantedBy = [ "timers.target" ];
+  };
+  systemd.user.timers.gws-session-prune = {
+    Unit.Description = "Prune idle gws warm browser tabs every 5 minutes";
+    Timer = {
+      OnCalendar = "*:0/5";
       Persistent = true;
     };
     Install.WantedBy = [ "timers.target" ];

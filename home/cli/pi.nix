@@ -1,5 +1,6 @@
 {
   config,
+  inputs,
   lib,
   pkgs,
   personalOnly,
@@ -18,7 +19,10 @@ let
   # x86_64-linux, aarch64-linux, and aarch64-darwin.
   agents = pkgs.callPackage ../../pkgs/agent-binaries { };
   piRs = pkgs.callPackage ../../home/cli/pi-rs { };
-  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix { };
+  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix {
+    browser-task-unwrapped =
+      inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+  };
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   mcpNixosCaBundle = osConfig.security.pki.caBundle or "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
   mcpNixos = pkgs.writeShellScriptBin "mcp-nixos" ''
@@ -513,10 +517,10 @@ let
     import { StringDecoder } from "node:string_decoder";
 
     export const DEV_BROWSER_SCHEMA = __DEV_BROWSER_SCHEMA__;
+    export const BROWSER_TASK_SCHEMA = __BROWSER_TASK_SCHEMA__;
     const BROWSER_TASK = "${lib.getExe browserTask}";
-    const MAX_FRAME = 512000;
+    const MAX_FRAME = 12 * 1024 * 1024;
     const MAX_RESULT = 100000;
-
     type RpcReply = { id: number; result?: unknown; error?: unknown };
     type Details = { task: string; page: string; error?: string };
     type Pending = { resolve: (reply: RpcReply) => void; reject: (error: Error) => void };
@@ -583,15 +587,15 @@ let
 
       private onData(data: Buffer): void {
         this.buffer += this.decoder.write(data);
-        if (this.buffer.length > MAX_FRAME) {
-          this.fail(new Error("browser-task mcp response exceeded limit"));
-          void this.shutdown();
-          return;
-        }
         let end: number;
         while ((end = this.buffer.indexOf("\n")) !== -1) {
           const line = this.buffer.slice(0, end);
           this.buffer = this.buffer.slice(end + 1);
+          if (Buffer.byteLength(line, "utf8") > MAX_FRAME) {
+            this.fail(new Error("browser-task mcp response exceeded limit"));
+            void this.shutdown();
+            return;
+          }
           if (!line.trim()) continue;
           let value: unknown;
           try { value = JSON.parse(line); }
@@ -601,6 +605,10 @@ let
           if (!pending) continue;
           this.pending.delete(value.id);
           pending.resolve(value);
+        }
+        if (Buffer.byteLength(this.buffer, "utf8") > MAX_FRAME) {
+          this.fail(new Error("browser-task mcp response exceeded limit"));
+          void this.shutdown();
         }
       }
 
@@ -645,12 +653,17 @@ let
         });
       }
 
-      async action(args: Record<string, unknown>, timeout: number, signal?: AbortSignal): Promise<string> {
+      async callTool(
+        name: "dev_browser" | "browser_task",
+        args: Record<string, unknown>,
+        timeout: number,
+        signal?: AbortSignal,
+      ): Promise<{ text: string; images: Array<{ type: "image"; data: string; mimeType: string }> }> {
         const callSignal = combinedSignal(this.sessionSignal, signal);
         await raceSignal(this.ready, callSignal);
         throwIfAborted(callSignal);
         const id = this.nextId++;
-        const reply = await this.request("tools/call", { name: "dev_browser", arguments: args }, id, (timeout + 5) * 1000, callSignal);
+        const reply = await this.request("tools/call", { name, arguments: args }, id, (timeout + 5) * 1000, callSignal);
         if (reply.error) throw new Error(isRecord(reply.error) && typeof reply.error.message === "string" ? reply.error.message : "browser-task mcp error");
         const result = isRecord(reply.result) ? reply.result : {};
         const content = Array.isArray(result.content) ? result.content : [];
@@ -659,8 +672,19 @@ let
             isRecord(item) && item.type === "text" && typeof item.text === "string")
           .map((item) => item.text)
           .join("\n");
+        const images = content
+          .filter((item: unknown): item is { type: "image"; data: string; mimeType: string } =>
+            isRecord(item) && item.type === "image" && typeof item.data === "string" && typeof item.mimeType === "string")
+          .map((item) => ({ type: "image" as const, data: item.data, mimeType: item.mimeType }));
         if (result.isError === true) throw new Error(text || "browser action failed");
-        return text.slice(0, MAX_RESULT) + (text.length > MAX_RESULT ? "\n[output truncated]" : "");
+        return {
+          text: text.slice(0, MAX_RESULT) + (text.length > MAX_RESULT ? "\n[output truncated]" : ""),
+          images,
+        };
+      }
+
+      async action(args: Record<string, unknown>, timeout: number, signal?: AbortSignal): Promise<string> {
+        return (await this.callTool("dev_browser", args, timeout, signal)).text;
       }
 
       shutdown() {
@@ -699,26 +723,51 @@ let
       };
       const schema: unknown = JSON.parse(DEV_BROWSER_SCHEMA);
       if (!isRecord(schema)) throw new Error("Invalid browser-task schema");
+      const lifecycleSchema: unknown = JSON.parse(BROWSER_TASK_SCHEMA);
+      if (!isRecord(lifecycleSchema)) throw new Error("Invalid browser_task lifecycle schema");
       pi.registerTool({
         name: "dev_browser",
-        label: "Browser task",
-        description: "Run one typed action on an owned browser-task page. Start a task with browser-task first. Use snapshot refs or unique role and name targets. Evaluate accepts only a synchronous page-local expression. No persistent console or network event API.",
+        label: "Browser action",
+        description: "Run one typed action or batch on an owned browser-task page. Supports compact/interactive/diff snapshots with short @e1 refs, batch macros, type/focus/select/hover/drag, rich waits, upload, download, and inline webp/jpeg/png screenshots.",
         parameters: Type.Unsafe<{ task: string; action: Record<string, unknown>; page?: string; timeout?: number }>(schema),
         async execute(_toolCallId, params, signal): Promise<AgentToolResult<Details>> {
           const page = params.page ?? "main";
           try {
             const callSignal = combinedSignal(sessionCtl.signal, signal);
             throwIfAborted(callSignal);
-            const run = getClient().action({
+            const run = getClient().callTool("dev_browser", {
               task: params.task, action: params.action, page, timeout: params.timeout ?? 30,
             }, params.timeout ?? 30, callSignal);
             activeRuns.add(run);
             run.then(() => activeRuns.delete(run), () => activeRuns.delete(run));
             const result = await run;
-            return { content: [{ type: "text", text: result }], details: { task: params.task, page } };
+            const content: AgentToolResult<Details>["content"] = [{ type: "text", text: result.text }, ...result.images];
+            return { content, details: { task: params.task, page } };
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             return { content: [{ type: "text", text: "browser action failed: " + message }], details: { task: params.task, page, error: message }, isError: true };
+          }
+        },
+      });
+      pi.registerTool({
+        name: "browser_task",
+        label: "Browser task lifecycle",
+        description: "Manage browser-task lifecycle (start, open, info, list, keep, resume, finish, show, assist) on isolated accounts/development profiles.",
+        parameters: Type.Unsafe<Record<string, unknown>>(lifecycleSchema),
+        async execute(_toolCallId, params, signal): Promise<AgentToolResult<Details>> {
+          const task = typeof params.task === "string" ? params.task : "";
+          const page = typeof params.page === "string" ? params.page : "main";
+          try {
+            const callSignal = combinedSignal(sessionCtl.signal, signal);
+            throwIfAborted(callSignal);
+            const run = getClient().callTool("browser_task", params, 35, callSignal);
+            activeRuns.add(run);
+            run.then(() => activeRuns.delete(run), () => activeRuns.delete(run));
+            const result = await run;
+            return { content: [{ type: "text", text: result.text }], details: { task, page } };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { content: [{ type: "text", text: "browser lifecycle failed: " + message }], details: { task, page, error: message }, isError: true };
           }
         },
       });
@@ -764,12 +813,16 @@ let
         cp ${lspExtension} "$out/lsp.ts"
         substituteInPlace "$out/lsp.ts" --replace-fail '"./pi-extensions/lib/lifecycle.ts"' '"./lib/lifecycle.ts"'
         ${lib.getExe browserTask} schema > schema.json
-        python3 - ${browserMcpTemplate} schema.json "$out/browser-mcp.ts" <<'PYTHON'
+        ${lib.getExe browserTask} schema --tool browser_task > lifecycle-schema.json
+        python3 - ${browserMcpTemplate} schema.json lifecycle-schema.json "$out/browser-mcp.ts" <<'PYTHON'
         import json, pathlib, sys
         template = pathlib.Path(sys.argv[1]).read_text()
         schema = pathlib.Path(sys.argv[2]).read_text().strip()
+        lifecycle_schema = pathlib.Path(sys.argv[3]).read_text().strip()
         assert template.count("__DEV_BROWSER_SCHEMA__") == 1
-        pathlib.Path(sys.argv[3]).write_text(template.replace("__DEV_BROWSER_SCHEMA__", json.dumps(schema)))
+        assert template.count("__BROWSER_TASK_SCHEMA__") == 1
+        rendered = template.replace("__DEV_BROWSER_SCHEMA__", json.dumps(schema)).replace("__BROWSER_TASK_SCHEMA__", json.dumps(lifecycle_schema))
+        pathlib.Path(sys.argv[4]).write_text(rendered)
         PYTHON
       '';
 in
@@ -870,6 +923,10 @@ in
     home.file.".pi/agent/extensions/code-search.ts".source = ./pi-extensions/code-search.ts;
     home.file.".pi/agent/extensions/code-summary.ts".source = ./pi-extensions/code-summary.ts;
     home.file.".pi/agent/extensions/code-hash.ts".source = ./pi-extensions/code-hash.ts;
+
+    # Footer status-bar throughput metric: live ~tok/s estimate while the
+    # assistant streams, replaced by the exact usage.output rate on completion.
+    home.file.".pi/agent/extensions/throughput.ts".source = ./pi-extensions/throughput.ts;
 
     # One-shot NixOS bridge supplements Pi native MCP. This tool spawns
     # the mcp-nixos server (home.packages) over stdio per call.

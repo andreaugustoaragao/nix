@@ -170,3 +170,64 @@ func TestCatchesUnstableXdphCustomPickerBinary(t *testing.T) {
 		}
 	}
 }
+
+func TestHerdrDesktopChecks(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, "home/desktop/herdr/mods/auto-namer/main.js", `
+export default class AutoNamer {
+  init(_p, cx) {
+    cx.spawn(async () => {
+      const cmd = await nextCommand();
+      if (cmd === "retitle") {}
+      else if (cmd === "toggle") {}
+    });
+  }
+}
+`)
+	writeFixture(t, root, "home/desktop/herdr/keys.json", `{
+  "global": {
+    "ctrl-f2": "auto-namer.retitle",
+    "alt-1": "space.select:1",
+    "ctrl-shift-r": {"command": "layout.resize", "args": {"id": "sidebar", "px": 240}}
+  },
+  "terminal": {
+    "ctrl-backspace": "send:\u0017",
+    "ctrl-1": "terminal"
+  }
+}`)
+	writeFixture(t, root, "home/desktop/herdr/layouts/main-flat.json", `{"id":"root"}`)
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected valid herdr desktop config to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	writeFixture(t, root, "home/desktop/herdr/mods/broken-mod/mod.json", `{}`)
+	writeFixture(t, root, "home/desktop/herdr/keys.json", `{
+  "bogus": {
+    "ctrl-f2": "auto-namer:retitle",
+    "ctrl-a": "tab.renmae",
+    "ctrl-b": "auto-namer.retitel",
+    "ctrl-c": {"command": "pane.splti"},
+    "ctrl-d": {"command": "auto-namer.bogus", "args": "not-an-object"},
+    "ctrl-x": ""
+  }
+}`)
+	writeFixture(t, root, "home/desktop/herdr/layouts/bad.json", `{not json`)
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, want := range []string{
+		"[herdr-mod-entrypoint]",
+		"[herdr-keys-section]",
+		"[herdr-keys-mod-separator]",
+		"[herdr-keys-action]",
+		`[herdr-keys-unknown-command] Binding bogus["ctrl-a"]`,
+		`[herdr-keys-mod-command] Binding bogus["ctrl-b"]`,
+		`[herdr-keys-unknown-command] Binding bogus["ctrl-c"]`,
+		`[herdr-keys-mod-command] Binding bogus["ctrl-d"]`,
+		"`args` must be a JSON object",
+		"[herdr-layout-json]",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+}

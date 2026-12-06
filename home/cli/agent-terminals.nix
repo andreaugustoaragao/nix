@@ -56,9 +56,10 @@ let
       - **Spaces (`herdr-app do space.new --name`):** use `<repo>` for a main
         checkout, `<repo> · <worktree-or-branch>` for a linked worktree, and
         disambiguate with `· <topic>` if a space for that repo already exists.
-      - **Tabs (`herdr-app do tab.new --name`):** use a concise topic or task
-        name (e.g. `Auth review`, `T020 · Fast startup`); never leave `"1"` or
-        bare harness names when creating a task tab.
+      - **Tabs (`herdr-app do tab.new --name`):** use lowercase dash-separated
+        words at most 20 characters long (e.g. `auth-review`, `fast-startup`;
+        append `-2`, `-3`, … on conflict); never leave `"1"`, opaque IDs
+        (`t2w1`), or bare harness names when creating a task tab.
       - **Terminals & splits (`hc run --name`, `hc label`):** pass a kebab-case
         `--name <topic-or-task>-<role>` (e.g. `t020-impl`, `auth-review`,
         `nix-check`) to `hc run`. For splits created via `pane.split` /

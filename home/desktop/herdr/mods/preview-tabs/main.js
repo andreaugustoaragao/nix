@@ -28,8 +28,10 @@ function leadPanes(all) {
   return leads;
 }
 
+const PLACEHOLDER_TAB_RE = /^(?:tb\d+|tbwk[a-z0-9_-]+|t[0-9a-z]+w\d+|w\d+(?:[:_-]p\d+)?)$/i;
+
 function tabLabel(tab, lead) {
-  if (tab.named && !/^tb\d+$/.test(tab.name)) return tab.name;
+  if (tab.named && !PLACEHOLDER_TAB_RE.test(String(tab.name ?? "").trim())) return tab.name;
   const prog = lead?.program?.name;
   const live = clean(lead?.title);
   const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));

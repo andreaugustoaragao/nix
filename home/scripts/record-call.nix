@@ -1,6 +1,7 @@
 {
   pkgs,
   config,
+  inputs,
   isWorkstation,
   isDarwinHost ? false,
   ...
@@ -572,9 +573,12 @@ let
       workIntakeStateDir = "${config.xdg.dataHome}/fulcrum-v2/work-intake";
     }
   );
+
+  callRecorderV2 = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.default;
 in
 {
   home.packages = [
+    callRecorderV2
     (pkgs.writeShellScriptBin "record-call" ''
             set -euo pipefail
             export PATH="${binPath}:$PATH"
@@ -912,6 +916,109 @@ in
 
       printf '\n== Results: %d passed, %d failed ==\n' "$PASS" "$FAIL"
       [ "$FAIL" = 0 ]
+    '')
+
+    (pkgs.writeShellScriptBin "record-call-v2" ''
+      set -euo pipefail
+      export WHISPER_SERVER_URL="''${WHISPER_SERVER_URL-${defaultWhisperServerUrl}}"
+      export DIARIZATION_SERVER_URL="''${DIARIZATION_SERVER_URL-${defaultDiarizationServerUrl}}"
+      export DIARIZATION_MODEL="''${DIARIZATION_MODEL-nemotron-speech-streaming-en-0.6b}"
+      export FULCRUM_VAULT_DIR="''${FULCRUM_VAULT_DIR:-''${WORK_INTAKE_VAULT_DIR:-${config.home.homeDirectory}/projects/work/notes}}"
+      export WORK_INTAKE_VAULT_DIR="''${WORK_INTAKE_VAULT_DIR:-$FULCRUM_VAULT_DIR}"
+      export FULCRUM_WORK_INTAKE_STATE_DIR="''${FULCRUM_WORK_INTAKE_STATE_DIR:-''${WORK_INTAKE_STATE_DIR:-${config.xdg.dataHome}/fulcrum-v2/work-intake}}"
+      export WORK_INTAKE_STATE_DIR="''${WORK_INTAKE_STATE_DIR:-$FULCRUM_WORK_INTAKE_STATE_DIR}"
+      exec "${callRecorderV2}/bin/call-recorder" "$@"
+    '')
+
+    (pkgs.writeShellScriptBin "record-call-ab" ''
+      set -euo pipefail
+      export PATH="${
+        pkgs.lib.makeBinPath [
+          pkgs.coreutils
+          pkgs.diffutils
+          pkgs.jq
+        ]
+      }:$PATH"
+      STATE_DIR="''${XDG_STATE_HOME:-$HOME/.local/state}/record-call"
+      ENGINE_FILE="$STATE_DIR/engine"
+      V2_BIN="${callRecorderV2}/bin/call-recorder"
+
+      current_engine() {
+        if [ -f "$ENGINE_FILE" ]; then
+          val="$(tr -d '[:space:]' < "$ENGINE_FILE")"
+          if [ "$val" = "v2" ] || [ "$val" = "v1" ]; then
+            echo "$val"
+            return
+          fi
+        fi
+        echo "v1"
+      }
+
+      cmd="''${1:-status}"
+      shift || true
+      case "$cmd" in
+        status)
+          eng="$(current_engine)"
+          v2_ver="$("$V2_BIN" --version 2>/dev/null || echo installed) ($V2_BIN)"
+          echo "Active engine (Noctalia bar): $eng"
+          echo "V1 binary: $(command -v record-call || echo missing)"
+          echo "V2 binary: $v2_ver"
+          if [ "$eng" = "v2" ]; then
+            echo "Current status: $(record-call-v2 status --json | jq -c '{status, outputDir, canStartRecording}')"
+          else
+            echo "Current status: $(record-call status --json | jq -c '{status, outputDir, canStartRecording}')"
+          fi
+          ;;
+        use)
+          target="''${1:-}"
+          if [ "$target" != "v1" ] && [ "$target" != "v2" ]; then
+            echo "Usage: record-call-ab use <v1|v2>" >&2
+            exit 1
+          fi
+          cur_st="$(record-call status --json 2>/dev/null | jq -r '.status // "idle"')"
+          case "$cur_st" in
+            starting|recording|finalizing)
+              echo "Cannot switch engine while a recording is $cur_st" >&2
+              exit 1
+              ;;
+          esac
+          mkdir -p "$STATE_DIR"
+          printf '%s\n' "$target" > "$ENGINE_FILE.tmp"
+          mv "$ENGINE_FILE.tmp" "$ENGINE_FILE"
+          echo "Switched active engine to $target (Noctalia bar uses $target immediately)."
+          ;;
+        compare)
+          dir="''${1:-}"
+          mode="''${2:-}"
+          if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+            echo "Usage: record-call-ab compare <recording-dir> [--live]" >&2
+            exit 1
+          fi
+          echo "=== status --json parity ($dir) ==="
+          v1_json="$(record-call status "$dir" --json | jq -S .)"
+          v2_json="$(record-call-v2 status "$dir" --json | jq -S .)"
+          if [ "$v1_json" = "$v2_json" ]; then
+            echo "status --json: EXACT MATCH ($(printf '%s\n' "$v1_json" | jq 'length') keys)"
+          else
+            echo "status --json diffs (v1 vs v2):"
+            diff -u <(printf '%s\n' "$v1_json") <(printf '%s\n' "$v2_json") || true
+          fi
+          if [ -f "$dir/transcript.diarized.alignment.json" ]; then
+            echo "=== alignment parity ==="
+            record-call-v2 replay --parity-only "$dir"
+            if [ "$mode" = "--live" ]; then
+              echo "=== live refinement replay (V2) ==="
+              record-call-v2 replay "$dir"
+            fi
+          else
+            echo "No diarization alignment found in $dir (skipping alignment parity)."
+          fi
+          ;;
+        *)
+          echo "Usage: record-call-ab <status | use v1|v2 | compare <dir> [--live]>" >&2
+          exit 1
+          ;;
+      esac
     '')
   ];
 }

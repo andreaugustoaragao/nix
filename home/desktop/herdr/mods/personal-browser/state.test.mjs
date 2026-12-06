@@ -96,7 +96,7 @@ test("unfocused poll auto-selects newly started active task", () => {
   assert.equal(next.switched, true);
 });
 
-test("resolvePopOutAction uses task show when active/assisting and falls back to toggling accounts viewer", () => {
+test("resolvePopOutAction blocks during assistance instead of cancelling it, uses show when active, and toggles otherwise", () => {
   assert.deepEqual(resolvePopOutAction({ task: null, page: "main" }), {
     kind: "toggle",
     profile: "accounts",
@@ -106,13 +106,16 @@ test("resolvePopOutAction uses task show when active/assisting and falls back to
       task: { task: "acct-1", state: "assisting", pages: { login: "P1" }, assistance: { prompt: "Sign in" } },
       page: "main",
     }),
-    { kind: "show", task: "acct-1", page: "login", cancelAssist: true },
+    {
+      kind: "blocked",
+      reason: "Browser assistance is active; finish or cancel assistance explicitly first.",
+    },
   );
   assert.deepEqual(
     resolvePopOutAction({
       task: { task: "acct-2", state: "active", pages: { main: "P1", oauth: "P2" }, assistance: null },
       page: "oauth",
     }),
-    { kind: "show", task: "acct-2", page: "oauth", cancelAssist: false },
+    { kind: "show", task: "acct-2", page: "oauth" },
   );
 });

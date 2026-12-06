@@ -25,6 +25,10 @@ let
   recorder = pkgs.writeShellApplication {
     name = "noctalia-record-call";
     text = ''
+      engine_file="''${XDG_STATE_HOME:-$HOME/.local/state}/record-call/engine"
+      if [ -f "$engine_file" ] && [ "$(tr -d '[:space:]' < "$engine_file")" = "v2" ] && command -v record-call-v2 >/dev/null 2>&1; then
+        exec record-call-v2 "$@"
+      fi
       exec record-call "$@"
     '';
   };

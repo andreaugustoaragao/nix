@@ -51,4 +51,11 @@ if [[ -n "$pi_task_model" ]]; then
   pi_task_defaults+=(--model "$pi_task_model" --models 'llama-cpp/*-local')
 fi
 
+# --no-extensions disables discovery, but explicit -e paths still load.
+# Keep the footer tok/s metric available in minimal task sessions.
+pi_task_throughput="$HOME/.pi/agent/extensions/throughput.ts"
+if [[ -f "$pi_task_throughput" ]]; then
+  pi_task_defaults+=(--extension "$pi_task_throughput")
+fi
+
 exec @pi@ "${pi_task_defaults[@]}" "$@"

@@ -60,12 +60,17 @@ export function resolvePopOutAction({ task, page }) {
   if (!task || task.state === "finished") {
     return { kind: "toggle", profile: "accounts" };
   }
+  if (task.assistance || task.state === "assisting") {
+    return {
+      kind: "blocked",
+      reason: "Browser assistance is active; finish or cancel assistance explicitly first.",
+    };
+  }
   const pageNames = Object.keys(task.pages || {});
   const resolvedPage = page && task.pages?.[page] ? page : (pageNames.includes("main") ? "main" : (pageNames[0] || "main"));
   return {
     kind: "show",
     task: task.task,
     page: resolvedPage,
-    cancelAssist: Boolean(task.assistance),
   };
 }

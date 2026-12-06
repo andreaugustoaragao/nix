@@ -209,7 +209,9 @@ in
     compat = {
       supportsDeveloperRole = false;
       supportsReasoningEffort = !isWorkstation;
-      supportsUsageInStreaming = !isWorkstation;
+      # Request usage in the final stream chunk so the throughput.ts
+      # footer metric can compute the exact output tok/s rate.
+      supportsUsageInStreaming = true;
     };
     models = [
       {

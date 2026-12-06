@@ -20,13 +20,22 @@ const GENERIC_TITLES = new Set([
   "qwen",
 ]);
 
+const LEADING_DECORATION_RE =
+  /^[\s\u2800-\u28FF\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}●○◉·•▸▹►▻◆◇▪▫★☆✦✧⚡✓✔✕✖⚠⏳⌛🔄>!]+(?:\s+|$)/u;
+
 export function cleanTitle(raw) {
   if (!raw) return "";
-  return String(raw)
-    .replace(/^\s*π(?:\s*[:·•>!|-]+(?:\s+|$)|\s+)/u, "")
-    .replace(/^[\s\u2800-\u28FF\uE000-\uF8FF●○◉·•▸▹►▻◆◇▪▫★☆✦✧⚡✓✔✕✖⚠⏳⌛🔄>!]+(?:\s+|$)/u, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  let s = String(raw).trim();
+  for (;;) {
+    const next = s
+      .replace(/^\s*π(?:\s*[:·•>!|-]+(?:\s+|$)|\s+)/u, "")
+      .replace(LEADING_DECORATION_RE, "")
+      .replace(/^TAB\s*:\s*/i, "")
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/\s+/g, " ").trim();
 }
 
 export function isGenericTitle(rawTitle, program) {
@@ -45,10 +54,38 @@ export function isGenericTitle(rawTitle, program) {
   return false;
 }
 
+export const MAX_TAB_NAME_LEN = 20;
+
 export function truncateLabel(text, max = 32) {
   const s = String(text ?? "").trim();
   if (s.length <= max) return s;
   return s.slice(0, Math.max(1, max - 1)).trimEnd() + "…";
+}
+
+export function formatTabSlug(text, max = MAX_TAB_NAME_LEN) {
+  const raw = String(text ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!raw || raw.length <= max) return raw;
+  const cut = raw.slice(0, max);
+  if (raw[max] === "-") return cut.replace(/-+$/, "");
+  const lastDash = cut.lastIndexOf("-");
+  if (lastDash >= Math.floor(max * 0.5)) {
+    return cut.slice(0, lastDash).replace(/-+$/, "");
+  }
+  return cut.replace(/-+$/, "");
+}
+
+export function withConflictSuffix(base, index, max = MAX_TAB_NAME_LEN) {
+  const slug = formatTabSlug(base, max);
+  if (!slug || index <= 1) return slug;
+  const suffix = `-${index}`;
+  const headMax = Math.max(1, max - suffix.length);
+  const head = formatTabSlug(slug, headMax) || slug.slice(0, headMax).replace(/-+$/, "");
+  return `${head}${suffix}`;
 }
 
 export function shortBranch(branch) {
@@ -151,7 +188,15 @@ export function localHerdrId(id) {
 
 export function isPlaceholderTabName(name) {
   const s = String(name ?? "").trim();
-  return !s || /^\d+$/.test(s) || /^tb\d+$/i.test(s) || /^tab\s+\d+$/i.test(s);
+  return (
+    !s ||
+    /^\d+$/.test(s) ||
+    /^tb\d+$/i.test(s) ||
+    /^tab\s+\d+$/i.test(s) ||
+    /^tbwk[a-z0-9_-]+$/i.test(s) ||
+    /^t[0-9a-z]+w\d+$/i.test(s) ||
+    /^w\d+(?:[:_-]p\d+)?$/i.test(s)
+  );
 }
 
 export function worktreeQualifier(git) {
@@ -177,25 +222,33 @@ export function pickLeadPane(panesInTab) {
   );
 }
 
-export function desiredTabBaseName({ tab, space, spaceGit, panesInTab, termByAddr }) {
-  if (!panesInTab?.length) return null;
+export function classifyTabName({ space, spaceGit, panesInTab, termByAddr }) {
+  if (!panesInTab?.length) return { base: null, source: null, lead: null, term: null };
   const lead = pickLeadPane(panesInTab);
-  if (!lead) return null;
+  if (!lead) return { base: null, source: null, lead: null, term: null };
 
   if (!lead.terminal && lead.mod) {
-    return truncateLabel(lead.title || lead.mod, 32);
+    return { base: formatTabSlug(lead.title || lead.mod, MAX_TAB_NAME_LEN) || "mod", source: "mod", lead, term: null };
   }
 
-  const term = lead.terminal ? termByAddr.get(lead.terminal) : null;
+  const term = lead.terminal ? termByAddr.get(lead.terminal) ?? null : null;
   const explicit = cleanTitle(term?.labels?.["herdr.name"] || term?.name || "");
-  if (explicit) return truncateLabel(explicit, 32);
+  if (explicit && !isPlaceholderTabName(explicit)) {
+    const slug = formatTabSlug(explicit, MAX_TAB_NAME_LEN);
+    if (slug && !isPlaceholderTabName(slug)) {
+      return { base: slug, source: "explicit", lead, term };
+    }
+  }
 
   const osc = cleanTitle(lead.title);
-  if (osc && !isGenericTitle(lead.title, lead.program)) {
-    return truncateLabel(osc, 32);
+  if (osc && !isGenericTitle(lead.title, lead.program) && !isPlaceholderTabName(osc)) {
+    const slug = formatTabSlug(osc, MAX_TAB_NAME_LEN);
+    if (slug && !isGenericTitle(slug, lead.program) && !isPlaceholderTabName(slug)) {
+      return { base: slug, source: "osc", lead, term };
+    }
   }
 
-  const prog = lead.program?.name || "Terminal";
+  const prog = lead.program?.name || "terminal";
   const branch = shortBranch(lead.branch);
   const spaceLower = String(space?.name ?? "").toLowerCase();
   const branchRedundant =
@@ -205,9 +258,18 @@ export function desiredTabBaseName({ tab, space, spaceGit, panesInTab, termByAdd
 
   const root = spaceGit?.top || space?.folder;
   const subdir = relativeSubdir(lead.cwd, root);
-  const context = !branchRedundant ? branch : subdir || (panesInTab.length > 1 ? `${panesInTab.length} panes` : "");
+  const context = !branchRedundant ? branch : subdir || (panesInTab.length > 1 ? `${panesInTab.length}-panes` : "");
 
-  return truncateLabel(context ? `${prog} · ${context}` : prog, 32);
+  return {
+    base: formatTabSlug(context ? `${prog}-${context}` : prog, MAX_TAB_NAME_LEN) || "terminal",
+    source: "fallback",
+    lead,
+    term,
+  };
+}
+
+export function desiredTabBaseName(args) {
+  return classifyTabName(args)?.base ?? null;
 }
 
 export function desiredSplitBaseLabel({ pane, term, space, spaceGit }) {
@@ -261,4 +323,90 @@ export function dedupeNames(items, getBase) {
     }
   }
   return out;
+}
+
+const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const BOX_ONLY_RE = /^[\s─━│┃┌┐└┘├┤┬┴┼╭╮╯╰═║╔╗╚╝╠╣╦╩╬\-_=~·•*]+$/u;
+
+export function fnv1aHex(text) {
+  let hash = 0x811c9dc5;
+  const s = String(text ?? "");
+  for (let i = 0; i < s.length; i++) {
+    hash ^= s.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function prepareTerminalSnippet(rawScreen, maxLines = 36, maxChars = 1800) {
+  const stripped = String(rawScreen ?? "")
+    .replace(ANSI_OSC_RE, "")
+    .replace(ANSI_CSI_RE, "")
+    .replace(/\r/g, "");
+
+  const cleanedLines = [];
+  for (const rawLine of stripped.split("\n")) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) continue;
+    if (BOX_ONLY_RE.test(line)) continue;
+    cleanedLines.push(line);
+  }
+
+  const tail = cleanedLines.slice(-maxLines);
+  let text = tail.join("\n");
+  if (text.length > maxChars) {
+    text = text.slice(-maxChars);
+    const nl = text.indexOf("\n");
+    if (nl > 0 && nl < 120) text = text.slice(nl + 1);
+  }
+
+  let meaningfulLines = 0;
+  for (const line of tail) {
+    const alnum = line.replace(/[^A-Za-z0-9]/g, "");
+    if (alnum.length >= 4) meaningfulLines++;
+  }
+
+  return { text: text.trim(), meaningfulLines, hash: fnv1aHex(text.trim()) };
+}
+
+const LLM_REFUSAL_PREFIX_RE = /^(?:i\s+(?:cannot|can't|don't|am\s+unable)|sorry\b|no\s+(?:context|title|task)\b)/i;
+const LLM_EXACT_JUNK_RE = /^(?:none|unknown|n\/a|untitled|terminal|shell|tab|new\s+tab)$/i;
+
+export function sanitizeLlmTitle(raw, program, max = MAX_TAB_NAME_LEN) {
+  if (!raw) return null;
+  const withoutThink = String(raw)
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .replace(/```[a-z]*\s*/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  const firstLine = withoutThink
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return null;
+
+  let candidate = firstLine
+    .replace(/^[-*•>\s]+/, "")
+    .replace(/^(?:title|tab(?:\s+name|\s+title)?|name|summary)\s*:\s*/i, "")
+    .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
+    .replace(/[.!?:;]+$/, "")
+    .trim();
+
+  candidate = cleanTitle(candidate);
+  if (!candidate || candidate.length < 2) return null;
+  if (LLM_REFUSAL_PREFIX_RE.test(candidate) || LLM_EXACT_JUNK_RE.test(candidate)) return null;
+  if (isPlaceholderTabName(candidate)) return null;
+  if (isLeadTabName(candidate)) return null;
+  if (isGenericTitle(candidate, program)) return null;
+
+  const slug = formatTabSlug(candidate, max);
+  if (!slug || slug.length < 2) return null;
+  if (LLM_REFUSAL_PREFIX_RE.test(slug) || LLM_EXACT_JUNK_RE.test(slug)) return null;
+  if (isPlaceholderTabName(slug)) return null;
+  if (isLeadTabName(slug)) return null;
+  if (isGenericTitle(slug, program)) return null;
+  return slug;
 }

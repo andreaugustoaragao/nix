@@ -1,12 +1,14 @@
 {
   pkgs,
+  inputs,
   owner,
   homePrefix,
   ...
 }:
 
 let
-  worker = pkgs.callPackage ../../pkgs/record-call-diarizer { };
+  server = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  worker = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.record-call-diarizer;
   port = 12018;
   bridgePort = 8083;
   proxy = pkgs.writeShellScript "record-call-diarizer-proxy" ''
@@ -33,18 +35,18 @@ in
     record-call-diarizer.serviceConfig = {
       Label = "net.faragao.record-call-diarizer";
       ProgramArguments = [
-        "${pkgs.python3}/bin/python3"
-        "${./diarization-server.py}"
-        "--worker"
+        "${server}/bin/call-recorder"
+        "serve"
+        "--bind"
+        "127.0.0.1:${toString port}"
+        "--diarizer-worker"
         "${worker}/bin/record-call-diarizer"
-        "--port"
-        (toString port)
       ];
       EnvironmentVariables = {
         RECORD_CALL_DIARIZER_MODEL_DIR = "${homePrefix}/${owner.name}/.cache/record-call-diarizer/models";
-        # The CPU path is fast for this workload and leaves the GPU available
-        # to Whisper if a new call starts while an earlier call is finalizing.
-        RECORD_CALL_DIARIZER_CPU_ONLY = "1";
+        # Use Apple Silicon's dedicated Neural Engine (ANE) + CPU so diarization
+        # runs faster while keeping the Metal GPU completely free for Whisper.
+        RECORD_CALL_DIARIZER_COMPUTE_UNITS = "cpuAndNeuralEngine";
       };
       RunAtLoad = true;
       KeepAlive = true;

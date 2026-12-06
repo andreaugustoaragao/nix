@@ -19,8 +19,6 @@ benchmarks/pi-rs/fetch-codex-source.py
 benchmarks/pi-rs/summarize.py
 benchmarks/pi-rs/summarize_rtk.py
 benchmarks/vm-host-performance/run-benchmarks.py
-darwin/services/diarization-server.py
-darwin/services/diarization-server.test.py
 home/appearance/configure.py
 home/appearance/configure.test.py
 home/appearance/gtk.test.py
@@ -32,7 +30,6 @@ home/cli/agent-host-context.py
 home/cli/agent-host-context.test.py
 home/cli/agent-json-configure.py
 home/cli/agent-json-configure.test.py
-home/cli/chat-send/tests/fake_sender.py
 home/cli/codex-configure.py
 home/cli/codex-configure.test.py
 home/cli/darwin-nix-rebuild.py
@@ -89,10 +86,6 @@ memory/unevictable-memory-chart.py
 overlays/replace-workspace-values.py
 pkgs/browser-system-theme.py
 pkgs/browser-system-theme.test.py
-pkgs/browser-task/tests/assistance.py
-pkgs/browser-task/tests/failure_modes.py
-pkgs/browser-task/tests/live.py
-pkgs/browser-task/tests/protocol.py
 scripts/codex-lsp-check.py
 scripts/peers-kubeconfig.py
 scripts/peers-kubeconfig.test.py

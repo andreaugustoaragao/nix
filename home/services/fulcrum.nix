@@ -64,7 +64,6 @@ let
     pkgs.coreutils
     pkgs.which
     pkgs.openssl
-    (pkgs.callPackage ../../pkgs/dev-browser.nix { })
   ];
   binPath = lib.optionalString (hostName == "prl-dev-vm") "${runtimeBinPath}:" + serviceBinPath;
   effectiveRuntimePath = lib.concatStringsSep ":" (

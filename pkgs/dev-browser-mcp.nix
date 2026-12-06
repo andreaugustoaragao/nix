@@ -1,18 +1,14 @@
 {
   lib,
-  callPackage,
+  browser-task,
   writeShellApplication,
 }:
 
-let
-  browserTask = callPackage ./browser-task.nix { };
-  browserMcp = writeShellApplication {
-    name = "dev-browser-mcp";
-    text = ''
-      exec ${lib.getExe browserTask} "$@" mcp
-    '';
-    passthru.tests = browserTask.tests;
-    meta.description = "Native browser-task MCP server";
-  };
-in
-browserMcp
+writeShellApplication {
+  name = "dev-browser-mcp";
+  text = ''
+    exec ${lib.getExe browser-task} "$@" mcp
+  '';
+  passthru.tests = browser-task.tests;
+  meta.description = "Native browser-task MCP server";
+}

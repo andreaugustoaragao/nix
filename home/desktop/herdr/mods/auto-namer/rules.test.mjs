@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LEAD_TAB_NAME, cleanTitle, isGenericTitle, isLeadTabName, isPlaceholderTabName, selectLeadTab } from "./rules.js";
+import {
+  LEAD_TAB_NAME,
+  MAX_TAB_NAME_LEN,
+  classifyTabName,
+  cleanTitle,
+  formatTabSlug,
+  isGenericTitle,
+  isLeadTabName,
+  isPlaceholderTabName,
+  prepareTerminalSnippet,
+  sanitizeLlmTitle,
+  selectLeadTab,
+  withConflictSuffix,
+} from "./rules.js";
 
 function makeInput({ tabs, panes, terms }) {
   const termByAddr = new Map(terms.map((t) => [t.address, t]));
@@ -136,22 +149,107 @@ test("cleanTitle normalizes OMP working, idle (>), attention (!), and bare π st
   ]) {
     assert.equal(cleanTitle(variant), "Fix auth flow", `variant: ${variant}`);
   }
-  assert.equal(cleanTitle("π 󰊪 ARCH: Vault v2"), "󰊪 ARCH: Vault v2");
+  assert.equal(cleanTitle("π 󰊪 ARCH: Vault v2"), "ARCH: Vault v2");
+  assert.equal(cleanTitle("󰓩 TAB: Name Herd tabs with loc…"), "Name Herd tabs with loc…");
   for (const bare of ["π", "π >", "π !", "π ⠋"]) {
     assert.equal(isGenericTitle(bare, { name: "omp" }), true, `bare: ${bare}`);
   }
 });
 
-test("isPlaceholderTabName recognizes default tab N and tbN names", () => {
-  assert.equal(isPlaceholderTabName(""), true);
-  assert.equal(isPlaceholderTabName("4"), true);
-  assert.equal(isPlaceholderTabName("tab 4"), true);
-  assert.equal(isPlaceholderTabName("Tab 12"), true);
-  assert.equal(isPlaceholderTabName("tb3"), true);
-  assert.equal(isPlaceholderTabName("immich"), false);
+test("isPlaceholderTabName recognizes default tab N, tbN, and synthetic worker IDs without clobbering manual names", () => {
+  for (const placeholder of ["", "4", "tab 4", "Tab 12", "tb3", "tbwkt2_1", "tbwkt5bb_2", "t2w1", "t5bw2", "w1", "w1:p1"]) {
+    assert.equal(isPlaceholderTabName(placeholder), true, `expected placeholder: ${placeholder}`);
+  }
+  for (const manual of ["immich", "work-intake", "Auth review", "t020-impl", "api-2", "browser-task", "fish", "OMP", "OMP (2)", "Terminal"]) {
+    assert.equal(isPlaceholderTabName(manual), false, `expected manual name preserved: ${manual}`);
+  }
 });
 
-test("cleanTitle strips Nerd Font PUA glyph prefixes from OMP titles", () => {
+test("fresh-space tab-0 fallback never overwrites a tab manually renamed via F2 to fish or OMP", () => {
+  for (const name of ["fish", "OMP"]) {
+    const input = makeInput({
+      tabs: [{ id: "tb1", name, named: true }],
+      panes: [{ id: "p1", tab: "tb1", terminal: "t1", program: { name: "omp", agent: true } }],
+      terms: [{ address: "t1", state: "live", labels: {}, argv: ["omp"] }],
+    });
+    const { leadTab, leadTerm } = selectLeadTab({ ...input, autoTabs: {} });
+    assert.equal(leadTab, null, `manual tab "${name}" must not be promoted to lead`);
+    assert.equal(leadTerm, null);
+  }
+});
+
+test("cleanTitle strips Nerd Font BMP and Supplementary PUA glyph prefixes from OMP titles", () => {
   assert.equal(cleanTitle("\uf120 HERDR: Improve Herdr App Experience"), "HERDR: Improve Herdr App Experience");
+  assert.equal(cleanTitle("\u{F04E9} TAB: Local LLM tab naming"), "Local LLM tab naming");
   assert.equal(isGenericTitle("oh-my-pi", { key: "omp", name: "OMP" }), true);
+});
+
+test("classifyTabName skips placeholder explicit names and formats lowercase dash-separated names <=20 chars", () => {
+  const termByAddr = new Map([
+    ["t2", { address: "t2", name: "t2w1", labels: {} }],
+    ["t3", { address: "t3", name: "Auth Review Session", labels: {} }],
+  ]);
+  const fallback = classifyTabName({
+    space: { name: "nix", folder: "/repo" },
+    spaceGit: { top: "/repo" },
+    panesInTab: [{ tab: "tb2", terminal: "t2", title: "π", cwd: "/repo", program: { key: "omp", name: "OMP", agent: true } }],
+    termByAddr,
+  });
+  assert.equal(fallback.source, "fallback");
+  assert.equal(fallback.base, "omp");
+
+  const explicit = classifyTabName({
+    space: { name: "nix", folder: "/repo" },
+    spaceGit: { top: "/repo" },
+    panesInTab: [{ tab: "tb3", terminal: "t3", title: "π", cwd: "/repo", program: { key: "omp", name: "OMP", agent: true } }],
+    termByAddr,
+  });
+  assert.equal(explicit.source, "explicit");
+  assert.equal(explicit.base, "auth-review-session");
+  assert.ok(explicit.base.length <= MAX_TAB_NAME_LEN);
+});
+
+test("formatTabSlug and withConflictSuffix enforce <=20 char lowercase kebab-case with -2/-3 suffixes", () => {
+  assert.equal(formatTabSlug("LLM Tab Auto-Naming"), "llm-tab-auto-naming");
+  assert.equal(formatTabSlug("WHYNOT: Update Vault from Steve WHynot Call"), "whynot-update-vault");
+  assert.equal(formatTabSlug("Fix Auth Flow!"), "fix-auth-flow");
+  assert.equal(withConflictSuffix("llm-tab-auto-naming", 1), "llm-tab-auto-naming");
+  assert.equal(withConflictSuffix("llm-tab-auto-naming", 2), "llm-tab-auto-2");
+  assert.equal(withConflictSuffix("auth-review", 2), "auth-review-2");
+  assert.equal(withConflictSuffix("auth-review", 3), "auth-review-3");
+  for (const n of [1, 2, 3, 12]) {
+    const res = withConflictSuffix("very-long-tab-title-for-work", n);
+    assert.ok(res.length <= MAX_TAB_NAME_LEN, `${res} exceeds 20 chars`);
+    assert.match(res, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  }
+});
+
+test("prepareTerminalSnippet strips ANSI and box noise and counts meaningful lines", () => {
+  const raw = [
+    "\x1b[32m────────────────────\x1b[0m",
+    "~/nix ❯",
+    "\x1b[1mInvestigating herdr auto-namer tab titles\x1b[0m",
+    "Editing home/desktop/herdr/mods/auto-namer/main.js",
+  ].join("\n");
+  const snap = prepareTerminalSnippet(raw);
+  assert.equal(snap.meaningfulLines, 2);
+  assert.equal(snap.text.includes("\x1b["), false);
+  assert.equal(snap.text.includes("────"), false);
+  assert.match(snap.hash, /^[0-9a-f]{8}$/);
+
+  const emptyPrompt = prepareTerminalSnippet("~/nix ❯\n");
+  assert.equal(emptyPrompt.meaningfulLines, 0);
+  const longPrompt = prepareTerminalSnippet("~/projects/nix ❯\n");
+  assert.equal(longPrompt.meaningfulLines, 1);
+});
+
+test("sanitizeLlmTitle strips thinking tags, quotes, prefixes, enforces lowercase kebab-case <=20 chars, and rejects unsafe or generic titles", () => {
+  assert.equal(sanitizeLlmTitle('<think>reasoning</think>\n"LLM Tab Auto-Naming."', { name: "OMP" }), "llm-tab-auto-naming");
+  assert.equal(sanitizeLlmTitle("Title: TAB: Fix Flake Checks!", { name: "OMP" }), "fix-flake-checks");
+  assert.equal(sanitizeLlmTitle("Infinity project directory", { name: "fish" }), "infinity-project");
+  assert.equal(sanitizeLlmTitle("lead", { name: "OMP" }), null);
+  assert.equal(sanitizeLlmTitle("t2w1", { name: "OMP" }), null);
+  assert.equal(sanitizeLlmTitle("OMP", { key: "omp", name: "OMP" }), null);
+  assert.equal(sanitizeLlmTitle("I cannot determine a title", { name: "OMP" }), null);
+  assert.equal(sanitizeLlmTitle("<think>truncated reasoning without closing tag", { name: "OMP" }), null);
 });

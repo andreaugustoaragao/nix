@@ -26,6 +26,48 @@
         "url": "https://codeberg.org/wvhulle/bootvine"
       }
     },
+    "browser-task": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796514960,
+        "narHash": "sha256-pHxGmbKwOqfTtqzb2dP7YXUAUtyQ57bjzykFr3RW/MU=",
+        "ref": "main",
+        "rev": "cc4aadcee52519d879bf1942a02ab3601c9b6646",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/browser-task.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/browser-task.git"
+      }
+    },
+    "call-recorder": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796506446,
+        "narHash": "sha256-BZ1f1zpf8Er9LRVN3YILEfFXk47kYd+CRx8hu+MaCTk=",
+        "ref": "main",
+        "rev": "663e7277d0313b83ae9dfa7df2c0f3108995435b",
+        "revCount": 11,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1793836618,
@@ -39,6 +81,27 @@
         "owner": "ipetkov",
         "repo": "crane",
         "type": "github"
+      }
+    },
+    "cursor-bridge": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796501555,
+        "narHash": "sha256-1RJqEtUeAhY43Z9W79/CcZlyEPH6ddkmjTmXyBbNklg=",
+        "ref": "main",
+        "rev": "52c6f3ee427350ec545c36b2344f6c93594d1abe",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/cursor-bridge.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/cursor-bridge.git"
       }
     },
     "dank-greeter": {
@@ -199,11 +262,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796375388,
-        "narHash": "sha256-bu8db2F5dcbcTayk0WS5Lc57bKAKjF4/dBeo40YWXtQ=",
+        "lastModified": 1796499898,
+        "narHash": "sha256-MJf2cy/40AG8ari5O1y224UQm25Dz9RUixCyzUctTF0=",
         "ref": "main",
-        "rev": "21901e4f09b583b968b6de51fbd9bbdf9b528ef4",
-        "revCount": 2985,
+        "rev": "b2bd39528e704581f95b5125fd0dd85ad57c3699",
+        "revCount": 3136,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
@@ -228,6 +291,27 @@
         "ref": "main",
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
+      }
+    },
+    "google-ws-tools": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796518493,
+        "narHash": "sha256-3uDBnpQzsrC5stGAK/IFxh3oHXeKFws6bvys9verW5w=",
+        "ref": "main",
+        "rev": "eeeadc59a4c14d8d922c4dc0eff7f7621a86a3ae",
+        "revCount": 5,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
       }
     },
     "home-manager": {
@@ -391,11 +475,15 @@
     "root": {
       "inputs": {
         "bootvine": "bootvine",
+        "browser-task": "browser-task",
+        "call-recorder": "call-recorder",
+        "cursor-bridge": "cursor-bridge",
         "dank-greeter": "dank-greeter",
         "disko": "disko",
         "dms": "dms",
         "fulcrum-src": "fulcrum-src",
         "fulcrum-workstation-src": "fulcrum-workstation-src",
+        "google-ws-tools": "google-ws-tools",
         "home-manager": "home-manager",
         "nix-darwin": "nix-darwin",
         "nix-index-database": "nix-index-database",
@@ -474,11 +562,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796449681,
-        "narHash": "sha256-d/nFQQOTCfYqm1ectfNnqsPTfOFreBDig/sMu2mWLlk=",
+        "lastModified": 1796515406,
+        "narHash": "sha256-D4UMgkj5w0vbSv84iTXNfB2pi0jSzgUGTB/q6MyEpJE=",
         "ref": "main",
-        "rev": "e816d655cf5a09288656c6c26a8d1027629982ce",
-        "revCount": 86,
+        "rev": "bb63cbf38d7fe05c391c6f5b034d79e48bd0309c",
+        "revCount": 88,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },

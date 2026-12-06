@@ -87,6 +87,26 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    call-recorder = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/call-recorder.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    cursor-bridge = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/cursor-bridge.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    browser-task = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/browser-task.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    google-ws-tools = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =
@@ -433,12 +453,22 @@
           inherit (agents) codex pi cursor-agent;
           workstation-job = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).client;
           workstation-worker-enroll = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).enroll;
-          dev-browser-mcp = pkgs.callPackage ./pkgs/dev-browser-mcp.nix { };
-          browser-task = pkgs.callPackage ./pkgs/browser-task.nix { };
-          chat-send = pkgs.callPackage ./pkgs/chat-send.nix {
+          browser-task = pkgs.callPackage ./pkgs/browser-task.nix {
+            browser-task-unwrapped = inputs.browser-task.packages.${system}.browser-task;
+          };
+          dev-browser-mcp = pkgs.callPackage ./pkgs/dev-browser-mcp.nix {
             browser-task = self.packages.${system}.browser-task;
           };
-          email-send = pkgs.callPackage ./pkgs/email-send.nix {
+          chat-send = inputs.google-ws-tools.lib.mkChatSend {
+            inherit pkgs;
+            browser-task = self.packages.${system}.browser-task;
+          };
+          email-send = inputs.google-ws-tools.lib.mkEmailSend {
+            inherit pkgs;
+            browser-task = self.packages.${system}.browser-task;
+          };
+          gws = inputs.google-ws-tools.lib.mkGws {
+            inherit pkgs;
             browser-task = self.packages.${system}.browser-task;
           };
           herdr-agent-preview = pkgs.callPackage ./pkgs/herdr-agent-preview.nix { };
@@ -454,6 +484,7 @@
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
+          herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -990,7 +1021,7 @@
                   const result = await loadExtensions(paths, process.cwd());
                   assert.deepEqual(result.errors, []);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["dev_browser", "lsp", "nixos"]);
+                  assert.deepEqual(tools, ["browser_task", "dev_browser", "lsp", "nixos"]);
                   assert.equal(spawns, 0);
                   const require = createRequire(join(modules, "package.json"));
                   const jiti = require("jiti").createJiti(join(modules, "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"), {
@@ -1003,7 +1034,7 @@
                   });
                   const browser = await jiti.import(join(bundle, "browser-mcp.ts"));
                   assert.equal(browser.DEV_BROWSER_SCHEMA, (await readFile("browser-schema.json", "utf8")).trim());
-                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["dev_browser", "lsp", "nixos"], spawns }));
+                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["browser_task", "dev_browser", "lsp", "nixos"], spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
@@ -1023,59 +1054,29 @@
               }
               ''
                 node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/rules.test.mjs
+                node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/llm.test.mjs
+                node --test ${self.outPath}/home/desktop/herdr/mods/auto-namer/controller.test.mjs
                 node --test ${self.outPath}/home/desktop/herdr/mods/personal-browser/state.test.mjs
                 touch "$out"
               '';
-          chat-send =
-            pkgs.runCommand "check-chat-send"
+          herdr-mods =
+            pkgs.runCommand "check-herdr-mods"
               {
                 nativeBuildInputs = [
-                  pkgs.nodejs
-                  pkgs.diffutils
-                ];
-                chatSend = self.packages.${system}.chat-send;
-              }
-              ''
-                cmp -s ${self.outPath}/home/cli/chat-send/scripts/dom_probe.js ${self.outPath}/pkgs/chat-send/internal/chatsend/dom_probe.js
-                cmp -s ${self.outPath}/home/cli/chat-send/scripts/worker-system.txt ${self.outPath}/pkgs/chat-send/cmd/chat-send-task/worker-system.txt
-                node ${self.outPath}/home/cli/chat-send/tests/dom-probe.test.js
-                test -x "$chatSend/bin/chat-send"
-                test -x "$chatSend/bin/chat-send-task"
-                touch "$out"
-              '';
-          email-send =
-            pkgs.runCommand "check-email-send"
-              {
-                emailSend = self.packages.${system}.email-send;
-              }
-              ''
-                test -x "$emailSend/bin/email-send"
-                test -f ${self.outPath}/home/cli/email-send/SKILL.md
-                touch "$out"
-              '';
-          chat-send-worker =
-            pkgs.runCommand "check-chat-send-worker"
-              {
-                nativeBuildInputs = [
-                  pkgs.python3
+                  pkgs.findutils
                   pkgs.nodejs
                 ];
               }
               ''
-                cp -R ${self.outPath}/home/cli/chat-send worker
-                chmod -R u+w worker
-                mkdir -p worker/node_modules/typebox
-                tar -xzf ${
-                  pkgs.fetchurl {
-                    url = "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz";
-                    hash = "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==";
-                  }
-                } -C worker/node_modules/typebox --strip-components=1
-                substituteInPlace worker/tests/fake_sender.py \
-                  --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
-                node --test worker/tests/worker.test.mjs
+                find ${self.outPath}/home/desktop/herdr/mods -type f \( -name '*.js' -o -name '*.mjs' \) -print0 \
+                  | xargs -0 -n1 node --check
                 touch "$out"
               '';
+          herdr-mod-sync = self.packages.${system}.herdr-mod-sync;
+          chat-send = inputs.google-ws-tools.checks.${system}.chat-send;
+          email-send = inputs.google-ws-tools.checks.${system}.email-send;
+          chat-send-worker = inputs.google-ws-tools.checks.${system}.chat-send-worker;
+          gws = inputs.google-ws-tools.checks.${system}.gws;
           repo-sync =
             pkgs.runCommand "check-repo-sync"
               {
@@ -1367,6 +1368,7 @@
               self.checks.${system}.statix
               self.checks.${system}.deadnix
               self.checks.${system}.nix-hygiene
+              self.checks.${system}.herdr-mods
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
@@ -1377,6 +1379,24 @@
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = self.packages.${system}.vaultctl;
           niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
+          # Recorder regression suite for the default Python record-call
+          # session state machine (opt-in Rust call-recorder v2 also exists).
+          # Hermetic: synthetic files/processes only. record-call-contract
+          # is deliberately excluded: it requires the Fulcrum TS backend.
+          record-call =
+            pkgs.runCommand "check-record-call"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.python3
+                  pkgs.ffmpeg
+                  pkgs.nodejs
+                ];
+              }
+              ''
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/scripts/record-call-session.test.py
+                touch "$out"
+              '';
           fulcrum-vault-v2 = self.packages.${system}.fulcrum-vault-v2;
           lan-mouse = builtins.head (
             builtins.filter (p: (p.pname or "") == "lan-mouse")

@@ -68,6 +68,10 @@ let
       export XDG_CACHE_HOME="${config.xdg.cacheHome}"
       export XDG_DATA_HOME="${config.xdg.dataHome}"
       export DBUS_SESSION_BUS_ADDRESS="unix:path=''${XDG_RUNTIME_DIR:?}/bus"
+      engine_file="''${XDG_STATE_HOME:-$HOME/.local/state}/record-call/engine"
+      if [ -f "$engine_file" ] && [ "$(tr -d '[:space:]' < "$engine_file")" = "v2" ] && command -v record-call-v2 >/dev/null 2>&1; then
+        exec record-call-v2 "$@"
+      fi
       exec record-call "$@"
     '';
   };
