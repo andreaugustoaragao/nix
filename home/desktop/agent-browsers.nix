@@ -12,6 +12,10 @@ let
     browser-task-unwrapped =
       inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
   };
+  gwsPkg = inputs.google-ws-tools.lib.mkGws {
+    inherit pkgs;
+    browser-task = browserTask;
+  };
   browserAssist = pkgs.callPackage ../../pkgs/browser-assist.nix {
     zig = unstable-pkgs.zig_0_17;
     browser-task = browserTask;
@@ -475,12 +479,28 @@ in
           ExecStart = "${browserTask}/bin/browser-task cleanup";
         };
       };
+      gws-session-prune = {
+        Unit.Description = "Unload and retire idle gws warm browser tabs";
+        Service = {
+          Type = "oneshot";
+          Slice = "background.slice";
+          ExecStart = "${gwsPkg}/bin/gws session prune --idle 10m";
+        };
+      };
     };
 
   systemd.user.timers.agent-browser-cleanup = {
     Unit.Description = "Clean completed agent browser tabs every minute";
     Timer = {
       OnCalendar = "minutely";
+      Persistent = true;
+    };
+    Install.WantedBy = [ "timers.target" ];
+  };
+  systemd.user.timers.gws-session-prune = {
+    Unit.Description = "Prune idle gws warm browser tabs every 5 minutes";
+    Timer = {
+      OnCalendar = "*:0/5";
       Persistent = true;
     };
     Install.WantedBy = [ "timers.target" ];

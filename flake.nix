@@ -467,6 +467,10 @@
             inherit pkgs;
             browser-task = self.packages.${system}.browser-task;
           };
+          gws = inputs.google-ws-tools.lib.mkGws {
+            inherit pkgs;
+            browser-task = self.packages.${system}.browser-task;
+          };
           herdr-agent-preview = pkgs.callPackage ./pkgs/herdr-agent-preview.nix { };
           rust-toolchain = pkgs.callPackage ./pkgs/rust-toolchain.nix { };
           pi-rs = pkgs.callPackage ./home/cli/pi-rs { };
@@ -1072,6 +1076,7 @@
           chat-send = inputs.google-ws-tools.checks.${system}.chat-send;
           email-send = inputs.google-ws-tools.checks.${system}.email-send;
           chat-send-worker = inputs.google-ws-tools.checks.${system}.chat-send-worker;
+          gws = inputs.google-ws-tools.checks.${system}.gws;
           repo-sync =
             pkgs.runCommand "check-repo-sync"
               {
