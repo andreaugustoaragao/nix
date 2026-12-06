@@ -68,6 +68,32 @@ let
     }
   );
 
+  useSqliteWorkIntakeRunner = cfg.useSqliteWorkIntake && cfg.fulcrumRelease != null;
+
+  sqliteWorkIntakeRunner = pkgs.writeShellScript "work-intake-sqlite" ''
+    set -eu
+    active_dir=${lib.escapeShellArg activeReleaseDir}
+    store_path_re=${lib.escapeShellArg storePathRe}
+    app_pkg=${lib.escapeShellArg "${cfg.fulcrumRelease}"}
+    if [ -L "$active_dir/app" ]; then
+      cand="$(readlink -f "$active_dir/app" 2>/dev/null || true)"
+      if [[ "$cand" != *$'\n'* && "$cand" =~ $store_path_re ]] \
+         && [ -x "$cand/bin/bun" ] \
+         && [ -f "$cand/share/vault-services/v2/server/src/work-intake/cli.ts" ]; then
+        app_pkg="$cand"
+      fi
+    fi
+    exec "$app_pkg/bin/bun" --no-env-file "$app_pkg/share/vault-services/v2/server/src/work-intake/cli.ts" "$@"
+  '';
+
+  workIntakeExecutable =
+    if useSqliteWorkIntakeRunner then
+      "${sqliteWorkIntakeRunner}"
+    else if cfg.workIntakePackage != null then
+      "${cfg.workIntakePackage}/bin/work-intake"
+    else
+      null;
+
   mkSchedulerConfig =
     includeSelfImprovement:
     pkgs.writeText "ai-task-scheduler${lib.optionalString includeSelfImprovement "-self-improvement"}.toml" ''
@@ -144,12 +170,17 @@ let
         fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
         fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
       ''}
-      ${lib.optionalString (cfg.workIntakePackage != null) ''
+      ${lib.optionalString (workIntakeExecutable != null) ''
         [[profiles]]
         id = "work-intake"
-        description = "External Fulcrum Work Intake host Intake Runner"
+        description = "${
+          if useSqliteWorkIntakeRunner then
+            "Fulcrum Work Intake SQLite runner (gws + call-recorder)"
+          else
+            "External Fulcrum Work Intake host Intake Runner"
+        }"
         runner_kind = "work_intake"
-        executable = "${cfg.workIntakePackage}/bin/work-intake"
+        executable = "${workIntakeExecutable}"
         allowed_roots = ["${cfg.notesDir}"]
         working_dir = "${cfg.notesDir}"
         allow_network = true
@@ -164,11 +195,17 @@ let
         env_allowlist = [
           "PATH",
           "HOME",
+          "XDG_CONFIG_HOME",
           "XDG_DATA_HOME",
           "XDG_STATE_HOME",
           "FULCRUM_V2_STATE_DIR",
           "FULCRUM_SYNTHESIS_API_KEY",
           "FULCRUM_SYNTHESIS_BASE_URL",
+          "OPENAI_API_KEY",
+          "OPENAI_BASE_URL",
+          "FULCRUM_GWS_CLI",
+          "FULCRUM_CALL_RECORDER_CLI",
+          "FULCRUM_WORKSPACE_BRIDGE_CONFIG",
           "WORK_INTAKE_REPO_ROOT",
           "WORK_INTAKE_NIX_PIN_CMD",
         ]
@@ -316,6 +353,11 @@ in
       type = lib.types.nullOr lib.types.package;
       default = null;
       description = "Packaged external Work Intake CLI (ADR-0006).";
+    };
+    useSqliteWorkIntake = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Use the slim Bun/SQLite Work Intake runner backed by gws + call-recorder when fulcrumRelease is set.";
     };
     fulcrumRelease = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
