@@ -306,13 +306,26 @@
           overlays = [ inputs.rust-overlay.overlays.default ];
         }
       );
-    in
-    {
-      # NixOS configurations for Linux machines
-      nixosConfigurations = builtins.mapAttrs (
-        machineName: host:
-        (if host.profile == "maui" then inputs.nixpkgs-maui else nixpkgs).lib.nixosSystem {
-          specialArgs = setSpecialArgs host;
+
+      privateSshInputs = [
+        "fulcrum-src"
+        "fulcrum-workstation-src"
+        "tyler"
+        "gridshot"
+        "call-recorder"
+        "cursor-bridge"
+        "browser-task"
+        "google-ws-tools"
+      ];
+
+      # Parameterize inputsSet so the `server-no-private-ssh` flake check can
+      # re-evaluate production server hosts with all private SSH inputs poisoned.
+      mkLinuxHost =
+        inputsSet: machineName: host:
+        (if host.profile == "maui" then inputsSet.nixpkgs-maui else inputsSet.nixpkgs).lib.nixosSystem {
+          specialArgs = (setSpecialArgs host) // {
+            inputs = inputsSet;
+          };
           modules = [
             { nixpkgs.hostPlatform = host.platform; }
             (./hardware + "/${machineName}" + /hardware-configuration.nix)
@@ -321,39 +334,61 @@
             if host.profile == "maui" then
               [
                 ./system/maui
-                sops-nix.nixosModules.sops
+                inputsSet.sops-nix.nixosModules.sops
               ]
             else if host.profile == "kubernetes" then
               [ ./system/kubernetes ]
             else if host.profile == "worker" then
               [
                 ./system/build-worker
-                sops-nix.nixosModules.sops
-                { nixpkgs.overlays = [ inputs.rust-overlay.overlays.default ]; }
-                home-manager.nixosModules.home-manager
+                inputsSet.sops-nix.nixosModules.sops
+                { nixpkgs.overlays = [ inputsSet.rust-overlay.overlays.default ]; }
+                inputsSet.home-manager.nixosModules.home-manager
                 {
                   home-manager = {
                     useUserPackages = true;
                     useGlobalPkgs = true;
-                    extraSpecialArgs = setSpecialArgs host;
+                    extraSpecialArgs = (setSpecialArgs host) // {
+                      inputs = inputsSet;
+                    };
                     users.${metadata.user.name} = import ./home/worker.nix;
                   };
                 }
               ]
             else if host.profile == "gcp-agent" then
               [
-                inputs.disko.nixosModules.disko
-                { nixpkgs.overlays = [ inputs.rust-overlay.overlays.default ]; }
+                inputsSet.disko.nixosModules.disko
+                { nixpkgs.overlays = [ inputsSet.rust-overlay.overlays.default ]; }
                 ./system/gcp-agent
-                inputs.nix-index-database.nixosModules.nix-index
-                sops-nix.nixosModules.sops
-                home-manager.nixosModules.home-manager
+                inputsSet.nix-index-database.nixosModules.nix-index
+                inputsSet.sops-nix.nixosModules.sops
+                inputsSet.home-manager.nixosModules.home-manager
                 {
                   home-manager = {
                     useUserPackages = true;
                     useGlobalPkgs = true;
-                    extraSpecialArgs = setSpecialArgs host;
+                    extraSpecialArgs = (setSpecialArgs host) // {
+                      inputs = inputsSet;
+                    };
                     users.${metadata.user.name} = import ./home/gcp-agent.nix;
+                    backupFileExtension = "hm-backup";
+                  };
+                }
+              ]
+            else if host.profile == "server" then
+              [
+                ./system
+                inputsSet.nix-index-database.nixosModules.nix-index
+                inputsSet.sops-nix.nixosModules.sops
+                inputsSet.home-manager.nixosModules.home-manager
+                {
+                  home-manager = {
+                    useUserPackages = true;
+                    useGlobalPkgs = true;
+                    extraSpecialArgs = (setSpecialArgs host) // {
+                      inputs = inputsSet;
+                    };
+                    users.${metadata.user.name} = import ./home/server.nix;
                     backupFileExtension = "hm-backup";
                   };
                 }
@@ -362,21 +397,21 @@
               [
                 {
                   nixpkgs.overlays = [
-                    inputs.rust-overlay.overlays.default
+                    inputsSet.rust-overlay.overlays.default
                     # See nixpkgs-gnome48 input above for the why.
                     (_final: _prev: {
-                      inherit (inputs.nixpkgs-gnome48.legacyPackages.${host.platform}) xdg-desktop-portal-gnome;
+                      inherit (inputsSet.nixpkgs-gnome48.legacyPackages.${host.platform}) xdg-desktop-portal-gnome;
                     })
                   ];
                 }
                 # System configuration
                 ./system
                 # Prebuilt nix-index database for command-not-found lookup.
-                inputs.nix-index-database.nixosModules.nix-index
+                inputsSet.nix-index-database.nixosModules.nix-index
                 # Secrets management
-                sops-nix.nixosModules.sops
+                inputsSet.sops-nix.nixosModules.sops
                 # Home Manager configuration
-                home-manager.nixosModules.home-manager
+                inputsSet.home-manager.nixosModules.home-manager
                 (setHomeManagerTemplate host)
               ]
               ++
@@ -387,15 +422,18 @@
                   ])
                   {
                     home-manager.users.${metadata.user.name} = {
-                      imports = [ inputs.rex.homeManagerModules.default ];
+                      imports = [ inputsSet.rex.homeManagerModules.default ];
                       programs.rex.enable = true;
                       programs.rex.sshGuard = false;
                       services.rex.enable = true;
                     };
                   }
           );
-        }
-      ) linuxMachines;
+        };
+    in
+    {
+      # NixOS configurations for Linux machines
+      nixosConfigurations = builtins.mapAttrs (mkLinuxHost inputs) linuxMachines;
 
       # nix-darwin configurations for macOS machines. The Darwin module
       # set (./darwin) is intentionally small: no boot/audio/wireless/
@@ -1377,6 +1415,9 @@
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
+            ]
+            ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
+              self.checks.${system}.server-no-private-ssh
             ];
           } ''touch "$out"'';
           git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
@@ -1618,6 +1659,21 @@
             ) self.nixosConfigurations.workstation.config.home-manager.users.aragao.home.packages
           );
           nix-flake-check = self.packages.${system}.nix-flake-check;
+          server-no-private-ssh =
+            let
+              poisonedInputs =
+                inputs
+                // nixpkgs.lib.genAttrs privateSshInputs (
+                  name: throw "server host must not evaluate private SSH flake input '${name}'"
+                );
+              talaEval = mkLinuxHost poisonedInputs "tala" metadata.machines.tala;
+              mauiEval = mkLinuxHost poisonedInputs "maui" metadata.machines.maui;
+            in
+            builtins.seq talaEval.config.system.build.toplevel.drvPath (
+              builtins.seq mauiEval.config.system.build.toplevel.drvPath (
+                pkgs.runCommand "check-server-no-private-ssh" { } ''touch "$out"''
+              )
+            );
         }
       );
     };

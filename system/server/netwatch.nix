@@ -32,7 +32,7 @@ let
           running_version = "26.11.20261203.dd3cfca";
           version_source = "verified_inventory";
           update_channel = "nixos-26.11";
-          cadence = "Sun 03:00 switch (no auto-reboot)";
+          cadence = "Daily 04:30 switch (nixos-26.11, no auto-reboot)";
           auto_update = true;
           last_verified_at = "2026-12-04T00:00:00Z";
           review_interval_days = 30;
@@ -44,7 +44,7 @@ let
           vendor = "NixOS";
           product = "NixOS 26.11 (Zokor)";
           update_channel = "nixos-26.11";
-          cadence = "Sun 03:00 switch (no auto-reboot)";
+          cadence = "Daily 03:00 switch (nixos-26.11, no auto-reboot)";
           auto_update = true;
           last_verified_at = "2026-12-04T00:00:00Z";
           review_interval_days = 30;

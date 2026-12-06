@@ -118,11 +118,15 @@ in
     flake = "github:andreaugustoaragao/nix/main#maui";
     flags = [
       "--refresh"
+      "--no-write-lock-file"
+      "--override-input"
+      "nixpkgs-maui"
+      "github:NixOS/nixpkgs/nixos-26.11"
       "-L"
     ];
     operation = "switch";
-    dates = "Sun 03:00";
-    randomizedDelaySec = "45min";
+    dates = "04:30";
+    randomizedDelaySec = "15min";
     persistent = true;
   };
 

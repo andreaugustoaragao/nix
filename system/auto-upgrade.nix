@@ -164,14 +164,23 @@ in
 lib.mkIf (hostName != "prl-dev-vm" && hostName != "workstation") {
   system.autoUpgrade = {
     enable = true;
-    flake = flakeUrl;
+    flake = if isServer then "${flakeUrl}/main#${hostName}" else flakeUrl;
     flags = [
       "--refresh"
       "-L"
+    ]
+    ++ lib.optionals isServer [
+      "--no-write-lock-file"
+      "--override-input"
+      "nixpkgs"
+      "github:NixOS/nixpkgs/nixos-26.11"
+      "--override-input"
+      "home-manager"
+      "github:nix-community/home-manager/release-26.11"
     ];
     operation = "switch";
-    dates = if isServer then "Sun 03:00" else "*-*-1/2 02:00:00";
-    randomizedDelaySec = "30min";
+    dates = if isServer then "03:00" else "*-*-1/2 02:00:00";
+    randomizedDelaySec = if isServer then "15min" else "30min";
     # Servers benefit from missed-run recovery (Persistent=true). Desktops
     # must NOT — past-due slots fire immediately on first activation, and
     # if the working tree has uncommitted changes the auto-upgrade pulls
