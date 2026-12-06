@@ -4,10 +4,58 @@
   lib,
   pkgs,
   useTyler ? false,
+  isWorkstation ? false,
   ...
 }:
 let
   cfg = config.my.tyler;
+  agentProviderType = lib.types.submodule {
+    options = {
+      kind = lib.mkOption {
+        type = lib.types.enum [
+          "anthropic"
+          "openai"
+          "gemini"
+          "openai_compat"
+        ];
+        description = "LLM provider protocol family.";
+      };
+      model = lib.mkOption {
+        type = lib.types.str;
+        description = "Model identifier passed to the provider API.";
+      };
+      base_url = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional API base URL (https:// or loopback http:// for local inference servers).";
+      };
+      api_key_file = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional runtime file path containing the provider API key (e.g. /run/secrets/...).";
+      };
+      api_key_command = lib.mkOption {
+        type = lib.types.nullOr (lib.types.listOf lib.types.str);
+        default = null;
+        description = "Optional direct argv command returning the API key on stdout.";
+      };
+      api_key_env = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional environment variable name holding the provider API key.";
+      };
+      vision = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = "Whether the model accepts multimodal PNG screenshots (omit or false for text-only local models).";
+      };
+      max_tokens = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 1 262144);
+        default = null;
+        description = "Optional maximum completion tokens per turn.";
+      };
+    };
+  };
   siteRuleType = lib.types.submodule {
     options = {
       javascript = lib.mkOption {
@@ -183,6 +231,89 @@ in
         };
       };
     };
+
+    agent = {
+      enabled = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable Tyler's built-in :agent browser-driver drawer.";
+      };
+      default_provider = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = if isWorkstation then "local" else null;
+        description = "Default provider key under my.tyler.agent.providers.";
+      };
+      trust_level = lib.mkOption {
+        type = lib.types.enum [
+          "readonly"
+          "assisted"
+          "autonomous"
+        ];
+        default = "assisted";
+        description = "Policy tier enforced in Rust (persistent tabs always clamp autonomous back to assisted).";
+      };
+      blind_vault_login = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Allow interactive-approval Blind Vault Login without exposing credentials.";
+      };
+      max_steps = lib.mkOption {
+        type = lib.types.ints.between 1 100;
+        default = 25;
+        description = "Maximum tool-calling turns per prompt.";
+      };
+      request_timeout_secs = lib.mkOption {
+        type = lib.types.ints.between 5 600;
+        default = 90;
+        description = "HTTP request timeout per provider turn in seconds.";
+      };
+      include_screenshots = lib.mkOption {
+        type = lib.types.enum [
+          "never"
+          "on_demand"
+        ];
+        default = "on_demand";
+        description = "Whether vision-capable models may invoke capture_screenshot.";
+      };
+      persist_history = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Persist non-private agent drawer transcripts to SQLite (cleared by :sanitize).";
+      };
+      drawer_width_px = lib.mkOption {
+        type = lib.types.ints.between 280 900;
+        default = 420;
+        description = "Docked right-hand agent drawer width in pixels.";
+      };
+      mcp_enabled = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Opt into binding $XDG_RUNTIME_DIR/tyler/<profile>/agent.sock for external tyler-mcp clients.";
+      };
+      mcp_allow_ephemeral_tabs = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Allow external tyler-mcp clients to open isolated ephemeral container tabs.";
+      };
+      mcp_allow_authoring = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Keep userscript and config proposal tools disabled for external MCP clients by default.";
+      };
+      providers = lib.mkOption {
+        type = lib.types.attrsOf agentProviderType;
+        default = lib.optionalAttrs isWorkstation {
+          local = {
+            kind = "openai_compat";
+            base_url = "http://127.0.0.1:8080/v1";
+            model = "qwen3.6-35b-a3b-local";
+            vision = false;
+            max_tokens = 8192;
+          };
+        };
+        description = "Declarative secret-free LLM provider entries for Tyler's [agent.providers.<name>].";
+      };
+    };
   };
 
   config = lib.mkIf useTyler (
@@ -190,6 +321,21 @@ in
       tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
       tylerUserscripts = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.userscripts;
       tomlFormat = pkgs.formats.toml { };
+      cleanAgentProviders = lib.mapAttrs (
+        _: p:
+        lib.filterAttrs (_: v: v != null) {
+          inherit (p)
+            kind
+            model
+            base_url
+            api_key_file
+            api_key_command
+            api_key_env
+            vision
+            max_tokens
+            ;
+        }
+      ) cfg.agent.providers;
       cleanSites = lib.mapAttrs (
         _: rule:
         lib.filterAttrs (_: v: v != null) {
@@ -258,6 +404,28 @@ in
               ;
             sites = cleanSites;
           };
+        };
+
+        agent = {
+          inherit (cfg.agent)
+            enabled
+            trust_level
+            blind_vault_login
+            max_steps
+            request_timeout_secs
+            include_screenshots
+            persist_history
+            drawer_width_px
+            mcp_enabled
+            mcp_allow_ephemeral_tabs
+            mcp_allow_authoring
+            ;
+        }
+        // lib.optionalAttrs (cfg.agent.default_provider != null) {
+          inherit (cfg.agent) default_provider;
+        }
+        // lib.optionalAttrs (cleanAgentProviders != { }) {
+          providers = cleanAgentProviders;
         };
       };
     in
