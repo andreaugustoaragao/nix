@@ -588,6 +588,7 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          strata = pkgs.callPackage ./pkgs/strata.nix { };
           workstation-rootful-docker-retire =
             pkgs.callPackage ./pkgs/workstation-rootful-docker-retire.nix
               { };
@@ -1418,6 +1419,7 @@
             ]
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.server-no-private-ssh
+              self.checks.${system}.local-llm-model-parity
             ];
           } ''touch "$out"'';
           git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
@@ -1658,6 +1660,24 @@
               p: (p.pname or "") == "tyler"
             ) self.nixosConfigurations.workstation.config.home-manager.users.aragao.home.packages
           );
+          local-llm-model-parity =
+            let
+              wsHome = self.nixosConfigurations.workstation.config.home-manager.users.${metadata.user.name};
+              wsLocal = builtins.head wsHome.services.piModels.providers.llama-cpp.models;
+              wsTylerLocal = wsHome.my.tyler.agent.providers.local;
+              rawFulcrumStart = wsHome.systemd.user.services.fulcrum.Service.ExecStart;
+              wsFulcrumStart =
+                if builtins.isList rawFulcrumStart then builtins.head rawFulcrumStart else rawFulcrumStart;
+            in
+            assert wsTylerLocal.model == wsLocal.id;
+            assert wsTylerLocal.max_tokens == wsLocal.maxTokens;
+            assert wsTylerLocal.vision == builtins.elem "image" wsLocal.input;
+            pkgs.runCommand "check-local-llm-model-parity" { } ''
+              grep -Eq "^export FULCRUM_LOCAL_LLM_MODEL=['\"]?${wsLocal.id}['\"]?$" ${wsFulcrumStart}
+              grep -Eq "^export FULCRUM_LOCAL_LLM_CONTEXT_WINDOW=['\"]?${toString wsLocal.contextWindow}['\"]?$" ${wsFulcrumStart}
+              grep -Eq "^export FULCRUM_LOCAL_LLM_MAX_TOKENS=['\"]?${toString wsLocal.maxTokens}['\"]?$" ${wsFulcrumStart}
+              touch "$out"
+            '';
           nix-flake-check = self.packages.${system}.nix-flake-check;
           server-no-private-ssh =
             let

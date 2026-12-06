@@ -89,4 +89,22 @@
 
   # Add user to video group for GPU access
   users.users.${owner.name}.extraGroups = [ "video" ];
+
+  # Allow Strata (local-llm.service) to lock the 20.3 GiB PLE-Q8_0 lookup table
+  # and pinned expert buffers in RAM (workstation has 186 GiB DDR5).
+  security.pam.loginLimits = [
+    {
+      domain = owner.name;
+      type = "soft";
+      item = "memlock";
+      value = "unlimited";
+    }
+    {
+      domain = owner.name;
+      type = "hard";
+      item = "memlock";
+      value = "unlimited";
+    }
+  ];
+  systemd.user.settings.Manager.DefaultLimitMEMLOCK = "infinity";
 }

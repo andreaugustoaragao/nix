@@ -306,9 +306,9 @@ in
           local = {
             kind = "openai_compat";
             base_url = "http://127.0.0.1:8080/v1";
-            model = "qwen3.6-35b-a3b-local";
-            vision = false;
-            max_tokens = 8192;
+            model = "qwen4-35b-a3b-local";
+            vision = true;
+            max_tokens = 16384;
           };
         };
         description = "Declarative secret-free LLM provider entries for Tyler's [agent.providers.<name>].";

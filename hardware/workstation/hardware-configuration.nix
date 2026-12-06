@@ -38,7 +38,12 @@
     extraModulePackages = [ config.boot.kernelPackages.nct6687d ];
     # Use the modern AMD P-State driver in active mode (EPP-based) for the 9950X
     # instead of acpi-cpufreq — gives finer-grained boost behavior on Zen 5.
-    kernelParams = [ "amd_pstate=active" ];
+    # iommu=pt bypasses DMA translation for host devices (RX 7900 GRE pinned
+    # transfers for Strata) while keeping IOMMU active for KVM/VFIO guests.
+    kernelParams = [
+      "amd_pstate=active"
+      "iommu=pt"
+    ];
 
     # 186 GiB of RAM — strongly prefer dropping page cache over swapping anon pages.
     kernel.sysctl."vm.swappiness" = 10;

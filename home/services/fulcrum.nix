@@ -355,18 +355,10 @@ in
             if hostName == "workstation" then "http://127.0.0.1:8080/v1" else "http://10.211.55.2:8080/v1"
           )
         }
-        export FULCRUM_LOCAL_LLM_MODEL=${
-          lib.escapeShellArg (
-            if hostName == "workstation" then "qwen3.6-35b-a3b-local" else "qwen4-35b-a3b-local"
-          )
-        }
-        export FULCRUM_LOCAL_LLM_LABEL=${
-          lib.escapeShellArg (
-            if hostName == "workstation" then "Qwen3.6 35B A3B Local" else "Qwen4 35B A3B Local"
-          )
-        }
-        export FULCRUM_LOCAL_LLM_CONTEXT_WINDOW=${if hostName == "workstation" then "196608" else "262144"}
-        export FULCRUM_LOCAL_LLM_MAX_TOKENS=${if hostName == "workstation" then "8192" else "16384"}
+        export FULCRUM_LOCAL_LLM_MODEL=${lib.escapeShellArg "qwen4-35b-a3b-local"}
+        export FULCRUM_LOCAL_LLM_LABEL=${lib.escapeShellArg "Qwen4 35B A3B Local"}
+        export FULCRUM_LOCAL_LLM_CONTEXT_WINDOW=262144
+        export FULCRUM_LOCAL_LLM_MAX_TOKENS=16384
 
         ${
           if localTls.enable then
