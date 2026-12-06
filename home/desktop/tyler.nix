@@ -273,7 +273,7 @@ in
                 // ==UserScript==
                 // @name        Google Chat Preview Card Click
                 // @namespace   tyler-recipes
-                // @version     1.3
+                // @version     1.4
                 // @description Forward normal clicks on Google Chat .html/.md attachment cards to their download button
                 // @match       https://chat.google.com/*
                 // @match       https://mail.google.com/*
@@ -282,7 +282,7 @@ in
                 (() => {
                   "use strict";
                   if (window.__tylerGChatPreviewHooked) return;
-                  window.__tylerGChatPreviewHooked = true;
+                  window.__tylerGChatPreviewHooked = "1.4";
 
                   const PREVIEW_EXT_RE = /\.(?:html?|md|markdown)(?:$|\b)/i;
                   const NON_PREVIEW_ACTION_RE =
@@ -355,42 +355,16 @@ in
                         : { left: 0, top: 0, width: 0, height: 0 };
                     const cx = Math.round(rect.left + rect.width / 2);
                     const cy = Math.round(rect.top + rect.height / 2);
-                    const ptrBase = {
-                      bubbles: true,
-                      cancelable: true,
-                      view: window,
-                      pointerId: 1,
-                      pointerType: "mouse",
-                      isPrimary: true,
-                      clientX: cx,
-                      clientY: cy,
-                    };
-                    const mouseBase = {
+                    const base = {
                       bubbles: true,
                       cancelable: true,
                       view: window,
                       clientX: cx,
                       clientY: cy,
                     };
-                    if (typeof PointerEvent === "function") {
-                      el.dispatchEvent(
-                        new PointerEvent("pointerdown", Object.assign({}, ptrBase, { button: 0, buttons: 1 }))
-                      );
-                    }
-                    el.dispatchEvent(
-                      new MouseEvent("mousedown", Object.assign({}, mouseBase, { button: 0, buttons: 1 }))
-                    );
-                    if (typeof PointerEvent === "function") {
-                      el.dispatchEvent(
-                        new PointerEvent("pointerup", Object.assign({}, ptrBase, { button: 0, buttons: 0 }))
-                      );
-                    }
-                    el.dispatchEvent(
-                      new MouseEvent("mouseup", Object.assign({}, mouseBase, { button: 0, buttons: 0 }))
-                    );
-                    el.dispatchEvent(
-                      new MouseEvent("click", Object.assign({}, mouseBase, { button: 0, buttons: 0 }))
-                    );
+                    el.dispatchEvent(new MouseEvent("mousedown", Object.assign({}, base, { button: 0, buttons: 1 })));
+                    el.dispatchEvent(new MouseEvent("mouseup", Object.assign({}, base, { button: 0, buttons: 0 })));
+                    el.dispatchEvent(new MouseEvent("click", Object.assign({}, base, { button: 0, buttons: 0 })));
                   }
 
                   function isDownloadControl(el) {
@@ -468,31 +442,61 @@ in
                     return parts.join(" ");
                   }
 
-                  function viewerTitleText(dlg) {
-                    const parts = [
-                      dlg.getAttribute("aria-label") || "",
-                      dlg.getAttribute("title") || "",
-                      dlg.getAttribute("data-tooltip") || "",
-                    ];
-                    const nodes = queryAllDeep(
-                      dlg,
-                      ".ndfHFb-c4YZDc-V1ur5d, .ndfHFb-c4YZDc-Wrql6b, [role='heading'], [role='toolbar'], header, [data-tooltip], [aria-label]"
-                    );
-                    for (let i = 0; i < nodes.length; i += 1) {
-                      const n = nodes[i];
-                      const attr = [
-                        n.getAttribute("aria-label") || "",
-                        n.getAttribute("data-tooltip") || "",
-                        n.getAttribute("title") || "",
-                      ]
-                        .join(" ")
-                        .trim();
-                      if (attr) parts.push(attr);
-                      const txt = n.textContent ? n.textContent.trim() : "";
-                      if (txt && txt.length <= 250) parts.push(txt);
+                  function extractViewerFilename(dlg) {
+                    const metaNodes = queryAllDeep(dlg, "div, span, script");
+                    for (let i = 0; i < metaNodes.length; i += 1) {
+                      const el = metaNodes[i];
+                      if (el.children && el.children.length > 0) continue;
+                      const raw = el.textContent ? el.textContent.trim() : "";
+                      if (!raw || raw[0] !== "{" || raw.length > 8000 || raw.indexOf('"title"') === -1) continue;
+                      try {
+                        const parsed = JSON.parse(raw);
+                        if (parsed && typeof parsed.title === "string" && parsed.title.trim()) {
+                          return parsed.title.trim();
+                        }
+                      } catch (_) {
+                        const m = /"title"\s*:\s*"([^"]+)"/.exec(raw);
+                        if (m && m[1] && m[1].trim()) return m[1].trim();
+                      }
                     }
-                    parts.push(cardText(dlg));
-                    return parts.join(" ");
+
+                    const headerNodes = queryAllDeep(
+                      dlg,
+                      ".ndfHFb-c4YZDc-V1ur5d, [role='heading'], [data-tooltip], [aria-label]"
+                    );
+                    for (let i = 0; i < headerNodes.length; i += 1) {
+                      const n = headerNodes[i];
+                      const candidates = [
+                        n.getAttribute("data-tooltip") || "",
+                        n.getAttribute("aria-label") || "",
+                        n.getAttribute("title") || "",
+                      ];
+                      const txt = n.textContent ? n.textContent.trim() : "";
+                      if (txt && txt.length <= 200) candidates.push(txt);
+                      for (let j = 0; j < candidates.length; j += 1) {
+                        const val = candidates[j].trim();
+                        if (val && PREVIEW_EXT_RE.test(val)) return val;
+                      }
+                    }
+
+                    const topLeaves = queryAllDeep(dlg, "div, span, h1, h2, h3, a, p");
+                    for (let i = 0; i < topLeaves.length; i += 1) {
+                      const n = topLeaves[i];
+                      if (n.children && n.children.length > 0) continue;
+                      const txt = n.textContent ? n.textContent.trim() : "";
+                      if (!txt || txt.length > 200 || !PREVIEW_EXT_RE.test(txt)) continue;
+                      if (typeof n.getBoundingClientRect !== "function") continue;
+                      const rect = n.getBoundingClientRect();
+                      if (rect.top >= 0 && rect.top <= 100 && rect.width > 0 && rect.height > 0) {
+                        return txt;
+                      }
+                    }
+
+                    if (!dlg.matches || !dlg.matches(".ndfHFb-c4YZDc")) {
+                      const fallback = cardText(dlg);
+                      if (fallback.length <= 600) return fallback;
+                    }
+                    return "";
                   }
 
                   function isInsideViewer(node) {
@@ -644,7 +648,7 @@ in
                           !!findCloseControl(dlg);
                         if (!isViewerDialog) continue;
                         const dl = findVisibleDownloadControl(dlg);
-                        if (dl && isVisible(dl) && PREVIEW_EXT_RE.test(viewerTitleText(dlg))) {
+                        if (dl && isVisible(dl) && PREVIEW_EXT_RE.test(extractViewerFilename(dlg))) {
                           finish();
                           activateControl(dl);
                           setTimeout(() => dismissDialog(dlg), 80);
@@ -685,6 +689,72 @@ in
                     }
                     watchDialogFallback(null);
                   });
+
+                  function installPersistentViewerWatcher() {
+                    let viewerHandled = false;
+                    let scanQueued = false;
+                    let pollTimer = null;
+
+                    function checkViewer() {
+                      const dlg = document.querySelector(".ndfHFb-c4YZDc");
+                      if (!dlg || !isVisible(dlg)) {
+                        viewerHandled = false;
+                        if (!dlg && pollTimer !== null) {
+                          clearInterval(pollTimer);
+                          pollTimer = null;
+                        }
+                        return;
+                      }
+                      if (pollTimer === null) {
+                        pollTimer = setInterval(scheduleScan, 250);
+                      }
+                      if (viewerHandled) return;
+                      const filename = extractViewerFilename(dlg);
+                      if (!filename) return;
+                      if (!PREVIEW_EXT_RE.test(filename)) {
+                        viewerHandled = true;
+                        return;
+                      }
+                      const dl = findVisibleDownloadControl(dlg);
+                      if (!dl || !isVisible(dl)) return;
+                      viewerHandled = true;
+                      activateControl(dl);
+                      setTimeout(() => dismissDialog(dlg), 80);
+                    }
+
+                    function scheduleScan() {
+                      if (scanQueued) return;
+                      scanQueued = true;
+                      setTimeout(() => {
+                        scanQueued = false;
+                        checkViewer();
+                      }, 100);
+                    }
+
+                    const obs = new MutationObserver(() => {
+                      if (document.querySelector(".ndfHFb-c4YZDc")) {
+                        scheduleScan();
+                      } else {
+                        viewerHandled = false;
+                        if (pollTimer !== null) {
+                          clearInterval(pollTimer);
+                          pollTimer = null;
+                        }
+                      }
+                    });
+                    const root = document.body || document.documentElement;
+                    if (root) {
+                      obs.observe(root, {
+                        childList: true,
+                        subtree: true,
+                        attributes: true,
+                        attributeFilter: ["style", "class", "aria-hidden", "hidden"],
+                      });
+                    }
+                    checkViewer();
+                  }
+
+                  installPersistentViewerWatcher();
 
                   document.addEventListener(
                     "click",
