@@ -273,7 +273,7 @@ in
                 // ==UserScript==
                 // @name        Google Chat Preview Card Click
                 // @namespace   tyler-recipes
-                // @version     1.1
+                // @version     1.2
                 // @description Forward normal clicks on Google Chat .html/.md attachment cards to their download button
                 // @match       https://chat.google.com/*
                 // @match       https://mail.google.com/*
@@ -289,6 +289,10 @@ in
                     /\b(?:(?:add|save)\b.{0,120}\bto drive|organize|delete|remove|more|menu|options|share|reply|forward|copy|edit|react|emoji|close|dismiss)\b/i;
                   const DOWNLOAD_SEL =
                     "button[aria-label*='Download' i], [role='button'][aria-label*='Download' i], [data-tooltip*='Download' i], a[download], a[href*='get_attachment_url']";
+                  const VIEWER_CLOSE_SEL =
+                    ".ndfHFb-c4YZDc-TvD9Pc-LgbsSe, button[aria-label*='Close' i], [role='button'][aria-label*='Close' i], [data-tooltip*='Close' i]";
+
+                  let activeWatchFinish = null;
 
                   function parentAcrossShadow(node) {
                     if (!node) return null;
@@ -297,18 +301,70 @@ in
                     return root && root.host ? root.host : null;
                   }
 
-                  function queryDeep(root, selector) {
-                    if (!root || !root.querySelector) return null;
-                    const direct = root.querySelector(selector);
-                    if (direct) return direct;
-                    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
-                    for (let i = 0; i < all.length; i += 1) {
-                      if (all[i].shadowRoot) {
-                        const hit = queryDeep(all[i].shadowRoot, selector);
-                        if (hit) return hit;
+                  function isVisible(el) {
+                    if (!el || el.nodeType !== 1 || el.hidden || el.getAttribute("aria-hidden") === "true") {
+                      return false;
+                    }
+                    if (typeof window.getComputedStyle === "function") {
+                      const style = window.getComputedStyle(el);
+                      if (style && (style.display === "none" || style.visibility === "hidden")) {
+                        return false;
                       }
                     }
-                    return null;
+                    if (typeof el.getBoundingClientRect !== "function") return false;
+                    const rect = el.getBoundingClientRect();
+                    return rect.width > 0 && rect.height > 0;
+                  }
+
+                  function queryAllDeep(root, selector) {
+                    const out = [];
+                    if (!root || !root.querySelectorAll) return out;
+                    const direct = root.querySelectorAll(selector);
+                    for (let i = 0; i < direct.length; i += 1) {
+                      out.push(direct[i]);
+                    }
+                    const all = root.querySelectorAll("*");
+                    for (let i = 0; i < all.length; i += 1) {
+                      if (all[i].shadowRoot) {
+                        const sub = queryAllDeep(all[i].shadowRoot, selector);
+                        for (let j = 0; j < sub.length; j += 1) {
+                          out.push(sub[j]);
+                        }
+                      }
+                    }
+                    return out;
+                  }
+
+                  function findVisibleMatch(root, selector) {
+                    const matches = queryAllDeep(root, selector);
+                    for (let i = 0; i < matches.length; i += 1) {
+                      if (isVisible(matches[i])) return matches[i];
+                    }
+                    return matches[0] || null;
+                  }
+
+                  function activateControl(el) {
+                    if (!el) return;
+                    if (el.tagName === "A" || el.tagName === "BUTTON") {
+                      el.click();
+                      return;
+                    }
+                    const rect =
+                      typeof el.getBoundingClientRect === "function"
+                        ? el.getBoundingClientRect()
+                        : { left: 0, top: 0, width: 0, height: 0 };
+                    const cx = Math.round(rect.left + rect.width / 2);
+                    const cy = Math.round(rect.top + rect.height / 2);
+                    const base = {
+                      bubbles: true,
+                      cancelable: true,
+                      view: window,
+                      clientX: cx,
+                      clientY: cy,
+                    };
+                    el.dispatchEvent(new MouseEvent("mousedown", Object.assign({}, base, { button: 0, buttons: 1 })));
+                    el.dispatchEvent(new MouseEvent("mouseup", Object.assign({}, base, { button: 0, buttons: 0 })));
+                    el.dispatchEvent(new MouseEvent("click", Object.assign({}, base, { button: 0, buttons: 0 })));
                   }
 
                   function isDownloadControl(el) {
@@ -366,18 +422,37 @@ in
                       card.getAttribute("title") || "",
                       card.getAttribute("data-tooltip") || "",
                     ];
+                    let total = parts.join(" ").length;
                     if (document.createTreeWalker) {
                       const tw = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
                       let node;
-                      while ((node = tw.nextNode())) {
-                        if (node.nodeValue && node.nodeValue.trim()) {
-                          parts.push(node.nodeValue.trim());
+                      let chunks = 0;
+                      while (chunks < 120 && total < 4000 && (node = tw.nextNode())) {
+                        const val = node.nodeValue ? node.nodeValue.trim() : "";
+                        if (val) {
+                          const snippet = val.length > 300 ? val.slice(0, 300) : val;
+                          parts.push(snippet);
+                          chunks += 1;
+                          total += snippet.length + 1;
                         }
                       }
                     } else if (card.textContent) {
-                      parts.push(card.textContent);
+                      parts.push(card.textContent.slice(0, 4000));
                     }
                     return parts.join(" ");
+                  }
+
+                  function isInsideViewer(node) {
+                    for (let cur = node; cur; cur = parentAcrossShadow(cur)) {
+                      if (
+                        cur.nodeType === 1 &&
+                        cur.matches &&
+                        cur.matches(".ndfHFb-c4YZDc, [aria-label*='Showing viewer' i]")
+                      ) {
+                        return true;
+                      }
+                    }
+                    return false;
                   }
 
                   function findAttachmentCard(start, ctrl) {
@@ -390,9 +465,27 @@ in
                       ) {
                         return cur;
                       }
+                      if (
+                        cur.matches(".XK7VZb, [role='dialog']") &&
+                        !cur.matches(".ndfHFb-c4YZDc, [aria-label*='Showing viewer' i]") &&
+                        cardText(cur).length <= 400
+                      ) {
+                        return cur;
+                      }
                     }
                     if (ctrl && PREVIEW_EXT_RE.test(cardText(ctrl)) && cardText(ctrl).length <= 300) {
                       return ctrl;
+                    }
+                    for (let cur = start; cur; cur = parentAcrossShadow(cur)) {
+                      if (
+                        cur.nodeType === 1 &&
+                        cur.matches &&
+                        cur.matches("[role='link'], [tabindex='0']") &&
+                        PREVIEW_EXT_RE.test(cardText(cur)) &&
+                        cardText(cur).length <= 300
+                      ) {
+                        return cur;
+                      }
                     }
                     if (!ctrl) {
                       for (let cur = start; cur; cur = parentAcrossShadow(cur)) {
@@ -404,17 +497,18 @@ in
                     return null;
                   }
 
-                  function findDownloadControl(root) {
-                    return queryDeep(root, DOWNLOAD_SEL);
+                  function findVisibleDownloadControl(root) {
+                    return findVisibleMatch(root, DOWNLOAD_SEL);
+                  }
+
+                  function findCloseControl(root) {
+                    return findVisibleMatch(root, VIEWER_CLOSE_SEL);
                   }
 
                   function dismissDialog(dlg) {
-                    const closeBtn = queryDeep(
-                      dlg,
-                      "button[aria-label*='Close' i], [role='button'][aria-label*='Close' i], [data-tooltip*='Close' i]"
-                    );
-                    if (closeBtn) {
-                      closeBtn.click();
+                    const closeBtn = findCloseControl(dlg);
+                    if (closeBtn && isVisible(closeBtn)) {
+                      activateControl(closeBtn);
                       return;
                     }
                     document.dispatchEvent(
@@ -422,52 +516,119 @@ in
                     );
                   }
 
-                  function watchDialogFallback() {
+                  function watchDialogFallback(clickedCard) {
+                    if (activeWatchFinish) {
+                      activeWatchFinish();
+                    }
                     let done = false;
+                    let timer = null;
+                    let poll = null;
+                    const obs = new MutationObserver(() => inspect());
                     const finish = () => {
                       if (done) return;
                       done = true;
                       obs.disconnect();
+                      if (timer !== null) clearTimeout(timer);
+                      if (poll !== null) clearInterval(poll);
+                      if (activeWatchFinish === finish) activeWatchFinish = null;
                     };
-                    const inspect = () => {
+                    activeWatchFinish = finish;
+
+                    function inspect() {
+                      const seen = [];
+                      const viewers = document.querySelectorAll(".ndfHFb-c4YZDc");
+                      for (let i = 0; i < viewers.length; i += 1) {
+                        seen.push(viewers[i]);
+                      }
                       const dialogs = document.querySelectorAll("[role='dialog'], [aria-modal='true']");
                       for (let i = 0; i < dialogs.length; i += 1) {
-                        const dlg = dialogs[i];
-                        const dl = findDownloadControl(dlg);
-                        if (dl && PREVIEW_EXT_RE.test(cardText(dlg))) {
+                        if (seen.indexOf(dialogs[i]) === -1) seen.push(dialogs[i]);
+                      }
+                      for (let i = 0; i < seen.length; i += 1) {
+                        const dlg = seen[i];
+                        if (clickedCard && dlg === clickedCard) continue;
+                        if (dlg.matches(".XK7VZb") || !isVisible(dlg)) continue;
+                        const aria = dlg.getAttribute("aria-label") || "";
+                        const isViewerDialog =
+                          dlg.matches(".ndfHFb-c4YZDc") ||
+                          dlg.getAttribute("aria-modal") === "true" ||
+                          /viewer/i.test(aria) ||
+                          !!findCloseControl(dlg);
+                        if (!isViewerDialog) continue;
+                        const dl = findVisibleDownloadControl(dlg);
+                        if (dl && isVisible(dl) && PREVIEW_EXT_RE.test(cardText(dlg))) {
                           finish();
-                          dl.click();
-                          setTimeout(() => dismissDialog(dlg), 50);
+                          activateControl(dl);
+                          setTimeout(() => dismissDialog(dlg), 250);
                           return;
                         }
                       }
-                    };
-                    const obs = new MutationObserver(inspect);
-                    if (document.body) {
-                      obs.observe(document.body, { childList: true, subtree: true });
                     }
-                    setTimeout(finish, 1500);
+
+                    if (document.body) {
+                      obs.observe(document.body, {
+                        childList: true,
+                        subtree: true,
+                        attributes: true,
+                        attributeFilter: ["style", "class", "aria-hidden", "hidden"],
+                      });
+                    }
+                    timer = setTimeout(finish, 5000);
+                    poll = setInterval(inspect, 100);
+                    inspect();
                   }
+
+                  function armViewerFallback(clickedCard) {
+                    watchDialogFallback(clickedCard);
+                    try {
+                      if (window.top && window.top !== window) {
+                        window.top.postMessage({ type: "__tyler_gchat_arm_viewer" }, "*");
+                      }
+                    } catch (_) {}
+                  }
+
+                  window.addEventListener("message", (ev) => {
+                    if (!ev.data || ev.data.type !== "__tyler_gchat_arm_viewer") return;
+                    if (
+                      ev.origin !== location.origin &&
+                      !/^https:\/\/(?:chat|mail)\.google\.com$/i.test(ev.origin)
+                    ) {
+                      return;
+                    }
+                    watchDialogFallback(null);
+                  });
 
                   document.addEventListener(
                     "click",
                     (ev) => {
                       if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+                      if (isInsideViewer(ev.target)) return;
                       const ctrl = findInteractiveControl(ev.target);
                       if (isDownloadControl(ctrl) || isNonPreviewAction(ctrl) || isExternalLink(ctrl)) return;
                       const card = findAttachmentCard(ev.target, ctrl);
                       if (!card || !PREVIEW_EXT_RE.test(cardText(card))) return;
-                      if (ctrl && ctrl !== card && !PREVIEW_EXT_RE.test(cardText(ctrl))) return;
+                      if (ctrl && ctrl !== card) {
+                        const ctrlText = cardText(ctrl).trim();
+                        if (card.matches("[role='listitem']")) {
+                          if (!PREVIEW_EXT_RE.test(ctrlText)) return;
+                        } else if (
+                          ctrlText !== "" &&
+                          !PREVIEW_EXT_RE.test(ctrlText) &&
+                          !/\b(preview|open|view|attachment)\b/i.test(ctrlText)
+                        ) {
+                          return;
+                        }
+                      }
                       const canInlineDl =
                         !card.matches("[role='listitem']") || card.querySelectorAll(DOWNLOAD_SEL).length === 1;
-                      const dl = canInlineDl ? findDownloadControl(card) : null;
+                      const dl = canInlineDl ? findVisibleDownloadControl(card) : null;
                       if (dl && dl !== ctrl) {
                         ev.preventDefault();
                         ev.stopPropagation();
-                        dl.click();
+                        activateControl(dl);
                         return;
                       }
-                      watchDialogFallback();
+                      armViewerFallback(card);
                     },
                     true
                   );
