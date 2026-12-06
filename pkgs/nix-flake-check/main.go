@@ -3,18 +3,100 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
 
-const sourceName = "fulcrum-desktop-source"
+const (
+	sourceName        = "fulcrum-desktop-source"
+	fulcrumGitHubRepo = "andrearagao/fulcrum"
+	fulcrumSSHURL     = "ssh://git@github-work/andrearagao/fulcrum.git"
+)
 
 type sourcePin struct {
 	Revision string `json:"revision"`
 	Hash     string `json:"hash"`
+}
+
+type archiveFetcher struct {
+	name  string
+	fetch func(revision, archivePath string) error
+}
+
+func fetchFulcrumArchiveWithFallbacks(revision, archivePath string, fetchers []archiveFetcher, log io.Writer) error {
+	if len(fetchers) == 0 {
+		return fmt.Errorf("no archive fetchers configured")
+	}
+	var errs []string
+	for i, fetcher := range fetchers {
+		if err := fetcher.fetch(revision, archivePath); err == nil {
+			return nil
+		} else {
+			_ = os.Remove(archivePath)
+			errs = append(errs, fmt.Sprintf("%s: %v", fetcher.name, err))
+			if i+1 < len(fetchers) && log != nil {
+				fmt.Fprintf(log, "%s failed (%v); falling back to %s.\n", fetcher.name, err, fetchers[i+1].name)
+			}
+		}
+	}
+	return fmt.Errorf("fetch Fulcrum Desktop archive (%s)", strings.Join(errs, "; "))
+}
+
+func fetchFulcrumArchiveViaGH(revision, archivePath string) error {
+	archive, err := os.Create(archivePath)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("gh", "api", "--hostname", "github.com", "repos/"+fulcrumGitHubRepo+"/tarball/"+revision)
+	cmd.Stdout, cmd.Stderr = archive, os.Stderr
+	fetchErr := cmd.Run()
+	closeErr := archive.Close()
+	if fetchErr != nil {
+		return fmt.Errorf("fetch via signed-in GitHub CLI: %w", fetchErr)
+	}
+	return closeErr
+}
+
+func fetchFulcrumArchiveViaSSH(revision, archivePath string) error {
+	repoDir, err := os.MkdirTemp("", "fulcrum-desktop-git-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(repoDir)
+
+	initCmd := exec.Command("git", "init", "-q", repoDir)
+	initCmd.Stderr = os.Stderr
+	if err := initCmd.Run(); err != nil {
+		return fmt.Errorf("init temp git repo: %w", err)
+	}
+
+	fetchCmd := exec.Command("git", "-C", repoDir, "fetch", "--depth", "1", fulcrumSSHURL, revision)
+	fetchCmd.Stderr = os.Stderr
+	if err := fetchCmd.Run(); err != nil {
+		return fmt.Errorf("git fetch %s: %w", fulcrumSSHURL, err)
+	}
+
+	archiveCmd := exec.Command(
+		"git", "-C", repoDir,
+		"archive", "--format=tar.gz", "--prefix="+sourceName+"/", "-o", archivePath, "FETCH_HEAD",
+	)
+	archiveCmd.Stderr = os.Stderr
+	if err := archiveCmd.Run(); err != nil {
+		return fmt.Errorf("git archive FETCH_HEAD: %w", err)
+	}
+	return nil
+}
+
+func defaultFulcrumFetchers() []archiveFetcher {
+	return []archiveFetcher{
+		{name: "gh CLI", fetch: fetchFulcrumArchiveViaGH},
+		{name: "github-work SSH", fetch: fetchFulcrumArchiveViaSSH},
+	}
 }
 
 func prepareFulcrumSource() error {
@@ -41,25 +123,19 @@ func prepareFulcrumSource() error {
 		return nil
 	}
 
-	archive, err := os.CreateTemp("", "fulcrum-desktop-*.tar.gz")
+	tmpDir, err := os.MkdirTemp("", "fulcrum-desktop-archive-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(archive.Name())
+	defer os.RemoveAll(tmpDir)
+	archivePath := filepath.Join(tmpDir, sourceName+".tar.gz")
 
-	fmt.Fprintln(os.Stderr, "Fetching the pinned Fulcrum Desktop archive through GitHub.")
-	cmd = exec.Command("gh", "api", "--hostname", "github.com", "repos/andrearagao/fulcrum/tarball/"+pin.Revision)
-	cmd.Stdout, cmd.Stderr = archive, os.Stderr
-	fetchErr := cmd.Run()
-	closeErr := archive.Close()
-	if fetchErr != nil {
-		return fmt.Errorf("fetch Fulcrum Desktop archive with the signed-in GitHub CLI: %w", fetchErr)
-	}
-	if closeErr != nil {
-		return closeErr
+	fmt.Fprintln(os.Stderr, "Fetching the pinned Fulcrum Desktop archive.")
+	if err := fetchFulcrumArchiveWithFallbacks(pin.Revision, archivePath, defaultFulcrumFetchers(), os.Stderr); err != nil {
+		return err
 	}
 
-	archiveURL := (&url.URL{Scheme: "file", Path: archive.Name()}).String()
+	archiveURL := (&url.URL{Scheme: "file", Path: archivePath}).String()
 	cmd = exec.Command("nix-prefetch-url", "--unpack", "--name", sourceName, archiveURL, pin.Hash)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

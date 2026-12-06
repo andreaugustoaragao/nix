@@ -4,6 +4,8 @@
   makeWrapper,
   nix,
   gh,
+  git,
+  openssh,
 }:
 
 buildGoModule {
@@ -24,8 +26,10 @@ buildGoModule {
         lib.makeBinPath [
           nix
           gh
+          git
         ]
-      }
+      } \
+      --suffix PATH : ${lib.makeBinPath [ openssh ]}
   '';
 
   meta = {
