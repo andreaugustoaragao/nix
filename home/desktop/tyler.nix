@@ -273,7 +273,7 @@ in
                 // ==UserScript==
                 // @name        Google Chat Preview Card Click
                 // @namespace   tyler-recipes
-                // @version     1.2
+                // @version     1.3
                 // @description Forward normal clicks on Google Chat .html/.md attachment cards to their download button
                 // @match       https://chat.google.com/*
                 // @match       https://mail.google.com/*
@@ -355,16 +355,42 @@ in
                         : { left: 0, top: 0, width: 0, height: 0 };
                     const cx = Math.round(rect.left + rect.width / 2);
                     const cy = Math.round(rect.top + rect.height / 2);
-                    const base = {
+                    const ptrBase = {
+                      bubbles: true,
+                      cancelable: true,
+                      view: window,
+                      pointerId: 1,
+                      pointerType: "mouse",
+                      isPrimary: true,
+                      clientX: cx,
+                      clientY: cy,
+                    };
+                    const mouseBase = {
                       bubbles: true,
                       cancelable: true,
                       view: window,
                       clientX: cx,
                       clientY: cy,
                     };
-                    el.dispatchEvent(new MouseEvent("mousedown", Object.assign({}, base, { button: 0, buttons: 1 })));
-                    el.dispatchEvent(new MouseEvent("mouseup", Object.assign({}, base, { button: 0, buttons: 0 })));
-                    el.dispatchEvent(new MouseEvent("click", Object.assign({}, base, { button: 0, buttons: 0 })));
+                    if (typeof PointerEvent === "function") {
+                      el.dispatchEvent(
+                        new PointerEvent("pointerdown", Object.assign({}, ptrBase, { button: 0, buttons: 1 }))
+                      );
+                    }
+                    el.dispatchEvent(
+                      new MouseEvent("mousedown", Object.assign({}, mouseBase, { button: 0, buttons: 1 }))
+                    );
+                    if (typeof PointerEvent === "function") {
+                      el.dispatchEvent(
+                        new PointerEvent("pointerup", Object.assign({}, ptrBase, { button: 0, buttons: 0 }))
+                      );
+                    }
+                    el.dispatchEvent(
+                      new MouseEvent("mouseup", Object.assign({}, mouseBase, { button: 0, buttons: 0 }))
+                    );
+                    el.dispatchEvent(
+                      new MouseEvent("click", Object.assign({}, mouseBase, { button: 0, buttons: 0 }))
+                    );
                   }
 
                   function isDownloadControl(el) {
@@ -442,6 +468,33 @@ in
                     return parts.join(" ");
                   }
 
+                  function viewerTitleText(dlg) {
+                    const parts = [
+                      dlg.getAttribute("aria-label") || "",
+                      dlg.getAttribute("title") || "",
+                      dlg.getAttribute("data-tooltip") || "",
+                    ];
+                    const nodes = queryAllDeep(
+                      dlg,
+                      ".ndfHFb-c4YZDc-V1ur5d, .ndfHFb-c4YZDc-Wrql6b, [role='heading'], [role='toolbar'], header, [data-tooltip], [aria-label]"
+                    );
+                    for (let i = 0; i < nodes.length; i += 1) {
+                      const n = nodes[i];
+                      const attr = [
+                        n.getAttribute("aria-label") || "",
+                        n.getAttribute("data-tooltip") || "",
+                        n.getAttribute("title") || "",
+                      ]
+                        .join(" ")
+                        .trim();
+                      if (attr) parts.push(attr);
+                      const txt = n.textContent ? n.textContent.trim() : "";
+                      if (txt && txt.length <= 250) parts.push(txt);
+                    }
+                    parts.push(cardText(dlg));
+                    return parts.join(" ");
+                  }
+
                   function isInsideViewer(node) {
                     for (let cur = node; cur; cur = parentAcrossShadow(cur)) {
                       if (
@@ -487,6 +540,16 @@ in
                         return cur;
                       }
                     }
+                    let depth = 0;
+                    for (let cur = start; cur && depth < 8; cur = parentAcrossShadow(cur), depth += 1) {
+                      if (cur === document.body || cur === document.documentElement) break;
+                      if (cur.nodeType !== 1 || !cur.matches) continue;
+                      if (cur.matches(".ndfHFb-c4YZDc, [aria-label*='Showing viewer' i]")) break;
+                      const txt = cardText(cur);
+                      if (txt.length <= 300 && PREVIEW_EXT_RE.test(txt)) {
+                        return cur;
+                      }
+                    }
                     if (!ctrl) {
                       for (let cur = start; cur; cur = parentAcrossShadow(cur)) {
                         if (cur.nodeType === 1 && cur.matches && cur.matches("[role='listitem']")) {
@@ -505,15 +568,40 @@ in
                     return findVisibleMatch(root, VIEWER_CLOSE_SEL);
                   }
 
-                  function dismissDialog(dlg) {
-                    const closeBtn = findCloseControl(dlg);
-                    if (closeBtn && isVisible(closeBtn)) {
-                      activateControl(closeBtn);
-                      return;
+                  function sendEscapeDismiss(dlg) {
+                    const escInit = {
+                      key: "Escape",
+                      code: "Escape",
+                      keyCode: 27,
+                      which: 27,
+                      bubbles: true,
+                      cancelable: true,
+                    };
+                    const targets = [dlg, document.activeElement || document.body, document];
+                    for (let i = 0; i < targets.length; i += 1) {
+                      if (targets[i] && targets[i].dispatchEvent) {
+                        targets[i].dispatchEvent(new KeyboardEvent("keydown", escInit));
+                      }
                     }
-                    document.dispatchEvent(
-                      new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true })
-                    );
+                  }
+
+                  function dismissDialog(dlg) {
+                    const tryClose = () => {
+                      const closeBtn = findCloseControl(dlg);
+                      if (closeBtn && isVisible(closeBtn)) {
+                        activateControl(closeBtn);
+                        return true;
+                      }
+                      return false;
+                    };
+                    if (!tryClose()) {
+                      sendEscapeDismiss(dlg);
+                    }
+                    setTimeout(() => {
+                      if (!dlg || !dlg.isConnected || !isVisible(dlg)) return;
+                      tryClose();
+                      sendEscapeDismiss(dlg);
+                    }, 350);
                   }
 
                   function watchDialogFallback(clickedCard) {
@@ -556,10 +644,10 @@ in
                           !!findCloseControl(dlg);
                         if (!isViewerDialog) continue;
                         const dl = findVisibleDownloadControl(dlg);
-                        if (dl && isVisible(dl) && PREVIEW_EXT_RE.test(cardText(dlg))) {
+                        if (dl && isVisible(dl) && PREVIEW_EXT_RE.test(viewerTitleText(dlg))) {
                           finish();
                           activateControl(dl);
-                          setTimeout(() => dismissDialog(dlg), 250);
+                          setTimeout(() => dismissDialog(dlg), 80);
                           return;
                         }
                       }
