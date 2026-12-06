@@ -201,11 +201,14 @@ let
           "FULCRUM_V2_STATE_DIR",
           "FULCRUM_SYNTHESIS_API_KEY",
           "FULCRUM_SYNTHESIS_BASE_URL",
+          "FULCRUM_SYNTHESIS_MODEL",
+          "FULCRUM_SYNTHESIS_CONCURRENCY",
           "OPENAI_API_KEY",
           "OPENAI_BASE_URL",
           "FULCRUM_GWS_CLI",
           "FULCRUM_CALL_RECORDER_CLI",
           "FULCRUM_WORKSPACE_BRIDGE_CONFIG",
+          "GWS_BRIDGE_CONFIG",
           "FULCRUM_BROWSER_TASK_SOCKET",
           "WORK_INTAKE_REPO_ROOT",
           "WORK_INTAKE_NIX_PIN_CMD",
@@ -222,6 +225,9 @@ let
     intake_state=${lib.escapeShellArg "${cfg.stateRoot}/work-intake"}
     mkdir -p "$app_state" "$action_locks" "$intake_state"
     chmod 700 "$app_state" "$action_locks" "$intake_state"
+    if [ -z "''${FULCRUM_BROWSER_TASK_SOCKET:-}" ]; then
+      export FULCRUM_BROWSER_TASK_SOCKET="${cfg.runtimeDir}/browser-task/broker.sock"
+    fi
     key_file="$app_state/scheduler-dispatch.key"
     if [ ! -f "$key_file" ]; then
       (umask 077 && ${pkgs.openssl}/bin/openssl rand -hex 32 > "$key_file.tmp")
