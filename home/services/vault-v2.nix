@@ -11,6 +11,7 @@
   osConfig,
   lib,
   pkgs,
+  hostName ? "prl-dev-vm",
   ...
 }:
 let
@@ -229,6 +230,13 @@ let
     chmod 700 "$app_state" "$action_locks" "$intake_state"
     if [ -z "''${FULCRUM_BROWSER_TASK_SOCKET:-}" ]; then
       export FULCRUM_BROWSER_TASK_SOCKET="${cfg.runtimeDir}/browser-task/broker.sock"
+    fi
+    if [ -z "''${FULCRUM_LOCAL_LLM_BASE_URL:-}" ]; then
+      export FULCRUM_LOCAL_LLM_BASE_URL=${
+        lib.escapeShellArg (
+          if hostName == "workstation" then "http://127.0.0.1:8080/v1" else "http://10.211.55.2:8080/v1"
+        )
+      }
     fi
     key_file="$app_state/scheduler-dispatch.key"
     if [ ! -f "$key_file" ]; then
