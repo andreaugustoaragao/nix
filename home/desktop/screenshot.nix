@@ -1,5 +1,6 @@
 {
   config,
+  inputs,
   osConfig,
   pkgs,
   lib,
@@ -8,10 +9,12 @@
 
 let
   niriEnabled = osConfig.programs.niri.enable or false;
+  waylandDesktop = config.wayland.windowManager.hyprland.enable || niriEnabled;
 in
 {
   home.packages =
-    lib.optionals (config.wayland.windowManager.hyprland.enable || niriEnabled) [
+    lib.optionals waylandDesktop [
+      inputs.gridshot.packages.${pkgs.stdenv.hostPlatform.system}.default
       pkgs.wl-clipboard # Provides wl-copy and wl-paste for clipboard operations
       (pkgs.writeShellScriptBin "screenshot" ''
         # Omarchy-style screenshot script for NixOS (Wayland-only)

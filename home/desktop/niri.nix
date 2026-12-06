@@ -33,12 +33,18 @@ let
     )
   );
   webAppClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
+  webDropdownClass =
+    app:
+    let
+      base = webAppClass app;
+    in
+    if app.separateDropdown or false then "${base}-dropdown" else base;
   webAppSpawnArgs =
     app:
     let
       profileArg = if useTyler then (app.tylerProfile or (lib.toLower app.profile)) else app.profile;
     in
-    ''"browser-app" "--class=${webAppClass app}" "${profileArg}" "${app.url}"'';
+    ''"browser-app" "--class=${webDropdownClass app}" "${profileArg}" "${app.url}"'';
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
@@ -477,7 +483,7 @@ in
 
     ${lib.concatMapStringsSep "\n" (app: ''
       window-rule {
-          match app-id="^${webAppClass app}$"
+          match app-id="^${webDropdownClass app}$"
           open-floating true
           default-column-width { proportion 0.65; }
           default-window-height { proportion 0.65; }
@@ -592,7 +598,7 @@ in
         ${lib.optionalString hasHerdr ''Mod+F5 repeat=false hotkey-overlay-title="Toggle Herdr focus" { spawn "${herdrFocus}" "niri"; }''}
         Mod+F10 repeat=false hotkey-overlay-title="Toggle Accounts Browser" { spawn "agent-browser-toggle"; }
         ${lib.concatMapStringsSep "\n" (app: ''
-          Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^${webAppClass app}$" "--" ${webAppSpawnArgs app}; }
+          Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^${webDropdownClass app}$" "--" ${webAppSpawnArgs app}; }
         '') webDropdowns}
         Mod+Shift+T { spawn "${fileManager}"; }
         Mod+Shift+B { spawn "browser-default"; }
@@ -706,20 +712,18 @@ in
         Mod+Shift+Equal repeat=true { set-window-height "+100"; }
 
         // Screenshots
-        // Mod+Shift+S → niri-native interactive overlay piped through satty.
-        // Mod+Shift+F → niri-native focused-output capture. (Previously
-        // spawned `screenshot output` → hyprshot, which needs Hyprland IPC
-        // and silently failed under niri on every host.)
+        // Mod+Shift+S → gridshot --edit (region capture → built-in annotation editor).
+        // Mod+Alt+S   → gridshot (quick region capture; press `e` in Refine to annotate).
+        // Mod+Shift+F → focused-output fullscreen capture.
+        Mod+Shift+S { spawn "gridshot" "--edit"; }
+        Mod+Alt+S { spawn "gridshot"; }
         ${
           if useNoctalia then
             ''
-              Mod+Shift+S { spawn "${noctalia}" "msg" "screenshot-region"; }
-              Mod+Alt+S { spawn "${noctalia}" "msg" "screenshot-annotate"; }
               Mod+Shift+F { spawn "${noctalia}" "msg" "screenshot-fullscreen"; }
             ''
           else
             ''
-              Mod+Shift+S { spawn "screenshot-niri"; }
               Mod+Shift+F { spawn "screenshot-niri" "output"; }
             ''
         }

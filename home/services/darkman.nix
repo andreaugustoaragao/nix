@@ -1,4 +1,5 @@
 {
+  appearance,
   config,
   pkgs,
   lib,
@@ -61,6 +62,17 @@ lib.mkIf (useDms || useNoctalia) {
     '';
     lightModeScripts.foot = lib.mkIf config.programs.foot.enable ''
       ${pkgs.procps}/bin/pkill -SIGUSR2 -x foot 2>/dev/null || true
+    '';
+
+    # Flip gridshot between Catppuccin Mocha and Latte on non-Gruvbox hosts
+    # (Gruvbox + Noctalia hosts are kept in sync by home/appearance/default.nix).
+    darkModeScripts.gridshot = lib.mkIf (!(appearance.isGruvbox && useNoctalia)) ''
+      ${pkgs.coreutils}/bin/mkdir -p "$HOME/.config/gridshot"
+      printf '{"theme":"catppuccin"}\n' > "$HOME/.config/gridshot/config.json"
+    '';
+    lightModeScripts.gridshot = lib.mkIf (!(appearance.isGruvbox && useNoctalia)) ''
+      ${pkgs.coreutils}/bin/mkdir -p "$HOME/.config/gridshot"
+      printf '{"theme":"catppuccin-latte"}\n' > "$HOME/.config/gridshot/config.json"
     '';
   };
 }

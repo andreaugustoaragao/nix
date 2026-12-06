@@ -87,6 +87,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    gridshot = {
+      url = "git+ssh://git@github-personal/andreaugustoaragao/gridshot.git?ref=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     call-recorder = {
       url = "git+ssh://git@github-personal/andreaugustoaragao/call-recorder.git?ref=main";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -1407,6 +1412,35 @@
                   self.nixosConfigurations.prl-dev-vm
               ).config.home-manager.users.aragao.home.packages
           );
+          tyler-userscripts =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              configuredScript =
+                hostHome.xdg.configFile."tyler/userscripts/google-chat-preview-click.user.js".source;
+              upstreamScript = "${
+                inputs.tyler.packages.${system}.userscripts
+              }/share/tyler/userscripts/google-chat-preview-click.user.js";
+            in
+            pkgs.runCommand "check-tyler-userscripts"
+              {
+                nativeBuildInputs = [ pkgs.diffutils ];
+              }
+              ''
+                test -f ${configuredScript}
+                test -f ${upstreamScript}
+                cmp -s ${configuredScript} ${upstreamScript}
+                grep -q '^// ==UserScript==' ${configuredScript}
+                version="$(sed -n 's|^// @version[[:space:]]\{1,\}\([^[:space:]]*\)[[:space:]]*$|\1|p' ${configuredScript} | head -n1)"
+                test -n "$version"
+                grep -Fq "window.__tylerGChatPreviewHooked = \"$version\";" ${configuredScript}
+                touch "$out"
+              '';
           fastfetch-wrapper =
             let
               hostHome =
@@ -1473,6 +1507,44 @@
                 export AGENT_BROWSER_VIEWER="${viewerPkg}/bin/agent-browser-viewer"
                 export HYPRLAND_CONF="${hyprConf}"
                 go test -v ${self.outPath}/home/desktop/agent-browsers-viewer_test.go
+                touch "$out"
+              '';
+          web-apps-dropdown =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              dropdownApps = builtins.filter (
+                app: app ? dropdownKey && hostHome.xdg.desktopEntries ? ${"web-${app.key}"}
+              ) (import ./home/desktop/web-apps-data.nix);
+              specsJson = builtins.toJSON (
+                map (app: {
+                  inherit (app) key dropdownKey;
+                  separateDropdown = app.separateDropdown or false;
+                  startupWMClass = hostHome.xdg.desktopEntries.${"web-${app.key}"}.settings.StartupWMClass or "";
+                  inherit (hostHome.xdg.desktopEntries.${"web-${app.key}"}) exec;
+                }) dropdownApps
+              );
+              hyprConf = hostHome.xdg.configFile."hypr/hyprland.conf".source;
+              niriConf = hostHome.xdg.configFile."niri/config.kdl".source;
+            in
+            pkgs.runCommand "check-web-apps-dropdown"
+              {
+                nativeBuildInputs = [ pkgs.go ];
+                WEB_APPS_JSON = specsJson;
+              }
+              ''
+                export HOME="$TMPDIR"
+                export CGO_ENABLED=0
+                export GOCACHE="$TMPDIR/go-cache"
+                export GOPATH="$TMPDIR/go"
+                export HYPRLAND_CONF="${hyprConf}"
+                export NIRI_CONF="${niriConf}"
+                go test -v ${self.outPath}/home/desktop/web-apps-dropdown_test.go
                 touch "$out"
               '';
           drv-isolation =

@@ -31,7 +31,7 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 ## Quality checks
 
 1. **Inner edit loop (~1.1s + targeted check)**: run `nix build --builders '' --no-link .#checks.<system>.fast` (`nixfmt`, `statix`, `deadnix`, `nix-hygiene`) plus only the unit test or single-host eval for the files touched.
-2. **Pre-push / cross-host gate**: run both `nix build --builders '' --no-link .#checks.<system>.fast` and `nix run .#nix-flake-check` once before pushing or after shared-module / `flake.nix` changes (and `nix build .#nixosConfigurations.<host>.config.system.build.toplevel` when verifying a full closure). The helper adds the public SSH host keys to the store and uses signed-in `gh` access to fetch and verify the pinned Fulcrum Desktop archive when its store path is missing.
+2. **Pre-push / cross-host gate**: run both `nix build --builders '' --no-link .#checks.<system>.fast` and `nix run .#nix-flake-check` once before pushing or after shared-module / `flake.nix` changes (and `nix build .#nixosConfigurations.<host>.config.system.build.toplevel` when verifying a full closure). The helper adds the public SSH host keys to the store and fetches/verifies the pinned Fulcrum Desktop archive via signed-in `gh` access, falling back to `git` over the `github-work` SSH alias when `gh` cannot access the Fulcrum repository.
 
 ## Activation
 

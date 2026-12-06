@@ -314,6 +314,27 @@
         "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
       }
     },
+    "gridshot": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796539684,
+        "narHash": "sha256-X1qfaJFFduS9K6pc/wqMijLT/hLQe4TPvhDSms9t2As=",
+        "ref": "main",
+        "rev": "5577302eb0eb7f59e61ea5d08e53215c2734f888",
+        "revCount": 4,
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/gridshot.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "ssh://git@github-personal/andreaugustoaragao/gridshot.git"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -484,6 +505,7 @@
         "fulcrum-src": "fulcrum-src",
         "fulcrum-workstation-src": "fulcrum-workstation-src",
         "google-ws-tools": "google-ws-tools",
+        "gridshot": "gridshot",
         "home-manager": "home-manager",
         "nix-darwin": "nix-darwin",
         "nix-index-database": "nix-index-database",
@@ -562,11 +584,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796518667,
-        "narHash": "sha256-wodJCgiHpBmrmc+KvFS5ehUqNOCQztLrhWXke3r5rqE=",
+        "lastModified": 1796536660,
+        "narHash": "sha256-ngEgefUbllve9vQ/BV05r59kdTv6RDop12w89k/3z4o=",
         "ref": "main",
-        "rev": "a5ffc8eb23010eab68d2e5b6375121eceb454a7a",
-        "revCount": 89,
+        "rev": "1564fc52149ad7c8c8b8f0157dd74a9e9b5ac7cd",
+        "revCount": 99,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },

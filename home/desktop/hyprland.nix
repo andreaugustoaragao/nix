@@ -29,12 +29,18 @@ let
     )
   );
   webAppClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
+  webDropdownClass =
+    app:
+    let
+      base = webAppClass app;
+    in
+    if app.separateDropdown or false then "${base}-dropdown" else base;
   webAppCommand =
     app:
     let
       profileArg = if useTyler then (app.tylerProfile or (lib.toLower app.profile)) else app.profile;
     in
-    "browser-app --class=${webAppClass app} ${
+    "browser-app --class=${webDropdownClass app} ${
       lib.escapeShellArgs [
         profileArg
         app.url
@@ -673,7 +679,7 @@ in
         ++ browserWindowRules
         ++ map (app: {
           name = "web_dropdown_${app.key}";
-          "match:class" = "^${webAppClass app}$";
+          "match:class" = "^${webDropdownClass app}$";
           workspace = "special:${app.key}";
           float = true;
           center = true;
@@ -697,7 +703,7 @@ in
       ++ lib.optional hasHerdr "$mainMod, F5, exec, ${herdrFocus} hyprland"
       ++ map (
         app:
-        "$mainMod, ${app.dropdownKey}, exec, ${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^${webAppClass app}$'"
+        "$mainMod, ${app.dropdownKey}, exec, ${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^${webDropdownClass app}$'"
       ) webDropdowns
       ++ [
         "$mainMod, F2, exec, ${hyprDropdown}/bin/hypr-dropdown --special vereda --class '${fileManagerClass}'"
@@ -784,18 +790,20 @@ in
         "$mainMod, Tab, workspace, ${if hostName == "workstation" then "m+1" else "e+1"}"
         "$mainMod SHIFT, Tab, workspace, ${if hostName == "workstation" then "m-1" else "e-1"}"
       ]
-      # Screenshots. Use Noctalia's native region/annotate/fullscreen tools
-      # when Noctalia owns the shell (matching home/desktop/niri.nix).
+      # Screenshots: keyboard-first region capture & built-in annotation via gridshot
+      # (Mod+Shift+S opens Edit mode on confirm; Mod+Alt+S quick-captures directly),
+      # keeping fullscreen capture on Noctalia / screenshot output (matching niri.nix).
+      ++ [
+        "$mainMod SHIFT, S, exec, gridshot --edit"
+        "$mainMod ALT, S, exec, gridshot"
+      ]
       ++ (
         if useNoctalia then
           [
-            "$mainMod SHIFT, S, exec, ${noctalia} msg screenshot-region"
-            "$mainMod ALT, S, exec, ${noctalia} msg screenshot-annotate"
             "$mainMod SHIFT, F, exec, ${noctalia} msg screenshot-fullscreen"
           ]
         else
           [
-            "$mainMod SHIFT, S, exec, screenshot"
             "$mainMod SHIFT, F, exec, screenshot output"
           ]
       )

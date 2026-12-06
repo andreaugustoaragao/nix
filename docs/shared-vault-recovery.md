@@ -60,7 +60,8 @@ evaluate, but the Linux runtime packages are built for `aarch64-linux` / `x86_64
 Prerequisites are Nix with flakes, Git, SSH access to the private Fulcrum
 repository (`github-work` host alias), and the host's SOPS decryption key.
 On a cold Nix store, the cross-host check also uses the signed-in GitHub CLI
-to fetch the hash-pinned Fulcrum Desktop archive.
+(or falls back to `git` via the `github-work` SSH host alias) to fetch the
+hash-pinned Fulcrum Desktop archive.
 
 ```sh
 mkdir -p ~/projects/personal
