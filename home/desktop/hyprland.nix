@@ -790,11 +790,12 @@ in
         "$mainMod, Tab, workspace, ${if hostName == "workstation" then "m+1" else "e+1"}"
         "$mainMod SHIFT, Tab, workspace, ${if hostName == "workstation" then "m-1" else "e-1"}"
       ]
-      # Screenshots: keyboard-first region capture & built-in annotation via gridshot,
+      # Screenshots: keyboard-first region capture & built-in annotation via gridshot
+      # (Mod+Shift+S opens Edit mode on confirm; Mod+Alt+S quick-captures directly),
       # keeping fullscreen capture on Noctalia / screenshot output (matching niri.nix).
       ++ [
-        "$mainMod SHIFT, S, exec, gridshot"
-        "$mainMod ALT, S, exec, gridshot --edit"
+        "$mainMod SHIFT, S, exec, gridshot --edit"
+        "$mainMod ALT, S, exec, gridshot"
       ]
       ++ (
         if useNoctalia then

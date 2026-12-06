@@ -712,11 +712,11 @@ in
         Mod+Shift+Equal repeat=true { set-window-height "+100"; }
 
         // Screenshots
-        // Mod+Shift+S → gridshot keyboard-first region capture (with built-in editor via `e`).
-        // Mod+Alt+S   → gridshot --edit (opens built-in annotation editor automatically).
+        // Mod+Shift+S → gridshot --edit (region capture → built-in annotation editor).
+        // Mod+Alt+S   → gridshot (quick region capture; press `e` in Refine to annotate).
         // Mod+Shift+F → focused-output fullscreen capture.
-        Mod+Shift+S { spawn "gridshot"; }
-        Mod+Alt+S { spawn "gridshot" "--edit"; }
+        Mod+Shift+S { spawn "gridshot" "--edit"; }
+        Mod+Alt+S { spawn "gridshot"; }
         ${
           if useNoctalia then
             ''
