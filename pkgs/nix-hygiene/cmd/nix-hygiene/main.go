@@ -23,6 +23,7 @@ var (
 	inlinePythonRe         = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
 	xdphCustomPickerLineRe = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
 	xdphStablePickerPathRe = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
+	writeShellScriptBinRe  = regexp.MustCompile(`\bwriteShellScriptBin\b`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -49,6 +50,7 @@ var (
 )
 
 const baselineRelPath = "pkgs/nix-hygiene/legacy-python-baseline.txt"
+const shellScriptBaselineRelPath = "pkgs/nix-hygiene/legacy-shell-script-baseline.txt"
 
 func stripNixLineComment(line string) string {
 	inQuotes := false
@@ -507,6 +509,69 @@ func checkNoNewPythonScripts(root string) []string {
 	}
 	return errs
 }
+
+func checkNoNewWriteShellScriptBin(root string) []string {
+	baselinePath := filepath.Join(root, shellScriptBaselineRelPath)
+	allowed := map[string]int{}
+	if data, err := os.ReadFile(baselinePath); err == nil {
+		for _, raw := range strings.Split(string(data), "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if sep := strings.LastIndex(line, ":"); sep > 0 {
+				var count int
+				if _, err := fmt.Sscanf(line[sep+1:], "%d", &count); err == nil && count > 0 {
+					allowed[line[:sep]] = count
+				}
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return []string{fmt.Sprintf("%s: unreadable (%v)", shellScriptBaselineRelPath, err)}
+	}
+
+	seen := map[string]int{}
+	var errs []string
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if filepath.Ext(rel) != ".nix" {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		count := 0
+		for _, raw := range strings.Split(string(data), "\n") {
+			code := stripNixLineComment(raw)
+			count += len(writeShellScriptBinRe.FindAllStringIndex(code, -1))
+		}
+		if count > 0 {
+			seen[rel] = count
+			if count > allowed[rel] {
+				errs = append(errs, fmt.Sprintf(
+					"%s: [no-new-write-shell-script-bin] Found %d `writeShellScriptBin` call(s) (baseline allows %d). Use `pkgs.writeShellApplication` so `shellcheck` and `bash -n` run at build time.",
+					rel, count, allowed[rel],
+				))
+			}
+		}
+		return nil
+	})
+
+	var stale []string
+	for path, maxCount := range allowed {
+		if seen[path] < maxCount {
+			stale = append(stale, path)
+		}
+	}
+	slices.Sort(stale)
+	for _, path := range stale {
+		errs = append(errs, fmt.Sprintf(
+			"%s: [stale-shell-script-baseline] Ratchet down `%s:%d` to %d in the baseline (or remove the entry if 0).",
+			shellScriptBaselineRelPath, path, allowed[path], seen[path],
+		))
+	}
+	return errs
+}
 var (
 	nextCmdAssignRe = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+nextCommand\s*\(\s*\)`)
 	herdrBuiltins   = map[string]bool{
@@ -786,6 +851,8 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkPortableSkills(root)...)
 	errs = append(errs, checkDomainDocsAndScratch(root)...)
 	errs = append(errs, checkNoNewPythonScripts(root)...)
+	errs = append(errs, checkNoNewWriteShellScriptBin(root)...)
+	errs = append(errs, checkWriteShellScriptBinShellcheck(root)...)
 	errs = append(errs, checkHerdrDesktop(root)...)
 	return errs
 }

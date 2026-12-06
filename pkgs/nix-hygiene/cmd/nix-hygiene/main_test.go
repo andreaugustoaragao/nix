@@ -231,3 +231,60 @@ export default class AutoNamer {
 		}
 	}
 }
+
+func TestWriteShellScriptBinRatchet(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, "home/legacy.nix", "# comment mentioning writeShellScriptBin\n{ pkgs, ... }: pkgs.writeShellScriptBin \"demo\" \"echo hi\"\n")
+	writeFixture(t, root, shellScriptBaselineRelPath, "home/legacy.nix:1\n")
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected baselined writeShellScriptBin to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Adding a new writeShellScriptBin outside the baseline must fail.
+	writeFixture(t, root, "home/new-wrapper.nix", "{ pkgs, ... }: pkgs.writeShellScriptBin \"new\" \"echo hi\"\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "home/new-wrapper.nix: [no-new-write-shell-script-bin]") {
+		t.Fatalf("expected [no-new-write-shell-script-bin], got:\n%s", joined)
+	}
+
+	// Migrating home/legacy.nix without ratcheting down must flag stale baseline.
+	writeFixture(t, root, "home/legacy.nix", "{ pkgs, ... }: pkgs.writeShellApplication { name = \"demo\"; text = \"echo hi\"; }\n")
+	joined = strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "[stale-shell-script-baseline]") {
+		t.Fatalf("expected [stale-shell-script-baseline], got:\n%s", joined)
+	}
+}
+
+func TestWriteShellScriptBinShellcheckGate(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, shellScriptBaselineRelPath, "home/legacy.nix:1\n")
+	writeFixture(t, root, "home/legacy.nix", "{ pkgs, ... }:\npkgs.writeShellScriptBin \"demo\" ''\n  msg=\"hello world\"\n  echo \"$msg\"\n''\n")
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected clean baselined wrapper to pass shellcheck, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Editing the existing baselined wrapper to introduce an unquoted expansion
+	// keeps the writeShellScriptBin call count at 1, so only the ShellCheck gate catches it.
+	writeFixture(t, root, "home/legacy.nix", "{ pkgs, ... }:\npkgs.writeShellScriptBin \"demo\" ''\n  msg=\"hello world\"\n  echo $msg\n''\n")
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "[shellcheck]") || !strings.Contains(joined, "SC2086") {
+		t.Fatalf("expected [shellcheck] SC2086 for unquoted expansion in baselined wrapper, got:\n%s", joined)
+	}
+
+	// Parenthesized conditional wrapper branches must also be checked.
+	writeFixture(t, root, "home/legacy.nix", "{ pkgs, cond ? false, ... }:\npkgs.writeShellScriptBin \"demo\" (\n  if cond then ''\n    echo \"ok\"\n  '' else ''\n    x=\"a b\"\n    echo $x\n  ''\n)\n")
+	joined = strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "[shellcheck]") || !strings.Contains(joined, "(demo#2)") || !strings.Contains(joined, "SC2086") {
+		t.Fatalf("expected [shellcheck] on conditional else branch demo#2, got:\n%s", joined)
+	}
+
+	// Stale shellcheck baseline entries must be flagged for ratcheting down.
+	writeFixture(t, root, "home/legacy.nix", "{ pkgs, ... }:\npkgs.writeShellScriptBin \"demo\" ''\n  echo \"ok\"\n''\n")
+	writeFixture(t, root, shellcheckBaselineRelPath, "home/legacy.nix|demo|SC2086:1\n")
+	joined = strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "[stale-shellcheck-baseline]") {
+		t.Fatalf("expected [stale-shellcheck-baseline], got:\n%s", joined)
+	}
+}

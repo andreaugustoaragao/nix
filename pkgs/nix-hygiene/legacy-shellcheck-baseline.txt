@@ -1,0 +1,14 @@
+# Shrinking ratchet baseline of pre-existing ShellCheck findings inside legacy
+# pkgs.writeShellScriptBin wrappers (format: <rel>|<wrapper>|SC<code>:<count>).
+# Any new ShellCheck finding in any wrapper (existing or new) fails nix-hygiene.
+# Never add new entries here; ratchet down as legacy wrappers are cleaned up or
+# migrated to pkgs.writeShellApplication.
+home/cli/tmux.nix|tmux-sessionizer|SC1091:1
+home/cli/tmux.nix|tmux-sessionizer|SC2086:10
+home/desktop/screenshot.nix|screenshot-niri|SC1090:1
+home/desktop/screenshot.nix|screenshot|SC1090:1
+home/desktop/screenshot.nix|screenshot|SC2027:1
+home/desktop/screenshot.nix|screenshot|SC2086:1
+home/scripts/bw-query.nix|bw-query|SC2016:3
+home/scripts/bw-query.nix|bw-query|SC2034:1
+home/scripts/record-call.nix|record-call-test|SC2001:1

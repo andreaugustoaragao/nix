@@ -1,0 +1,35 @@
+# Shrinking ratchet baseline of legacy pkgs.writeShellScriptBin call sites.
+# New shell wrappers must use pkgs.writeShellApplication (which runs shellcheck
+# and bash -n at build time and enforces set -euo pipefail).
+# Never add new entries here; ratchet counts down as wrappers are migrated.
+darwin/services/diarization-server.nix:3
+darwin/services/local-llm.nix:3
+darwin/services/record-call-diarizer.nix:2
+darwin/services/whisper-server.nix:3
+flake.nix:2
+home/cli/agent-terminals.nix:1
+home/cli/development.nix:2
+home/cli/herdr-helpers.nix:1
+home/cli/omp.nix:1
+home/cli/pi.nix:1
+home/cli/rust.nix:1
+home/cli/tmux.nix:3
+home/cli/vault-v2-clients.nix:3
+home/cli/worker-git-credentials.nix:1
+home/desktop/brave-profiles.nix:1
+home/desktop/screenshot.nix:2
+home/desktop/web-apps-macos.nix:1
+home/scripts/bookmarks.nix:1
+home/scripts/browser-app.nix:1
+home/scripts/browser-default.nix:1
+home/scripts/bw-query.nix:1
+home/scripts/fulcrum-logs.nix:1
+home/scripts/record-call.nix:4
+home/services/local-llm.nix:4
+home/services/vault-v2.nix:1
+pkgs/workstation-build-client-identity.nix:2
+pkgs/workstation-k3s-retire.nix:2
+system/display-manager.nix:2
+system/server/netwatch.nix:1
+system/vaultctl.nix:1
+system/workstation-worker.nix:1

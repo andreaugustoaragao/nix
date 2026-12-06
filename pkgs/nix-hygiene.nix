@@ -1,6 +1,8 @@
 {
   lib,
   buildGoModule,
+  makeWrapper,
+  shellcheck,
 }:
 
 buildGoModule {
@@ -18,7 +20,15 @@ buildGoModule {
     "cmd/nix-hygiene"
   ];
 
+  nativeBuildInputs = [ makeWrapper ];
+  nativeCheckInputs = [ shellcheck ];
+
   doCheck = true;
+
+  postInstall = ''
+    wrapProgram "$out/bin/nix-hygiene" \
+      --prefix PATH : ${lib.makeBinPath [ shellcheck ]}
+  '';
 
   meta = {
     description = "Repository hygiene linter for this NixOS + nix-darwin flake (Go)";
