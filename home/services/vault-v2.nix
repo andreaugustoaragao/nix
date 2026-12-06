@@ -206,6 +206,7 @@ let
           "FULCRUM_GWS_CLI",
           "FULCRUM_CALL_RECORDER_CLI",
           "FULCRUM_WORKSPACE_BRIDGE_CONFIG",
+          "FULCRUM_BROWSER_TASK_SOCKET",
           "WORK_INTAKE_REPO_ROOT",
           "WORK_INTAKE_NIX_PIN_CMD",
         ]
