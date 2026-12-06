@@ -47,7 +47,7 @@ let
       "image/x-targa"
       "image/x-tga"
     ]
-  ) (_: if hostName == "workstation" then "brave-browser.desktop" else "swayimg.desktop");
+  ) (_: if hostName == "workstation" then defaultBrowser else "swayimg.desktop");
   textViewer =
     if (hostName == "prl-dev-vm" || hostName == "workstation") then
       "local.folio.Reader.desktop"
@@ -142,24 +142,26 @@ in
   # Desktop entry for opening URLs in Brave app mode. NoDisplay since
   # this is purely a MIME handler — users open URLs via apps; nobody
   # launches "Brave (App Mode)" from a launcher with no URL argument.
-  xdg.desktopEntries.brave-app-mode = {
-    name = "Brave (App Mode)";
-    comment = "Open URL in Brave app mode";
-    exec = "browser-app %U";
-    terminal = false;
-    type = "Application";
-    categories = [
-      "Network"
-      "WebBrowser"
-    ];
-    noDisplay = true;
-    mimeType = [
-      "text/html"
-      "x-scheme-handler/http"
-      "x-scheme-handler/https"
-      "x-scheme-handler/about"
-      "x-scheme-handler/unknown"
-    ];
+  xdg.desktopEntries = lib.mkIf (!useTyler) {
+    brave-app-mode = {
+      name = "Brave (App Mode)";
+      comment = "Open URL in Brave app mode";
+      exec = "browser-app %U";
+      terminal = false;
+      type = "Application";
+      categories = [
+        "Network"
+        "WebBrowser"
+      ];
+      noDisplay = true;
+      mimeType = [
+        "text/html"
+        "x-scheme-handler/http"
+        "x-scheme-handler/https"
+        "x-scheme-handler/about"
+        "x-scheme-handler/unknown"
+      ];
+    };
   };
 
   # Default application associations
@@ -171,7 +173,7 @@ in
       # Web browser - Tyler on hosts that ship it, normal Brave windows elsewhere.
       # App mode is reserved for dedicated web-app launchers; using it as the
       # generic URL handler causes xdg-open links to open standalone windows.
-      "application/pdf" = "brave-browser.desktop";
+      "application/pdf" = defaultBrowser;
       "text/html" = defaultBrowser;
       "text/xml" = defaultBrowser;
       "application/xhtml+xml" = defaultBrowser;

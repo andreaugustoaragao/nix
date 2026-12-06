@@ -9,14 +9,14 @@
 #            the .png suffix) or a freedesktop icon-theme name; consumers
 #            resolve it for their platform
 #   url      target URL
-#   mode     "app"     → launched as a standalone PWA-style window via
-#                       `brave --app=<url>`
-#            "default" → opened as a normal browser tab via the user's
-#                       default browser
-#   profile  Brave profile name ("Personal" / "Work")
+#   mode     "app"     → launched as a standalone app-mode window via
+#                       `browser-app` (`tyler --app-id=tyler-<key>` on
+#                       useTyler hosts, `brave --app=<url>` elsewhere)
+#            "default" → opened as a normal browser tab via `browser-default`
+#   profile  Browser profile name ("Personal" / "Work"); lowercased to
+#            "personal" / "work" for Tyler unless overridden via tylerProfile
 #   dropdownKey  optional function key for the desktop dropdown
-#   tylerProfile optional Tyler profile name used on Linux hosts with useTyler
-#   tylerNewWindow optional bool; when true with tylerProfile, open a new window if already running
+#   tylerProfile optional Tyler profile override on Linux hosts with useTyler
 [
   {
     key = "teams";
@@ -82,8 +82,6 @@
     url = "https://chat.google.com/app/home";
     mode = "app";
     profile = "Work";
-    tylerProfile = "work";
-    tylerNewWindow = true;
   }
   {
     key = "google-meet";
@@ -92,7 +90,6 @@
     url = "https://meet.google.com";
     mode = "app";
     profile = "Work";
-    tylerProfile = "work";
   }
   {
     key = "google-docs";

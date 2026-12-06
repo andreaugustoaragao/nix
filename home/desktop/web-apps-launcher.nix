@@ -31,51 +31,26 @@ let
     else
       icon;
 
-  # Stable Wayland app_id for PWA-style windows. Kept under the `brave-`
-  # prefix so niri's `^brave` window-rules still match, while being unique
-  # per app so the shell maps the window back to this very desktop entry
-  # (via StartupWMClass) — turning the bar label from the auto-generated
-  # `brave-meet.google.com__-Default` into the friendly `name` below.
-  usesTyler = app: useTyler && app ? tylerProfile;
-
-  appClass = app: if usesTyler app then "tyler-${app.tylerProfile}" else "brave-${app.key}";
+  # Stable Wayland app_id for app-mode windows. Unique per app so the shell
+  # and compositor dropdowns map each window back to this desktop entry (via
+  # StartupWMClass) — using `tyler-<key>` on useTyler hosts (sharing the
+  # profile's cookies/vault via `--app-id`) and `brave-<key>` elsewhere.
+  appClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
 
   mkEntry =
     app:
     let
-      dedicatedWmClass =
-        if usesTyler app then
-          !(builtins.elem app.tylerProfile [
-            "personal"
-            "work"
-          ])
-        else
-          app.mode == "app";
+      dedicatedWmClass = app.mode == "app";
+      cmd = if app.mode == "app" then "browser-app" else "browser-default";
+      classArg = lib.optionalString (app.mode == "app") ''"--class=${appClass app}" '';
+      profileArg = if useTyler then (app.tylerProfile or (lib.toLower app.profile)) else app.profile;
     in
     {
       inherit (app) name;
       # Per the freedesktop .desktop spec, Exec reserves characters
       # like `?`, `&`, `#`, `;` outside of quotes — quote the URL (and
       # profile, for symmetry) so URLs with query strings are valid.
-      exec =
-        if usesTyler app then
-          if app.tylerNewWindow or false then
-            toString (
-              pkgs.writeShellScript "tyler-window-${app.key}" ''
-                if tylerctl --profile ${lib.escapeShellArg app.tylerProfile} new-window ${lib.escapeShellArg app.url} >/dev/null 2>&1; then
-                  exit 0
-                fi
-                exec tyler --profile=${lib.escapeShellArg app.tylerProfile} ${lib.escapeShellArg app.url}
-              ''
-            )
-          else
-            ''tyler "--profile=${app.tylerProfile}" "${app.url}"''
-        else
-          let
-            cmd = if app.mode == "app" then "browser-app" else "browser-default";
-            classArg = lib.optionalString (app.mode == "app") ''"--class=${appClass app}" '';
-          in
-          ''${cmd} ${classArg}"${app.profile}" "${app.url}"'';
+      exec = ''${cmd} ${classArg}"${profileArg}" "${app.url}"'';
       type = "Application";
       terminal = false;
       categories = [ "Network" ];

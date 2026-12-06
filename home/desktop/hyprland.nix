@@ -28,24 +28,18 @@ let
       import ./web-apps-data.nix
     )
   );
-  webAppClass =
-    app: if useTyler && app ? tylerProfile then "tyler-${app.tylerProfile}" else "brave-${app.key}";
+  webAppClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
   webAppCommand =
     app:
-    if useTyler && app ? tylerProfile then
-      "tyler ${
-        lib.escapeShellArgs [
-          "--profile=${app.tylerProfile}"
-          app.url
-        ]
-      }"
-    else
-      "browser-app --class=brave-${app.key} ${
-        lib.escapeShellArgs [
-          app.profile
-          app.url
-        ]
-      }";
+    let
+      profileArg = if useTyler then (app.tylerProfile or (lib.toLower app.profile)) else app.profile;
+    in
+    "browser-app --class=${webAppClass app} ${
+      lib.escapeShellArgs [
+        profileArg
+        app.url
+      ]
+    }";
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
@@ -712,8 +706,12 @@ in
         "$mainMod SHIFT, T, exec, ${fileManager}"
         "$mainMod SHIFT, B, exec, browser-default"
         "$mainMod, backslash, exec, bitwarden"
-        "$mainMod SHIFT, A, exec, browser-app --class=brave-grok https://grok.com"
-        "$mainMod SHIFT, X, exec, browser-app --class=brave-x-twitter https://x.com"
+        "$mainMod SHIFT, A, exec, browser-app --class=${
+          if useTyler then "tyler-grok" else "brave-grok"
+        } https://grok.com"
+        "$mainMod SHIFT, X, exec, browser-app --class=${
+          if useTyler then "tyler-x-twitter" else "brave-x-twitter"
+        } https://x.com"
         "$mainMod, S, exec, window-switcher"
         # Launcher
         (
