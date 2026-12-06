@@ -47,7 +47,11 @@ not an indicator that the active system matches the repository.
 
 `noctalia-nix-rebuild start` starts a singleton transient user systemd unit,
 independent of Noctalia's service. It uses the installed immutable helper and
-configuration. The job can survive a Noctalia restart during activation.
+configuration. The job can survive a Noctalia restart during activation. The
+panel widget triggers rebuilds only while Git is dirty; CLI callers activating
+a clean checkout (for instance, right after committing verified changes) can
+pass `noctalia-nix-rebuild start --allow-clean` (`--allow-clean` is forwarded to
+the background `run` invocation).
 
 The helper builds as the logged-in user:
 

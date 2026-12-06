@@ -27,7 +27,8 @@ does not authorize a rebuild. This workflow targets the local desktop host
 
 1. Reuse passing checks from the current task; run any missing project-required
    checks before starting. Preserve unrelated user changes. Stage intended new
-   files as the project requires; do not commit, stash, or reset anything.
+   files as the project requires; do not commit, stash, or reset anything unless
+   the user asked to commit.
 2. Run `<helper> status` (`noctalia-nix-rebuild status` on Linux,
    `darwin-nix-rebuild status` on macOS). Check that `repository` identifies
    this checkout. A rebuild includes all tracked working-tree changes, not only
@@ -47,9 +48,13 @@ does not authorize a rebuild. This workflow targets the local desktop host
      launchctl managername  # must print Aqua
      ```
 
-4. Run `<helper> start` once. Read the returned `started` and `busy` fields,
-   then check status. The helper does not start a new rebuild when Git is clean;
-   report that result without making dummy changes.
+4. Run `<helper> start` once (or `<helper> start --allow-clean` when activating a
+   clean checkout after committing verified changes). Read the returned
+   `started` and `busy` fields, then check status. Without `--allow-clean`, the
+   helper refuses to start when Git is clean; never make dummy edits just to
+   dirty the working tree — pass `--allow-clean` (supported by both
+   `noctalia-nix-rebuild` and `darwin-nix-rebuild`) or report the clean status
+   if no clean-checkout activation was intended.
 
 Use the helper's installed configuration and entry point. If it is missing
 (e.g. before the first activation that installs it), points at another

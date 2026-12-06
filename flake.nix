@@ -1484,6 +1484,27 @@
                 grep -Fq "window.__tylerGChatPreviewHooked = \"$version\";" ${configuredScript}
                 touch "$out"
               '';
+          tyler-config =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              configuredToml = hostHome.xdg.configFile."tyler/config.toml".source;
+              tylerctl = inputs.tyler.packages.${system}.tylerctl;
+            in
+            pkgs.runCommand "check-tyler-config"
+              {
+                nativeBuildInputs = [ tylerctl ];
+              }
+              ''
+                test -f ${configuredToml}
+                tylerctl check-config ${configuredToml}
+                touch "$out"
+              '';
           fastfetch-wrapper =
             let
               hostHome =
