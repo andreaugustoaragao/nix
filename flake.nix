@@ -1407,6 +1407,36 @@
                   self.nixosConfigurations.prl-dev-vm
               ).config.home-manager.users.aragao.home.packages
           );
+          fastfetch-wrapper =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              ffPkg = builtins.head (builtins.filter (p: (p.name or "") == "fastfetch") hostHome.home.packages);
+              ffCfg = hostHome.xdg.configFile."fastfetch/config.jsonc".source;
+              greeting = hostHome.xdg.configFile."fish/functions/fish_greeting.fish".source;
+            in
+            pkgs.runCommand "check-fastfetch-wrapper"
+              {
+                nativeBuildInputs = [
+                  pkgs.go
+                  pkgs.fish
+                ];
+              }
+              ''
+                export HOME="$TMPDIR"
+                export GOCACHE="$TMPDIR/go-cache"
+                export GOPATH="$TMPDIR/go"
+                export FASTFETCH_BIN="${ffPkg}/bin/fastfetch"
+                export FASTFETCH_CFG="${ffCfg}"
+                export FISH_GREETING="${greeting}"
+                go test -v ${self.outPath}/home/cli/fastfetch-wrapper_test.go
+                touch "$out"
+              '';
           agent-browser-viewer =
             let
               hostHome =

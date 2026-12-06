@@ -7,7 +7,7 @@
   # wallpapers is exposed via _module.args by home/desktop/wallpapers.nix,
   # which is only loaded on graphical hosts. On tala (server) and mac-work
   # (darwin), the desktop module is skipped, so wallpapers is absent —
-  # fall back to stock fastfetch (built-in distro logo) on those hosts.
+  # wide terminals fall back to the built-in distro logo on those hosts.
   wallpapers ? null,
   ...
 }:
@@ -18,47 +18,92 @@ let
   # Logos to rotate through on each invocation. Each entry carries its
   # own width/height so portrait and landscape sources render at the
   # right aspect ratio — terminal cells are roughly 2× taller than wide.
-  logos = [
-    {
-      # Kameido Plum Park — portrait ukiyo-e (~2041×3000).
-      path = "${wallpapers}/share/wallpapers/kameido-plum-park.jpg";
-      width = 38;
-      height = 28;
-    }
-  ]
-  ++ lib.optionals (!personalOnly) [
-    {
-      # Avaya HQ — landscape photo (1168×880).
-      path = "${wallpapers}/share/wallpapers/avaya-hq.png";
-      width = 50;
-      height = 19;
-    }
-  ];
+  logos = lib.optionals (wallpapers != null) (
+    [
+      {
+        # Kameido Plum Park — portrait ukiyo-e (~2041×3000).
+        path = "${wallpapers}/share/wallpapers/kameido-plum-park.jpg";
+        width = 38;
+        height = 28;
+      }
+    ]
+    ++ lib.optionals (!personalOnly) [
+      {
+        # Avaya HQ — landscape photo (1168×880).
+        path = "${wallpapers}/share/wallpapers/avaya-hq.png";
+        width = 50;
+        height = 19;
+      }
+    ]
+  );
 
   logoEntries = builtins.concatStringsSep "\n    " (
     map (l: "'${l.path}|${toString l.width}|${toString l.height}'") logos
   );
 
-  # Wrapper exposed as `fastfetch` on PATH. Picks one logo at random per
-  # invocation, then exec's the real fastfetch with --logo / --logo-width
-  # / --logo-height set accordingly. Trailing "$@" lets ad-hoc CLI flags
-  # still flow through; a user-supplied --logo later in argv wins because
-  # fastfetch takes the last occurrence.
-  fastfetchWrapper = pkgs.writeShellScriptBin "fastfetch" ''
-    LOGOS=(
-      ${logoEntries}
-    )
-    IFS='|' read -r logo_path logo_width logo_height <<<"''${LOGOS[$((RANDOM % ''${#LOGOS[@]}))]}"
-    exec ${fastfetchPkg}/bin/fastfetch \
-      --logo "$logo_path" \
-      --logo-width "$logo_width" \
-      --logo-height "$logo_height" \
-      "$@"
-  '';
+  wideThreshold = if wallpapers != null then "105" else "95";
+
+  # Wrapper exposed as `fastfetch` on PATH. Adapts logo selection to the
+  # current terminal width so narrow panes (Herdr tabs, Hyprland splits)
+  # don't wrap art across module lines:
+  #   < 80 cols:              --logo none (module text fits in ~46 cols)
+  #   80 .. wideThreshold-1:  --logo-type small (~65 cols total)
+  #   >= wideThreshold (or non-TTY): random wallpaper logo on graphical
+  #                           hosts, stock built-in distro logo elsewhere.
+  # Explicit user logo flags in "$@" bypass automatic logo selection.
+  fastfetchWrapper = pkgs.writeShellApplication {
+    name = "fastfetch";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      for arg in "$@"; do
+        case "$arg" in
+          -l|--logo|--logo=*|--logo-type|--logo-type=*|--file|--file=*|--file-raw|--file-raw=*|--data|--data=*|--data-raw|--data-raw=*|--raw|--raw=*|--sixel|--sixel=*|--kitty|--kitty=*|--kitty-direct|--kitty-direct=*|--kitty-icat|--kitty-icat=*|--iterm|--iterm=*|--chafa|--chafa=*)
+            exec ${fastfetchPkg}/bin/fastfetch "$@"
+            ;;
+        esac
+      done
+
+      cols=""
+      if [ -t 1 ] && { read -r _ cols < <(stty size <&3 2>/dev/null); } 3>&1; then
+        :
+      elif [ -t 0 ] && read -r _ cols < <(stty size 2>/dev/null); then
+        :
+      elif [ -n "''${COLUMNS:-}" ]; then
+        cols="$COLUMNS"
+      fi
+
+      if [[ "$cols" =~ ^[0-9]+$ ]] && [ "$cols" -gt 0 ]; then
+        if [ "$cols" -lt 80 ]; then
+          exec ${fastfetchPkg}/bin/fastfetch --logo none "$@"
+        elif [ "$cols" -lt ${wideThreshold} ]; then
+          exec ${fastfetchPkg}/bin/fastfetch --logo-type small --logo-padding-right 3 "$@"
+        fi
+      fi
+
+      ${
+        if wallpapers != null then
+          ''
+            LOGOS=(
+              ${logoEntries}
+            )
+            IFS='|' read -r logo_path logo_width logo_height <<<"''${LOGOS[$((RANDOM % ''${#LOGOS[@]}))]}"
+            exec ${fastfetchPkg}/bin/fastfetch \
+              --logo "$logo_path" \
+              --logo-width "$logo_width" \
+              --logo-height "$logo_height" \
+              "$@"
+          ''
+        else
+          ''
+            exec ${fastfetchPkg}/bin/fastfetch "$@"
+          ''
+      }
+    '';
+  };
 in
 {
   home.packages = [
-    (if wallpapers != null then fastfetchWrapper else fastfetchPkg)
+    fastfetchWrapper
     pkgs.chafa
     pkgs.fortune
     pkgs.lolcat
@@ -75,6 +120,9 @@ in
           "right": 6,
           "left": 2
         }
+      },
+      "display": {
+        "disableLinewrap": true
       },
       "modules": [
         "break",

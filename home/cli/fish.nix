@@ -216,15 +216,20 @@ in
       fish_greeting = {
         description = "Show fastfetch and colorful fortune on startup";
         body = ''
-          # Display system information first
-          fastfetch
+          # Skip fastfetch inside Herdr terminals (narrow sidebar panes and
+          # frequent tab creation); keep the fortune below.
+          set -l showed_fastfetch 0
+          if test -z "$HC_TERMINAL_ID"
+            fastfetch
+            set showed_fastfetch 1
+          end
 
           # Display a colorful random fortune below
           if command -v fortune >/dev/null 2>&1 && command -v lolcat >/dev/null 2>&1
-            echo
+            test $showed_fastfetch -eq 1 && echo
             fortune | lolcat
           else if command -v fortune >/dev/null 2>&1
-            echo
+            test $showed_fastfetch -eq 1 && echo
             fortune
           end
         '';
