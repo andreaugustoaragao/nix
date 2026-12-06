@@ -21,9 +21,10 @@ var (
 	mdLinkRe         = regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)`)
 	pythonShebangRe  = regexp.MustCompile(`^#!.*\bpython[0-9.]*\b`)
 	inlinePythonRe         = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
-	xdphCustomPickerLineRe = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
-	xdphStablePickerPathRe = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
-	writeShellScriptBinRe  = regexp.MustCompile(`\bwriteShellScriptBin\b`)
+	xdphCustomPickerLineRe   = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
+	xdphStablePickerPathRe   = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
+	writeShellScriptBinRe    = regexp.MustCompile(`\bwriteShellScriptBin\b`)
+	inlineUserscriptHeaderRe = regexp.MustCompile(`//\s*==UserScript==`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -138,6 +139,12 @@ func checkNixFiles(root string) []string {
 						rel, lineno, val,
 					))
 				}
+			}
+			if rel == "home/desktop/tyler.nix" && inlineUserscriptHeaderRe.MatchString(raw) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-inline-tyler-userscript] Source Tyler userscripts from `inputs.tyler.packages.<system>.userscripts` (or an external file) instead of inlining `// ==UserScript==` inside `home/desktop/tyler.nix`.",
+					rel, lineno,
+				))
 			}
 		}
 		return nil

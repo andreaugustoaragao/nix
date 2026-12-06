@@ -1407,6 +1407,35 @@
                   self.nixosConfigurations.prl-dev-vm
               ).config.home-manager.users.aragao.home.packages
           );
+          tyler-userscripts =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              configuredScript =
+                hostHome.xdg.configFile."tyler/userscripts/google-chat-preview-click.user.js".source;
+              upstreamScript = "${
+                inputs.tyler.packages.${system}.userscripts
+              }/share/tyler/userscripts/google-chat-preview-click.user.js";
+            in
+            pkgs.runCommand "check-tyler-userscripts"
+              {
+                nativeBuildInputs = [ pkgs.diffutils ];
+              }
+              ''
+                test -f ${configuredScript}
+                test -f ${upstreamScript}
+                cmp -s ${configuredScript} ${upstreamScript}
+                grep -q '^// ==UserScript==' ${configuredScript}
+                version="$(sed -n 's|^// @version[[:space:]]\{1,\}\([^[:space:]]*\)[[:space:]]*$|\1|p' ${configuredScript} | head -n1)"
+                test -n "$version"
+                grep -Fq "window.__tylerGChatPreviewHooked = \"$version\";" ${configuredScript}
+                touch "$out"
+              '';
           fastfetch-wrapper =
             let
               hostHome =

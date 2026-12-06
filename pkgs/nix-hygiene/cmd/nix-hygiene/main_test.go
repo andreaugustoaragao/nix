@@ -288,3 +288,32 @@ func TestWriteShellScriptBinShellcheckGate(t *testing.T) {
 		t.Fatalf("expected [stale-shellcheck-baseline], got:\n%s", joined)
 	}
 }
+
+func TestCatchesInlineTylerUserscript(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	// Sourcing the userscript from the tyler flake package passes cleanly.
+	writeFixture(t, root, "home/desktop/tyler.nix", `{ inputs, pkgs, ... }: {
+  xdg.configFile."tyler/userscripts/google-chat-preview-click.user.js".source =
+    "${inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.userscripts}/share/tyler/userscripts/google-chat-preview-click.user.js";
+}
+`)
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected external userscript source in home/desktop/tyler.nix to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Inlining a // ==UserScript== block in home/desktop/tyler.nix fails [no-inline-tyler-userscript].
+	writeFixture(t, root, "home/desktop/tyler.nix", `{ ... }: {
+  xdg.configFile."tyler/userscripts/google-chat-preview-click.user.js".text = ''
+    // ==UserScript==
+    // @name Demo
+    // ==/UserScript==
+  '';
+}
+`)
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "home/desktop/tyler.nix:3: [no-inline-tyler-userscript]") {
+		t.Fatalf("expected [no-inline-tyler-userscript] in errors, got:\n%s", joined)
+	}
+}
