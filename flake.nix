@@ -1671,6 +1671,7 @@
             in
             assert wsTylerLocal.model == wsLocal.id;
             assert wsTylerLocal.max_tokens == wsLocal.maxTokens;
+            assert wsTylerLocal.context_window == wsLocal.contextWindow;
             assert wsTylerLocal.vision == builtins.elem "image" wsLocal.input;
             pkgs.runCommand "check-local-llm-model-parity" { } ''
               grep -Eq "^export FULCRUM_LOCAL_LLM_MODEL=['\"]?${wsLocal.id}['\"]?$" ${wsFulcrumStart}

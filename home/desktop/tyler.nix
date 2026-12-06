@@ -54,6 +54,11 @@ let
         default = null;
         description = "Optional maximum completion tokens per turn.";
       };
+      context_window = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 256 10000000);
+        default = null;
+        description = "Optional model context window size in tokens for :agent context-usage telemetry.";
+      };
     };
   };
   siteRuleType = lib.types.submodule {
@@ -285,6 +290,21 @@ in
         default = 420;
         description = "Docked right-hand agent drawer width in pixels.";
       };
+      show_context_usage = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Show optional context-window token usage telemetry in the :agent drawer footer.";
+      };
+      show_usage_limits = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Show optional provider usage-left / rate-limit telemetry in the :agent drawer footer.";
+      };
+      semantic_coloring = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Apply semantic color styling to Markdown headings, bold/italic, code, blockquotes, and links in :agent assistant responses.";
+      };
       mcp_enabled = lib.mkOption {
         type = lib.types.bool;
         default = false;
@@ -309,6 +329,7 @@ in
             model = "qwen4-35b-a3b-local";
             vision = true;
             max_tokens = 32768;
+            context_window = 262144;
           };
         };
         description = "Declarative secret-free LLM provider entries for Tyler's [agent.providers.<name>].";
@@ -333,6 +354,7 @@ in
             api_key_env
             vision
             max_tokens
+            context_window
             ;
         }
       ) cfg.agent.providers;
@@ -416,6 +438,9 @@ in
             include_screenshots
             persist_history
             drawer_width_px
+            show_context_usage
+            show_usage_limits
+            semantic_coloring
             mcp_enabled
             mcp_allow_ephemeral_tabs
             mcp_allow_authoring
