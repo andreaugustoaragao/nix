@@ -1407,6 +1407,44 @@
                   self.nixosConfigurations.prl-dev-vm
               ).config.home-manager.users.aragao.home.packages
           );
+          agent-browser-viewer =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              togglePkg = builtins.head (
+                builtins.filter (p: (p.name or "") == "agent-browser-toggle") hostHome.home.packages
+              );
+              viewerPkg = builtins.head (
+                builtins.filter (p: (p.name or "") == "agent-browser-viewer") hostHome.home.packages
+              );
+              hyprConf = hostHome.xdg.configFile."hypr/hyprland.conf".source;
+            in
+            pkgs.runCommand "check-agent-browser-viewer"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.go
+                  pkgs.jq
+                  pkgs.util-linux
+                ];
+              }
+              ''
+                export HOME="$TMPDIR"
+                export CGO_ENABLED=0
+                export GOCACHE="$TMPDIR/go-cache"
+                export GOPATH="$TMPDIR/go"
+                export AGENT_BROWSER_TOGGLE="${togglePkg}/bin/agent-browser-toggle"
+                export AGENT_BROWSER_VIEWER="${viewerPkg}/bin/agent-browser-viewer"
+                export HYPRLAND_CONF="${hyprConf}"
+                go test -v ${self.outPath}/home/desktop/agent-browsers-viewer_test.go
+                touch "$out"
+              '';
           drv-isolation =
             let
               vaultPkg = self.packages.${system}.fulcrum-vault-v2;

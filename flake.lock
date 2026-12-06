@@ -33,11 +33,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796514960,
-        "narHash": "sha256-pHxGmbKwOqfTtqzb2dP7YXUAUtyQ57bjzykFr3RW/MU=",
+        "lastModified": 1796518621,
+        "narHash": "sha256-loKO1EC/e8X0AaUJBZYbP7NI5RIBsSfjNVpLEbUWW0M=",
         "ref": "main",
-        "rev": "cc4aadcee52519d879bf1942a02ab3601c9b6646",
-        "revCount": 1,
+        "rev": "5b0afaa99a2d434639336095668b45e12e8a13e8",
+        "revCount": 2,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/browser-task.git"
       },
