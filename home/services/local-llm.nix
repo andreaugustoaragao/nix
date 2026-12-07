@@ -2,6 +2,7 @@
   config,
   pkgs,
   lib,
+  hostName ? "",
   isWorkstation,
   isDarwinHost ? false,
   ...
@@ -33,13 +34,17 @@ let
   # other Host names, so the managed profile lists mac-work.local in
   # allowed_hosts. Without that, the VM client gets 403 before any
   # image is read.
+  # prl-dev-vm also publishes this upstream on 127.0.0.1:8080. Tyler
+  # rejects plain HTTP except on loopback, so its provider uses that
+  # socket while Pi keeps the direct URL below.
+  remoteLlm = "mac-work.local:8080";
   baseUrl =
     if isWorkstation then
       "http://127.0.0.1:8080/v1"
     else if isDarwinHost then
       "http://10.211.55.2:8080/v1"
     else
-      "http://mac-work.local:8080/v1";
+      "http://${remoteLlm}/v1";
 
   # ===== Workstation-only: Strata HIP gfx1100 engine + systemd service =====
 
@@ -391,6 +396,23 @@ in
         };
       }
     ];
+  };
+
+  # Tyler on prl-dev-vm can only call loopback HTTP. This activated
+  # socket is the workstation's 127.0.0.1:8080 address, forwarded to
+  # mac-work's LaunchAgent. Pi continues to use `baseUrl` directly.
+  systemd.user.sockets.local-llm-forward = lib.mkIf (hostName == "prl-dev-vm") {
+    Unit.Description = "Loopback endpoint for the mac-work local LLM";
+    Socket.ListenStream = [ "127.0.0.1:8080" ];
+    Install.WantedBy = [ "sockets.target" ];
+  };
+  systemd.user.services.local-llm-forward = lib.mkIf (hostName == "prl-dev-vm") {
+    Unit.Description = "Forward loopback :8080 to the mac-work local LLM";
+    Service = {
+      ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${remoteLlm}";
+      NoNewPrivileges = true;
+      Restart = "on-failure";
+    };
   };
 
   # Server-side systemd unit — only on workstation. On VM hosts the

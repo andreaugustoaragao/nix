@@ -8,10 +8,16 @@
 }:
 
 let
-  # whisper.cpp 1.8.4 serializes a null language name after VAD rejects a
-  # silent request, crashing the server and any concurrent transcription.
+  # whisper.cpp 1.8.4+ fixes:
+  # 1. Serializing a null language name after VAD rejects a silent request crashes the server.
+  # 2. whisper_full / whisper_full_parallel skip whisper_vad when params.vad == false without
+  #    clearing state->has_vad_segments / vad_segments / vad_mapping_table, leaking the prior
+  #    request's VAD timestamps into subsequent vad=false requests (e.g. refinement clips).
   whisperServerPkg = pkgs.whisper-cpp.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ../../pkgs/whisper-server-empty-language.patch ];
+    patches = (old.patches or [ ]) ++ [
+      ../../pkgs/whisper-server-empty-language.patch
+      ../../pkgs/whisper-server-reset-vad-state.patch
+    ];
   });
 
   # Reuse the workstation's whisper-cpp model cache layout

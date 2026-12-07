@@ -186,7 +186,7 @@ let
         working_dir = "${cfg.notesDir}"
         allow_network = true
         unattended = true
-        timeout_sec = 900
+        timeout_sec = 3600
         memory_max_mb = 1024
         intake_state_dir = "${cfg.stateRoot}/work-intake"
         action_locks_dir = "${cfg.stateRoot}/app/action-locks"
@@ -444,6 +444,17 @@ in
         defaultPkg = cfg.package;
       })
     ]
+    ++ lib.optionals useSqliteWorkIntakeRunner [
+      (pkgs.writeShellApplication {
+        name = "work-intake-cli";
+        text = ''
+          export FULCRUM_WORK_INTAKE_STATE_DIR="''${FULCRUM_WORK_INTAKE_STATE_DIR:-${cfg.stateRoot}/work-intake}"
+          export FULCRUM_V2_STATE_DIR="''${FULCRUM_V2_STATE_DIR:-${cfg.stateRoot}/app}"
+          export FULCRUM_SCHEDULER_STATE_DIR="''${FULCRUM_SCHEDULER_STATE_DIR:-${cfg.stateRoot}/ai-task-scheduler}"
+          exec ${lib.escapeShellArg sqliteWorkIntakeRunner} "$@"
+        '';
+      })
+    ]
     ++ lib.optionals (cfg.workIntakePackage != null) [
       (mkActiveBinWrapper {
         name = "work-intake";
@@ -451,7 +462,6 @@ in
         defaultPkg = cfg.workIntakePackage;
       })
     ];
-
     xdg.configFile."shared-vault/v2-connection.json".text = builtins.toJSON {
       version = 2;
       inherit (cfg) vaultId;

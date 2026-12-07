@@ -1501,6 +1501,7 @@
               previewSites = previewDownloads.sites;
               chatFormats = previewSites."https://chat.google.com/*".formats;
               gmailChatFormats = previewSites."https://mail.google.com/chat/*".formats;
+              tylerLocal = hostHome.my.tyler.agent.providers.local;
             in
             assert defaultFormats != [ ];
             assert previewSites ? "https://chat.google.com/*";
@@ -1510,6 +1511,11 @@
             assert pkgs.lib.all (rule: rule.formats == null || rule.formats != [ ]) (
               builtins.attrValues previewSites
             );
+            assert hostHome.my.tyler.agent.default_provider == "local";
+            assert tylerLocal.base_url == "http://127.0.0.1:8080/v1";
+            assert tylerLocal.model == "qwen4-35b-a3b-local";
+            assert tylerLocal.vision;
+            assert (hostHome.systemd.user.sockets ? local-llm-forward) == (system != "x86_64-linux");
             pkgs.runCommand "check-tyler-config"
               {
                 nativeBuildInputs = [ tylerctl ];

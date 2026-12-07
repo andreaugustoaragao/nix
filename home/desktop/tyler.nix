@@ -5,10 +5,14 @@
   pkgs,
   useTyler ? false,
   isWorkstation ? false,
+  hostName ? "",
   ...
 }:
 let
   cfg = config.my.tyler;
+  # Workstation serves Strata on loopback. prl-dev-vm reaches mac-work
+  # through local-llm-forward, because Tyler rejects non-loopback HTTP.
+  localLlmAgent = isWorkstation || hostName == "prl-dev-vm";
   agentProviderType = lib.types.submodule {
     options = {
       kind = lib.mkOption {
@@ -250,7 +254,7 @@ in
       };
       default_provider = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
-        default = if isWorkstation then "local" else null;
+        default = if localLlmAgent then "local" else null;
         description = "Default provider key under my.tyler.agent.providers.";
       };
       trust_level = lib.mkOption {
@@ -327,7 +331,7 @@ in
       };
       providers = lib.mkOption {
         type = lib.types.attrsOf agentProviderType;
-        default = lib.optionalAttrs isWorkstation {
+        default = lib.optionalAttrs localLlmAgent {
           local = {
             kind = "openai_compat";
             base_url = "http://127.0.0.1:8080/v1";

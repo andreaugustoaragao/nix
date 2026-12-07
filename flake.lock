@@ -33,11 +33,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796518621,
-        "narHash": "sha256-loKO1EC/e8X0AaUJBZYbP7NI5RIBsSfjNVpLEbUWW0M=",
+        "lastModified": 1796597275,
+        "narHash": "sha256-vDr/thcfrq95KWrmKGUPF++e+qNs2JWhpckpZ0fd/Pw=",
         "ref": "main",
-        "rev": "5b0afaa99a2d434639336095668b45e12e8a13e8",
-        "revCount": 2,
+        "rev": "8988395371272699a26cd67d03ebe1e4bfc7ef38",
+        "revCount": 3,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/browser-task.git"
       },
@@ -54,11 +54,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796527152,
-        "narHash": "sha256-O4DZhTdzoris4WWopo6TYEGQXbUHtfblmPZcXhNmGXk=",
+        "lastModified": 1796668322,
+        "narHash": "sha256-wbuT2wiEEaZfSdOLquF4g8FSjxosSUbMfON0COapb7I=",
         "ref": "main",
-        "rev": "441c6dc197cf6ee1d1305b78e8ac34775ccd6596",
-        "revCount": 12,
+        "rev": "6a4fd7d5b5e3b54530018832728835d721a46c99",
+        "revCount": 15,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
       },

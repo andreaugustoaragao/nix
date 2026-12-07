@@ -296,7 +296,7 @@ in
         "FULCRUM_WEB_DIST_DIR=${projectRoot}/v2/web/dist"
         "FULCRUM_PACKAGE_ROOT=${projectRoot}"
         "FULCRUM_LOCAL_PORT=${localPort}"
-        "FULCRUM_WORK_INTAKE_STATE_DIR=${config.xdg.dataHome}/fulcrum-v2/work-intake"
+        "FULCRUM_WORK_INTAKE_STATE_DIR=${vaultV2.stateRoot}/work-intake"
       ]
       ++ lib.optionals (packagedRelease != null && (vaultV2.workIntakePackage or null) != null) [
         "FULCRUM_WORK_INTAKE_CLI=${vaultV2.workIntakePackage}/bin/work-intake"

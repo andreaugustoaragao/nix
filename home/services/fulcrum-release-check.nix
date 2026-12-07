@@ -43,6 +43,8 @@ let
               enable = mode == "v2";
               package = vaultPkg;
               fulcrumRelease = if mode == "v2" then appPkg else null;
+              # Same layout as my.vaultV2.stateRoot in vault-v2.nix.
+              stateRoot = "${fixtureHome}/.local/share/fulcrum-v2";
             };
           };
         }
@@ -60,6 +62,9 @@ let
 in
 assert builtins.elem "FULCRUM_HOST=127.0.0.1" workstationV2.Service.Environment;
 assert builtins.elem "FULCRUM_LOCAL_PORT=${shortcutPort}" workstationV2.Service.Environment;
+assert builtins.elem
+  "FULCRUM_WORK_INTAKE_STATE_DIR=${fixtureHome}/.local/share/fulcrum-v2/work-intake"
+  packagedV2.Service.Environment;
 assert builtins.elem "reloadSystemd" workstationPromotion.after;
 assert lib.hasInfix " apply " workstationPromotion.data;
 assert lib.hasInfix "--verify-port ${shortcutPort}" workstationPromotion.data;

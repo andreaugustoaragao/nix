@@ -1,16 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
-# Git writes the refs being pushed to stdin. Building git-pre-push-guard via
-# `nix run` can consume that stream, so the guard would see no updates and
-# allow the push. Save stdin, build with stdin closed, then run the guard.
-input_file=$(mktemp)
-trap 'rm -f "$input_file"' EXIT
-cat > "$input_file"
-
+# Prefer an installed guard. Otherwise build with stdin closed and exec that
+# binary, so the pre-push ref list stays on FD 0. `nix run` is not used, and
+# there is no temp file: exec would skip an EXIT trap that tried to remove one.
 if command -v git-pre-push-guard >/dev/null 2>&1; then
-  exec git-pre-push-guard "$@" < "$input_file"
+  exec git-pre-push-guard "$@"
 fi
 
-nix build --builders '' --no-link .#git-pre-push-guard </dev/null
-exec nix run --builders '' .#git-pre-push-guard -- "$@" < "$input_file"
+guard=$(nix build --builders '' --no-link --print-out-paths .#git-pre-push-guard </dev/null)
+exec "$guard/bin/git-pre-push-guard" "$@"

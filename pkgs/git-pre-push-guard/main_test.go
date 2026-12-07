@@ -311,7 +311,7 @@ func TestFlakeCheckErrorBlocksPush(t *testing.T) {
 	}
 }
 
-func TestPrePushHookPreservesStdinAcrossNixBuild(t *testing.T) {
+func TestPrePushHookExecsBuiltGuardWithStdin(t *testing.T) {
 	hook, err := filepath.Abs(filepath.Join("..", "..", ".githooks", "pre-push"))
 	if err != nil {
 		t.Fatal(err)
@@ -322,19 +322,24 @@ func TestPrePushHookPreservesStdinAcrossNixBuild(t *testing.T) {
 
 	logDir := t.TempDir()
 	bin := t.TempDir()
+	guardRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(guardRoot, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	guardScript := fmt.Sprintf("#!/bin/sh\ncat > %q\n", filepath.Join(logDir, "guard-stdin"))
+	if err := os.WriteFile(filepath.Join(guardRoot, "bin", "git-pre-push-guard"), []byte(guardScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	nixScript := fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$*" >> %q/args
+printf '%%s\n' "$*" >> %q
 if [ "$1" = build ]; then
-  cat > %q/build-stdin
-  exit 0
-fi
-if [ "$1" = run ]; then
-  cat > %q/run-stdin
+  cat > %q
+  printf '%%s\n' %q
   exit 0
 fi
 echo "unexpected nix args: $*" >&2
 exit 1
-`, logDir, logDir, logDir)
+`, filepath.Join(logDir, "args"), filepath.Join(logDir, "build-stdin"), guardRoot)
 	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(nixScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -347,6 +352,13 @@ exit 1
 	if err != nil {
 		t.Fatalf("hook failed: %v\n%s", err, out)
 	}
+	args, err := os.ReadFile(filepath.Join(logDir, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "--print-out-paths") || strings.Contains(string(args), "run") {
+		t.Fatalf("expected nix build --print-out-paths and no nix run, args:\n%s", args)
+	}
 	buildStdin, err := os.ReadFile(filepath.Join(logDir, "build-stdin"))
 	if err != nil {
 		t.Fatal(err)
@@ -354,12 +366,12 @@ exit 1
 	if len(buildStdin) != 0 {
 		t.Fatalf("nix build saw pre-push stdin:\n%s", buildStdin)
 	}
-	runStdin, err := os.ReadFile(filepath.Join(logDir, "run-stdin"))
+	guardStdin, err := os.ReadFile(filepath.Join(logDir, "guard-stdin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(runStdin) != payload {
-		t.Fatalf("nix run stdin = %q, want %q", runStdin, payload)
+	if string(guardStdin) != payload {
+		t.Fatalf("guard stdin = %q, want %q", guardStdin, payload)
 	}
 }
 

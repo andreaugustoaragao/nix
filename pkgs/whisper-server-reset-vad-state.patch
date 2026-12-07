@@ -1,0 +1,34 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -6819,6 +6819,7 @@
+     int filtered_n_samples = 0;
+ 
+     // Clear any existing mapping table
++    state->vad_segments.clear();
+     state->vad_mapping_table.clear();
+     state->has_vad_segments = false;
+ 
+@@ -7962,6 +7963,11 @@
+         }
+         samples = vad_samples.data();
+         n_samples = vad_samples.size();
++    } else {
++        // Clear stale VAD timestamp mappings from any earlier vad=true request.
++        ctx->state->has_vad_segments = false;
++        ctx->state->vad_segments.clear();
++        ctx->state->vad_mapping_table.clear();
+     }
+     return whisper_full_with_state(ctx, ctx->state, params, samples, n_samples);
+ }
+@@ -7989,6 +7995,11 @@
+         }
+         samples = vad_samples.data();
+         n_samples = vad_samples.size();
++    } else {
++        // Clear stale VAD timestamp mappings from any earlier vad=true request.
++        ctx->state->has_vad_segments = false;
++        ctx->state->vad_segments.clear();
++        ctx->state->vad_mapping_table.clear();
+     }
+     int ret = 0;
+ 

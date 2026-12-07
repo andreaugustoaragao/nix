@@ -969,6 +969,15 @@ in
             echo "Current status: $(record-call status --json | jq -c '{status, outputDir, canStartRecording}')"
           fi
           ;;
+        stream)
+          eng="$(current_engine)"
+          if [ "$eng" = "v2" ]; then
+            exec record-call-v2 stream "$@"
+          else
+            printf '{"code":"unsupported_v1_streaming","message":"Live utterance streaming requires call-recorder v2 (run: record-call-ab use v2)"}\n' >&2
+            exit 2
+          fi
+          ;;
         use)
           target="''${1:-}"
           if [ "$target" != "v1" ] && [ "$target" != "v2" ]; then
@@ -1015,7 +1024,7 @@ in
           fi
           ;;
         *)
-          echo "Usage: record-call-ab <status | use v1|v2 | compare <dir> [--live]>" >&2
+          echo "Usage: record-call-ab <status | use v1|v2 | compare <dir> [--live] | stream --json [--from-seq N] [--recording-id ID]>" >&2
           exit 1
           ;;
       esac
