@@ -375,31 +375,19 @@ let
       startId = 11;
     });
 
-  dropdownWorkspaceRules =
-    lib.optional hasVitals {
-      workspace = "special:vitals";
-      on_created_empty = "vitals";
+  dropdownWorkspaceCommands =
+    lib.optionalAttrs hasVitals {
+      "special:vitals" = "vitals";
     }
-    ++ [
-      {
-        workspace = "special:vereda";
-        on_created_empty = fileManager;
-      }
-      {
-        workspace = "special:bitwarden";
-        on_created_empty = "bitwarden";
-      }
-      {
-        workspace = "special:agent-browser-accounts";
-        on_created_empty = "agent-browser-viewer --view-only accounts";
-      }
-    ]
-    ++ map (app: {
-      workspace = "special:${app.key}";
-      on_created_empty = webAppCommand app;
-    }) webDropdowns;
-  workspaceRules =
-    lib.optionals (hostName == "workstation") workstationWorkspaceRules ++ dropdownWorkspaceRules;
+    // {
+      "special:vereda" = fileManager;
+      "special:bitwarden" = "bitwarden";
+      "special:agent-browser-accounts" = "agent-browser-viewer --view-only accounts";
+    }
+    // builtins.listToAttrs (
+      map (app: lib.nameValuePair "special:${app.key}" (webAppCommand app)) webDropdowns
+    );
+  workspaceRules = lib.optionals (hostName == "workstation") workstationWorkspaceRules;
 
   hyprDropdown = pkgs.writeShellApplication {
     name = "hypr-dropdown";
@@ -598,14 +586,31 @@ in
       # polkit primitives. Mirrors home/desktop/niri.nix.
       # DMS is started as a systemd user unit bound to graphical-session.target
       # (see home/desktop/quickshell.nix), so no exec entry is needed here.
-      on = {
-        _args = [
-          "hyprland.start"
-          (mkLuaInline (
-            "function()\n" + lib.concatMapStrings (cmd: "  hl.exec_cmd(${toLua cmd})\n") startupCommands + "end"
-          ))
-        ];
-      };
+      on = [
+        {
+          _args = [
+            "hyprland.start"
+            (mkLuaInline (
+              "function()\n" + lib.concatMapStrings (cmd: "  hl.exec_cmd(${toLua cmd})\n") startupCommands + "end"
+            ))
+          ];
+        }
+        {
+          _args = [
+            "workspace.created"
+            (mkLuaInline ''
+              function(ws)
+                if not (ws and ws.is_empty) then return end
+                local commands = ${toLua dropdownWorkspaceCommands}
+                local cmd = commands[ws.name]
+                if cmd ~= nil then
+                  hl.exec_cmd(cmd, { workspace = ws.name .. " silent" })
+                end
+              end
+            '')
+          ];
+        }
+      ];
 
       # Environment variables (optimized for memory)
       env = [

@@ -99,6 +99,128 @@ func parseHyprRules(conf string) []hyprRule {
 	return rules
 }
 
+var deprecatedWorkspaceOnCreatedEmptyRe = regexp.MustCompile(`(?:\[\s*["']on_created_empty["']\s*\]|\bon_created_empty\b)\s*=`)
+
+func stripLuaComments(src string) string {
+	var out strings.Builder
+	out.Grow(len(src))
+	inQuote := byte(0)
+	for i := 0; i < len(src); i++ {
+		ch := src[i]
+		if inQuote != 0 {
+			out.WriteByte(ch)
+			if ch == '\\' && i+1 < len(src) {
+				i++
+				out.WriteByte(src[i])
+			} else if ch == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '-' && i+1 < len(src) && src[i+1] == '-' {
+			// Check for Lua long comment --[=*[
+			if i+2 < len(src) && src[i+2] == '[' {
+				j := i + 3
+				for j < len(src) && src[j] == '=' {
+					j++
+				}
+				if j < len(src) && src[j] == '[' {
+					eqCount := j - (i + 3)
+					closeSeq := "]" + strings.Repeat("=", eqCount) + "]"
+					if end := strings.Index(src[j+1:], closeSeq); end >= 0 {
+						for k := i; k < j+1+end+len(closeSeq); k++ {
+							if src[k] == '\n' {
+								out.WriteByte('\n')
+							}
+						}
+						i = j + end + len(closeSeq)
+						continue
+					}
+				}
+			}
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			if i < len(src) {
+				out.WriteByte('\n')
+			}
+			continue
+		}
+		out.WriteByte(ch)
+	}
+	return out.String()
+}
+
+func findDeprecatedWorkspaceOnCreatedEmpty(hyprConf string) []string {
+	cleaned := stripLuaComments(hyprConf)
+	var errs []string
+	for pos := 0; pos < len(cleaned); {
+		idx := strings.Index(cleaned[pos:], "hl.workspace_rule")
+		if idx < 0 {
+			break
+		}
+		cur := pos + idx + len("hl.workspace_rule")
+		if cur < len(cleaned) && (cleaned[cur] == '_' || (cleaned[cur] >= 'a' && cleaned[cur] <= 'z') || (cleaned[cur] >= 'A' && cleaned[cur] <= 'Z') || (cleaned[cur] >= '0' && cleaned[cur] <= '9')) {
+			pos = cur
+			continue
+		}
+		for cur < len(cleaned) && (cleaned[cur] == ' ' || cleaned[cur] == '\t' || cleaned[cur] == '\n' || cleaned[cur] == '\r') {
+			cur++
+		}
+		if cur < len(cleaned) && cleaned[cur] == '(' {
+			cur++
+			for cur < len(cleaned) && (cleaned[cur] == ' ' || cleaned[cur] == '\t' || cleaned[cur] == '\n' || cleaned[cur] == '\r') {
+				cur++
+			}
+		}
+		if cur >= len(cleaned) || cleaned[cur] != '{' {
+			pos = cur
+			continue
+		}
+		start := cur
+		depth := 0
+		inQuote := byte(0)
+		for cur < len(cleaned) {
+			c := cleaned[cur]
+			if inQuote != 0 {
+				if c == '\\' && cur+1 < len(cleaned) {
+					cur += 2
+					continue
+				}
+				if c == inQuote {
+					inQuote = 0
+				}
+			} else {
+				switch c {
+				case '"', '\'':
+					inQuote = c
+				case '{':
+					depth++
+				case '}':
+					depth--
+					if depth == 0 {
+						body := cleaned[start : cur+1]
+						if deprecatedWorkspaceOnCreatedEmptyRe.MatchString(body) {
+							errs = append(errs, fmt.Sprintf("deprecated on_created_empty in hl.workspace_rule: %s", strings.TrimSpace(body)))
+						}
+						cur++
+						goto nextRule
+					}
+				}
+			}
+			cur++
+		}
+	nextRule:
+		pos = cur
+	}
+	return errs
+}
+
 func parseNiriRules(conf string) []niriRule {
 	var rules []niriRule
 	lines := strings.Split(conf, "\n")
@@ -225,9 +347,10 @@ func validateDropdownSpecs(specs []webAppCheckSpec, hyprConf, niriConf string) [
 			errs = append(errs, fmt.Sprintf("%s: Hyprland bind for %s missing --special %s --class %q",
 				app.Key, app.DropdownKey, app.Key, expectedPattern))
 		}
-		if !hasLineContainingAll(hyprConf, `["workspace"] = "special:`+app.Key+`"`) ||
-			!hasLineContainingAll(hyprConf, `["on_created_empty"] = "browser-app --class=`+expectedDropdownClass+` `) {
-			errs = append(errs, fmt.Sprintf("%s: Hyprland special workspace rule missing special:%s -> browser-app --class=%s",
+		if !strings.Contains(hyprConf, `hl.on("workspace.created"`) ||
+			!strings.Contains(hyprConf, `ws.is_empty`) ||
+			!hasLineContainingAll(hyprConf, `["special:`+app.Key+`"] = "browser-app --class=`+expectedDropdownClass+` `) {
+			errs = append(errs, fmt.Sprintf("%s: Hyprland workspace.created handler missing special:%s -> browser-app --class=%s",
 				app.Key, app.Key, expectedDropdownClass))
 		}
 
@@ -273,6 +396,7 @@ func validateDropdownSpecs(specs []webAppCheckSpec, hyprConf, niriConf string) [
 		}
 	}
 
+	errs = append(errs, findDeprecatedWorkspaceOnCreatedEmpty(hyprConf)...)
 	if !sawSeparate {
 		errs = append(errs, "expected at least one separateDropdown=true app in WEB_APPS_JSON")
 	}
@@ -316,5 +440,39 @@ func TestRejectsDropdownClassInLauncherExec(t *testing.T) {
 	errs := validateDropdownSpecs(mutated, hyprConf, niriConf)
 	if len(errs) == 0 {
 		t.Fatal("expected mutated launcher Exec with -dropdown --class to fail validation")
+	}
+}
+
+func TestRejectsDeprecatedWorkspaceOnCreatedEmpty(t *testing.T) {
+	// ExtraConfig / builtins.readFile style rule in generated hyprland.lua must fail.
+	badLua := `
+hl.workspace_rule({ workspace = "special:extra", on_created_empty = "foot" })
+hl.workspace_rule({
+  ["workspace"] = "special:quoted",
+  ["on_created_empty"] = "kitty",
+})
+`
+	if errs := findDeprecatedWorkspaceOnCreatedEmpty(badLua); len(errs) != 2 {
+		t.Fatalf("expected 2 deprecated on_created_empty errors, got %d: %v", len(errs), errs)
+	}
+
+	// Lua line/block comments and string mentions outside workspace_rule must pass.
+	goodLua := `
+-- hl.workspace_rule({ workspace = "special:commented", on_created_empty = "foot" })
+--[[
+hl.workspace_rule({
+  ["workspace"] = "special:block",
+  ["on_created_empty"] = "kitty",
+})
+]]
+hl.workspace_rule({
+  ["default"] = true,
+  ["monitor"] = "DP-1",
+  ["persistent"] = true,
+  ["workspace"] = "1",
+})
+`
+	if errs := findDeprecatedWorkspaceOnCreatedEmpty(goodLua); len(errs) != 0 {
+		t.Fatalf("expected commented/clean Lua to pass, got: %v", errs)
 	}
 }
