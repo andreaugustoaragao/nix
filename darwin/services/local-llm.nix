@@ -30,6 +30,49 @@ let
     '';
   };
 
+  # Strata v0.2.28 pieces that served the Mac vision trial:
+  # Control 0.1.75.2 and the Metal q4-lite engine 0.1.75.1.
+  # Both archives are flat and the binaries are Mach-O, so they are
+  # copied into place and not strip/fixup'd. The engine is started by
+  # absolute path from the profile; only Control's `strata` is on PATH.
+  strataControl = pkgs.stdenvNoCC.mkDerivation {
+    pname = "strata-control";
+    version = "0.1.75.2";
+    src = pkgs.fetchurl {
+      url = "https://github.com/Niko1221/Strata/releases/download/v0.2.28/strata-control-0.1.75.2-macos-arm64.tar.gz";
+      sha256 = "a324198c05f061f955b3f62283e97d9f6104f45b159064bf8d90e4f53d4488bb";
+    };
+    dontUnpack = true;
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      tar -xzf "$src" -C "$out"
+      runHook postInstall
+    '';
+  };
+
+  strataEngine = pkgs.stdenvNoCC.mkDerivation {
+    pname = "strata-q4-lite";
+    version = "0.1.75.1-metal";
+    src = pkgs.fetchurl {
+      url = "https://github.com/Niko1221/Strata/releases/download/v0.2.28/strata-q4-lite-0.1.75.1-macos-arm64-metal.tar.gz";
+      sha256 = "0a77ed0f35b95f894ae6e4d8a1249e34735eed6c156f7875ed823fb60764696f";
+    };
+    dontUnpack = true;
+    dontConfigure = true;
+    dontBuild = true;
+    dontFixup = true;
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out"
+      tar -xzf "$src" -C "$out"
+      runHook postInstall
+    '';
+  };
+
   model = {
     id = "qwen4-35b-a3b-local";
     name = "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
@@ -56,6 +99,14 @@ let
       sha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e";
       label = "vision projector (~861MiB)";
     };
+    mtp = {
+      repo = "strata-engine/Qwen4-35B-A3B-Strata";
+      hfRev = "e41f3637798568c4e0f7844bf14c217bbbe0f69e";
+      remote = "Qwen4-35B-A3B-MTP.strata";
+      file = "Qwen4-35B-A3B-MTP.strata";
+      sha256 = "a88c15d27b271bb379ff03755c49bea761d5c17ec55ddb0b3ef36e1a3eebcbc2";
+      label = "MTP draft layer (~358MiB)";
+    };
     contextWindow = 262144;
     maxTokens = 32768;
   };
@@ -64,9 +115,11 @@ let
   modelDir = "${homeDir}/.local/share/llm/models/${model.subdir}";
   artifactUrl =
     remote: "https://huggingface.co/${model.repo}/resolve/${model.hfRev}/${remote}?download=true";
+  mtpUrl = "https://huggingface.co/${model.mtp.repo}/resolve/${model.mtp.hfRev}/${model.mtp.remote}?download=true";
   shard1Path = "${modelDir}/${model.shard1.file}";
   shard2Path = "${modelDir}/${model.shard2.file}";
   mmprojPath = "${modelDir}/${model.mmproj.file}";
+  mtpStrataPath = "${modelDir}/${model.mtp.file}";
   # Parallels Shared-network host stub — the Mac's own IP on the
   # bridge100 interface (verified via `ifconfig` on mac-work). NOT
   # 10.211.55.1: that's the virtual router endpoint prl-dev-vm uses
@@ -76,6 +129,23 @@ let
   # hostile peers on public Wi-Fi have no route to 10.211.55.2.
   bindHost = "10.211.55.2";
   port = 8080;
+
+  # Prepared files stay under the user's home. The trunk sits beside
+  # the shards (where qwen4_split_gguf.py writes it). The pack is the
+  # canonical path; the first start symlinks the already-built trial
+  # pack instead of rewriting it while that server still has it mapped.
+  stateDir = "${homeDir}/.local/share/strata";
+  trialPack = "${homeDir}/.local/share/strata-vision-trial/pack-UD-Q4_K_XL";
+  packDir = "${stateDir}/pack-UD-Q4_K_XL";
+  trunkPath = "${modelDir}/trunk40.gguf";
+  profileBin = "${packDir}/profile.bin";
+  mtpDir = "${stateDir}/mtp";
+  mtpGgufPath = "${mtpDir}/mtp-q2_0.gguf";
+  mtpSourceFile = "${mtpDir}/mtp-source.txt";
+  mtpRtDir = "${mtpDir}/rt";
+  configPath = "${stateDir}/qwen4-ud-q4_k_xl.json";
+  serveLog = "${stateDir}/serve.log";
+  trialPlist = "${homeDir}/Library/LaunchAgents/net.faragao.local-llm-strata-trial.plist";
 
   # Download each artifact to `.tmp`, verify its pinned HF LFS SHA-256 via
   # hardware-accelerated OpenSSL before atomically promoting it into place,
@@ -141,19 +211,17 @@ let
       ${lib.escapeShellArg (artifactUrl model.mmproj.remote)} \
       ${lib.escapeShellArg model.mmproj.sha256} \
       ${lib.escapeShellArg model.mmproj.label}
+
+    fetch_and_verify \
+      ${lib.escapeShellArg mtpStrataPath} \
+      ${lib.escapeShellArg mtpUrl} \
+      ${lib.escapeShellArg model.mtp.sha256} \
+      ${lib.escapeShellArg model.mtp.label}
   '';
 
-  # Qwen4-35B-A3B UD-Q4_K_XL on Metal (M5 Max 128 GiB, sharing host with prl-dev-vm):
-  # Exclusive interleaved A/B (b13004, 4K/16K code prompts):
-  # - --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU keeps the
-  #   11.5 GB layer-2 PLE n-gram table lazily mmap'd on SSD, beating non-lazy
-  #   CPU/Metal placement on both prefill and decode while saving ~10.5 GiB RSS.
-  # - --ubatch-size 2048 (vs 512) raises prefill +19.2% at 4K/16K (~2.0-2.2K tok/s)
-  #   by giving M5 Max Metal 4 tensor tiles 4x more tokens per MoE expert dispatch.
-  # - --spec-type draft-mtp --spec-draft-n-max 2 --spec-draft-sampling probabilistic
-  #   raises temp=1.0 MTP acceptance from 44.6% -> 56.1% and sampled decode +12.6%
-  #   (~102 tok/s) while keeping greedy decode (~117 tok/s) and distribution exact.
-  startScript = pkgs.writeShellScript "local-llm-start" ''
+  # llama.cpp rollback. Same address as Strata, so stop
+  # net.faragao.local-llm before running local-llm-llama.
+  llamaStart = pkgs.writeShellScript "local-llm-llama-start" ''
     set -euo pipefail
     ${ensureModel}
     exec ${llama-cpp-metal}/bin/llama-server \
@@ -182,61 +250,226 @@ let
       --top-k 20 \
       --min-p 0.0
   '';
+
+  # Foreground `strata serve` for launchd. Preparation matches the
+  # GGUF install path (trunk view, then iq_pack --compat-bf16, then
+  # the uniform 40x256 profile) and is skipped when those outputs
+  # are already present. The hand-installed trial agent is retired
+  # only after `strata serve --plan` accepts the profile, so a
+  # rejected profile leaves the server that is serving now running.
+  startScript = pkgs.writeShellScript "local-llm-start" ''
+    set -euo pipefail
+    ${ensureModel}
+    mkdir -p ${lib.escapeShellArg stateDir}
+
+    py=${lib.escapeShellArg "${strataControl}/python/bin/python3"}
+    export PYTHONPATH=${lib.escapeShellArg "${strataControl}"}
+    trunk=${lib.escapeShellArg trunkPath}
+    pack=${lib.escapeShellArg packDir}
+    shard1=${lib.escapeShellArg shard1Path}
+
+    if [ ! -s "$trunk" ] || [ "$trunk" -ot "$shard1" ]; then
+      echo "Preparing the Qwen4 trunk view (one time) ..."
+      "$py" ${lib.escapeShellArg "${strataControl}/tools/qwen4_split_gguf.py"} \
+        --gguf "$shard1" \
+        --out "$trunk.partial"
+      mv "$trunk.partial" "$trunk"
+    fi
+
+    # The trial pack is the managed server's pack. dense.bin there is
+    # the converted weights (~810 MB), not a cache. A symlink keeps the
+    # running server's mapping intact; deleting the trial directory
+    # leaves this path dangling and the next start cannot open it.
+    if [ ! -e "$pack" ] && [ ! -L "$pack" ] \
+      && [ -f ${lib.escapeShellArg "${trialPack}/native_experts.txt"} ] \
+      && [ -f ${lib.escapeShellArg "${trialPack}/tokenizer/vocab.json"} ]; then
+      ln -s ${lib.escapeShellArg trialPack} "$pack"
+    fi
+    if [ ! -f "$pack/native_experts.txt" ] || [ ! -f "$pack/tokenizer/vocab.json" ]; then
+      echo "Preparing the Qwen4 expert pack (one time) ..."
+      "$py" ${lib.escapeShellArg "${strataControl}/tools/iq_pack.py"} \
+        --gguf "$trunk" \
+        --out "$pack" \
+        --compat-bf16
+    fi
+    if [ ! -s ${lib.escapeShellArg profileBin} ]; then
+      "$py" -c 'from strata_control.qwen4_family import write_uniform_profile; import sys; write_uniform_profile(sys.argv[1])' \
+        ${lib.escapeShellArg profileBin}
+    fi
+
+    mtp_strata=${lib.escapeShellArg mtpStrataPath}
+    mtp_dir=${lib.escapeShellArg mtpDir}
+    mtp_gguf=${lib.escapeShellArg mtpGgufPath}
+    mtp_source=${lib.escapeShellArg mtpSourceFile}
+    mtp_rt=${lib.escapeShellArg mtpRtDir}
+    draft_vocab_src=${lib.escapeShellArg "${strataControl}/data/draft_vocab.bin"}
+    if [ ! -s "$mtp_gguf" ] || [ "$mtp_gguf" -ot "$mtp_strata" ] \
+      || [ ! -f "$mtp_source" ] || [ "$(${pkgs.coreutils}/bin/cat "$mtp_source")" != "$mtp_strata" ]; then
+      echo "Preparing the Qwen4 MTP draft layer (one time) ..."
+      mkdir -p "$mtp_dir"
+      "$py" ${lib.escapeShellArg "${strataControl}/tools/qwen4_mtp_strata_to_gguf.py"} \
+        --strata "$mtp_strata" \
+        --out "$mtp_gguf.partial"
+      mv "$mtp_gguf.partial" "$mtp_gguf"
+      printf '%s\n' "$mtp_strata" > "$mtp_source.partial"
+      mv "$mtp_source.partial" "$mtp_source"
+    fi
+    mkdir -p "$mtp_rt"
+    if [ ! -s "$mtp_rt/draft_vocab.bin" ] || ! ${pkgs.diffutils}/bin/cmp -s "$draft_vocab_src" "$mtp_rt/draft_vocab.bin"; then
+      cp "$draft_vocab_src" "$mtp_rt/draft_vocab.bin.partial"
+      mv "$mtp_rt/draft_vocab.bin.partial" "$mtp_rt/draft_vocab.bin"
+    fi
+
+    ${pkgs.jq}/bin/jq -n \
+      --arg pack "$pack" \
+      --arg trunk "$trunk" \
+      --arg exe ${lib.escapeShellArg "${strataEngine}/strata"} \
+      --arg vision ${lib.escapeShellArg "${strataEngine}/strata-vision"} \
+      --arg control ${lib.escapeShellArg "${strataControl}"} \
+      --arg ple ${lib.escapeShellArg shard2Path} \
+      --arg profile ${lib.escapeShellArg profileBin} \
+      --arg mtp_rt "$mtp_rt" \
+      --arg mmproj ${lib.escapeShellArg mmprojPath} \
+      --arg log ${lib.escapeShellArg serveLog} \
+      --arg host ${lib.escapeShellArg bindHost} \
+      --arg port ${lib.escapeShellArg (toString port)} \
+      --arg ctx ${lib.escapeShellArg (toString model.contextWindow)} \
+      '{
+        exe: $exe,
+        args: [
+          "--pack", $pack,
+          "--native", $trunk,
+          "--native-dense-gguf", $trunk,
+          "--ple-gguf", $ple,
+          "--expert-profile", $profile,
+          "--expert-cache", "64",
+          "--mmap-experts",
+          "--prefill", "auto",
+          "--spec", "2",
+          "--lookup-chain", "3",
+          "--conversation-cache-min-tokens", "512",
+          "--conversation-cache-slots", "16",
+          "--vision",
+          "--max-context", $ctx
+        ],
+        cwd: $control,
+        tokenizer: ($pack + "/tokenizer"),
+        model_name: "qwen4-35b-a3b-ud-q4_k_xl",
+        arch: "qwen4exp_q4_lite",
+        backend: "metal",
+        mtp: true,
+        drafting: "mtp",
+        qwen4_mtp: $mtp_rt,
+        qwen4_mtp_mode: "on",
+        qwen4_mtp_spec: 3,
+        parallel: 1,
+        host: $host,
+        port: ($port | tonumber),
+        api_key: "none",
+        allowed_hosts: ["mac-work.local"],
+        log: $log,
+        env: {
+          STRATA_METAL_STREAM: "0",
+          STRATA_PREFILL_CPU_SHARE: "0"
+        },
+        vision: {
+          exe: $vision,
+          mmproj: $mmproj,
+          model: $trunk,
+          gpu: true,
+          max_tokens: 1024
+        }
+      }' > ${lib.escapeShellArg "${configPath}.partial"}
+    mv ${lib.escapeShellArg "${configPath}.partial"} ${lib.escapeShellArg configPath}
+
+    # The pinned Control has to accept this profile before the trial
+    # agent is disabled. A rejected plan exits here, so port 8080 stays
+    # on the hand-installed server.
+    ${strataControl}/bin/strata serve \
+      --plan \
+      --profile ${lib.escapeShellArg configPath} \
+      --host ${bindHost} \
+      --port ${toString port}
+
+    # Take the port from the hand-installed trial only as this job
+    # starts. Disable keeps a later login from loading that plist again.
+    uid=$(${pkgs.coreutils}/bin/id -u)
+    if [ -f ${lib.escapeShellArg trialPlist} ]; then
+      mv ${lib.escapeShellArg trialPlist} ${lib.escapeShellArg "${trialPlist}.retired-by-nix"}
+    fi
+    /bin/launchctl disable "gui/$uid/net.faragao.local-llm-strata-trial" 2>/dev/null || true
+    /bin/launchctl bootout "gui/$uid/net.faragao.local-llm-strata-trial" 2>/dev/null || true
+
+    exec ${strataControl}/bin/strata serve \
+      --profile ${lib.escapeShellArg configPath} \
+      --host ${bindHost} \
+      --port ${toString port}
+  '';
 in
 {
   environment.systemPackages = [
+    strataControl
     llama-cpp-metal
     (pkgs.writeShellScriptBin "local-llm-download" ''
       exec ${ensureModel}
     '')
+    # Manual llama.cpp rollback. It binds the same address as Strata,
+    # so stop net.faragao.local-llm before running it.
+    # writeShellApplication so this wrapper is checked at build time
+    # and does not add a fourth legacy shell-script call in this file.
+    (pkgs.writeShellApplication {
+      name = "local-llm-llama";
+      text = ''
+        exec ${llamaStart}
+      '';
+    })
     (pkgs.writeShellScriptBin "local-llm-logs" ''
-      exec ${pkgs.coreutils}/bin/tail -F /tmp/local-llm.out /tmp/local-llm.err
+      exec ${pkgs.coreutils}/bin/tail -F \
+        /tmp/local-llm.out \
+        /tmp/local-llm.err \
+        ${lib.escapeShellArg serveLog}
     '')
     (pkgs.writeShellScriptBin "local-llm-restart" ''
       set -euo pipefail
-      # launchctl is a macOS base-system binary at /bin/launchctl;
-      # don't pull a Nix-store cctools just for the kickstart call.
+      # launchctl is a macOS base-system binary at /bin/launchctl.
+      # The label was disabled when llama.cpp was retired; enable is
+      # what lets this kickstart load the Strata agent.
       uid=$(${pkgs.coreutils}/bin/id -u)
+      /bin/launchctl enable "gui/$uid/net.faragao.local-llm" || true
       exec /bin/launchctl kickstart -k "gui/$uid/net.faragao.local-llm"
     '')
   ];
 
-  # User-scope LaunchAgent: comes up when the user logs in, has access
-  # to ~/.local/share/llm/models/. Mirrors the workstation pattern
-  # where `local-llm.service` is a systemd --user unit.
-  #
-  # The first activation kicks off a ~34.6GiB split GGUF + projector download
-  # via curl --continue-at - with SHA-256 verification before promote/load.
-  # launchd will restart the agent on crash; ThrottleInterval=30s
-  # prevents a tight loop if `bindHost` isn't up (e.g. Parallels not
-  # yet initialized post-boot).
   launchd.user.agents.local-llm = {
     serviceConfig = {
       Label = "net.faragao.local-llm";
       ProgramArguments = [ "${startScript}" ];
+      WorkingDirectory = homeDir;
       RunAtLoad = true;
       KeepAlive = true;
       StandardOutPath = "/tmp/local-llm.out";
       StandardErrorPath = "/tmp/local-llm.err";
       ThrottleInterval = 30;
+      # Interactive keeps launchd from suspending this HTTP server
+      # while it waits for clients.
       ProcessType = "Interactive";
-      # LaunchAgents inherit a minimal env from launchd — nothing
-      # like the systemd-user case on NixOS where NIX_SSL_CERT_FILE
-      # is set globally. Without these the first-launch curl that
-      # pulls the GGUF from HuggingFace dies with
-      # `SSL certificate ... unable to get local issuer certificate`
-      # and the agent restart-loops on exit code 60 forever.
-      #
-      # We deliberately re-use the combined corporate + system bundle
-      # that darwin/certs.nix exports via environment.variables.
-      # Pointing at plain pkgs.cacert would still TLS-fail behind the
-      # corporate MITM proxy, since the proxy's root isn't in the
-      # Mozilla store. Reading from `config.environment.variables` also
-      # means any future cert added to certs.nix is automatically
-      # picked up here — no second source of truth.
       EnvironmentVariables = {
         inherit (config.environment.variables) SSL_CERT_FILE NIX_SSL_CERT_FILE;
       };
     };
   };
+
+  # The llama agent used this same label and was disabled. Remote
+  # activation can also install the plist without starting it. Enable,
+  # then start only when it is not already running. The start script
+  # retires the trial agent as it binds the port.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    uid=$(/usr/bin/id -u ${lib.escapeShellArg owner.name})
+    agent="gui/$uid/net.faragao.local-llm"
+    /bin/launchctl enable "$agent" || true
+    if agent_state=$(/bin/launchctl print "$agent" 2>/dev/null) &&
+       ! printf '%s\n' "$agent_state" | /usr/bin/grep '^[[:space:]]*state = running$' >/dev/null; then
+      /bin/launchctl kickstart "$agent"
+    fi
+  '';
 }

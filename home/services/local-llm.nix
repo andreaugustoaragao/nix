@@ -10,7 +10,7 @@
 let
   # Model identity is unified across workstation (Strata HIP gfx1100,
   # Qwen4-35B-A3B-UD-IQ4_XS + PLE-Q8_0 + Q8_0 MTP + elastic GPU vision)
-  # and mac-work / dev VMs (llama.cpp Metal in darwin/services/local-llm.nix).
+  # and mac-work / dev VMs (Strata Metal in darwin/services/local-llm.nix).
   model = {
     id = "qwen4-35b-a3b-local";
     name =
@@ -29,7 +29,10 @@ let
   # Where the OpenAI-compat API lives from this host's POV. mac-work's
   # LaunchAgent intentionally binds only the Parallels bridge address:
   # VMs reach it through mDNS, while mac-work itself reaches that same
-  # local interface directly.
+  # local interface directly. Strata allows the bridge IP and rejects
+  # other Host names, so the managed profile lists mac-work.local in
+  # allowed_hosts. Without that, the VM client gets 403 before any
+  # image is read.
   baseUrl =
     if isWorkstation then
       "http://127.0.0.1:8080/v1"
