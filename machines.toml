@@ -149,6 +149,8 @@ homebrewCasks = [
     "cursor",
     "zed",
     "grok-bot",
+    "antigravity",
+    "antigravity-ide",
     # Notes / secrets / chat — matches Linux home.packages.
     "obsidian",
     "bitwarden",

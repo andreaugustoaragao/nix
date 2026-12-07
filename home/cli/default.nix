@@ -332,7 +332,7 @@ in
         mermaid-cli
       ]
     )
-    ++ lib.optionals (hostName == "workstation") [
+    ++ lib.optionals (hostName == "workstation" || hostName == "mac-work") [
       unstable-pkgs.antigravity-cli
       unstable-pkgs.antigravity-acp
     ];
