@@ -53,6 +53,11 @@ def monitor_geometry(monitors: list[dict]) -> tuple[int, int, int, int] | None:
     return mon_x, mon_y, round(w), round(h)
 
 
+def dispatch(expr: str) -> str:
+    # Hyprland 0.57 `hyprctl dispatch` takes a Lua dispatcher expression.
+    return f"dispatch {expr}"
+
+
 def plan_dispatches(
     *,
     clients: list[dict],
@@ -70,7 +75,7 @@ def plan_dispatches(
     )
 
     if active_special == special_ws_name:
-        return [f"dispatch togglespecialworkspace {special_name}"]
+        return [dispatch(f'hl.dsp.workspace.toggle_special("{special_name}")')]
 
     class_re = re.compile(class_pattern) if class_pattern else None
     title_re = re.compile(title_pattern) if title_pattern else None
@@ -78,17 +83,24 @@ def plan_dispatches(
     target = select_client(matched, special_ws_name)
 
     if target is None:
-        return [f"dispatch togglespecialworkspace {special_name}"]
+        return [dispatch(f'hl.dsp.workspace.toggle_special("{special_name}")')]
 
     addr = target["address"]
+    window = f"address:{addr}"
     cmds: list[str] = []
     if not target.get("floating"):
-        cmds.append(f"dispatch setfloating address:{addr}")
+        cmds.append(dispatch(f'hl.dsp.window.float({{ action = "set", window = "{window}" }})'))
     if (target.get("workspace") or {}).get("name") != special_ws_name:
-        cmds.append(f"dispatch movetoworkspacesilent {special_ws_name},address:{addr}")
+        cmds.append(
+            dispatch(
+                "hl.dsp.window.move({ "
+                f'window = "{window}", workspace = "{special_ws_name}", follow = false '
+                "})"
+            )
+        )
 
-    cmds.append(f"dispatch togglespecialworkspace {special_name}")
-    cmds.append(f"dispatch focuswindow address:{addr}")
+    cmds.append(dispatch(f'hl.dsp.workspace.toggle_special("{special_name}")'))
+    cmds.append(dispatch(f'hl.dsp.focus({{ window = "{window}" }})'))
 
     geom = monitor_geometry(monitors)
     if geom and geom[2] > 0 and geom[3] > 0:
@@ -97,8 +109,9 @@ def plan_dispatches(
         win_h = round(mon_h * (height_pct / 100.0))
         x_pos = mon_x + max(0, round((mon_w - win_w) / 2))
         y_pos = mon_y + max(0, round((mon_h - win_h) / 2))
-        cmds.append(f"dispatch resizewindowpixel exact {win_w} {win_h},address:{addr}")
-        cmds.append(f"dispatch movewindowpixel exact {x_pos} {y_pos},address:{addr}")
+        # x/y are global layout coordinates, matching the old movewindowpixel exact.
+        cmds.append(dispatch(f'hl.dsp.window.resize({{ window = "{window}", x = {win_w}, y = {win_h} }})'))
+        cmds.append(dispatch(f'hl.dsp.window.move({{ window = "{window}", x = {x_pos}, y = {y_pos} }})'))
 
     return cmds
 

@@ -1,7 +1,6 @@
 {
   pkgs,
   unstable-pkgs,
-  hostName,
   appearance,
   ...
 }:
@@ -10,11 +9,7 @@ let
   # Expose the `zed` CLI alias beside `zeditor` without rebuilding Zed.
   zedWrapped =
     let
-      zedPkg =
-        if hostName == "prl-dev-vm" then
-          unstable-pkgs.callPackage ../../pkgs/zed-virgl.nix { }
-        else
-          unstable-pkgs.zed-editor;
+      zedPkg = unstable-pkgs.zed-editor;
     in
     pkgs.symlinkJoin {
       name = "zed-editor-${zedPkg.version}-wrapped";

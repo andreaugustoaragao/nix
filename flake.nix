@@ -1618,7 +1618,7 @@
               viewerPkg = builtins.head (
                 builtins.filter (p: (p.name or "") == "agent-browser-viewer") hostHome.home.packages
               );
-              hyprConf = hostHome.xdg.configFile."hypr/hyprland.conf".source;
+              hyprConf = hostHome.xdg.configFile."hypr/hyprland.lua".source;
             in
             pkgs.runCommand "check-agent-browser-viewer"
               {
@@ -1661,7 +1661,7 @@
                   inherit (hostHome.xdg.desktopEntries.${"web-${app.key}"}) exec;
                 }) dropdownApps
               );
-              hyprConf = hostHome.xdg.configFile."hypr/hyprland.conf".source;
+              hyprConf = hostHome.xdg.configFile."hypr/hyprland.lua".source;
               niriConf = hostHome.xdg.configFile."niri/config.kdl".source;
             in
             pkgs.runCommand "check-web-apps-dropdown"

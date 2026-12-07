@@ -539,13 +539,14 @@ func TestHyprlandConfigRoutesModF10ThroughGuardedViewOnlyPath(t *testing.T) {
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
-		t.Fatalf("read hyprland.conf: %v", err)
+		t.Fatalf("read hyprland.lua: %v", err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "bind=$mainMod, F10, exec, agent-browser-toggle accounts") {
-		t.Fatalf("hyprland.conf must route Mod+F10 through agent-browser-toggle accounts")
+	if !strings.Contains(text, `hl.bind((mainMod .. " + F10"), (hl.dsp.exec_cmd("agent-browser-toggle accounts")))`) {
+		t.Fatalf("hyprland.lua must route Mod+F10 through agent-browser-toggle accounts")
 	}
-	if !strings.Contains(text, "workspace=special:agent-browser-accounts, on-created-empty:agent-browser-viewer --view-only accounts") {
-		t.Fatalf("hyprland.conf special:agent-browser-accounts must launch --view-only viewer on empty workspace")
+	if !strings.Contains(text, `["on_created_empty"] = "agent-browser-viewer --view-only accounts"`) ||
+		!strings.Contains(text, `["workspace"] = "special:agent-browser-accounts"`) {
+		t.Fatalf("hyprland.lua special:agent-browser-accounts must launch --view-only viewer on empty workspace")
 	}
 }

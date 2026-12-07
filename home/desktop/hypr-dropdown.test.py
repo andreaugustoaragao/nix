@@ -48,7 +48,7 @@ class HyprDropdownTests(unittest.TestCase):
             width_pct=65.0,
             height_pct=65.0,
         )
-        self.assertEqual(cmds, ["dispatch togglespecialworkspace bitwarden"])
+        self.assertEqual(cmds, ['dispatch hl.dsp.workspace.toggle_special("bitwarden")'])
 
     def test_adopts_existing_window_from_normal_workspace_into_special(self):
         clients = [
@@ -74,12 +74,12 @@ class HyprDropdownTests(unittest.TestCase):
         self.assertEqual(
             cmds,
             [
-                "dispatch setfloating address:0xabc123",
-                "dispatch movetoworkspacesilent special:bitwarden,address:0xabc123",
-                "dispatch togglespecialworkspace bitwarden",
-                "dispatch focuswindow address:0xabc123",
-                "dispatch resizewindowpixel exact 936 1664,address:0xabc123",
-                "dispatch movewindowpixel exact 252 448,address:0xabc123",
+                'dispatch hl.dsp.window.float({ action = "set", window = "address:0xabc123" })',
+                'dispatch hl.dsp.window.move({ window = "address:0xabc123", workspace = "special:bitwarden", follow = false })',
+                'dispatch hl.dsp.workspace.toggle_special("bitwarden")',
+                'dispatch hl.dsp.focus({ window = "address:0xabc123" })',
+                'dispatch hl.dsp.window.resize({ window = "address:0xabc123", x = 936, y = 1664 })',
+                'dispatch hl.dsp.window.move({ window = "address:0xabc123", x = 252, y = 448 })',
             ],
         )
 
@@ -97,7 +97,7 @@ class HyprDropdownTests(unittest.TestCase):
             width_pct=65.0,
             height_pct=65.0,
         )
-        self.assertEqual(cmds, ["dispatch togglespecialworkspace vitals"])
+        self.assertEqual(cmds, ['dispatch hl.dsp.workspace.toggle_special("vitals")'])
 
     def test_vereda_regex_ignores_file_picker(self):
         clients = [
@@ -119,7 +119,7 @@ class HyprDropdownTests(unittest.TestCase):
             width_pct=65.0,
             height_pct=65.0,
         )
-        self.assertEqual(cmds, ["dispatch togglespecialworkspace vereda"])
+        self.assertEqual(cmds, ['dispatch hl.dsp.workspace.toggle_special("vereda")'])
 
     def test_uses_global_coordinates_on_nonzero_origin_monitor(self):
         monitors = [
@@ -146,8 +146,14 @@ class HyprDropdownTests(unittest.TestCase):
             height_pct=65.0,
         )
         # DP-1 origin=(1440, 0), logical=3072x1728 -> 65%=1997x1123, center=(1440+538, 302)=(1978, 302)
-        self.assertIn("dispatch resizewindowpixel exact 1997 1123,address:0x999", cmds)
-        self.assertIn("dispatch movewindowpixel exact 1978 302,address:0x999", cmds)
+        self.assertIn(
+            'dispatch hl.dsp.window.resize({ window = "address:0x999", x = 1997, y = 1123 })',
+            cmds,
+        )
+        self.assertIn(
+            'dispatch hl.dsp.window.move({ window = "address:0x999", x = 1978, y = 302 })',
+            cmds,
+        )
 
     def test_accounts_viewer_cold_launch_reopen_and_hide(self):
         from unittest import mock
@@ -173,7 +179,7 @@ class HyprDropdownTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             dispatched,
-            [["hyprctl", "--batch", "dispatch togglespecialworkspace agent-browser-accounts"]],
+            [["hyprctl", "--batch", 'dispatch hl.dsp.workspace.toggle_special("agent-browser-accounts")']],
         )
 
         # 2. Hidden -> shown (existing viewer on special:agent-browser-accounts, special workspace closed)
@@ -202,10 +208,10 @@ class HyprDropdownTests(unittest.TestCase):
                     "--batch",
                     "; ".join(
                         [
-                            "dispatch togglespecialworkspace agent-browser-accounts",
-                            "dispatch focuswindow address:0x555",
-                            "dispatch resizewindowpixel exact 1037 1997,address:0x555",
-                            "dispatch movewindowpixel exact 202 282,address:0x555",
+                            'dispatch hl.dsp.workspace.toggle_special("agent-browser-accounts")',
+                            'dispatch hl.dsp.focus({ window = "address:0x555" })',
+                            'dispatch hl.dsp.window.resize({ window = "address:0x555", x = 1037, y = 1997 })',
+                            'dispatch hl.dsp.window.move({ window = "address:0x555", x = 202, y = 282 })',
                         ]
                     ),
                 ]
@@ -225,7 +231,7 @@ class HyprDropdownTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(
             dispatched,
-            [["hyprctl", "--batch", "dispatch togglespecialworkspace agent-browser-accounts"]],
+            [["hyprctl", "--batch", 'dispatch hl.dsp.workspace.toggle_special("agent-browser-accounts")']],
         )
 
 if __name__ == "__main__":

@@ -498,6 +498,17 @@ in
         default-column-width { fixed 1; }
     }
 
+    // Chromium/Brave's screen-sharing notification bar opens as an unparented
+    // Wayland toplevel without an app-id, so niri centers it over active
+    // content. Anchor it at bottom-center without stealing focus.
+    window-rule {
+        match title=r#"^.+ is sharing (your screen|a window|a tab)( and audio)?( with .+)?\.$"#
+        open-floating true
+        open-focused false
+        opacity 1.0
+        default-floating-position x=0 y=16 relative-to="bottom"
+    }
+
     window-rule {
         match title="MainPicker"
         open-floating true

@@ -65,7 +65,7 @@ func parseHyprRules(conf string) []hyprRule {
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if cur == nil {
-			if strings.HasPrefix(line, "windowrule") && strings.Contains(line, "{") {
+			if strings.HasPrefix(line, "hl.window_rule(") && strings.Contains(line, "{") {
 				cur = &hyprRule{}
 				depth = strings.Count(line, "{") - strings.Count(line, "}")
 				if depth <= 0 {
@@ -77,12 +77,13 @@ func parseHyprRules(conf string) []hyprRule {
 		}
 		depth += strings.Count(line, "{") - strings.Count(line, "}")
 		if k, v, ok := strings.Cut(line, "="); ok {
-			k = strings.TrimSpace(k)
-			v = strings.TrimSpace(v)
+			k = strings.Trim(strings.TrimSpace(k), `[]"`)
+			v = strings.TrimRight(strings.TrimSpace(v), ",")
+			v = strings.Trim(v, `"`)
 			switch k {
 			case "name":
 				cur.Name = v
-			case "match:class":
+			case "class":
 				cur.MatchClass = v
 			case "float":
 				cur.Float = v == "true"
@@ -220,13 +221,14 @@ func validateDropdownSpecs(specs []webAppCheckSpec, hyprConf, niriConf string) [
 				app.Key, expectedPattern, app.Key))
 		}
 
-		if !hasLineContainingAll(hyprConf, "$mainMod, "+app.DropdownKey+", exec,", "--special "+app.Key+" --class '"+expectedPattern+"'") {
+		if !hasLineContainingAll(hyprConf, `mainMod .. " + `+app.DropdownKey+`"`, "--special "+app.Key+" --class '"+expectedPattern+"'") {
 			errs = append(errs, fmt.Sprintf("%s: Hyprland bind for %s missing --special %s --class %q",
 				app.Key, app.DropdownKey, app.Key, expectedPattern))
 		}
-		hyprSpecialNeedle := "workspace=special:" + app.Key + ", on-created-empty:browser-app --class=" + expectedDropdownClass + " "
-		if !hasLineContainingAll(hyprConf, hyprSpecialNeedle) {
-			errs = append(errs, fmt.Sprintf("%s: Hyprland special workspace rule missing %q", app.Key, hyprSpecialNeedle))
+		if !hasLineContainingAll(hyprConf, `["workspace"] = "special:`+app.Key+`"`) ||
+			!hasLineContainingAll(hyprConf, `["on_created_empty"] = "browser-app --class=`+expectedDropdownClass+` `) {
+			errs = append(errs, fmt.Sprintf("%s: Hyprland special workspace rule missing special:%s -> browser-app --class=%s",
+				app.Key, app.Key, expectedDropdownClass))
 		}
 
 		// Niri checks
