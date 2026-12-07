@@ -170,6 +170,14 @@ in
         };
       };
     };
+
+    renderedSettings = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      internal = true;
+      default = renderedSettings;
+      description = "Generated gridshot settings.toml derivation for build-time schema checks.";
+    };
   };
 
   config = {

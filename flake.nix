@@ -1505,6 +1505,54 @@
                 tylerctl check-config ${configuredToml}
                 touch "$out"
               '';
+          gridshot-config =
+            let
+              hostHome =
+                (
+                  if system == "x86_64-linux" then
+                    self.nixosConfigurations.workstation
+                  else
+                    self.nixosConfigurations.prl-dev-vm
+                ).config.home-manager.users.aragao;
+              configuredToml = hostHome.my.gridshot.renderedSettings;
+              gridshotPkg = inputs.gridshot.packages.${system}.default;
+              expectedThemes = pkgs.lib.unique [
+                hostHome.my.gridshot.settings.appearance.theme
+                hostHome.my.gridshot.settings.appearance.dark_theme
+                hostHome.my.gridshot.settings.appearance.light_theme
+                "gruvbox-dark"
+                "gruvbox-light"
+                "catppuccin"
+                "catppuccin-latte"
+              ];
+            in
+            pkgs.runCommand "check-gridshot-config"
+              {
+                nativeBuildInputs = [ gridshotPkg ];
+              }
+              ''
+                test -f ${configuredToml}
+                gridshot --config ${configuredToml} --print-config > "$TMPDIR/resolved.toml"
+                test -s "$TMPDIR/resolved.toml"
+
+                gridshot --list-themes > "$TMPDIR/themes.txt"
+                for t in ${pkgs.lib.escapeShellArgs expectedThemes}; do
+                  grep -Eq "^$t[[:space:]]" "$TMPDIR/themes.txt" || {
+                    echo "gridshot-config: unknown theme '$t'" >&2
+                    exit 1
+                  }
+                done
+
+                mkdir -p "$TMPDIR/cfg"
+                cp ${configuredToml} "$TMPDIR/cfg/settings.toml"
+                printf '{"mode":"light","theme":"gruvbox-light"}\n' > "$TMPDIR/cfg/theme.json"
+                gridshot --config "$TMPDIR/cfg/settings.toml" --print-config > "$TMPDIR/light.toml"
+                test -s "$TMPDIR/light.toml"
+
+                gridshot --config "$TMPDIR/init.toml" --init-config >/dev/null
+                gridshot --config "$TMPDIR/init.toml" --print-config >/dev/null
+                touch "$out"
+              '';
           fastfetch-wrapper =
             let
               hostHome =
