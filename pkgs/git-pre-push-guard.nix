@@ -19,7 +19,7 @@ buildGoModule {
   doCheck = true;
 
   meta = {
-    description = "Git pre-push guard against diverged and non-fast-forward branch pushes";
+    description = "Git pre-push guard against diverged pushes; runs nix flake check before publishing commits";
     license = lib.licenses.mit;
     mainProgram = "git-pre-push-guard";
     platforms = lib.platforms.unix;

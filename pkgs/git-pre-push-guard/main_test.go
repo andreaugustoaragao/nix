@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -236,5 +237,179 @@ func TestEndToEndGitPushHook(t *testing.T) {
 	}
 	if got := gitTest(t, bareDir, "rev-parse", "refs/heads/main"); got != remoteOID {
 		t.Fatalf("bare main should remain untouched at %s after deletion attempt, got %s", remoteOID, got)
+	}
+}
+
+func recordingCheck(t *testing.T, got *[]string) flakeCheckFunc {
+	t.Helper()
+	return func(repoDir, oid string, stderr io.Writer) error {
+		*got = append(*got, oid)
+		return nil
+	}
+}
+
+func TestFlakeCheckRunsOncePerDistinctPublishedCommit(t *testing.T) {
+	repo, baseOID := initRepoWithCommit(t)
+	tipOID := writeAndCommit(t, repo, "a.txt", "a\n", "add a")
+	otherOID := writeAndCommit(t, repo, "b.txt", "b\n", "add b")
+
+	var checked []string
+	input := fmt.Sprintf(
+		"refs/heads/main %s refs/heads/main %s\nrefs/tags/v0.1.0 %s refs/tags/v0.1.0 %s\nrefs/heads/feature %s refs/heads/feature %s\n",
+		otherOID, baseOID,
+		otherOID, zeroOID,
+		tipOID, zeroOID,
+	)
+	var stderr bytes.Buffer
+	if err := runWith([]string{"-C", repo, "origin"}, strings.NewReader(input), &stderr, recordingCheck(t, &checked)); err != nil {
+		t.Fatalf("expected publish to reach flake check, got: %v", err)
+	}
+	if strings.Join(checked, ",") != otherOID+","+tipOID {
+		t.Fatalf("expected distinct tips %s then %s, got %v", otherOID, tipOID, checked)
+	}
+}
+
+func TestFlakeCheckSkipsNoOpDeletionAndDiverged(t *testing.T) {
+	repo, baseOID := initRepoWithCommit(t)
+	localOID := writeAndCommit(t, repo, "a.txt", "a\n", "local")
+	gitTest(t, repo, "checkout", "-b", "remote-sim", baseOID)
+	remoteOID := writeAndCommit(t, repo, "b.txt", "b\n", "remote")
+	gitTest(t, repo, "checkout", "main")
+
+	var checked []string
+	check := recordingCheck(t, &checked)
+	var stderr bytes.Buffer
+
+	noOp := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n(delete) %s refs/heads/topic %s\n", baseOID, baseOID, zeroOID, baseOID)
+	if err := runWith([]string{"-C", repo, "origin"}, strings.NewReader(noOp), &stderr, check); err != nil {
+		t.Fatalf("expected no-op and topic deletion to succeed, got: %v", err)
+	}
+	if len(checked) != 0 {
+		t.Fatalf("expected no flake check, got %v", checked)
+	}
+
+	diverged := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n", localOID, remoteOID)
+	err := runWith([]string{"-C", repo, "origin"}, strings.NewReader(diverged), &stderr, check)
+	if err == nil || !strings.Contains(err.Error(), "refusing non-fast-forward/diverged push") {
+		t.Fatalf("expected diverged push to fail before flake check, got: %v", err)
+	}
+	if len(checked) != 0 {
+		t.Fatalf("flake check ran for a rejected push: %v", checked)
+	}
+}
+
+func TestFlakeCheckErrorBlocksPush(t *testing.T) {
+	repo, baseOID := initRepoWithCommit(t)
+	tipOID := writeAndCommit(t, repo, "a.txt", "a\n", "add a")
+	input := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n", tipOID, baseOID)
+	var stderr bytes.Buffer
+	err := runWith([]string{"-C", repo, "origin"}, strings.NewReader(input), &stderr, func(string, string, io.Writer) error {
+		return fmt.Errorf("eval failed")
+	})
+	if err == nil || !strings.Contains(err.Error(), "nix flake check failed for "+tipOID[:7]) || !strings.Contains(err.Error(), "eval failed") {
+		t.Fatalf("expected flake check failure to block the push, got: %v", err)
+	}
+}
+
+func TestPrePushHookPreservesStdinAcrossNixBuild(t *testing.T) {
+	hook, err := filepath.Abs(filepath.Join("..", "..", ".githooks", "pre-push"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(hook); err != nil {
+		t.Skip("hook script is outside the package source")
+	}
+
+	logDir := t.TempDir()
+	bin := t.TempDir()
+	nixScript := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q/args
+if [ "$1" = build ]; then
+  cat > %q/build-stdin
+  exit 0
+fi
+if [ "$1" = run ]; then
+  cat > %q/run-stdin
+  exit 0
+fi
+echo "unexpected nix args: $*" >&2
+exit 1
+`, logDir, logDir, logDir)
+	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(nixScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := "refs/heads/main abc refs/heads/main def\n"
+	cmd := exec.Command(hook, "origin", "git@example.com:repo.git")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+	cmd.Stdin = strings.NewReader(payload)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hook failed: %v\n%s", err, out)
+	}
+	buildStdin, err := os.ReadFile(filepath.Join(logDir, "build-stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(buildStdin) != 0 {
+		t.Fatalf("nix build saw pre-push stdin:\n%s", buildStdin)
+	}
+	runStdin, err := os.ReadFile(filepath.Join(logDir, "run-stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(runStdin) != payload {
+		t.Fatalf("nix run stdin = %q, want %q", runStdin, payload)
+	}
+}
+
+func TestDefaultFlakeCheckSkipsRepoWithoutFlake(t *testing.T) {
+	repo, oid := initRepoWithCommit(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	if err := defaultFlakeCheck(repo, oid, &stderr); err != nil {
+		t.Fatalf("repo without flake.nix should skip nix, got: %v", err)
+	}
+}
+
+func TestDefaultFlakeCheckRunsNixInCleanCheckout(t *testing.T) {
+	repo, _ := initRepoWithCommit(t)
+	oid := writeAndCommit(t, repo, "flake.nix", "{ }\n", "add flake")
+	logPath := filepath.Join(t.TempDir(), "nix.log")
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" > %q\ngit rev-parse HEAD >> %q\ngit status --porcelain >> %q\n", logPath, logPath, logPath)
+	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var stderr bytes.Buffer
+	if err := defaultFlakeCheck(repo, oid, &stderr); err != nil {
+		t.Fatalf("default flake check: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "nix flake check at "+oid[:7]) {
+		t.Fatalf("expected progress line, got: %s", stderr.String())
+	}
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(logBytes), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != "run .#nix-flake-check" || lines[1] != oid {
+		t.Fatalf("expected nix to run in a clean checkout of %s, log:\n%s", oid, logBytes)
+	}
+
+	failBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(failBin, "nix"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", failBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err = defaultFlakeCheck(repo, oid, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
+		t.Fatalf("expected nix failure, got: %v", err)
 	}
 }

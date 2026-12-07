@@ -1,9 +1,16 @@
 #!/usr/bin/env sh
 set -eu
 
-# Guard against diverged or non-fast-forward branch pushes (reads Git's pre-push stdin).
+# Git writes the refs being pushed to stdin. Building git-pre-push-guard via
+# `nix run` can consume that stream, so the guard would see no updates and
+# allow the push. Save stdin, build with stdin closed, then run the guard.
+input_file=$(mktemp)
+trap 'rm -f "$input_file"' EXIT
+cat > "$input_file"
+
 if command -v git-pre-push-guard >/dev/null 2>&1; then
-  exec git-pre-push-guard "$@"
+  exec git-pre-push-guard "$@" < "$input_file"
 fi
 
-exec nix run --builders '' .#git-pre-push-guard -- "$@"
+nix build --builders '' --no-link .#git-pre-push-guard </dev/null
+exec nix run --builders '' .#git-pre-push-guard -- "$@" < "$input_file"

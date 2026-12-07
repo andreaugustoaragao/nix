@@ -1,5 +1,8 @@
 // Package main implements the Git pre-push hook guard that blocks
 // non-fast-forward or diverged branch pushes and protected branch deletions.
+// After those checks pass, it runs `nix run .#nix-flake-check` in a clean
+// checkout of each distinct commit being published, when that commit
+// contains flake.nix.
 package main
 
 import (
@@ -10,9 +13,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
+
+type flakeCheckFunc func(repoDir, oid string, stderr io.Writer) error
 
 type pushUpdate struct {
 	LocalRef  string
@@ -181,6 +187,10 @@ func parseUpdates(r io.Reader) ([]pushUpdate, error) {
 }
 
 func run(args []string, stdin io.Reader, stderr io.Writer) error {
+	return runWith(args, stdin, stderr, defaultFlakeCheck)
+}
+
+func runWith(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeCheckFunc) error {
 	fs := flag.NewFlagSet("git-pre-push-guard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repoDir := fs.String("C", ".", "repository directory")
@@ -217,6 +227,122 @@ func run(args []string, stdin io.Reader, stderr io.Writer) error {
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("%s", strings.Join(failures, "\n\n"))
+	}
+	for _, oid := range publishOIDs(updates) {
+		if err := flakeCheck(*repoDir, oid, stderr); err != nil {
+			return fmt.Errorf("pre-push guard: nix flake check failed for %s: %w", shortOID(oid), err)
+		}
+	}
+	return nil
+}
+
+// publishOIDs returns the distinct local commits a push would publish.
+// Deletions and no-op updates are omitted. The tip is enough: that is the
+// tree the remote will serve.
+func publishOIDs(updates []pushUpdate) []string {
+	seen := make(map[string]struct{}, len(updates))
+	oids := make([]string, 0, len(updates))
+	for _, u := range updates {
+		if isZeroOID(u.LocalOID) || u.LocalOID == u.RemoteOID {
+			continue
+		}
+		if _, ok := seen[u.LocalOID]; ok {
+			continue
+		}
+		seen[u.LocalOID] = struct{}{}
+		oids = append(oids, u.LocalOID)
+	}
+	return oids
+}
+
+func envWithoutGit() []string {
+	drop := map[string]bool{
+		"GIT_DIR":                          true,
+		"GIT_WORK_TREE":                    true,
+		"GIT_INDEX_FILE":                   true,
+		"GIT_PREFIX":                       true,
+		"GIT_COMMON_DIR":                   true,
+		"GIT_OBJECT_DIRECTORY":             true,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if drop[key] || key == "GIT_OPTIONAL_LOCKS" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_OPTIONAL_LOCKS=0")
+}
+
+func commitHasPath(repoDir, oid, path string) (bool, error) {
+	// ls-tree exits 0 when the path is absent. cat-file -e exits 128 for that
+	// case, which is the same code git uses for a fatal repository error.
+	cmd := exec.Command("git", "-C", repoDir, "ls-tree", "--name-only", oid, "--", path)
+	cmd.Env = envWithoutGit()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return false, fmt.Errorf("git ls-tree %s: %s", shortOID(oid), msg)
+	}
+	return strings.TrimSpace(stdout.String()) == path, nil
+}
+
+func gitIn(dir string, stderr io.Writer, args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = envWithoutGit()
+	cmd.Stdout = stderr
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func defaultFlakeCheck(repoDir, oid string, stderr io.Writer) error {
+	hasFlake, err := commitHasPath(repoDir, oid, "flake.nix")
+	if err != nil {
+		return err
+	}
+	if !hasFlake {
+		return nil
+	}
+
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "pre-push-flake-check-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	clone := filepath.Join(tmp, "src")
+	fmt.Fprintf(stderr, "pre-push guard: nix flake check at %s (clean checkout)\n", shortOID(oid))
+	// --shared avoids copying objects and does not register a worktree on the
+	// repo git push already has open.
+	if err := gitIn(tmp, stderr, "clone", "--shared", "--no-checkout", "--quiet", absRepo, clone); err != nil {
+		return err
+	}
+	if err := gitIn(clone, stderr, "checkout", "--detach", "--quiet", oid); err != nil {
+		return err
+	}
+
+	cmd := exec.Command("nix", "run", ".#nix-flake-check")
+	cmd.Dir = clone
+	cmd.Env = envWithoutGit()
+	cmd.Stdout = stderr
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("nix run .#nix-flake-check: %w", err)
 	}
 	return nil
 }
