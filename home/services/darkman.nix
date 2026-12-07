@@ -65,14 +65,15 @@ lib.mkIf (useDms || useNoctalia) {
     '';
 
     # Flip gridshot between Catppuccin Mocha and Latte on non-Gruvbox hosts
+    # via theme.json so user edits in settings.toml are never overwritten
     # (Gruvbox + Noctalia hosts are kept in sync by home/appearance/default.nix).
     darkModeScripts.gridshot = lib.mkIf (!(appearance.isGruvbox && useNoctalia)) ''
       ${pkgs.coreutils}/bin/mkdir -p "$HOME/.config/gridshot"
-      printf '{"theme":"catppuccin"}\n' > "$HOME/.config/gridshot/config.json"
+      printf '{"mode":"dark","theme":"catppuccin"}\n' > "$HOME/.config/gridshot/theme.json"
     '';
     lightModeScripts.gridshot = lib.mkIf (!(appearance.isGruvbox && useNoctalia)) ''
       ${pkgs.coreutils}/bin/mkdir -p "$HOME/.config/gridshot"
-      printf '{"theme":"catppuccin-latte"}\n' > "$HOME/.config/gridshot/config.json"
+      printf '{"mode":"light","theme":"catppuccin-latte"}\n' > "$HOME/.config/gridshot/theme.json"
     '';
   };
 }
