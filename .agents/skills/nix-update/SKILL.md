@@ -17,7 +17,8 @@ asks to apply it.
   Save the working lockfile to a unique scratch path under `/tmp` before
   changing it. Existing uncommitted lock changes are part of the starting
   state, not something to discard or compare only against Git HEAD.
-- When the user names inputs, run `nix flake update <input> ...` for those
+- When the checkout is clean on `main` (and no pre-existing uncommitted lock/module edits are present), sync `main` with `origin/main` first using `nix run .#flake-bump -- <input>...` (or `git fetch origin && git merge --ff-only origin/main` before `nix flake update`) so pushes do not hit stale-branch rebases and duplicate check cycles. Preserve dirty working trees untouched when edits are already in progress.
+- When the user names inputs, run `nix run .#flake-bump -- <input> ...` (or `nix flake update <input> ...` on a dirty/topic tree) for those
   inputs. For a general flake update, run `nix flake update` for all inputs.
   Follow the project's output-compression and long-command execution rules.
 - Preserve explicit revisions, release branches, tags, compatibility pins,

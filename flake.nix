@@ -526,6 +526,7 @@
           pi-race-bench = pkgs.callPackage ./pkgs/pi-race-bench.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
+          flake-bump = pkgs.callPackage ./pkgs/flake-bump.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           uml-viewer = umlViewer;
@@ -1749,6 +1750,7 @@
               touch "$out"
             '';
           nix-flake-check = self.packages.${system}.nix-flake-check;
+          flake-bump = self.packages.${system}.flake-bump;
           server-no-private-ssh =
             let
               poisonedInputs =
