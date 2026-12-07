@@ -459,6 +459,6 @@ in
       RestartSec = "5s";
     };
 
-    Install = { };
+    Install.WantedBy = [ "default.target" ];
   };
 }
