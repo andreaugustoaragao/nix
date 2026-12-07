@@ -284,12 +284,14 @@ class HeadLayoutTests(unittest.TestCase):
                 calls.append(argv)
                 if argv[1:] == ["-j", "monitors"]:
                     return mock.Mock(stdout=json.dumps(state))
-                if argv[1:3] == ["keyword", "monitor"]:
-                    parts = argv[3].split(",")
-                    size = parts[1].split("@")[0].split("x")
+                if argv[1] == "eval":
+                    expr = argv[2]
+                    mode = expr.split('mode = "')[1].split('"')[0]
+                    size = mode.split("@")[0].split("x")
+                    scale = expr.split("scale = ")[1].split(",")[0].split(" }")[0]
                     state[0]["width"] = int(size[0])
                     state[0]["height"] = int(size[1])
-                    state[0]["scale"] = float(parts[3])
+                    state[0]["scale"] = float(scale)
                 return mock.Mock(stdout="ok\n")
 
             rejected = {}
@@ -301,7 +303,11 @@ class HeadLayoutTests(unittest.TestCase):
                 )
 
             self.assertIn(
-                ["hyprctl", "keyword", "monitor", "Virtual-1,3840x2160@60,0x0,1.5"],
+                [
+                    "hyprctl",
+                    "eval",
+                    'hl.monitor({ output = "Virtual-1", mode = "3840x2160@60", position = "0x0", scale = 1.5 })',
+                ],
                 calls,
             )
             self.assertEqual(rejected, {})
@@ -370,11 +376,11 @@ class HeadLayoutTests(unittest.TestCase):
                 )
 
             self.assertEqual(
-                [c[3] for c in calls if c[1:3] == ["keyword", "monitor"]],
+                [c[2] for c in calls if c[1] == "eval"],
                 [
-                    "Virtual-3,2160x3840@60.00,0x0,1.5",
-                    "Virtual-1,3360x1890@60.00,1440x0,1.5",
-                    "Virtual-2,2160x3840@60.00,3680x0,1.5",
+                    'hl.monitor({ output = "Virtual-3", mode = "2160x3840@60.00", position = "0x0", scale = 1.5 })',
+                    'hl.monitor({ output = "Virtual-1", mode = "3360x1890@60.00", position = "1440x0", scale = 1.5 })',
+                    'hl.monitor({ output = "Virtual-2", mode = "2160x3840@60.00", position = "3680x0", scale = 1.5 })',
                 ],
             )
 
@@ -433,7 +439,7 @@ class HeadLayoutTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(
-                    [c for c in calls if c[1:3] == ["keyword", "monitor"]],
+                    [c for c in calls if c[1] == "eval"],
                     [],
                 )
 
@@ -449,7 +455,11 @@ class HeadLayoutTests(unittest.TestCase):
                     )
                 )
                 self.assertIn(
-                    ["hyprctl", "keyword", "monitor", "Virtual-1,2560x1600@60,0x0,1.25"],
+                    [
+                        "hyprctl",
+                        "eval",
+                        'hl.monitor({ output = "Virtual-1", mode = "2560x1600@60", position = "0x0", scale = 1.25 })',
+                    ],
                     calls,
                 )
 

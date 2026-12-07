@@ -285,6 +285,18 @@ def is_hyprland_session():
     return "hyprland" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
 
 
+def hyprland_monitor_eval(name, mode, position, scale, transform=0):
+    fields = [
+        f'output = "{name}"',
+        f'mode = "{mode}"',
+        f'position = "{position}"',
+        f"scale = {scale:g}",
+    ]
+    if transform:
+        fields.append(f"transform = {transform}")
+    return f"hl.monitor({{ {', '.join(fields)} }})"
+
+
 def apply_hyprland_layout(
     layout,
     hyprctl_bin,
@@ -348,14 +360,12 @@ def apply_hyprland_layout(
             x = monitor.get("x", 0)
             y = monitor.get("y", 0)
             transform = monitor.get("transform", 0)
-            rule = f"{name},{mode},{x}x{y},{desired_scale_val:g}"
-            if transform:
-                rule = f"{rule},transform,{transform}"
+            expr = hyprland_monitor_eval(name, mode, f"{x}x{y}", desired_scale_val, transform)
             if dry_run:
-                print(f"Parallels display: {rule}", flush=True)
+                print(f"Parallels display: {expr}", flush=True)
                 continue
             subprocess.run(
-                [hyprctl_bin, "keyword", "monitor", rule],
+                [hyprctl_bin, "eval", expr],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -364,7 +374,7 @@ def apply_hyprland_layout(
             changed = True
             if needs_mode:
                 applied_modes[name] = target_size
-            print(f"Applied Parallels display: {rule}", flush=True)
+            print(f"Applied Parallels display: {expr}", flush=True)
 
         had_rejection = False
         if changed:
@@ -412,11 +422,9 @@ def apply_hyprland_layout(
             mode = hyprland_mode_spec(monitor, active_drm_modes.get(name))
             scale = monitor["scale"]
             transform = monitor.get("transform", 0)
-            rule = f"{name},{mode},{x}x0,{scale:g}"
-            if transform:
-                rule = f"{rule},transform,{transform}"
+            expr = hyprland_monitor_eval(name, mode, f"{x}x0", scale, transform)
             subprocess.run(
-                [hyprctl_bin, "keyword", "monitor", rule],
+                [hyprctl_bin, "eval", expr],
                 check=True,
                 capture_output=True,
                 text=True,
