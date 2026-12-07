@@ -321,11 +321,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796605957,
-        "narHash": "sha256-0NDWms0P5cSIaxg+SlK1n7nAREtIZNfGDPULXjGY3nM=",
+        "lastModified": 1796614281,
+        "narHash": "sha256-GYB+773GO3DShrrXJ9LSiO9J6Dmc1JnPU9g32Z2F0+Q=",
         "ref": "main",
-        "rev": "e23c049630379c690439cc74596ef7528e637514",
-        "revCount": 8,
+        "rev": "1a88b6f5480c7175dcb106d125fa0c56c1015fec",
+        "revCount": 9,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/gridshot.git"
       },
