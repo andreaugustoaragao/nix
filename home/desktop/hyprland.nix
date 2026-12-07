@@ -55,6 +55,103 @@ let
   # version the guest 3D driver doesn't expose.
   term = import ./default-terminal.nix { inherit isVm; };
   browserProfiles = import ../../pkgs/browser-profiles.nix;
+
+  inherit (lib.generators) mkLuaInline;
+  toLua = lib.generators.toLua { };
+  dsp = mkLuaInline;
+  exec = cmd: dsp "hl.dsp.exec_cmd(${toLua cmd})";
+  closeWindow = dsp "hl.dsp.window.close()";
+  exitHyprland = dsp "hl.dsp.exit()";
+  floatToggle = dsp "hl.dsp.window.float()";
+  fullscreenMode = mode: dsp "hl.dsp.window.fullscreen({ mode = ${toLua mode} })";
+  layoutMsg = msg: dsp "hl.dsp.layout(${toLua msg})";
+  focusDirection = direction: dsp "hl.dsp.focus({ direction = ${toLua direction} })";
+  moveDirection = direction: dsp "hl.dsp.window.move({ direction = ${toLua direction} })";
+  focusMonitor = direction: dsp "hl.dsp.focus({ monitor = ${toLua direction} })";
+  moveMonitor = direction: dsp "hl.dsp.window.move({ monitor = ${toLua direction} })";
+  workspaceLiteral =
+    workspace: if builtins.isString workspace then toLua workspace else toString workspace;
+  focusWorkspace = workspace: dsp "hl.dsp.focus({ workspace = ${workspaceLiteral workspace} })";
+  moveWorkspace = workspace: dsp "hl.dsp.window.move({ workspace = ${workspaceLiteral workspace} })";
+  groupToggle = dsp "hl.dsp.group.toggle()";
+  groupNext = dsp "hl.dsp.group.next()";
+  groupPrev = dsp "hl.dsp.group.prev()";
+  leaveGroup = dsp "hl.dsp.window.move({ out_of_group = true })";
+  resizeActive =
+    x: y: dsp "hl.dsp.window.resize({ x = ${toString x}, y = ${toString y}, relative = true })";
+  dragWindow = dsp "hl.dsp.window.drag()";
+  resizeWindow = dsp "hl.dsp.window.resize()";
+  direction = {
+    l = "left";
+    r = "right";
+    u = "up";
+    d = "down";
+  };
+  keyExpr =
+    {
+      main ? false,
+      mods ? [ ],
+      key,
+    }:
+    let
+      tail = lib.concatStringsSep " + " (mods ++ [ key ]);
+    in
+    if main then mkLuaInline ''mainMod .. " + ${tail}"'' else tail;
+  bind =
+    {
+      main ? false,
+      mods ? [ ],
+      key,
+      dispatcher,
+      flags ? null,
+    }:
+    {
+      _args = [
+        (keyExpr { inherit main mods key; })
+        dispatcher
+      ]
+      ++ lib.optional (flags != null) flags;
+    };
+  repeating = {
+    repeating = true;
+  };
+  locked = {
+    locked = true;
+  };
+  repeatingLocked = {
+    repeating = true;
+    locked = true;
+  };
+  mouseDrag = {
+    mouse = true;
+  };
+  envPair = name: value: {
+    _args = [
+      name
+      value
+    ];
+  };
+  bezier = name: points: {
+    _args = [
+      name
+      {
+        type = "bezier";
+        points = [
+          (lib.take 2 points)
+          (lib.drop 2 points)
+        ];
+      }
+    ];
+  };
+  animation =
+    leaf: speed: curve: style:
+    {
+      inherit leaf speed;
+      enabled = true;
+      bezier = curve;
+    }
+    // lib.optionalAttrs (style != null) { inherit style; };
+
   browserWindowRules = lib.mapAttrsToList (role: _: {
     name = "agent_browser_${role}";
     match = {
@@ -500,7 +597,15 @@ in
       # nothing against polkit. Drop this once Quickshell exposes
       # polkit primitives. Mirrors home/desktop/niri.nix.
       # DMS is started as a systemd user unit bound to graphical-session.target
-      # (see home/desktop/quickshell.nix), so no exec-once entry is needed here.
+      # (see home/desktop/quickshell.nix), so no exec entry is needed here.
+      on = {
+        _args = [
+          "hyprland.start"
+          (mkLuaInline (
+            "function()\n" + lib.concatMapStrings (cmd: "  hl.exec_cmd(${toLua cmd})\n") startupCommands + "end"
+          ))
+        ];
+      };
 
       # Environment variables (optimized for memory)
       env = [
@@ -655,122 +760,13 @@ in
         (animation "workspaces" 4 "easeOutQuint" "slide")
       ];
 
-            floating_windows = {
-              "match:tag" = "floating-window";
-              float = true;
-              center = true;
-              size = "800 600";
-            };
-
-            screensaver = {
-              "match:class" = "^org[.]aragao[.]Screensaver$";
-              fullscreen = true;
-            };
-
-            media_opaque = {
-              "match:class" =
-                "^(zoom|vlc|mpv|org[.]kde[.]kdenlive|com[.]obsproject[.]Studio|com[.]github[.]PintaProject[.]Pinta|imv|org[.]gnome[.]NautilusPreviewer)$";
-              opacity = "1 1";
-            };
-
-            chromium_tiled = {
-              "match:tag" = "chromium-based-browser";
-              tile = true;
-            };
-            chromium_opacity = {
-              "match:tag" = "chromium-based-browser";
-              opacity = "1 1";
-            };
-            firefox_opacity = {
-              "match:tag" = "firefox-based-browser";
-              opacity = "1 0.97";
-            };
-            video_opaque = {
-              "match:initial_title" = "(youtube[.]com_/|app[.]zoom[.]us_/wc/home)";
-              opacity = "1.0 1.0";
-            };
-
-            steam = {
-              "match:class" = "steam";
-              float = true;
-              opacity = "1 1";
-            };
-            steam_main = {
-              "match:class" = "steam";
-              "match:title" = "Steam";
-              center = true;
-              size = "1100 700";
-            };
-            steam_friends = {
-              "match:class" = "steam";
-              "match:title" = "Friends List";
-              size = "460 800";
-            };
-
-            bitwarden = {
-              "match:class" = "(?i)^bitwarden$";
-              float = true;
-              size = "monitor_w*0.65 monitor_h*0.65";
-              center = true;
-            };
-            vitals_dropdown = {
-              "match:title" = "^Vitals — System Monitor$";
-              float = true;
-              size = "monitor_w*0.65 monitor_h*0.65";
-              center = true;
-            };
-            vereda_dropdown = {
-              "match:class" = fileManagerClass;
-              float = true;
-              size = "monitor_w*0.65 monitor_h*0.65";
-              center = true;
-            };
-            hidden_parallels_clipboard = {
-              "match:title" = "Parallels Shared Clipboard";
-              workspace = "special:hidden";
-            };
-
-            main_picker = {
-              "match:title" = "^(MainPicker)$";
-              float = true;
-              center = true;
-            };
-            vereda_file_chooser = {
-              "match:class" = "^io[.]github[.]andrearagao[.]vereda[.]Picker$";
-              float = true;
-              center = true;
-              size = "1000 680";
-            };
-            gtk_file_chooser = {
-              "match:class" = "^xdg-desktop-portal-(gtk|gnome)$";
-              float = true;
-              center = true;
-              size = "960 680";
-            };
-            floating_window_tag = {
-              "match:class" =
-                "(blueberry[.]py|Impala|Wiremix|org[.]gnome[.]NautilusPreviewer|com[.]gabm[.]satty|Omarchy|About|TUI[.]float)";
-              tag = "+floating-window";
-            };
-            file_dialog_tag = {
-              "match:class" = "(xdg-desktop-portal-gtk|sublime_text|DesktopEditors)";
-              "match:title" = "^(Open.*Files?|Save.*Files?|Save.*As|All Files|Save)";
-              tag = "+floating-window";
-            };
-            chromium_tag = {
-              "match:class" = "([cC]hrom(e|ium)|[bB]rave-browser|Microsoft-edge|Vivaldi-stable|^tyler-)";
-              tag = "+chromium-based-browser";
-            };
-            firefox_tag = {
-              "match:class" = "(Firefox|librewolf)";
-              tag = "+firefox-based-browser";
-            };
-            pavucontrol = {
-              "match:class" = "^(org[.]pulseaudio[.]pavucontrol)$";
-              float = true;
-              center = true;
-              size = "800 600";
-            };
+      # Hyprland 0.57 named window rules. Order matches the previous
+      # hyprlang rules: tag rules run before the rules that match those tags.
+      window_rule = [
+        {
+          name = "suppress_maximize";
+          match = {
+            class = ".*";
           };
           suppress_event = "maximize";
         }
@@ -1023,7 +1019,11 @@ in
       })
       ++ map (
         app:
-        "$mainMod, ${app.dropdownKey}, exec, ${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^${webDropdownClass app}$'"
+        bind {
+          main = true;
+          key = app.dropdownKey;
+          dispatcher = exec "${hyprDropdown}/bin/hypr-dropdown --special ${app.key} --class '^${webDropdownClass app}$'";
+        }
       ) webDropdowns
       ++ [
         (bind {
@@ -1149,29 +1149,119 @@ in
           dispatcher = layoutMsg "removemaster";
         })
       ]
+      ++ map (
+        step:
+        bind {
+          main = true;
+          key = step;
+          dispatcher = focusDirection step;
+        }
+      ) focusDirs
+      # h/l/k/j follow the old l/r/u/d dispatch, not the letter itself.
+      ++ [
+        (bind {
+          main = true;
+          key = "h";
+          dispatcher = focusDirection direction.l;
+        })
+        (bind {
+          main = true;
+          key = "l";
+          dispatcher = focusDirection direction.r;
+        })
+        (bind {
+          main = true;
+          key = "k";
+          dispatcher = focusDirection direction.u;
+        })
+        (bind {
+          main = true;
+          key = "j";
+          dispatcher = focusDirection direction.d;
+        })
+
+        # Window groups (tabbed stack inside any tiled split).
+        (bind {
+          main = true;
+          key = "c";
+          dispatcher = groupToggle;
+        })
+        (bind {
+          main = true;
+          key = "bracketleft";
+          dispatcher = groupPrev;
+        })
+        (bind {
+          main = true;
+          key = "bracketright";
+          dispatcher = groupNext;
+        })
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "bracketleft";
+          dispatcher = leaveGroup;
+        })
+      ]
+      ++ map (
+        step:
+        bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = step;
+          dispatcher = moveDirection step;
+        }
+      ) focusDirs
+      ++ [
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "h";
+          dispatcher = moveDirection direction.l;
+        })
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "l";
+          dispatcher = moveDirection direction.r;
+        })
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "k";
+          dispatcher = moveDirection direction.u;
+        })
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "j";
+          dispatcher = moveDirection direction.d;
+        })
+      ]
+      # Multi-monitor (arrows only — Mod+Ctrl+L collides with lock).
+      ++ map (
+        step:
+        bind {
+          main = true;
+          mods = [ "CTRL" ];
+          key = step;
+          dispatcher = focusMonitor step;
+        }
+      ) focusDirs
+      ++ map (
+        step:
+        bind {
+          main = true;
+          mods = [
+            "CTRL"
+            "SHIFT"
+          ];
+          key = step;
+          dispatcher = moveMonitor step;
+        }
+      ) focusDirs
       ++ workspaceFocusBinds
       ++ workspaceMoveBinds
-      ++ [
-        "$mainMod, Tab, workspace, ${if hostName == "workstation" then "m+1" else "e+1"}"
-        "$mainMod SHIFT, Tab, workspace, ${if hostName == "workstation" then "m-1" else "e-1"}"
-      ]
-      # Screenshots: keyboard-first region capture & built-in annotation via gridshot
-      # (Mod+Shift+S opens Edit mode on confirm; Mod+Alt+S quick-captures directly),
-      # keeping fullscreen capture on Noctalia / screenshot output (matching niri.nix).
-      ++ [
-        "$mainMod SHIFT, S, exec, gridshot --edit"
-        "$mainMod ALT, S, exec, gridshot"
-      ]
-      ++ (
-        if useNoctalia then
-          [
-            "$mainMod SHIFT, F, exec, ${noctalia} msg screenshot-fullscreen"
-          ]
-        else
-          [
-            "$mainMod SHIFT, F, exec, screenshot output"
-          ]
-      )
       ++ [
         (bind {
           main = true;
