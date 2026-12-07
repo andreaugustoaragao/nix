@@ -105,10 +105,10 @@ in
     # we stick with the alt- mod used by the rest of this config.
     alt-s            = "exec-and-forget ${binPath}/aerospace-window-switcher"
 
-    # Selection-screenshot-to-clipboard (Option+Shift+S) is bound at
-    # the macOS level via com.apple.symbolichotkeys hotkey #29, see
-    # darwin/macos-defaults.nix. Routing it through AeroSpace would
-    # race with the WindowServer's own intercept of the same chord.
+    # Screenshot chords (Option+Shift+S = Capture & annotate, Control+Option+S =
+    # Quick capture) are registered globally by Gridshot.app
+    # (home/cli/gridshot-macos.nix); macOS symbolic hotkey #29 is disabled in
+    # darwin/macos-defaults.nix so it doesn't race Gridshot.
 
     # --- Window actions ---
     alt-w            = "close"

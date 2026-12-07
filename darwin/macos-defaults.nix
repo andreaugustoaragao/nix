@@ -153,25 +153,17 @@
       };
 
       # --- Symbolic hotkey overrides --------------------------------
-      # Remap macOS's built-in "Copy picture of selected area to the
-      # clipboard" shortcut (symbolic hotkey #29, default
-      # Cmd+Ctrl+Shift+4 — a four-modifier chord) onto Option+Shift+S.
-      # Fires WindowServer's native screencapture, so no extra daemon
-      # and no third-party Screen Recording permission needed.
-      #
-      # Parameters tuple is (ASCII, virtual keycode, modifier flags):
-      #   - 115     = ASCII 's'
-      #   - 1       = kVK_ANSI_S (the 'S' key)
-      #   - 655360  = NSEventModifierFlagShift (131072)
-      #             | NSEventModifierFlagOption (524288)
+      # Disable macOS's built-in "Copy picture of selected area to the
+      # clipboard" shortcut (symbolic hotkey #29) so it never intercepts
+      # Option+Shift+S ahead of Gridshot's global hotkey (home/cli/gridshot-macos.nix).
       #
       # Changes are read by loginwindow at session start; after a
       # darwin-rebuild you need to log out + back in (or
       # `killall cfprefsd && /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u`)
-      # for the new chord to take effect.
+      # for the change to take effect immediately.
       "com.apple.symbolichotkeys" = {
         AppleSymbolicHotKeys."29" = {
-          enabled = 1;
+          enabled = 0;
           value = {
             parameters = [
               115

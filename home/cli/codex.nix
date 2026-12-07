@@ -21,13 +21,17 @@ let
   trustedInfinityCorePath = "${config.home.homeDirectory}/projects/work/infinity-core";
   trustedNotesPath = "${config.home.homeDirectory}/projects/work/notes";
 
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
+
   codeLsp = pkgs.callPackage ../../pkgs/codex-lsp.nix {
     inherit (unstable-pkgs) go gopls;
   };
-  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix {
-    browser-task-unwrapped =
-      inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
-  };
+  browserTask = lib.optionalAttrs isLinux (
+    pkgs.callPackage ../../pkgs/browser-task.nix {
+      browser-task-unwrapped =
+        inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+    }
+  );
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
   frontendDesignSkill = pkgs.runCommand "frontend-design-skill" { } ''
     cp -r ${./codex-skills/frontend-design} "$out"
@@ -91,14 +95,16 @@ let
     startup_timeout_sec = 10
     tool_timeout_sec = 60
 
-    # Discover the browser tool in every session; connect to a browser only
-    # when called, so headless hosts and closed browsers do not block startup.
-    [mcp_servers.dev_browser]
-    command = "${lib.getExe browserTask}"
-    args = ["mcp"]
-    required = true
-    startup_timeout_sec = 15
-    tool_timeout_sec = 330
+    ${lib.optionalString isLinux ''
+      # Discover the browser tool in every session; connect to a browser only
+      # when called, so headless hosts and closed browsers do not block startup.
+      [mcp_servers.dev_browser]
+      command = "${lib.getExe browserTask}"
+      args = ["mcp"]
+      required = true
+      startup_timeout_sec = 15
+      tool_timeout_sec = 330
+    ''}
 
     [mcp_servers.nixos]
     command = "${lib.getExe pkgs.mcp-nixos}"
@@ -202,10 +208,12 @@ in
   # directly, so bubblewrap is irrelevant (and unbuildable).
   home.packages = [
     codeLsp
-    browserTask
     pkgs.mcp-nixos
   ]
-  ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
+  ++ lib.optionals isLinux [
+    browserTask
+    pkgs.bubblewrap
+  ];
 
   # Schema: https://developers.openai.com/codex/config-reference
   #

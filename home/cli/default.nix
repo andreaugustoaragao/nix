@@ -33,9 +33,6 @@ in
     ./pay-respects.nix
     ./git.nix
     ./repo-sync.nix
-    ./chat-send.nix
-    ./email-send.nix
-    ./gws.nix
     ./fastfetch.nix
     ./btop.nix
     ./nvim-lazyvim.nix
@@ -69,6 +66,12 @@ in
   ++ lib.optionals (!personalOnly && !isBuildWorker && !isCloudAgent) [ ./gcp-agent.nix ]
   ++ lib.optionals isBuildWorker [ ./worker-git-credentials.nix ]
   ++ lib.optionals personalOnly [ ./personal-identity.nix ]
+  ++ lib.optionals (!isDarwinHost) [
+    # Google Workspace CLI wrappers backed by the Linux-only browser-task broker.
+    ./chat-send.nix
+    ./email-send.nix
+    ./gws.nix
+  ]
   ++ lib.optionals (!isDarwinHost && !isBuildWorker && !isCloudAgent) [
     # gpg/ssh-agent management here is built on systemd-user units +
     # Linux paths (pinentry-qt, gcr-ssh-agent masking). macOS uses
@@ -138,6 +141,8 @@ in
     # Rex client wiring: declares `prl-dev-vm` (`ssh://prl-dev-vm`) in
     # `~/.config/rex/init.lua` and defaults bare `rex` commands to the dev VM.
     ./rex-darwin.nix
+    # Native macOS Gridshot menu-bar screenshot & annotation app (`⌥⇧S` / `⌃⌥S`).
+    ./gridshot-macos.nix
   ];
 
   # On macOS, the sops CLI defaults to looking for its age identity

@@ -17,12 +17,17 @@ let
   # ast-grep, ast-edit. Vendored from oh-my-pi (MIT, Can Boluk) under
   # home/cli/pi-rs/ and evolved independently. Builds natively on
   # x86_64-linux, aarch64-linux, and aarch64-darwin.
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
   agents = pkgs.callPackage ../../pkgs/agent-binaries { };
   piRs = pkgs.callPackage ../../home/cli/pi-rs { };
-  browserTask = pkgs.callPackage ../../pkgs/browser-task.nix {
-    browser-task-unwrapped =
-      inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
-  };
+  browserTask =
+    if isLinux then
+      pkgs.callPackage ../../pkgs/browser-task.nix {
+        browser-task-unwrapped =
+          inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
+      }
+    else
+      null;
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   mcpNixosCaBundle = osConfig.security.pki.caBundle or "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
   mcpNixos = pkgs.writeShellScriptBin "mcp-nixos" ''
@@ -778,14 +783,14 @@ let
       lib.recursiveUpdate (builtins.fromJSON (builtins.readFile ./tsconfig.json)) {
         files = [
           "lsp.ts"
-          "browser-mcp.ts"
           "mcp-nixos.ts"
           "context7.ts"
           "ast-grep.ts"
           "ast-edit.ts"
           "pi-rs-rewrite.ts"
           "lib/lifecycle.ts"
-        ];
+        ]
+        ++ lib.optionals isLinux [ "browser-mcp.ts" ];
         compilerOptions = {
           paths = {
             "typebox/value" = [ "${agents.pi}/lib/node_modules/typebox/build/value/index.d.mts" ];
@@ -812,18 +817,20 @@ let
         cp ${piRsRewriteExtension} "$out/pi-rs-rewrite.ts"
         cp ${lspExtension} "$out/lsp.ts"
         substituteInPlace "$out/lsp.ts" --replace-fail '"./pi-extensions/lib/lifecycle.ts"' '"./lib/lifecycle.ts"'
-        ${lib.getExe browserTask} schema > schema.json
-        ${lib.getExe browserTask} schema --tool browser_task > lifecycle-schema.json
-        python3 - ${browserMcpTemplate} schema.json lifecycle-schema.json "$out/browser-mcp.ts" <<'PYTHON'
-        import json, pathlib, sys
-        template = pathlib.Path(sys.argv[1]).read_text()
-        schema = pathlib.Path(sys.argv[2]).read_text().strip()
-        lifecycle_schema = pathlib.Path(sys.argv[3]).read_text().strip()
-        assert template.count("__DEV_BROWSER_SCHEMA__") == 1
-        assert template.count("__BROWSER_TASK_SCHEMA__") == 1
-        rendered = template.replace("__DEV_BROWSER_SCHEMA__", json.dumps(schema)).replace("__BROWSER_TASK_SCHEMA__", json.dumps(lifecycle_schema))
-        pathlib.Path(sys.argv[4]).write_text(rendered)
-        PYTHON
+        ${lib.optionalString isLinux ''
+          ${lib.getExe browserTask} schema > schema.json
+          ${lib.getExe browserTask} schema --tool browser_task > lifecycle-schema.json
+          python3 - ${browserMcpTemplate} schema.json lifecycle-schema.json "$out/browser-mcp.ts" <<'PYTHON'
+          import json, pathlib, sys
+          template = pathlib.Path(sys.argv[1]).read_text()
+          schema = pathlib.Path(sys.argv[2]).read_text().strip()
+          lifecycle_schema = pathlib.Path(sys.argv[3]).read_text().strip()
+          assert template.count("__DEV_BROWSER_SCHEMA__") == 1
+          assert template.count("__BROWSER_TASK_SCHEMA__") == 1
+          rendered = template.replace("__DEV_BROWSER_SCHEMA__", json.dumps(schema)).replace("__BROWSER_TASK_SCHEMA__", json.dumps(lifecycle_schema))
+          pathlib.Path(sys.argv[4]).write_text(rendered)
+          PYTHON
+        ''}
       '';
 in
 {
@@ -845,9 +852,9 @@ in
     # the `nixos` bridge extension.
     home.packages = [
       piRs
-      browserTask
       (lib.hiPrio mcpNixos)
-    ];
+    ]
+    ++ lib.optionals isLinux [ browserTask ];
 
     home.file.".pi/agent/themes/gruvbox-dark.json" = lib.mkIf appearance.isGruvbox {
       text = builtins.toJSON (gruvboxTheme "dark");
@@ -889,7 +896,9 @@ in
     home.file.".pi/agent/extensions/lsp.ts".source = "${piManagedExtensions}/lsp.ts";
     home.file.".pi/agent/extensions/ast-grep.ts".source = "${piManagedExtensions}/ast-grep.ts";
     home.file.".pi/agent/extensions/ast-edit.ts".source = "${piManagedExtensions}/ast-edit.ts";
-    home.file.".pi/agent/extensions/browser-mcp.ts".source = "${piManagedExtensions}/browser-mcp.ts";
+    home.file.".pi/agent/extensions/browser-mcp.ts" = lib.mkIf isLinux {
+      source = "${piManagedExtensions}/browser-mcp.ts";
+    };
     home.file.".pi/agent/extensions/lib/lifecycle.ts".source =
       "${piManagedExtensions}/lib/lifecycle.ts";
     home.file.".pi/agent/node_modules".source = "${agents.pi}/lib/node_modules";
@@ -897,14 +906,14 @@ in
       lib.recursiveUpdate (builtins.fromJSON (builtins.readFile ./tsconfig.json)) {
         files = [
           "lsp.ts"
-          "browser-mcp.ts"
           "mcp-nixos.ts"
           "context7.ts"
           "ast-grep.ts"
           "ast-edit.ts"
           "pi-rs-rewrite.ts"
           "lib/lifecycle.ts"
-        ];
+        ]
+        ++ lib.optionals isLinux [ "browser-mcp.ts" ];
         compilerOptions = {
           baseUrl = "${agents.pi}/lib/node_modules";
           typeRoots = [ "${agents.pi}/lib/node_modules/@types" ];
@@ -912,7 +921,9 @@ in
       }
     );
     # User-facing task lifecycle UI; uses the managed browser-task CLI above.
-    home.file.".pi/agent/extensions/browser-companion".source = ./pi-extensions/browser-companion;
+    home.file.".pi/agent/extensions/browser-companion" = lib.mkIf isLinux {
+      source = ./pi-extensions/browser-companion;
+    };
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
     home.file.".pi/agent/extensions/pi-rs-rewrite.ts".source =
