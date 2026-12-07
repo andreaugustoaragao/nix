@@ -263,8 +263,8 @@ in
         description = "Allow interactive-approval Blind Vault Login without exposing credentials.";
       };
       max_steps = lib.mkOption {
-        type = lib.types.ints.between 1 100;
-        default = 25;
+        type = lib.types.ints.between 1 500;
+        default = 50;
         description = "Maximum tool-calling turns per prompt.";
       };
       request_timeout_secs = lib.mkOption {
