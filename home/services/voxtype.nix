@@ -241,7 +241,10 @@ in
     systemd.user.services.voxtype-auto-stop = {
       Unit = {
         Description = "Voxtype automatic end-of-utterance stop watcher";
-        After = [ "voxtype.service" ];
+        After = [
+          "graphical-session.target"
+          "voxtype.service"
+        ];
         BindsTo = [ "voxtype.service" ];
         PartOf = [ "voxtype.service" ];
         ConditionEnvironment = "WAYLAND_DISPLAY";
@@ -251,16 +254,16 @@ in
         Restart = "on-failure";
         RestartSec = 2;
       };
-      Install.WantedBy = [
-        "graphical-session.target"
-        "voxtype.service"
-      ];
+      Install.WantedBy = [ "voxtype.service" ];
     };
 
     systemd.user.services.voxtype-recording-indicator = {
       Unit = {
         Description = "Voxtype recording indicator";
-        After = [ "voxtype.service" ];
+        After = [
+          "graphical-session.target"
+          "voxtype.service"
+        ];
         BindsTo = [ "voxtype.service" ];
         PartOf = [ "voxtype.service" ];
         ConditionEnvironment = "WAYLAND_DISPLAY";
@@ -271,16 +274,16 @@ in
         Restart = "on-failure";
         RestartSec = 2;
       };
-      Install.WantedBy = [
-        "graphical-session.target"
-        "voxtype.service"
-      ];
+      Install.WantedBy = [ "voxtype.service" ];
     };
 
     systemd.user.services.voxtype-cancel-bind = {
       Unit = {
         Description = "Voxtype conditional Escape cancel keybind watcher";
-        After = [ "voxtype.service" ];
+        After = [
+          "graphical-session.target"
+          "voxtype.service"
+        ];
         BindsTo = [ "voxtype.service" ];
         PartOf = [ "voxtype.service" ];
         ConditionEnvironment = "WAYLAND_DISPLAY";
@@ -292,10 +295,7 @@ in
         Restart = "on-failure";
         RestartSec = 2;
       };
-      Install.WantedBy = [
-        "graphical-session.target"
-        "voxtype.service"
-      ];
+      Install.WantedBy = [ "voxtype.service" ];
     };
   };
 }

@@ -300,11 +300,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796621684,
-        "narHash": "sha256-tkhSqttkQ4eyA+1tyHrPQlEY4ozOEJ9ZuT/OB8Vfzws=",
+        "lastModified": 1796676565,
+        "narHash": "sha256-D2B4SV7iMFHJxyHpmC3qoc7oGlwJQVcEpbVOLtBf/44=",
         "ref": "main",
-        "rev": "33937544b5f1d2b47da47c9ba1890b4303233dd4",
-        "revCount": 11,
+        "rev": "bd78916aa73f7403a8e8afa0c437be931d12f8d7",
+        "revCount": 13,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
       },
