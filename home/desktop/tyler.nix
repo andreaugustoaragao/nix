@@ -85,6 +85,7 @@ let
             lib.types.enum [
               "html"
               "markdown"
+              "pdf"
             ]
           )
         );
@@ -165,7 +166,7 @@ in
         enabled = lib.mkOption {
           type = lib.types.bool;
           default = true;
-          description = "Intercept downloaded .html/.md attachments from trusted sites into Tyler previews.";
+          description = "Intercept downloaded .html/.md/.pdf attachments from trusted sites into Tyler previews.";
         };
         max_size_mb = lib.mkOption {
           type = lib.types.ints.between 1 256;
@@ -190,11 +191,13 @@ in
             lib.types.enum [
               "html"
               "markdown"
+              "pdf"
             ]
           );
           default = [
             "html"
             "markdown"
+            "pdf"
           ];
           description = "Attachment formats eligible for download preview interception.";
         };
@@ -221,6 +224,7 @@ in
               formats = [
                 "html"
                 "markdown"
+                "pdf"
               ];
             };
             "https://mail.google.com/chat/*" = {
@@ -229,6 +233,7 @@ in
               formats = [
                 "html"
                 "markdown"
+                "pdf"
               ];
             };
           };

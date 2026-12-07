@@ -1496,7 +1496,20 @@
                 ).config.home-manager.users.aragao;
               configuredToml = hostHome.xdg.configFile."tyler/config.toml".source;
               tylerctl = inputs.tyler.packages.${system}.tylerctl;
+              previewDownloads = hostHome.my.tyler.preview.downloads;
+              defaultFormats = previewDownloads.formats;
+              previewSites = previewDownloads.sites;
+              chatFormats = previewSites."https://chat.google.com/*".formats;
+              gmailChatFormats = previewSites."https://mail.google.com/chat/*".formats;
             in
+            assert defaultFormats != [ ];
+            assert previewSites ? "https://chat.google.com/*";
+            assert previewSites ? "https://mail.google.com/chat/*";
+            assert chatFormats == null || chatFormats == defaultFormats;
+            assert gmailChatFormats == null || gmailChatFormats == defaultFormats;
+            assert pkgs.lib.all (rule: rule.formats == null || rule.formats != [ ]) (
+              builtins.attrValues previewSites
+            );
             pkgs.runCommand "check-tyler-config"
               {
                 nativeBuildInputs = [ tylerctl ];
