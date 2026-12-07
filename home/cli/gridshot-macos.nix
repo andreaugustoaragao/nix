@@ -30,9 +30,12 @@ let
   # `home.packages` — otherwise Home Manager also symlinks
   # `~/Applications/Home Manager Apps/Gridshot.app`, creating a duplicate
   # bundle that confuses Spotlight and macOS Screen Recording TCC.
-  gridshotLauncher = pkgs.writeShellScriptBin "gridshot" ''
-    exec "${destApp}/Contents/MacOS/Gridshot" "$@"
-  '';
+  gridshotLauncher = pkgs.writeShellApplication {
+    name = "gridshot";
+    text = ''
+      exec "${destApp}/Contents/MacOS/Gridshot" "$@"
+    '';
+  };
 in
 {
   home.packages = [ gridshotLauncher ];
