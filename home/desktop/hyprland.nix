@@ -724,9 +724,13 @@ in
         };
 
         misc = {
+          # Let Home Manager own reloads via xdg.configFile."hypr/hyprland.lua".onChange
+          # after linkGeneration finishes; Hyprland's inotify autoreload has been
+          # observed failing with ENOENT during symlink updates.
+          disable_autoreload = true;
           disable_hyprland_logo = true;
           disable_splash_rendering = true;
-          focus_on_activate = true;
+          focus_on_activate = false;
           vrr = 1; # Enable VRR if supported
         };
 
