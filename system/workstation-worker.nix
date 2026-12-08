@@ -210,7 +210,12 @@ in
       ];
     };
   };
-  boot.tmp.useTmpfs = lib.mkForce false;
+  boot.tmp = {
+    useTmpfs = lib.mkForce false;
+    # /tmp stays on btrfs, so avoid blocking boot on synchronous unlinks;
+    # systemd-tmpfiles-clean.timer expires old entries on schedule.
+    cleanOnBoot = lib.mkForce false;
+  };
   systemd.slices.user.sliceConfig = {
     CPUWeight = 1000;
     IOWeight = 1000;

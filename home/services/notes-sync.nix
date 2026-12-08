@@ -1,4 +1,9 @@
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   reconcile = pkgs.writeShellScript "notes-sync-reconcile" (
@@ -58,7 +63,14 @@ in
         ${pkgs.git}/bin/git config user.email "$WORK_EMAIL"
         ${pkgs.git}/bin/git config user.signingkey "D8BAA25EFB1D5C5F"
         ${pkgs.git}/bin/git config commit.gpgsign true
-
+        # systemd-networkd-wait-online is disabled on desktops; give DHCP/DNS a
+        # short window at login before treating ssh.github.com lookup failure as fatal.
+        for _ in $(seq 1 15); do
+          if ${lib.getExe' pkgs.getent "getent"} hosts ssh.github.com >/dev/null 2>&1; then
+            break
+          fi
+          sleep 1
+        done
         if ! ${reconcile}; then
           ${pkgs.libnotify}/bin/notify-send --urgency=critical --app-name="Notes Sync" \
             "Notes Sync Failed" "Notes were preserved. Check journalctl --user -u notes-sync."

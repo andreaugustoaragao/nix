@@ -92,7 +92,11 @@
       pamixer
       brightnessctl
       alsa-utils # provides aplay, arecord, amixer
-      pulseaudio # provides pactl for PulseAudio compatibility diagnostics
+      # Expose only pactl without linking pulseaudio-system.conf (no `pulse` user under PipeWire)
+      (pkgs.runCommand "pactl" { } ''
+        mkdir -p "$out/bin"
+        ln -s ${pkgs.pulseaudio}/bin/pactl "$out/bin/pactl"
+      '')
     ]
     # Office suite - OnlyOffice for x86_64, LibreOffice for ARM
     ++

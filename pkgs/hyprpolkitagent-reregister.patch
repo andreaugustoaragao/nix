@@ -1,0 +1,169 @@
+diff -r a/src/core/PolkitListener.cpp b/src/core/PolkitListener.cpp
+--- a/src/core/PolkitListener.cpp	2026-12-07 18:48:56.143408959 -0700
++++ b/src/core/PolkitListener.cpp	2026-12-07 18:48:56.181803604 -0700
+@@ -76,10 +76,10 @@
+         if (m_watchedEventFd >= 0 && m_watchedEventFd != m_watchedFd)
+             m_backend->removeFd(m_watchedEventFd);
+     }
+-    if (m_conn && m_agentObject) {
++    if (m_conn && m_agentObject && !m_watchState.sessionId.empty()) {
+         try {
+             auto                                                              proxy = sdbus::createProxy(*m_conn, sdbus::ServiceName{POLKIT_BUS}, sdbus::ObjectPath{POLKIT_OBJ});
+-            sdbus::Struct<std::string, std::map<std::string, sdbus::Variant>> subject{"unix-session", {{"session-id", sdbus::Variant{m_sessionId}}}};
++            sdbus::Struct<std::string, std::map<std::string, sdbus::Variant>> subject{"unix-session", {{"session-id", sdbus::Variant{m_watchState.sessionId}}}};
+             proxy->callMethod("UnregisterAuthenticationAgent").onInterface(POLKIT_AUTHORITY).withArguments(subject, m_objectPath);
+         } catch (...) {}
+     }
+@@ -123,15 +123,10 @@
+         return false;
+     }
+ 
+-    try {
+-        auto                                                              proxy = sdbus::createProxy(*m_conn, sdbus::ServiceName{POLKIT_BUS}, sdbus::ObjectPath{POLKIT_OBJ});
+-        sdbus::Struct<std::string, std::map<std::string, sdbus::Variant>> subject{"unix-session", {{"session-id", sdbus::Variant{m_sessionId}}}};
+-        const char*                                                       locale = getenv("LANG");
+-        proxy->callMethod("RegisterAuthenticationAgent").onInterface(POLKIT_AUTHORITY).withArguments(subject, std::string{locale ? locale : ""}, m_objectPath);
+-    } catch (const sdbus::Error& e) {
+-        std::print(stderr, "failed to register agent: {}\n", e.what());
++    m_watchState.sessionId  = m_sessionId;
++    m_watchState.objectPath = m_objectPath;
++    if (!initAndWatchPolkitAgent(*m_conn, m_dbusProxy, m_watchState, static_cast<uint32_t>(getpid())))
+         return false;
+-    }
+ 
+     const auto poll  = m_conn->getEventLoopPollData();
+     m_watchedFd      = poll.fd;
+diff -r a/src/core/PolkitListener.hpp b/src/core/PolkitListener.hpp
+--- a/src/core/PolkitListener.hpp	2026-12-07 18:48:56.141865572 -0700
++++ b/src/core/PolkitListener.hpp	2026-12-07 18:48:56.166593288 -0700
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <sdbus-c++/sdbus-c++.h>
++#include "PolkitReRegistration.hpp"
+ 
+ #include <hyprutils/memory/SharedPtr.hpp>
+ 
+@@ -87,6 +88,8 @@
+ 
+     std::unique_ptr<sdbus::IConnection>                      m_conn;
+     std::unique_ptr<sdbus::IObject>                          m_agentObject;
++    std::unique_ptr<sdbus::IProxy>                           m_dbusProxy;
++    SPolkitWatchState                                        m_watchState;
+     std::string                                              m_objectPath = "/org/hyprland/PolicyKit1/AuthenticationAgent";
+     std::string                                              m_sessionId;
+ 
+diff -r a/src/core/PolkitReRegistration.hpp b/src/core/PolkitReRegistration.hpp
+--- a/src/core/PolkitReRegistration.hpp	1969-12-31 17:00:00.000000000 -0700
++++ b/src/core/PolkitReRegistration.hpp	2026-12-07 18:48:56.166658317 -0700
+@@ -0,0 +1,110 @@
++#pragma once
++
++#include "LogindSession.hpp"
++
++#include <cstdint>
++#include <cstdlib>
++#include <map>
++#include <memory>
++#include <print>
++#include <sdbus-c++/sdbus-c++.h>
++#include <string>
++
++struct SPolkitWatchState {
++    std::string sessionId;
++    std::string objectPath;
++    std::string registeredOwner;
++    bool        skipNextActivation = false;
++};
++
++inline std::string busNameOwner(sdbus::IConnection& conn, const std::string& name) {
++    try {
++        auto        proxy = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.DBus"}, sdbus::ObjectPath{"/org/freedesktop/DBus"});
++        std::string owner;
++        proxy->callMethod("GetNameOwner").onInterface("org.freedesktop.DBus").withArguments(name).storeResultsTo(owner);
++        return owner;
++    } catch (const sdbus::Error&) {
++        return {};
++    }
++}
++
++inline bool registerPolkitAuthenticationAgent(sdbus::IConnection& conn, const std::string& sessionId, const std::string& objectPath) {
++    if (sessionId.empty() || objectPath.empty())
++        return false;
++    try {
++        auto                                                              proxy = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.PolicyKit1"},
++                                                                                                     sdbus::ObjectPath{"/org/freedesktop/PolicyKit1/Authority"});
++        sdbus::Struct<std::string, std::map<std::string, sdbus::Variant>> subject{"unix-session", {{"session-id", sdbus::Variant{sessionId}}}};
++        const char*                                                       locale = std::getenv("LANG");
++        proxy->callMethod("RegisterAuthenticationAgent")
++            .onInterface("org.freedesktop.PolicyKit1.Authority")
++            .withArguments(subject, std::string{locale ? locale : ""}, objectPath);
++        return true;
++    } catch (const sdbus::Error& e) {
++        std::print(stderr, "failed to register agent: {}\n", e.what());
++        return false;
++    }
++}
++
++// Fail closed on org.freedesktop.PolicyKit1 owner changes: re-resolve our
++// logind session before registering, and clear sessionId with zero calls to
++// RegisterAuthenticationAgent if resolution fails (ADR 0005).
++inline bool handlePolkitNameOwnerChanged(sdbus::IConnection& conn, SPolkitWatchState& state, uint32_t pid, const std::string& name, const std::string& newOwner) {
++    if (name != "org.freedesktop.PolicyKit1" || newOwner.empty())
++        return false;
++
++    if (newOwner == state.registeredOwner)
++        return false;
++
++    const auto resolved = logindSessionForProcess(conn, pid);
++    if (resolved.empty()) {
++        state.sessionId.clear();
++        state.registeredOwner.clear();
++        state.skipNextActivation = false;
++        std::print(stderr, "skipping polkit re-registration: could not resolve logind session id\n");
++        return false;
++    }
++
++    state.sessionId = resolved;
++    if (state.skipNextActivation) {
++        state.skipNextActivation = false;
++        state.registeredOwner    = newOwner;
++        return false;
++    }
++
++    if (registerPolkitAuthenticationAgent(conn, state.sessionId, state.objectPath)) {
++        state.registeredOwner = newOwner;
++        std::print(stderr, "re-registered polkit agent for session {} after org.freedesktop.PolicyKit1 restart\n", state.sessionId);
++        return true;
++    }
++    return false;
++}
++
++inline std::unique_ptr<sdbus::IProxy> watchPolkitNameOwnerChanged(sdbus::IConnection& conn, SPolkitWatchState& state, uint32_t pid) {
++    auto dbusProxy = sdbus::createProxy(conn, sdbus::ServiceName{"org.freedesktop.DBus"}, sdbus::ObjectPath{"/org/freedesktop/DBus"});
++    dbusProxy->uponSignal("NameOwnerChanged")
++        .onInterface("org.freedesktop.DBus")
++        .call([&conn, &state, pid](const std::string& name, const std::string& /*oldOwner*/, const std::string& newOwner) {
++            handlePolkitNameOwnerChanged(conn, state, pid, name, newOwner);
++        });
++    return dbusProxy;
++}
++
++// Subscribe to NameOwnerChanged BEFORE initial registration so an authority
++// replacement between initial registration and entering the event loop cannot
++// be lost, while suppressing the redundant same-owner callback if D-Bus
++// activation occurred during the initial call.
++inline bool initAndWatchPolkitAgent(sdbus::IConnection& conn, std::unique_ptr<sdbus::IProxy>& dbusProxy, SPolkitWatchState& state, uint32_t pid) {
++    dbusProxy = watchPolkitNameOwnerChanged(conn, state, pid);
++    const auto initialOwner  = busNameOwner(conn, "org.freedesktop.PolicyKit1");
++    state.registeredOwner    = initialOwner;
++    state.skipNextActivation = false;
++
++    if (!registerPolkitAuthenticationAgent(conn, state.sessionId, state.objectPath))
++        return false;
++
++    if (initialOwner.empty())
++        state.skipNextActivation = true;
++
++    return true;
++}

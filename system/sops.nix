@@ -144,10 +144,13 @@
 
       # WiFi environment file for wpa_supplicant
       "wifi_env" = {
-        owner = "root";
-        group = "root";
-        mode = "0600";
+        owner = if config.networking.wireless.enable then "wpa_supplicant" else "root";
+        group = if config.networking.wireless.enable then "wpa_supplicant" else "root";
+        mode = "0400";
         path = "/run/secrets/wifi_env";
+        restartUnits = lib.mkIf config.networking.wireless.enable (
+          map (i: "wpa_supplicant-${i}.service") config.networking.wireless.interfaces
+        );
       };
     }
     // lib.optionalAttrs (!isServer && hostName != "workstation") {
