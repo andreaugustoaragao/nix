@@ -1789,66 +1789,6 @@ test("unwritable lifecycle logs cannot lose child ownership or reject cleanup", 
   } finally { await f.close(); }
 });
 
-async function browserFixture(dir: string, initFailure = false) {
-  const binary = join(dir, "fake-browser-task");
-  const schema = { type: "object", properties: { task: { type: "string" }, action: { type: "object" } }, required: ["task", "action"] };
-  await fs.writeFile(binary, `#!${fixturePython}
-import json, sys, threading
-lock = threading.Lock()
-def send(frame):
-    with lock:
-        print(json.dumps(frame), flush=True)
-for line in sys.stdin:
-    msg = json.loads(line)
-    if msg.get('method') == 'initialize':
-        threading.Timer(.08, lambda msg=msg: send({'id':msg['id'], ${initFailure ? "'error': {'message':'fixture init failed'}" : "'result': {}"}})).start()
-    if msg.get('method') == 'tools/list':
-        send({'id':msg['id'], 'result': {'tools': [{'name': 'dev_browser', 'inputSchema': json.loads(${JSON.stringify(JSON.stringify(schema))})}]}})
-    if msg.get('method') == 'tools/call':
-        with open(${JSON.stringify(join(dir, "browser-dispatches"))}, 'a') as out:
-            out.write(json.dumps(msg['params']['arguments']) + '\\n')
-        send({'id': msg['id'], 'result': {'content': [{'type':'text', 'text':'fixture action'}]}})
-`, { mode: 0o700 });
-  const nix = await fs.readFile(join(sourceRoot, "pi.nix"), "utf8");
-  const template = /browserMcpTemplate = pkgs.writeText "browser-mcp-template.ts" ''\n([\s\S]*?)\n  '';/.exec(nix); assert.ok(template);
-  const lifecycleSchema = { type: "object", properties: { command: { type: "string" } }, required: ["command"] };
-  const source = template[1].replace(/__DEV_BROWSER_SCHEMA__/, JSON.stringify(JSON.stringify(schema)))
-    .replace(/__BROWSER_TASK_SCHEMA__/, JSON.stringify(JSON.stringify(lifecycleSchema)))
-    .replace(/const BROWSER_TASK = .*;/, "const BROWSER_TASK = " + JSON.stringify(binary) + ";")
-    .replace('"./lib/lifecycle.ts"', JSON.stringify(join(sourceRoot, "pi-extensions/lib/lifecycle.ts")));
-  const path = join(dir, "browser-mcp.ts"); await fs.writeFile(path, source);
-  return fixtureImport(pathToFileURL(path).href);
-}
-
-test("BrowserMcp readiness belongs to session, while one caller abort leaves the second usable", async () => {
-  const f = await fixture();
-  let runner: InstanceType<typeof ExtensionRunner> | undefined;
-  try {
-    const browser = await browserFixture(f.dir), harness = await runnerFor(browser.default, f.dir); runner = harness.runner;
-    assert.equal(records(f.events).filter(record => record.kind === "group_birth").length, 0);
-    const controller = new AbortController();
-    const first = toolCall("dev_browser", { task: "first", action: { type: "snapshot" } }, harness.tools, controller.signal);
-    const second = toolCall("dev_browser", { task: "second", action: { type: "snapshot" } }, harness.tools);
-    await sleep(20); controller.abort();
-    assert.equal((await first).isError, true); assert.equal((await second).isError, false);
-    const dispatches = (await fs.readFile(join(f.dir, "browser-dispatches"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
-    assert.equal(dispatches.length, 1); assert.equal(dispatches[0].task, "second");
-    assert.equal(records(f.events).filter(record => record.kind === "group_birth").length, 1);
-  } finally { await runner?.emit({ type: "session_shutdown", reason: "quit" }); await f.close(); }
-});
-
-test("BrowserMcp failed readiness retires the client and retains cleanup for session shutdown", async () => {
-  const f = await fixture();
-  try {
-    const browser = await browserFixture(f.dir, true), harness = await runnerFor(browser.default, f.dir);
-    const outcome = await toolCall("dev_browser", { task: "failed", action: { type: "snapshot" } }, harness.tools);
-    assert.equal(outcome.isError, true);
-    await harness.runner.emit({ type: "session_shutdown", reason: "quit" });
-    assert.equal(records(f.events).find(record => record.kind === "group_settled")?.ok, true);
-    assert.equal(records(f.events).find(record => record.kind === "shutdown_summary")?.ok, true);
-  } finally { await f.close(); }
-});
-
 async function currentMcpPeer(dir: string) {
   const binary = join(dir, "current-mcp-peer");
   await fs.writeFile(binary, `#!${fixturePython}

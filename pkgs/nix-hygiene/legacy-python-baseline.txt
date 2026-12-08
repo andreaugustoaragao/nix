@@ -105,7 +105,6 @@ system/display-manager.test.py
 system/niri-session.test.py
 # Grandfathered inline Python heredocs (count-ratcheted per file; never add new ones).
 inline:flake.nix:1
-inline:home/cli/pi.nix:1
 inline:home/cli/pocock.nix:1
 inline:home/services/cursor-bridge.nix:1
 inline:home/services/voxtype.nix:1

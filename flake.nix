@@ -961,7 +961,6 @@
             else
               self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           piManagedExtensions = extensionHome.my.agentHarness.piManagedExtensions;
-          browserTask = self.packages.${system}.browser-task;
         in
         {
           niri-session =
@@ -1040,12 +1039,11 @@
                 PYTHON
                 tsc -p tsconfig.source.json --noEmit
                 tsc -p tsconfig.rendered.json --noEmit
-                ${pkgs.lib.getExe browserTask} schema > browser-schema.json
                 node --input-type=module - "$PI_EXTENSION_NODE_MODULES" "$PI_MANAGED_EXTENSIONS" <<'JS'
                 import assert from "node:assert/strict";
                 import cp from "node:child_process";
-                import { createRequire, syncBuiltinESMExports } from "node:module";
-                import { mkdir, symlink, realpath, readFile } from "node:fs/promises";
+                import { syncBuiltinESMExports } from "node:module";
+                import { mkdir, symlink, realpath } from "node:fs/promises";
                 import { join } from "node:path";
                 import { pathToFileURL } from "node:url";
                 const [modules, bundle] = process.argv.slice(2);
@@ -1055,7 +1053,7 @@
                 syncBuiltinESMExports();
                 try {
                   const { loadExtensions } = await import(pathToFileURL(join(modules, "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js")));
-                  const names = ["lsp", "browser-mcp", "mcp-nixos"];
+                  const names = ["lsp", "mcp-nixos"];
                   await mkdir("ext-links");
                   const paths = [];
                   for (const name of names) {
@@ -1066,24 +1064,12 @@
                   const result = await loadExtensions(paths, process.cwd());
                   assert.deepEqual(result.errors, []);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["browser_task", "dev_browser", "lsp", "nixos"]);
+                  assert.deepEqual(tools, ["lsp", "nixos"]);
                   assert.equal(spawns, 0);
-                  const require = createRequire(join(modules, "package.json"));
-                  const jiti = require("jiti").createJiti(join(modules, "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"), {
-                    moduleCache: false,
-                    alias: { "@earendil-works/pi-coding-agent": join(modules, "@earendil-works/pi-coding-agent/dist/index.js"),
-                      "@earendil-works/pi-ai": join(modules, "@earendil-works/pi-ai/dist/index.js"),
-                      "typebox/value": join(modules, "typebox/build/value/index.mjs"),
-                      "typebox/compile": join(modules, "typebox/build/compile/index.mjs"),
-                      "typebox": join(modules, "typebox/build/index.mjs") },
-                  });
-                  const browser = await jiti.import(join(bundle, "browser-mcp.ts"));
-                  assert.equal(browser.DEV_BROWSER_SCHEMA, (await readFile("browser-schema.json", "utf8")).trim());
-                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["browser_task", "dev_browser", "lsp", "nixos"], spawns }));
+                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["lsp", "nixos"], spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/browser-companion/companion.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 touch "$out"
               '';

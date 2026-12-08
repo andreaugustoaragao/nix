@@ -160,9 +160,6 @@ assert lib.assertMsg (lib.all (
     lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"
       home.home.file.".pi/agent/extensions/lsp.ts".source
   &&
-    lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"
-      home.home.file.".pi/agent/extensions/browser-mcp.ts".source
-  &&
     home.home.file.".pi/agent/extensions/lib/lifecycle.ts".source
     == "${home.my.agentHarness.piManagedExtensions}/lib/lifecycle.ts"
 ) homes) "Full Pi uses the high-thinking WebAI default and one co-located lifecycle bundle.";

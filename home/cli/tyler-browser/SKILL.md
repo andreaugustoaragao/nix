@@ -8,7 +8,7 @@ description: Control the Tyler browser for web automation, frontend QA/auditing,
 Use **Tyler** as the default browser engine for interactive web automation, frontend QA/UX audits, deterministic E2E suites (`tyler-test`), and closed-loop real-browser load testing (`tyler-load`).
 
 - **Zero workspace-jumping**: `tyler-browser-mcp` runs `tyler-mcp --compact --profile=automation --auto-spawn --background`. Tyler spawns silently into `special:tyler-auto` (`app_id=tyler-automation`, falling back to `--headless` when `WAYLAND_DISPLAY` is unset) and exits cleanly after 5 minutes idle. Press **`Mod+Shift+F10`** anytime to peek or intervene.
-- **Boundary**: Keep `gws` / `browser-task` (`accounts` profile, `Mod+F10`) strictly for signed-in Google Workspace (`aragao@avaya.com`) until `gws` migrates. Never drive the everyday personal/work browser unless the user explicitly leases a tab.
+- **Boundary**: Use `gws`, `email-send`, and `chat-send` for signed-in Google Workspace (`aragao@avaya.com`). Never drive the everyday personal/work browser unless the user explicitly leases a tab.
 
 ## 1. Interactive Automation & QA (Progressive-Disclosure MCP or CLI)
 
