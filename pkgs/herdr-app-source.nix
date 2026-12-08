@@ -26,7 +26,7 @@
   herdr-core,
 }:
 let
-  version = "0.1.15";
+  version = "0.1.21";
   rustToolchain = callPackage ./rust-toolchain.nix { };
   rustPlatform = makeRustPlatform {
     cargo = rustToolchain;
@@ -55,9 +55,9 @@ let
   src = corpFetchFromGitHub {
     owner = "herdrdev";
     repo = "herdr-app";
-    rev = "9950887361af3ba218b9ce7a347cb8ec7b66c71d";
+    rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1";
     fetchSubmodules = true;
-    hash = "sha256-CNktD+tQrMMN4vpzFPZkZWnwDalaTkUV0A2UiLVeO3E=";
+    hash = "sha256-u9E+FTT43D1nOgHU1htZbwM8xqe7VrI2iyqVLNSBNlc=";
   };
   zigDeps =
     runCommand "herdr-app-${version}-zig-deps"
