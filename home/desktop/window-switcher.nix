@@ -100,7 +100,7 @@
         }
 
         # Hyprland exposes structured client data, including a stable window
-        # address that can be passed back to `focuswindow`.
+        # address that can be passed back to `hl.dsp.focus`.
         get_hyprland_windows() {
             hyprctl -j clients | jq -r '
                 .[]
@@ -151,7 +151,9 @@
             # Focus the selected window
             if [[ -n "$window_id" ]]; then
                 if [[ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
-                    hyprctl dispatch focuswindow "address:$window_id"
+                    if [[ "$window_id" =~ ^0x[[:xdigit:]]+$ ]]; then
+                        hyprctl dispatch "hl.dsp.focus({ window = \"address:$window_id\" })"
+                    fi
                 else
                     niri msg action focus-window --id "$window_id"
                 fi

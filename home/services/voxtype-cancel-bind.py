@@ -6,7 +6,7 @@ only while state is "recording" or "streaming". Unbinds immediately when state
 leaves recording (before transcription/typing begins) so Escape is untouched in
 apps while idle and never interferes with wtype output (hyprwm/Hyprland#3165).
 
-Supports both Hyprland (hyprctl keyword bind/unbind) and Niri (atomic live-
+Supports both Hyprland (hyprctl eval hl.bind/hl.unbind) and Niri (atomic live-
 reloaded KDL include file).
 """
 
@@ -147,12 +147,12 @@ class CompositorBinder:
 
     def bind(self) -> bool:
         if self.compositor == "hyprland":
+            cmd = kdl_escape(f"{self.self_bin} cancel")
             return self._run(
                 [
                     self.hyprctl_bin,
-                    "keyword",
-                    "bind",
-                    f", Escape, exec, {self.self_bin} cancel",
+                    "eval",
+                    f'hl.bind("Escape", hl.dsp.exec_cmd("{cmd}"))',
                 ]
             )
         if self.compositor == "niri":
@@ -163,7 +163,7 @@ class CompositorBinder:
     def unbind(self) -> bool:
         ok = True
         if self.compositor == "hyprland":
-            ok = self._run([self.hyprctl_bin, "keyword", "unbind", ", Escape"])
+            ok = self._run([self.hyprctl_bin, "eval", 'hl.unbind("Escape")'])
         elif self.compositor == "niri":
             atomic_write_text(self.niri_include, "")
         # Clear any stale Niri include left behind after switching compositors.

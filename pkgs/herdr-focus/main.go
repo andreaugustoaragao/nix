@@ -179,7 +179,7 @@ func applyFocus(compositor string, action focusAction) error {
 	}
 	var cmd *exec.Cmd
 	if compositor == "hyprland" {
-		cmd = exec.Command("hyprctl", "dispatch", "focuswindow", "address:"+action.ID)
+		cmd = exec.Command("hyprctl", "dispatch", fmt.Sprintf("hl.dsp.focus({ window = %q })", "address:"+action.ID))
 	} else {
 		cmd = exec.Command("niri", "msg", "action", "focus-window", "--id", action.ID)
 	}

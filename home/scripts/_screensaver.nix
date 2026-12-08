@@ -111,7 +111,7 @@ pkgs.writeShellScript "screensaver" ''
     mapfile -t outputs < <(
       hyprctl -j monitors | ${pkgs.jq}/bin/jq -r '.[].name'
     )
-    focus_output() { hyprctl dispatch focusmonitor "$1" >/dev/null 2>&1 || true; }
+    focus_output() { hyprctl dispatch "hl.dsp.focus({ monitor = \"$1\" })" >/dev/null 2>&1 || true; }
     screensaver_count() {
       hyprctl -j clients | ${pkgs.jq}/bin/jq '[.[] | select(.class == "org.aragao.Screensaver" and .mapped)] | length'
     }

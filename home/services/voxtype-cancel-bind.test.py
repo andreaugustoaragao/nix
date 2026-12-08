@@ -56,15 +56,13 @@ class CancelBindUnitTests(unittest.TestCase):
                 [
                     [
                         "/nix/store/fake/bin/hyprctl",
-                        "keyword",
-                        "bind",
-                        ", Escape, exec, /nix/store/fake/bin/voxtype-cancel-bind cancel",
+                        "eval",
+                        'hl.bind("Escape", hl.dsp.exec_cmd("/nix/store/fake/bin/voxtype-cancel-bind cancel"))',
                     ],
                     [
                         "/nix/store/fake/bin/hyprctl",
-                        "keyword",
-                        "unbind",
-                        ", Escape",
+                        "eval",
+                        'hl.unbind("Escape")',
                     ],
                     [
                         "/nix/store/fake/bin/voxtype",
@@ -100,7 +98,7 @@ class CancelBindUnitTests(unittest.TestCase):
             )
             hypr_binder.unbind()
             self.assertEqual(include_file.read_text(encoding="utf-8"), "")
-            self.assertEqual(runner.calls, [["hyprctl", "keyword", "unbind", ", Escape"]])
+            self.assertEqual(runner.calls, [["hyprctl", "eval", 'hl.unbind("Escape")']])
 
     def test_watch_loop_binds_only_during_recording_and_unbinds_before_typing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,7 +130,7 @@ class CancelBindUnitTests(unittest.TestCase):
                 deadline = time.monotonic() + 2.0
                 while len(runner.calls) < 1 and time.monotonic() < deadline:
                     time.sleep(0.01)
-                self.assertEqual(runner.calls, [["hyprctl", "keyword", "unbind", ", Escape"]])
+                self.assertEqual(runner.calls, [["hyprctl", "eval", 'hl.unbind("Escape")']])
 
                 # Recording starts -> Escape bound via inotify without waiting for idle poll.
                 t0 = time.monotonic()
@@ -142,7 +140,7 @@ class CancelBindUnitTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertEqual(len(runner.calls), 2)
                 self.assertLess(time.monotonic() - t0, 0.4)
-                self.assertEqual(runner.calls[1][2], "bind")
+                self.assertTrue(runner.calls[1][2].startswith('hl.bind("Escape"'))
 
                 # State transitions to transcribing -> Escape immediately unbound before wtype types.
                 tmp_state = state_path.with_suffix(".tmp")
@@ -152,7 +150,7 @@ class CancelBindUnitTests(unittest.TestCase):
                 while len(runner.calls) < 3 and time.monotonic() < deadline:
                     time.sleep(0.01)
                 self.assertEqual(len(runner.calls), 3)
-                self.assertEqual(runner.calls[2][2], "unbind")
+                self.assertEqual(runner.calls[2][2], 'hl.unbind("Escape")')
 
                 # Idle after transcribing does not re-unbind or spin.
                 state_path.write_text("idle\n", encoding="utf-8")
@@ -165,7 +163,7 @@ class CancelBindUnitTests(unittest.TestCase):
                 os.close(stop_w)
 
             # Final cleanup unbind on shutdown.
-            self.assertEqual(runner.calls[-1], ["hyprctl", "keyword", "unbind", ", Escape"])
+            self.assertEqual(runner.calls[-1], ["hyprctl", "eval", 'hl.unbind("Escape")'])
 
     def test_watch_loop_retries_unbind_after_transient_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,7 +177,7 @@ class CancelBindUnitTests(unittest.TestCase):
             def flaky_runner(argv, **kwargs):
                 nonlocal unbind_attempts
                 calls.append(list(argv))
-                if argv[2] == "unbind":
+                if argv[2] == 'hl.unbind("Escape")':
                     unbind_attempts += 1
                     # Fail the first post-recording unbind (attempt 2; attempt 1 is startup cleanup).
                     if unbind_attempts == 2:
@@ -213,14 +211,17 @@ class CancelBindUnitTests(unittest.TestCase):
                 deadline = time.monotonic() + 1.0
                 while len(calls) < 2 and time.monotonic() < deadline:
                     time.sleep(0.01)
-                self.assertEqual(calls[1][2], "bind")
+                self.assertTrue(calls[1][2].startswith('hl.bind("Escape"'))
 
                 # First unbind fails transiently -> watch_loop must keep bound=True and retry.
                 state_path.write_text("idle\n", encoding="utf-8")
                 deadline = time.monotonic() + 1.0
                 while len(calls) < 4 and time.monotonic() < deadline:
                     time.sleep(0.01)
-                self.assertEqual([c[2] for c in calls[:4]], ["unbind", "bind", "unbind", "unbind"])
+                self.assertEqual(
+                    [c[2].split("(")[0] for c in calls[:4]],
+                    ["hl.unbind", "hl.bind", "hl.unbind", "hl.unbind"],
+                )
 
                 # Once unbind succeeds, no further spurious unbinds occur while idle.
                 time.sleep(0.2)
@@ -246,7 +247,7 @@ class CancelBindUnitTests(unittest.TestCase):
             )
             rc = MOD.run_cancel(binder, "voxtype", state_path, runner=runner)
             self.assertEqual(rc, 0)
-            self.assertEqual(runner.calls, [["hyprctl", "keyword", "unbind", ", Escape"]])
+            self.assertEqual(runner.calls, [["hyprctl", "eval", 'hl.unbind("Escape")']])
 
     def test_missing_state_dir_stays_quiet_on_unrelated_parent_events(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
