@@ -2,7 +2,6 @@
   config,
   pkgs,
   lib,
-  hostName,
   appearance,
   isBuildWorker ? false,
   useDms ? false,
@@ -28,12 +27,11 @@ in
 {
   gtk = {
     enable = true;
-    # Match the personal VM explicitly, including apps that read GTK's
-    # settings.ini rather than the desktop portal's current font setting.
-    font = lib.mkIf (hostName == "prl-dev-vm") {
-      name = "Noto Sans";
+    # Explicit UI font across all Linux desktop hosts (matches fontconfig/Qt).
+    font = {
+      name = "Inter";
       size = 10;
-      package = pkgs.noto-fonts;
+      package = pkgs.inter;
     };
     # Adwaita stays the structural base in both modes; DMS's
     # matugen-generated `dank-colors.css` is symlinked at gtk.css and

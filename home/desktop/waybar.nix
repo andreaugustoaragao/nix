@@ -446,7 +446,7 @@ in
           border: none;
           border-radius: 0;
           min-height: 0;
-          font-family: Cantarell;
+          font-family: "Inter", "Noto Sans", "Symbols Nerd Font";
           font-size: 13px;
         }
 

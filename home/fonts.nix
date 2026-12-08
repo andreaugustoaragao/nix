@@ -10,14 +10,18 @@ in
   home.packages =
     with pkgs;
     [
+      inter
       jetbrains-mono
-      liberation_ttf
       font-awesome
-      noto-fonts-color-emoji
       cantarell-fonts
+    ]
+    ++ lib.optionals (!isLinux) [
+      liberation_ttf
+      noto-fonts-color-emoji
     ]
     ++ (with pkgs.nerd-fonts; [
       cascadia-code
+      caskaydia-cove
       caskaydia-mono
       jetbrains-mono
       symbols-only
@@ -28,7 +32,24 @@ in
   fonts.fontconfig = lib.mkIf isLinux {
     enable = true;
     defaultFonts = {
-      monospace = [ "CaskaydiaMono Nerd Font" ];
+      sansSerif = [
+        "Inter"
+        "Noto Sans"
+        "Noto Sans CJK JP"
+        "Noto Color Emoji"
+      ];
+      serif = [
+        "Noto Serif"
+        "Noto Serif CJK JP"
+        "Noto Color Emoji"
+      ];
+      monospace = [
+        "CaskaydiaMono Nerd Font"
+        "Noto Sans Mono"
+        "Symbols Nerd Font Mono"
+        "Noto Color Emoji"
+      ];
+      emoji = [ "Noto Color Emoji" ];
     };
   };
 

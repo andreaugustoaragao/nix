@@ -2,7 +2,6 @@
   config,
   pkgs,
   lib,
-  hostName,
   appearance,
   useDms ? false,
   useNoctalia ? false,
@@ -10,9 +9,8 @@
 }:
 
 let
-  readableVm = hostName == "prl-dev-vm";
-  generalFont = if readableVm then "Noto Sans,10" else "DejaVu Sans,12";
-  fixedFont = if readableVm then "CaskaydiaMono Nerd Font,11" else "DejaVu Sans,12";
+  generalFont = "Inter,10";
+  fixedFont = "CaskaydiaMono Nerd Font,11";
   qt6ctConf = pkgs.writeText "qt6ct.conf" ''
     [Appearance]
     color_scheme_path=${config.home.homeDirectory}/.config/qt6ct/colors/matugen.conf

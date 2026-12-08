@@ -71,7 +71,7 @@ let
       standard_dialogs = "default";
     };
     Fonts = {
-      general = ''"Noto Sans,10,-1,5,50,0,0,0,0,0"'';
+      general = ''"Inter,10,-1,5,50,0,0,0,0,0"'';
       fixed = ''"CaskaydiaMono Nerd Font,11,-1,5,50,0,0,0,0,0"'';
     };
   };
@@ -90,7 +90,7 @@ let
         (json {
           zoom = 1.1;
           sounds.enabled = true;
-          font = "CaskaydiaMono Nerd Font";
+          font = "CaskaydiaCove Nerd Font";
           font_size = 14.5;
           font_ligatures = true;
           ui_font = "Geist";

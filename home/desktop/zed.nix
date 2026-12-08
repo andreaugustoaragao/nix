@@ -71,6 +71,8 @@ in
         trust_all_worktrees = true;
       };
       vim_mode = true;
+      ui_font_family = "Inter";
+      buffer_font_family = "CaskaydiaCove Nerd Font";
       ui_font_size = 20;
       buffer_font_size = 16;
       bottom_dock_layout = "full";

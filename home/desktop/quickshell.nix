@@ -183,7 +183,7 @@ let
         hideWhenTyping = true;
       };
     };
-    fontFamily = "Cantarell";
+    fontFamily = "Inter";
     fontWeight = 600;
     # Output scaling provides the readable application size. Keep shell
     # text at its base size, as on the personal VM, without another 25% boost.
