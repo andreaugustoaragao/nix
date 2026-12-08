@@ -8,7 +8,8 @@
 {
   # AMD GPU kernel and boot configuration
   boot = {
-    initrd.kernelModules = [ "amdgpu" ];
+    # No early graphics driver is needed for disk unlock on this host.
+    kernelModules = [ "amdgpu" ];
     kernelParams = [
       # Enable all AMD GPU power features for RDNA3
       "amdgpu.ppfeaturemask=0xffffffff"

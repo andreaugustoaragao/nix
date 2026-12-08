@@ -251,26 +251,7 @@
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = pkgs.writeShellScript "silence-log-martians" ''
-          # Host netns
-          for f in /proc/sys/net/ipv4/conf/*/log_martians; do
-            echo 0 > "$f" 2>/dev/null || true
-          done
-          # Every other netns on the system (docker, k3s pods, etc.)
-          declare -A seen
-          for p in /proc/[0-9]*/ns/net; do
-            ns=$(${pkgs.coreutils}/bin/readlink "$p" 2>/dev/null) || continue
-            [ -n "$ns" ] || continue
-            [ -z "''${seen[$ns]:-}" ] || continue
-            seen[$ns]=1
-            ${pkgs.util-linux}/bin/nsenter --net="$p" --no-fork -- \
-              ${pkgs.bash}/bin/bash -c '
-                for f in /proc/sys/net/ipv4/conf/*/log_martians; do
-                  echo 0 > "$f" 2>/dev/null || true
-                done
-              ' 2>/dev/null || true
-          done
-        '';
+        ExecStart = lib.getExe (pkgs.callPackage ../pkgs/silence-log-martians.nix { });
       };
     };
 

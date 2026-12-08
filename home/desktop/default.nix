@@ -79,8 +79,19 @@ in
 
   # The desktop update retains the vendor's existing extension directory.
   home.activation.installCursorExtensions = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    ${lib.getExe editor} --install-extension qwtel.sqlite-viewer 2>/dev/null || true
-    ${lib.getExe editor} --install-extension zaaack.markdown-editor 2>/dev/null || true
+    ext_dir="${config.home.homeDirectory}/.cursor/extensions"
+    has_ext() {
+      for d in "$ext_dir/$1"-*; do
+        [ -e "$d" ] && return 0
+      done
+      return 1
+    }
+    if ! has_ext qwtel.sqlite-viewer; then
+      ${lib.getExe editor} --install-extension qwtel.sqlite-viewer 2>/dev/null || true
+    fi
+    if ! has_ext zaaack.markdown-editor; then
+      ${lib.getExe editor} --install-extension zaaack.markdown-editor 2>/dev/null || true
+    fi
   '';
 
   # Cursor's icon ships in share/pixmaps/ which fuzzel doesn't search.
