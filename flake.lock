@@ -279,11 +279,11 @@
     "fulcrum-workstation-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796695955,
-        "narHash": "sha256-KhX8oI2aRxfdUrkSkRdXxoj+U70PXqGBnHSPY4qyCCs=",
+        "lastModified": 1796716285,
+        "narHash": "sha256-DCaYcPymUdLYYxAZSagN9eIYhzoFqlCdgTsDD0p3Oi0=",
         "ref": "main",
-        "rev": "612dbba1126bb27958b0fd095de36922e0053964",
-        "revCount": 3365,
+        "rev": "fbd3b407a19fe41164578ff74a9f6730ce9166cb",
+        "revCount": 3383,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
@@ -321,11 +321,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796697618,
-        "narHash": "sha256-LWi0GSuyIGiCOl4UNPows/zGJxnSaDhACFnxf0PB2GU=",
+        "lastModified": 1796742961,
+        "narHash": "sha256-MJMH6jJW9PJwiCcMMyDk4icixSbhWNuM87xpJOm67K8=",
         "ref": "main",
-        "rev": "a017226fcf395f7745d08ecef06478433b78292f",
-        "revCount": 11,
+        "rev": "f1f5683d61e00cca6232179406e8ca1749a416a9",
+        "revCount": 12,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/gridshot.git"
       },
