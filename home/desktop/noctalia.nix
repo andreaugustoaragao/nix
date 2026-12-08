@@ -103,6 +103,7 @@ in
         MemoryLow = "1G";
         OOMScoreAdjust = 100;
         Environment = [
+          "XDG_SESSION_ID=auto"
           "\"TERMINAL=${term.command}\""
           "PATH=${
             lib.makeBinPath [

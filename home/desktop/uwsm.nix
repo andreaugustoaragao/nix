@@ -13,14 +13,6 @@ _:
         type = "Application";
         noDisplay = true;
       };
-
-      niri-uwsm = {
-        name = "Niri (UWSM)";
-        comment = "Niri compositor managed by UWSM";
-        exec = "uwsm start niri";
-        type = "Application";
-        noDisplay = true;
-      };
     };
 
     # UWSM environment configurations

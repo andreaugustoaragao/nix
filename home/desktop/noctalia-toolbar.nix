@@ -100,7 +100,7 @@ in
       show_icons = false;
       max_label_chars = 2;
       hide_when_empty = true;
-      show_all_outputs = false;
+      monitors = [ ];
     };
     active_window = {
       min_length = 180;

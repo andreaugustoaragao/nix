@@ -620,10 +620,6 @@ in
         (envPair "SDL_VIDEODRIVER" "wayland")
         (envPair "XDG_SESSION_TYPE" "wayland")
         (envPair "NIXOS_OZONE_WL" "1")
-        (envPair "WLR_DRM_NO_MODIFIERS" "1")
-        # Memory optimization environment variables
-        (envPair "HYPRLAND_LOG_WLR" "1")
-        (envPair "WLR_RENDERER" "vulkan")
       ]
       ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation") [
         # fcitx5 input method variables
