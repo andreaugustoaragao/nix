@@ -273,7 +273,7 @@ in
       ".local/bin/omp".source = lib.getExe omp;
       ".omp/agent/AGENTS.md".text = ''
         Prefer OMP's native tools (`read` for static URLs, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) rather than external harness duplicates.
-        For interactive browser automation, frontend QA/auditing, deterministic E2E (`tyler-test`), and real-browser load testing (`tyler-load`), use the progressive-disclosure `tyler` MCP (`tyler_help` + `tyler_call`) and the `tyler-browser` skill. Reserve `gws` / `browser-task` (`accounts` profile) for signed-in Google Workspace.
+        For interactive browser automation, frontend QA/auditing, deterministic E2E (`tyler-test`), and real-browser load testing (`tyler-load`), use the progressive-disclosure `tyler` MCP (`tyler_help` + `tyler_call`) and the `tyler-browser` skill. Use `gws`, `email-send`, and `chat-send` for signed-in Google Workspace (`aragao@avaya.com`).
       '';
       ".omp/agent/RULES.md".text = ''
         - Never estimate time, hours, effort, or duration. If asked, refuse and offer concrete scope instead (files touched, decision points, unknowns).

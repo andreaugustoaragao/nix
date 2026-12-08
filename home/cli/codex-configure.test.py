@@ -68,6 +68,25 @@ command = "/nix/store/new/bin/mcp"
             configure.configure(Path(directory) / "missing.toml", desired)
             self.assertEqual(tomlkit.parse(desired.read_text())["model"], "new")
 
+    def test_prunes_retired_managed_mcp_servers_while_keeping_user_servers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            existing = Path(directory) / "config.toml"
+            desired = Path(directory) / "new.toml"
+            existing.write_text('''[mcp_servers.dev_browser]
+command = "/nix/store/old/bin/browser-task"
+args = ["mcp"]
+[mcp_servers.user_added]
+command = "user-mcp"
+''')
+            desired.write_text('''[mcp_servers.tyler]
+command = "/home/user/.local/bin/tyler-browser-mcp"
+''')
+            configure.configure(existing, desired)
+            parsed = tomlkit.parse(desired.read_text())
+            self.assertNotIn("dev_browser", parsed["mcp_servers"])
+            self.assertEqual(parsed["mcp_servers"]["user_added"]["command"], "user-mcp")
+            self.assertEqual(parsed["mcp_servers"]["tyler"]["command"], "/home/user/.local/bin/tyler-browser-mcp")
+
 
 if __name__ == "__main__":
     unittest.main()

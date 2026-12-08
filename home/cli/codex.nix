@@ -1,6 +1,5 @@
 {
   config,
-  inputs,
   lib,
   hostName,
   isBuildWorker ? false,
@@ -26,12 +25,6 @@ let
   codeLsp = pkgs.callPackage ../../pkgs/codex-lsp.nix {
     inherit (unstable-pkgs) go gopls;
   };
-  browserTask = lib.optionalAttrs isLinux (
-    pkgs.callPackage ../../pkgs/browser-task.nix {
-      browser-task-unwrapped =
-        inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
-    }
-  );
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
   frontendDesignSkill = pkgs.runCommand "frontend-design-skill" { } ''
     cp -r ${./codex-skills/frontend-design} "$out"
@@ -104,14 +97,6 @@ let
       args = []
       startup_timeout_sec = 15
       tool_timeout_sec = 180
-
-      # Legacy accounts-browser MCP retained for signed-in Google Workspace (`gws`).
-      [mcp_servers.dev_browser]
-      command = "${lib.getExe browserTask}"
-      args = ["mcp"]
-      required = true
-      startup_timeout_sec = 15
-      tool_timeout_sec = 330
     ''}
 
     [mcp_servers.nixos]
@@ -219,7 +204,6 @@ in
     pkgs.mcp-nixos
   ]
   ++ lib.optionals isLinux [
-    browserTask
     pkgs.bubblewrap
   ];
 
