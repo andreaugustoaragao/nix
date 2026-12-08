@@ -57,7 +57,6 @@ home/desktop/herdr-configure.test.py
 home/desktop/herdr/mods/personal-costs/cost-query.py
 home/desktop/hypr-dropdown.py
 home/desktop/hypr-dropdown.test.py
-home/desktop/hyprland-noctalia-test.test.py
 home/desktop/niri-dropdown.py
 home/desktop/niri-dropdown.test.py
 home/desktop/niri-workspace.py

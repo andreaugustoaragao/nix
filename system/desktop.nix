@@ -25,9 +25,6 @@
 
   environment = {
     systemPackages = with pkgs; [ xwayland-satellite ];
-    sessionVariables = {
-      WLR_NO_HARDWARE_CURSORS = "0";
-    };
   };
 
   # Screen sharing on niri requires xdg-desktop-portal-gnome to handle
