@@ -7,7 +7,8 @@ export interface Plan { title: string; groups: { name: string; steps: { text: st
 export const clean = (s: string) => stripTerminalSequences(s).replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").replace(/\s+/gu, " ").trim();
 export const stepsOf = (plan: Plan) => plan.groups.flatMap((g) => g.steps);
 export const progress = (steps: { status: Status }[]) => `${steps.filter((s) => s.status === "done").length}/${steps.length}`;
-export interface View { plan: Plan; demo: boolean; folded: boolean; offset?: number; running: boolean; elapsed: number; calls: number; phase: string }
+export const isComplete = (plan: Plan) => stepsOf(plan).every((step) => step.status === "done");
+export interface View { plan?: Plan; demo: boolean; folded: boolean; offset?: number; running: boolean; elapsed: number; calls: number; phase: string }
 export type Action = "toggle" | "clear" | "next" | "exit";
 const statusIcon = { pending: "○", active: "◉", done: "✓", blocked: "!" };
 const statusColor: Record<Status, ThemeColor> = { pending: "muted", active: "accent", done: "success", blocked: "warning" };
@@ -43,9 +44,13 @@ export function panel(tui: TUI, theme: Theme, view: () => View, action: (a: Acti
 			buttons = [];
 			const v = view();
 			const paint = (s: string, color: ThemeColor, bold = false) => theme.style(s, { fg: color, bold });
-			const { plan } = v, all = stepsOf(plan);
+			const { plan } = v;
 			const out: string[] = [];
-			if (width < 18) { bounds(0, 0); return [truncateToWidth(`Plan ${progress(all)}`, width, "…")]; }
+			if (width < 18) {
+				start = max = 0; bounds(0, 0);
+				const short = v.running ? v.phase : plan ? `Plan ${progress(stepsOf(plan))}` : "";
+				return short ? [truncateToWidth(short, width, "…")] : [];
+			}
 			if (v.running || v.demo) {
 				const s = Math.floor(v.elapsed / 1000);
 				const phase = v.demo ? 3 : Math.abs(8 - (Math.floor(v.elapsed / 160) % 16));
@@ -65,6 +70,8 @@ export function panel(tui: TUI, theme: Theme, view: () => View, action: (a: Acti
 				// Anchor the Kitty image after the text: later cell writes must not erase it.
 				out.push(truncateToWidth(paint(label, "muted"), width - 12, "…") + "  " + led);
 			}
+			if (!plan) { start = max = 0; bounds(0, 0); return out; }
+			const all = stepsOf(plan);
 			const inner = width - 4;
 			const edge = (s: string) => theme.fg("borderMuted", s);
 			const row = (s: string, active = false) => edge("│") + theme.bg(active ? "selectedBg" : "toolPendingBg", " " + truncateToWidth(s, inner, "…", true) + " ") + edge("│");
