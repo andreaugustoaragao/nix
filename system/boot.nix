@@ -14,7 +14,7 @@
   imports = [ inputs.bootvine.nixosModules.default ];
 
   services.bootvine = {
-    enable = lib.mkDefault (isWorkstation || isLaptop || (isVm && !isServer));
+    enable = lib.mkDefault (!isWorkstation && (isLaptop || (isVm && !isServer)));
     settings = lib.mkIf config.services.bootvine.enable {
       colors = {
         tree.current-stage = "light-yellow";
@@ -90,14 +90,22 @@
     # Stock mainline kernel across all hosts.
     kernelPackages = pkgs.linuxPackages_latest;
 
-    plymouth.enable = false;
+    plymouth = lib.mkIf isWorkstation {
+      enable = true;
+      theme = "fioragao";
+      themePackages = [ (pkgs.callPackage ../pkgs/fioragao-plymouth.nix { }) ];
+      # Show on the EFI framebuffer without pulling amdgpu back into the initrd.
+      extraConfig = "UseSimpledrm=1";
+    };
 
     consoleLogLevel = 3;
     kernelParams = [
       "quiet"
       "loglevel=3"
-      "splash"
-      # Removed "console=tty7" to keep LUKS password prompt visible on tty1
+    ]
+    ++ lib.optional (!isWorkstation) "splash"
+    ++ [
+      # Leave the text console on tty1 for boot diagnostics and recovery.
       "udev.log_priority=3"
       "rd.udev.log_level=3"
       "systemd.show_status=auto"
