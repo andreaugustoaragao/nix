@@ -8,6 +8,7 @@
   ...
 }:
 let
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
   enabled = config.my.agentHarness.omp.enable;
   omp = pkgs.callPackage ../../pkgs/omp.nix { };
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
@@ -247,6 +248,13 @@ let
       url = "https://mcp.context7.com/mcp";
     };
   }
+  // lib.optionalAttrs isLinux {
+    tyler = {
+      type = "stdio";
+      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
+      args = [ ];
+    };
+  }
   // lib.optionalAttrs (!personalOnly) {
     atlassian = {
       type = "http";
@@ -264,13 +272,14 @@ in
     {
       ".local/bin/omp".source = lib.getExe omp;
       ".omp/agent/AGENTS.md".text = ''
-        Prefer OMP's native tools (`browser` eval prelude for interactive pages, `read` for static URLs, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) rather than external harness duplicates.
+        Prefer OMP's native tools (`read` for static URLs, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) rather than external harness duplicates.
+        For interactive browser automation, frontend QA/auditing, deterministic E2E (`tyler-test`), and real-browser load testing (`tyler-load`), use the progressive-disclosure `tyler` MCP (`tyler_help` + `tyler_call`) and the `tyler-browser` skill. Reserve `gws` / `browser-task` (`accounts` profile) for signed-in Google Workspace.
       '';
       ".omp/agent/RULES.md".text = ''
         - Never estimate time, hours, effort, or duration. If asked, refuse and offer concrete scope instead (files touched, decision points, unknowns).
         - Keep `~` clean: create personal projects under `~/projects/personal`, work projects under `~/projects/work`, and disposable scratch files in `/tmp`.
         - Never commit or push unless explicitly asked.
-        - Prefer OMP native tools (`browser`, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) over external duplicates.
+        - Prefer OMP native tools (`lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) over external duplicates, and use the progressive-disclosure `tyler` MCP (`tyler_help`/`tyler_call`) + `tyler-browser` skill for browser automation, QA, E2E, and load tests.
       '';
     }
     // lib.optionalAttrs appearance.isGruvbox {

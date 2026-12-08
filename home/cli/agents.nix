@@ -12,6 +12,7 @@
     ./codex.nix
     ./pi.nix
     ./cursor.nix
+    ./tyler-browser.nix
     ./vault-v2-clients.nix
     ./herdr.nix
     ./herdr-preview.nix

@@ -788,8 +788,10 @@ let
           "ast-grep.ts"
           "ast-edit.ts"
           "pi-rs-rewrite.ts"
+          "codemode-ui.ts"
           "lib/lifecycle.ts"
         ]
+        ++ lib.optionals config.my.agentHarness.piMinimalUi.enable [ "minimal-ui.ts" ]
         ++ lib.optionals isLinux [ "browser-mcp.ts" ];
         compilerOptions = {
           paths = {
@@ -810,8 +812,12 @@ let
         mkdir -p "$out/lib"
         cp ${piManagedTsconfig} "$out/tsconfig.json"
         cp ${./pi-extensions/lib/lifecycle.ts} "$out/lib/lifecycle.ts"
+        cp ${./pi-extensions/lib/tool-frame.ts} "$out/lib/tool-frame.ts"
         cp ${./pi-extensions/mcp-nixos.ts} "$out/mcp-nixos.ts"
         cp ${context7Extension} "$out/context7.ts"
+        substitute ${./pi-extensions/codemode-ui.ts} "$out/codemode-ui.ts" \
+          --replace-fail __PI_PRETTIER_MODULE__ "${pkgs.prettier}/lib/node_modules/prettier/index.mjs"
+        cp ${./pi-extensions/minimal-ui.ts} "$out/minimal-ui.ts"
         cp ${astGrepExtension} "$out/ast-grep.ts"
         cp ${astEditExtension} "$out/ast-edit.ts"
         cp ${piRsRewriteExtension} "$out/pi-rs-rewrite.ts"
@@ -839,8 +845,20 @@ in
     readOnly = true;
     description = "Co-located immutable Pi extensions and lifecycle helper.";
   };
+
+  options.my.agentHarness.piMinimalUi.enable =
+    lib.mkEnableOption "the minimal-ui Pi extension (compact tool tables and terse final answers)"
+    // {
+      default = true;
+    };
   config = {
     my.agentHarness.piManagedExtensions = piManagedExtensions;
+
+    # Suppress the "Update Available" notice pi prints at startup. Pi checks
+    # https://pi.dev/api/latest-version on launch; PI_SKIP_VERSION_CHECK makes
+    # checkForNewPiVersion() a no-op (see pi-coding-agent dist/utils/version-
+    # check.js). Updates still happen manually via `pi update` / Nix rebuilds.
+    home.sessionVariables.PI_SKIP_VERSION_CHECK = "1";
 
     # Pi auto-discovers single-file extensions in this directory.
     # See: ~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent/README.md
@@ -867,6 +885,8 @@ in
     # with a vim-modal editor. Load the same immutable package on every host.
     # Pi already runs tools without approvals; trust
     # project resources by default as requested for unattended workers.
+    # quietStartup keeps launches clean: no changelog/"what's new" banner
+    # and no extension/MCP/package listing (--verbose overrides per run).
     home.activation.piVimMode = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       target="${config.home.homeDirectory}/.pi/agent/settings.json"
       mkdir -p "$(dirname "$target")"
@@ -885,6 +905,7 @@ in
                  or ($source | test("^/nix/store/[a-z0-9]{32}-pi-vim-[^/]+/share/pi-vim$")));
             .packages = ([ (.packages // [])[] | select(managed_vim | not) ] + [$pkg] | unique)
             | .defaultProjectTrust = "always"
+            | .quietStartup = true
             ${lib.optionalString appearance.isGruvbox ''| .theme = "gruvbox-light/gruvbox-dark"''}
           ' \
         > "$target.tmp"
@@ -893,6 +914,12 @@ in
     '';
 
     home.file.".pi/agent/extensions/context7.ts".source = "${piManagedExtensions}/context7.ts";
+    home.file.".pi/agent/extensions/codemode-ui.ts".source = "${piManagedExtensions}/codemode-ui.ts";
+    home.file.".pi/agent/extensions/minimal-ui.ts" =
+      lib.mkIf config.my.agentHarness.piMinimalUi.enable
+        {
+          source = "${piManagedExtensions}/minimal-ui.ts";
+        };
     home.file.".pi/agent/extensions/lsp.ts".source = "${piManagedExtensions}/lsp.ts";
     home.file.".pi/agent/extensions/ast-grep.ts".source = "${piManagedExtensions}/ast-grep.ts";
     home.file.".pi/agent/extensions/ast-edit.ts".source = "${piManagedExtensions}/ast-edit.ts";
@@ -901,6 +928,8 @@ in
     };
     home.file.".pi/agent/extensions/lib/lifecycle.ts".source =
       "${piManagedExtensions}/lib/lifecycle.ts";
+    home.file.".pi/agent/extensions/lib/tool-frame.ts".source =
+      "${piManagedExtensions}/lib/tool-frame.ts";
     home.file.".pi/agent/node_modules".source = "${agents.pi}/lib/node_modules";
     home.file.".pi/agent/extensions/tsconfig.json".text = builtins.toJSON (
       lib.recursiveUpdate (builtins.fromJSON (builtins.readFile ./tsconfig.json)) {
@@ -911,8 +940,10 @@ in
           "ast-grep.ts"
           "ast-edit.ts"
           "pi-rs-rewrite.ts"
+          "codemode-ui.ts"
           "lib/lifecycle.ts"
         ]
+        ++ lib.optionals config.my.agentHarness.piMinimalUi.enable [ "minimal-ui.ts" ]
         ++ lib.optionals isLinux [ "browser-mcp.ts" ];
         compilerOptions = {
           baseUrl = "${agents.pi}/lib/node_modules";
@@ -938,6 +969,8 @@ in
     # Footer status-bar throughput metric: live ~tok/s estimate while the
     # assistant streams, replaced by the exact usage.output rate on completion.
     home.file.".pi/agent/extensions/throughput.ts".source = ./pi-extensions/throughput.ts;
+    home.file.".pi/agent/extensions/usage-footer.ts".source = ./pi-extensions/usage-footer.ts;
+    home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
 
     # One-shot NixOS bridge supplements Pi native MCP. This tool spawns
     # the mcp-nixos server (home.packages) over stdio per call.

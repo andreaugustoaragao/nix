@@ -96,8 +96,16 @@ let
     tool_timeout_sec = 60
 
     ${lib.optionalString isLinux ''
-      # Discover the browser tool in every session; connect to a browser only
-      # when called, so headless hosts and closed browsers do not block startup.
+      # Progressive-disclosure Tyler browser MCP (2 tools: tyler_help + tyler_call).
+      # Spawns `tyler --profile=automation --background` silently on first call
+      # (falling back to --headless when WAYLAND_DISPLAY is unset) and exits idle.
+      [mcp_servers.tyler]
+      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp"
+      args = []
+      startup_timeout_sec = 15
+      tool_timeout_sec = 180
+
+      # Legacy accounts-browser MCP retained for signed-in Google Workspace (`gws`).
       [mcp_servers.dev_browser]
       command = "${lib.getExe browserTask}"
       args = ["mcp"]

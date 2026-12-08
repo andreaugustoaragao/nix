@@ -7,6 +7,7 @@
 }:
 
 let
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
   grokEnabled = config.my.agentHarness.grokBuild.enable;
   # pi-rs token-compression binary + materialized shim scripts.
   # preToolUse hook routes Shell commands through `pi-rs hook cursor`.
@@ -44,9 +45,17 @@ let
       name = "mcp.json";
       path = pkgs.writeText "mcp.json" (
         builtins.toJSON {
-          mcpServers.lsp = {
-            command = lib.getExe codeLsp;
-            args = [ ];
+          mcpServers = {
+            lsp = {
+              command = lib.getExe codeLsp;
+              args = [ ];
+            };
+          }
+          // lib.optionalAttrs isLinux {
+            tyler = {
+              command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
+              args = [ ];
+            };
           };
         }
       );
@@ -79,9 +88,17 @@ let
     cli.auto_update = false;
     features.cursor_hook_entries = true;
     plugins.paths = [ "${config.my.agentHarness.pstackPackage}" ];
-    mcp_servers.lsp = {
-      command = lib.getExe codeLsp;
-      args = [ ];
+    mcp_servers = {
+      lsp = {
+        command = lib.getExe codeLsp;
+        args = [ ];
+      };
+    }
+    // lib.optionalAttrs isLinux {
+      tyler = {
+        command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
+        args = [ ];
+      };
     };
     sandbox.profile = "off";
     ui = {

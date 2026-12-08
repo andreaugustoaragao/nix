@@ -90,18 +90,30 @@ let
   # logic and per-consumer string forms).
   term = import ./default-terminal.nix { inherit isVm; };
   browserProfiles = import ../../pkgs/browser-profiles.nix;
-  browserWindowRules = lib.concatStringsSep "\n" (
-    lib.mapAttrsToList (role: _: ''
+  browserWindowRules =
+    lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (role: _: ''
+        window-rule {
+            match app-id="(?i)^vncviewer$" title="^agent-browser-${role} - TigerVNC"
+            open-floating true
+            default-column-width { proportion 0.72; }
+            default-window-height { proportion 0.78; }
+            open-on-output "current"
+            opacity 1.0
+        }
+      '') browserProfiles
+    )
+    + lib.optionalString useTyler ''
+
       window-rule {
-          match app-id="(?i)^vncviewer$" title="^agent-browser-${role} - TigerVNC"
+          match app-id="^tyler-automation$"
           open-floating true
-          default-column-width { proportion 0.72; }
-          default-window-height { proportion 0.78; }
-          open-on-output "current"
+          open-focused false
+          default-column-width { proportion 0.76; }
+          default-window-height { proportion 0.80; }
           opacity 1.0
       }
-    '') browserProfiles
-  );
+    '';
 
   quakeTerminal = pkgs.writeShellApplication {
     name = "quake-terminal";
@@ -608,6 +620,7 @@ in
         Mod+F3 repeat=false hotkey-overlay-title="Toggle Bitwarden" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "(?i)^bitwarden$" "--" "bitwarden"; }
         ${lib.optionalString hasHerdr ''Mod+F5 repeat=false hotkey-overlay-title="Toggle Herdr focus" { spawn "${herdrFocus}" "niri"; }''}
         Mod+F10 repeat=false hotkey-overlay-title="Toggle Accounts Browser" { spawn "agent-browser-toggle"; }
+        ${lib.optionalString useTyler ''Mod+Shift+F10 repeat=false hotkey-overlay-title="Toggle Tyler Automation Browser" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^tyler-automation$" "--width-pct" "76" "--height-pct" "80" "--" "tyler" "--profile=automation" "--ephemeral-mcp" "--background"; }''}
         ${lib.concatMapStringsSep "\n" (app: ''
           Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^${webDropdownClass app}$" "--" ${webAppSpawnArgs app}; }
         '') webDropdowns}

@@ -321,7 +321,7 @@ in
       };
       mcp_enabled = lib.mkOption {
         type = lib.types.bool;
-        default = false;
+        default = true;
         description = "Opt into binding $XDG_RUNTIME_DIR/tyler/<profile>/agent.sock for external tyler-mcp clients.";
       };
       mcp_allow_ephemeral_tabs = lib.mkOption {
@@ -333,6 +333,16 @@ in
         type = lib.types.bool;
         default = false;
         description = "Keep userscript and config proposal tools disabled for external MCP clients by default.";
+      };
+      ephemeral_tab_idle_ttl_secs = lib.mkOption {
+        type = lib.types.ints.between 0 86400;
+        default = 120;
+        description = "Idle TTL in seconds before leaked ephemeral MCP tabs are automatically reaped.";
+      };
+      idle_shutdown_secs = lib.mkOption {
+        type = lib.types.ints.between 0 86400;
+        default = 300;
+        description = "Idle timeout in seconds before on-demand automation/background/headless Tyler processes gracefully exit (interactive windows are unaffected).";
       };
       providers = lib.mkOption {
         type = lib.types.attrsOf agentProviderType;
@@ -458,6 +468,8 @@ in
             mcp_enabled
             mcp_allow_ephemeral_tabs
             mcp_allow_authoring
+            ephemeral_tab_idle_ttl_secs
+            idle_shutdown_secs
             ;
         }
         // lib.optionalAttrs (cfg.agent.default_provider != null) {

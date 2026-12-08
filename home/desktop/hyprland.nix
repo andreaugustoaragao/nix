@@ -164,6 +164,21 @@ let
     center = true;
   }) browserProfiles;
 
+  # Tyler silent on-demand automation window (`tyler --background`): lands in a
+  # dedicated special scratchpad without stealing focus or switching workspaces.
+  tylerAutoWindowRules = lib.optionals useTyler [
+    {
+      name = "tyler_automation";
+      match = {
+        class = "^tyler-automation$";
+      };
+      workspace = "special:tyler-auto silent";
+      float = true;
+      size = "monitor_w*0.76 monitor_h*0.80";
+      center = true;
+    }
+  ];
+
   # DMS Settings window: float + size to match the Niri equivalent.
   dmsWindowRules = lib.optionals useDms [
     {
@@ -383,6 +398,9 @@ let
       "special:vereda" = fileManager;
       "special:bitwarden" = "bitwarden";
       "special:agent-browser-accounts" = "agent-browser-viewer --view-only accounts";
+    }
+    // lib.optionalAttrs useTyler {
+      "special:tyler-auto" = "tyler --profile=automation --ephemeral-mcp --background";
     }
     // builtins.listToAttrs (
       map (app: lib.nameValuePair "special:${app.key}" (webAppCommand app)) webDropdowns
@@ -980,6 +998,7 @@ in
       ]
       ++ dmsWindowRules
       ++ browserWindowRules
+      ++ tylerAutoWindowRules
       ++ map (app: {
         name = "web_dropdown_${app.key}";
         match = {
@@ -1045,6 +1064,12 @@ in
           main = true;
           key = "F10";
           dispatcher = exec "agent-browser-toggle accounts";
+        })
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "F10";
+          dispatcher = exec "${hyprDropdown}/bin/hypr-dropdown --special tyler-auto --class '^tyler-automation$'";
         })
         (bind {
           main = true;

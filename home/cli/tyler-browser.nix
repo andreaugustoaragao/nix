@@ -1,0 +1,146 @@
+# Cross-agent progressive-disclosure wiring for Tyler browser automation,
+# deterministic Luau E2E testing (`tyler-test`), and real-browser load testing
+# (`tyler-load`).
+#
+# Exposes a compact 2-tool MCP server (`tyler_help` + `tyler_call`, ~450 tokens)
+# via `tyler-browser-mcp` (`tyler-mcp --compact --profile=automation --auto-spawn
+# --background`) plus a cross-agent progressive-disclosure `tyler-browser` skill
+# under `~/.agents/skills/tyler-browser` and `~/.cursor/skills/tyler-browser`.
+{
+  config,
+  inputs,
+  lib,
+  pkgs,
+  useTyler ? false,
+  ...
+}:
+let
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
+  tylerPkg = if isLinux then inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler else null;
+
+  # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
+  # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450
+  # tokens), isolated `--profile=automation`, silent `--background` (auto-falls
+  # back to `--headless` when WAYLAND_DISPLAY is unset), and on-demand spawn.
+  tylerBrowserMcp =
+    if isLinux then
+      pkgs.writeShellApplication {
+        name = "tyler-browser-mcp";
+        text = ''
+          exec ${tylerPkg}/bin/tyler-mcp \
+            --compact \
+            --profile=automation \
+            --auto-spawn \
+            --background \
+            "$@"
+        '';
+      }
+    else
+      null;
+
+  tomlFormat = pkgs.formats.toml { };
+  minimalAutomationConfig = tomlFormat.generate "tyler-automation-config.toml" {
+    agent = {
+      enabled = true;
+      mcp_enabled = true;
+      mcp_allow_ephemeral_tabs = true;
+      mcp_allow_authoring = false;
+      ephemeral_tab_idle_ttl_secs = 120;
+      idle_shutdown_secs = 300;
+    };
+  };
+
+  skillSource = builtins.path {
+    name = "tyler-browser-skill";
+    path = ./tyler-browser;
+  };
+
+  python = pkgs.python3.withPackages (ps: [
+    ps.tomlkit
+    ps.json5
+  ]);
+
+  mcpCommand = if isLinux then "${tylerBrowserMcp}/bin/tyler-browser-mcp" else "";
+  mcpManifest = pkgs.writeText "tyler-browser-mcp-registrations.json" (
+    builtins.toJSON {
+      version = 1;
+      name = "tyler";
+      clients =
+        map
+          (client: {
+            inherit (client) kind target;
+            desired =
+              if isLinux then
+                (
+                  if client.kind == "pi" then
+                    {
+                      command = mcpCommand;
+                      args = [ ];
+                      timeout = 180;
+                    }
+                  else
+                    {
+                      command = mcpCommand;
+                      args = [ ];
+                    }
+                )
+              else
+                null;
+          })
+          [
+            {
+              kind = "cursor";
+              target = "${config.home.homeDirectory}/.cursor/mcp.json";
+            }
+            {
+              kind = "pi";
+              target = "${config.home.homeDirectory}/.pi/agent/mcp.json";
+            }
+            {
+              kind = "antigravity";
+              target = "${config.home.homeDirectory}/.gemini/config/mcp_config.json";
+            }
+          ];
+    }
+  );
+  stateDir = "${config.xdg.stateHome}/tyler-browser/registrations";
+  configureCmd = "${lib.getExe python} ${./shared-vault-configure.py} --manifest ${mcpManifest} --state-directory ${lib.escapeShellArg stateDir}";
+in
+{
+  home.packages = lib.optionals isLinux [
+    tylerPkg
+    tylerBrowserMcp
+  ];
+
+  home.file = {
+    ".agents/skills/tyler-browser" = {
+      source = skillSource;
+      force = true;
+    };
+    ".cursor/skills/tyler-browser" = {
+      source = skillSource;
+      force = true;
+    };
+  }
+  // lib.optionalAttrs isLinux {
+    ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
+  };
+
+  # Ensure headless Linux agent workers (where `useTyler = false`) still have
+  # `agent.sock` + idle shutdown enabled for on-demand `--profile=automation`.
+  xdg.configFile."tyler/config.toml" = lib.mkIf (isLinux && !useTyler) {
+    source = lib.mkDefault minimalAutomationConfig;
+  };
+
+  home.activation.tylerBrowserMcpPrepare = lib.mkIf isLinux (
+    lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+      run ${configureCmd} --prepare
+    ''
+  );
+
+  home.activation.tylerBrowserMcp = lib.mkIf isLinux (
+    lib.hm.dag.entryAfter [ "linkGeneration" "vaultV2Clients" ] ''
+      run ${configureCmd} --apply
+    ''
+  );
+}

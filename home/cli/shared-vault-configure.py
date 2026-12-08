@@ -330,7 +330,7 @@ def reconcile(client, name, state_directory, mode="check"):
 def manifest(path):
     value = decode(snapshot(path, generated=True), "json")
     if (set(value) != {"version", "name", "clients"} or type(value["version"]) is not int
-            or value["version"] != 1 or value["name"] not in ("shared-vault", "ai-task-scheduler")
+            or value["version"] != 1 or value["name"] not in ("shared-vault", "ai-task-scheduler", "tyler")
             or not isinstance(value["clients"], list)):
         raise Conflict("invalid-manifest")
     seen = set()
@@ -340,7 +340,7 @@ def manifest(path):
             raise Conflict("invalid-manifest-client")
         kind = client.get("kind")
         fields = {"kind", "target", "desired", "overlay", "generated"} if kind == "opencode" else {"kind", "target", "desired"}
-        if (kind not in {"codex", "claude", "cursor", "pi", "opencode", "omp"} or kind in seen
+        if (kind not in {"codex", "claude", "cursor", "pi", "opencode", "omp", "antigravity"} or kind in seen
                 or set(client) != fields or not isinstance(client["target"], str)
                 or not Path(client["target"]).is_absolute() or client["target"] in targets
                 or (client["desired"] is not None and not isinstance(client["desired"], dict))
