@@ -1,7 +1,7 @@
 // Spaces sidebar with Gruvbox-harmonized avatars, fast ref-only worktree
 // grouping, and quiet fleet status rollup dots (blocked, working, done).
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
@@ -20,22 +20,40 @@ function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
-const rowHeight = ({ tree }) => (tree ? 28 : 30);
+const rowHeight = ({ tree }) => (tree ? 30 : 38);
 const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const FALLBACK = 60000;
 
-// Warm earthy/jewel palette tuned for Gruvbox dark and light surfaces.
-const MARK = {
-  ansi6: "#689d6a",
-  ansi3: "#d79921",
-  ansi4: "#458588",
-  ansi5: "#b16286",
-  ansi2: "#98971a",
-  ansi1: "#d65d0e",
+// Gruvbox-harmonized pod LED accents paired with the embossed pod SVG ramps.
+const POD_RAMPS = new Set(["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"]);
+const POD_LED = {
+  ansi6: "#99f6e4",
+  ansi3: "#fabd2f",
+  ansi4: "#93c5fd",
+  ansi5: "#d8b4fe",
+  ansi2: "#b8f2c2",
+  ansi1: "#fdba74",
 };
+const POD_CHASSIS = ["folder", "wedge", "folder", "deck", "slab"];
+
+function hashName(input) {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function podSpec(w, colorKey) {
+  const h = hashName(w.name || w.id || "");
+  const chassis = w.name === "~" ? "folder" : POD_CHASSIS[h % POD_CHASSIS.length];
+  const ramp = POD_RAMPS.has(colorKey) ? colorKey : "ansi6";
+  return { chassis, ramp, led: POD_LED[ramp], phaseOffset: (h % 5) * 240 };
+}
 
 export function glyph(status) {
   if (status === "blocked" || status === "done" || status === "working") return "●";
@@ -530,7 +548,6 @@ export default class PersonalSpaces extends View {
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex((s) => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
-    const fill = color.startsWith("#") ? color : MARK[color] ?? t[color];
     const dot = this.statusDot(w, t);
     return v_flex()
       .relative()
@@ -544,7 +561,7 @@ export default class PersonalSpaces extends View {
       .when(on, (el) =>
         el
           .bg(t.selected)
-          .child(div().absolute().left(2).top(6).bottom(6).w(2.5).rounded(2).bg(t.accent)),
+          .child(div().absolute().left(2).top(8).bottom(8).w(2.5).rounded(2).bg(t.accent)),
       )
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
@@ -586,24 +603,10 @@ export default class PersonalSpaces extends View {
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
-          .gap(8)
+          .gap(tree ? 8 : 10)
           .items_center()
-          .when(Boolean(tree), (el) => el.pl(22).child(svg("mods/personal-spaces/branch.svg").size(13).text_color(t.dim)))
-          .when(!tree, (el) =>
-            el.child(
-              h_flex()
-                .size(18)
-                .flex_none()
-                .rounded(5)
-                .bg(fill)
-                .items_center()
-                .justify_center()
-                .text_size(10.5)
-                .font_bold()
-                .text_color("#fbf1c7")
-                .child([...w.name][0]?.toUpperCase() ?? "?"),
-            ),
-          )
+          .when(Boolean(tree), (el) => el.pl(26).child(svg("mods/personal-spaces/branch.svg").size(13).text_color(t.dim)))
+          .when(!tree, (el) => el.child(this.spacePod(w, color, 28)))
           .child(
             div()
               .flex_shrink(0)
@@ -618,13 +621,134 @@ export default class PersonalSpaces extends View {
       );
   }
 
-  compact({ w, i }, t) {
+  spacePod(w, colorKey, size = 28) {
+    const { chassis, ramp, led, phaseOffset } = podSpec(w, colorKey);
+    const s = size / 28;
+    const working = w.status === "working";
+    const blocked = w.status === "blocked";
+    const done = w.status === "done";
+    const eyeColor = blocked ? "#ff6b6b" : done ? "#b8bb26" : led;
+    const slitY = (chassis === "wedge" ? 13.88 : 15.34) * s;
+    const period = working ? 1350 : 3200 + phaseOffset;
+
+    const visor = () => {
+      if (blocked) {
+        const barY = chassis === "deck" ? 14.3 * s : chassis === "slab" ? 12.25 * s : slitY;
+        return [
+          div()
+            .id(`pod-alert-${w.id}`)
+            .absolute()
+            .left(9.5 * s)
+            .top(barY - 1.2 * s)
+            .w(9.0 * s)
+            .h(2.4 * s)
+            .rounded(1.2 * s)
+            .bg("#ff6b6b")
+            .loop("opacity", { from: 0.45, to: 1.0, period: 950, easing: "ease-in-out" }),
+        ];
+      }
+      if (chassis === "deck") {
+        const cx = 14.0 * s;
+        const cy = 14.29 * s;
+        return [
+          div()
+            .id(`pod-ring-${w.id}`)
+            .absolute()
+            .left(cx - 3.6 * s)
+            .top(cy - 3.6 * s)
+            .size(7.2 * s)
+            .rounded(4 * s)
+            .border_1()
+            .border_color(eyeColor)
+            .loop("opacity", { from: 0.45, to: 1.0, period: working ? 1150 : 2500 + phaseOffset, easing: "ease-in-out" }),
+          div()
+            .id(`pod-iris-${w.id}`)
+            .absolute()
+            .top(cy - 1.6 * s)
+            .size(3.2 * s)
+            .rounded(2 * s)
+            .bg(eyeColor)
+            .loop("left", { from: cx - 2.4 * s, to: cx - 0.8 * s, period, easing: "ease-in-out" }),
+          div()
+            .id(`pod-glint-${w.id}`)
+            .absolute()
+            .top(cy - 1.2 * s)
+            .size(1.3 * s)
+            .rounded(1 * s)
+            .bg("#ffffff")
+            .loop("left", { from: cx - 2.0 * s, to: cx - 0.4 * s, period, easing: "ease-in-out" }),
+        ];
+      }
+      if (chassis === "slab") {
+        const cy = 12.25 * s;
+        const p = working ? 950 : 2200 + phaseOffset;
+        return [
+          div()
+            .id(`pod-eq1-${w.id}`)
+            .absolute()
+            .left(10.0 * s)
+            .w(2.1 * s)
+            .rounded(1.1 * s)
+            .bg(eyeColor)
+            .loop("height", { from: 3.0 * s, to: 6.2 * s, period: p, easing: "ease-in-out" })
+            .loop("top", { from: cy - 1.5 * s, to: cy - 3.1 * s, period: p, easing: "ease-in-out" }),
+          div()
+            .id(`pod-eq2-${w.id}`)
+            .absolute()
+            .left(12.95 * s)
+            .w(2.1 * s)
+            .rounded(1.1 * s)
+            .bg("#ffffff")
+            .loop("height", { from: 6.2 * s, to: 3.0 * s, period: p, easing: "ease-in-out" })
+            .loop("top", { from: cy - 3.1 * s, to: cy - 1.5 * s, period: p, easing: "ease-in-out" }),
+          div()
+            .id(`pod-eq3-${w.id}`)
+            .absolute()
+            .left(15.9 * s)
+            .w(2.1 * s)
+            .rounded(1.1 * s)
+            .bg(eyeColor)
+            .loop("height", { from: 3.4 * s, to: 5.8 * s, period: p + 220, easing: "ease-in-out" })
+            .loop("top", { from: cy - 1.7 * s, to: cy - 2.9 * s, period: p + 220, easing: "ease-in-out" }),
+        ];
+      }
+      return [
+        h_flex()
+          .id(`pod-slit-${w.id}`)
+          .absolute()
+          .top(slitY - 1.25 * s)
+          .gap(1.5 * s)
+          .items_center()
+          .loop("left", { from: 7.8 * s, to: 11.4 * s, period, easing: "ease-in-out" })
+          .child(div().w(5.2 * s).h(2.5 * s).rounded(1.25 * s).bg(eyeColor))
+          .child(div().size(2.1 * s).rounded(1.1 * s).bg("#ffffff")),
+      ];
+    };
+
+    return div()
+      .relative()
+      .size(size)
+      .flex_none()
+      .child(
+        div()
+          .id(`pod-body-${w.id}`)
+          .relative()
+          .size(size)
+          .when(working, (el) => el.loop("top", { from: -0.7 * s, to: 0.7 * s, period: 1600, easing: "ease-in-out" }))
+          .child(image(`mods/personal-spaces/pods/${chassis}-${ramp}.svg`).size(size))
+          .children(visor()),
+      );
+  }
+
+  compact({ w }, t) {
+    const colors = shared("space.colors") ?? {};
+    const color = colors[w.id] ?? "ansi6";
     return railCell(
       h_flex()
         .id(`space-${w.id}`)
         .relative()
         .w(RAIL_CELL)
-        .h(26)
+        .h(32)
         .rounded(6)
         .justify_center()
         .items_center()
@@ -632,8 +756,10 @@ export default class PersonalSpaces extends View {
         .when(w.active, (el) => el.bg(t.selected))
         .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click(() => run("space.select", { id: w.id }))
-        .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-        .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))),
+        .child(this.spacePod(w, color, 22))
+        .when(Boolean(w.status && w.status !== "idle"), (el) =>
+          el.child(div().absolute().right(3).bottom(2).size(6).rounded(3).border_1().border_color(t.chrome).bg(tone(t, w.status))),
+        ),
     );
   }
 
