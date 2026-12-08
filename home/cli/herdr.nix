@@ -19,7 +19,18 @@ in
         "codexConfig"
       ]
       ''
-        run ${lib.getExe python} ${./herdr-configure.py} \
+        run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+          --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/herdr-integrations.sha256"} \
+          --store ${./herdr-configure.py} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.codex/hooks.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/cli.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/cli.jsonc"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/tui.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/tui.jsonc"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/extensions/orca-agent-status.ts"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/extensions/orca-prefill.ts"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/extensions/orca-titlebar-spinner.ts"} \
+          -- ${lib.getExe python} ${./herdr-configure.py} \
           --home ${lib.escapeShellArg config.home.homeDirectory} \
           --config-home ${lib.escapeShellArg config.xdg.configHome} \
           --state-home ${lib.escapeShellArg config.xdg.stateHome} \

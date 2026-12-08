@@ -153,24 +153,42 @@ in
   # symlink at ~/.pi/agent/models.json (from the old direct-write in
   # local-llm.nix) is already gone by the time we materialize the new
   # regular file.
-  config.home.activation.piModels = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    set -eu
-    target_models="${config.home.homeDirectory}/.pi/agent/models.json"
-    target_settings="${config.home.homeDirectory}/.pi/agent/settings.json"
-    desired_tmp="$(mktemp)"
-    trap 'rm -f "$desired_tmp"' EXIT
-    chmod 0600 "$desired_tmp"
-    rendered="$(cat ${modelsTemplate})"
-    ${substitutionSnippets}
-    printf '%s' "$rendered" > "$desired_tmp"
-    ${pkgs.python3}/bin/python3 ${./pi-models-configure.py} \
-      --desired "$desired_tmp" \
-      --models-file "$target_models" \
-      --settings-file "$target_settings" \
-      --receipt-file "${config.xdg.stateHome}/pi-models/managed-state.json" \
-      --known-legacy ${knownLegacy} \
-      --litellm-base-url-secret /run/secrets/litellm_base_url
-    rm -f "$desired_tmp"
-    trap - EXIT
-  '';
+  config.home.activation.piModels =
+    let
+      applyPiModels = pkgs.writeShellScript "pi-models-apply" ''
+        set -eu
+        target_models="${config.home.homeDirectory}/.pi/agent/models.json"
+        target_settings="${config.home.homeDirectory}/.pi/agent/settings.json"
+        desired_tmp="$(mktemp)"
+        trap 'rm -f "$desired_tmp"' EXIT
+        chmod 0600 "$desired_tmp"
+        rendered="$(cat ${modelsTemplate})"
+        ${substitutionSnippets}
+        printf '%s' "$rendered" > "$desired_tmp"
+        ${pkgs.python3}/bin/python3 ${./pi-models-configure.py} \
+          --desired "$desired_tmp" \
+          --models-file "$target_models" \
+          --settings-file "$target_settings" \
+          --receipt-file "${config.xdg.stateHome}/pi-models/managed-state.json" \
+          --known-legacy ${knownLegacy} \
+          --litellm-base-url-secret /run/secrets/litellm_base_url
+        rm -f "$desired_tmp"
+        trap - EXIT
+      '';
+      secretFiles = lib.unique (
+        [ "/run/secrets/litellm_base_url" ] ++ lib.attrValues cfg.baseUrlSubstitutions
+      );
+      secretFlags = lib.concatMapStringsSep " " (p: "--file ${lib.escapeShellArg p}") secretFiles;
+    in
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+        --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/pi-models.sha256"} \
+        --store ${modelsTemplate} \
+        --store ${knownLegacy} \
+        ${secretFlags} \
+        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
+        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/settings.json"} \
+        --file ${lib.escapeShellArg "${config.xdg.stateHome}/pi-models/managed-state.json"} \
+        -- ${applyPiModels}
+    '';
 }

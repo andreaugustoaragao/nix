@@ -62,6 +62,10 @@ in
       };
     };
 
+    boot.extraModprobeConfig = lib.mkIf (hostName == "workstation") ''
+      softdep btusb pre: mt7925e
+    '';
+
     # MT7925 combo chip boot race workaround (workstation only).
     #
     # The MT7925 exposes WiFi (PCIe, mt7925e) and BT (USB, btusb/btmtk) as
@@ -119,13 +123,14 @@ in
             exit 0
           fi
 
-          # Give mt7925e time to finish PCIe firmware load before deciding.
-          sleep 5
-
-          if is_healthy; then
-            LOG "hci0 healthy ($(hci_addr)) after startup settle, nothing to do"
-            exit 0
-          fi
+          # Give btusb/mt7925e a brief settle window, exiting as soon as hci0 comes up.
+          for _ in $(seq 1 5); do
+            sleep 1
+            if is_healthy; then
+              LOG "hci0 healthy ($(hci_addr)) after startup settle, nothing to do"
+              exit 0
+            fi
+          done
 
           # Locate the parent USB device for the MT7925 BT (0e8d:0717). Bus
           # numbering can shift between boots, so don't hard-code 3-7.

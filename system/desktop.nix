@@ -3,6 +3,7 @@
   lib,
   unstable-pkgs,
   hostName,
+  owner,
   ...
 }:
 
@@ -83,6 +84,10 @@
 
   systemd = {
     user.services.xdg-document-portal.restartIfChanged = false;
+    services."home-manager-${owner.name}".environment = {
+      GIO_USE_VFS = "local";
+      GVFS_DISABLE_FUSE = "1";
+    };
 
     user.services.niri-graphical-session = {
       description = "Pull graphical-session.target up for niri (started outside niri.service)";

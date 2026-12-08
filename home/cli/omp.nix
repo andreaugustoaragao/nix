@@ -300,7 +300,14 @@ in
     '';
 
     ompConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      run ${lib.getExe python} ${./omp-configure.py} \
+      run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+        --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-config.sha256"} \
+        --store ${desiredConfigFile} \
+        --store ${desiredMcpFile} \
+        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/config.yml"} \
+        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/mcp.json"} \
+        --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/managed-state.json"} \
+        -- ${lib.getExe python} ${./omp-configure.py} \
         --desired-config ${desiredConfigFile} \
         --desired-mcp ${desiredMcpFile} \
         --config-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/config.yml"} \

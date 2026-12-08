@@ -126,8 +126,14 @@ let
     };
   };
   hooks = pkgs.writeText "cursor-hooks.json" (builtins.toJSON hooksData);
-  configureHooks = arguments: ''
-    run ${lib.getExe pkgs.python3} ${./agent-json-configure.py} \
+  hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
+  configureHooks = tag: arguments: ''
+    run ${hmStamp} \
+      --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/cursor-hooks-${tag}.sha256"} \
+      --store ${hooks} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.cursor/hooks.json"} \
+      --file ${lib.escapeShellArg "${config.xdg.stateHome}/agent-json/cursor.json"} \
+      -- ${lib.getExe pkgs.python3} ${./agent-json-configure.py} \
       --kind cursor \
       --target ${lib.escapeShellArg "${config.home.homeDirectory}/.cursor/hooks.json"} \
       --desired ${hooks} \
@@ -156,8 +162,10 @@ in
   my.agentHarness.cursorHooks = hooksData;
   home.activation.cursorHooksPrepare =
     lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ]
-      (configureHooks "--prepare");
-  home.activation.cursorHooks = lib.hm.dag.entryAfter [ "linkGeneration" ] (configureHooks "");
+      (configureHooks "prepare" "--prepare");
+  home.activation.cursorHooks = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+    configureHooks "apply" ""
+  );
 
   # cursor-agent stores runtime state (model picker, auth) in
   # ~/.cursor/cli-config.json. Merge requested defaults on activation so we do not

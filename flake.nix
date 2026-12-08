@@ -987,6 +987,152 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/system/display-manager.test.py
                 touch "$out"
               '';
+          boot-desktop =
+            if system == "x86_64-linux" then
+              let
+                cfg = self.nixosConfigurations.workstation.config;
+                home = cfg.home-manager.users.aragao;
+                env = cfg.systemd.services.home-manager-aragao.environment;
+                darkman = home.services.darkman;
+                dark = pkgs.writeShellScript "darkman-dark" darkman.darkModeScripts.gnome-color-scheme;
+                light = pkgs.writeShellScript "darkman-light" darkman.lightModeScripts.gnome-color-scheme;
+                schema = pkgs.gsettings-desktop-schemas;
+              in
+              assert env.GIO_USE_VFS or null == "local";
+              assert env.GVFS_DISABLE_FUSE or null == "1";
+              assert cfg.systemd.services.greetd.serviceConfig.Type == "exec";
+              pkgs.runCommand "check-boot-desktop" { } ''
+                export HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/home/.config"
+                mkdir -p "$XDG_CONFIG_HOME"
+                export XDG_DATA_DIRS=${pkgs.dconf}/share
+                gsettings=${pkgs.glib}/bin/gsettings
+                expect() {
+                  mode=$1
+                  GSETTINGS_SCHEMA_DIR=${schema}/share/gsettings-schemas/${schema.name}/glib-2.0/schemas \
+                    "$gsettings" get org.gnome.desktop.interface color-scheme > actual
+                  printf "'prefer-%s'\n" "$mode" > expected
+                  diff expected actual
+                }
+                export -f expect
+                export gsettings
+                ${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon \
+                  --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                  ${pkgs.bash}/bin/bash -e -c '${dark}; expect dark; ${light}; expect light'
+                touch "$out"
+              ''
+            else
+              self.checks.x86_64-linux.boot-desktop;
+          mcp-activation-settlement =
+            if system == "x86_64-linux" then
+              let
+                testHome = "/tmp/hm-mcp-settlement-test";
+                wsTest = self.nixosConfigurations.workstation.extendModules {
+                  modules = [
+                    (
+                      { lib, ... }:
+                      {
+                        home-manager.users.aragao.home.homeDirectory = lib.mkForce testHome;
+                      }
+                    )
+                  ];
+                };
+                wsHome = wsTest.config.home-manager.users.aragao;
+                hookNames = [
+                  "tylerBrowserMcpPrepare"
+                  "vaultV2ClientsPrepare"
+                  "codexConfig"
+                  "ompConfig"
+                  "vaultV2Clients"
+                  "tylerBrowserMcp"
+                ];
+                sorted = home-manager.lib.hm.dag.topoSort wsHome.home.activation;
+                orderedHooks = builtins.filter (item: builtins.elem item.name hookNames) (sorted.result or [ ]);
+                vaultClientConfig = builtins.head (
+                  builtins.filter (p: (p.pname or p.name or "") == "vault-v2-client-config") wsHome.home.packages
+                );
+                activationSlice = pkgs.writeShellScript "mcp-activation-slice" ''
+                  set -euo pipefail
+                  run() {
+                    if [[ "''${1:-}" == "--silence" ]]; then
+                      shift
+                    fi
+                    "$@"
+                  }
+                  ${pkgs.lib.concatMapStringsSep "\n" (item: item.data) orderedHooks}
+                '';
+              in
+              assert sorted ? result;
+              assert builtins.length orderedHooks == builtins.length hookNames;
+              pkgs.runCommand "check-mcp-activation-settlement"
+                {
+                  nativeBuildInputs = [
+                    pkgs.coreutils
+                    pkgs.diffutils
+                    pkgs.findutils
+                    pkgs.jq
+                  ];
+                }
+                ''
+                  export HOME=${pkgs.lib.escapeShellArg testHome}
+                  export XDG_CONFIG_HOME="$HOME/.config"
+                  export XDG_DATA_HOME="$HOME/.local/share"
+                  export XDG_STATE_HOME="$HOME/.local/state"
+                  rm -rf "$HOME"
+                  trap 'rm -rf "$HOME"' EXIT
+                  mkdir -p "$HOME"
+
+                  snapshot_state() {
+                    find "$HOME" \( -type f -o -type l \) | sort | xargs -r stat -c '%n|%i|%Y:%y|%s'
+                  }
+
+                  # Boot 1: cold bootstrap runs all 6 MCP prepare/apply commands.
+                  boot1="$(${activationSlice})"
+                  [ "$(printf '%s\n' "$boot1" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -eq 6 ]
+
+                  # Boot 2: converges cross-client timestamps after first apply.
+                  ${activationSlice} >/dev/null
+                  ${vaultClientConfig}/bin/vault-v2-client-config check >/dev/null
+                  jq -e '.phase == "settled"' "$XDG_STATE_HOME/tyler-browser/registrations/activation.json" >/dev/null
+
+                  # Boot 3 & Boot 4: settled repeat boots must run 0 MCP commands and rewrite nothing.
+                  snapshot_state > "$TMPDIR/state.before"
+                  for boot in 3 4; do
+                    boot_out="$(${activationSlice})"
+                    if [ -n "$boot_out" ]; then
+                      echo "mcp-activation-settlement: boot $boot unexpectedly ran activation commands:" >&2
+                      printf '%s\n' "$boot_out" >&2
+                      exit 1
+                    fi
+                    snapshot_state > "$TMPDIR/state.after"
+                    diff -u "$TMPDIR/state.before" "$TMPDIR/state.after"
+                  done
+
+                  # Drift in a shared target invalidates and re-settles while preserving user edits.
+                  jq '.mcpServers.custom = {"command": "echo", "args": ["ok"]}' \
+                    "$HOME/.cursor/mcp.json" > "$TMPDIR/cursor.mcp.json"
+                  mv "$TMPDIR/cursor.mcp.json" "$HOME/.cursor/mcp.json"
+
+                  boot5="$(${activationSlice})"
+                  [ "$(printf '%s\n' "$boot5" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -gt 0 ]
+                  ${vaultClientConfig}/bin/vault-v2-client-config check >/dev/null
+                  jq -e '.phase == "settled"' "$XDG_STATE_HOME/tyler-browser/registrations/activation.json" >/dev/null
+                  jq -e '.mcpServers.custom.command == "echo" and .mcpServers."shared-vault" and .mcpServers."ai-task-scheduler" and .mcpServers.tyler' \
+                    "$HOME/.cursor/mcp.json" >/dev/null
+
+                  snapshot_state > "$TMPDIR/state.resettled"
+                  boot6="$(${activationSlice})"
+                  if [ -n "$boot6" ]; then
+                    echo "mcp-activation-settlement: boot 6 unexpectedly ran activation commands after re-settlement:" >&2
+                    printf '%s\n' "$boot6" >&2
+                    exit 1
+                  fi
+                  snapshot_state > "$TMPDIR/state.after_resettle"
+                  diff -u "$TMPDIR/state.resettled" "$TMPDIR/state.after_resettle"
+
+                  touch "$out"
+                ''
+            else
+              self.checks.x86_64-linux.mcp-activation-settlement;
           dev-browser-mcp = self.packages.${system}.browser-task.tests.protocol;
           browser-task-failures = self.packages.${system}.browser-task.tests.failure-modes;
           pi-task =

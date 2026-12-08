@@ -118,6 +118,25 @@ let
 
   vaultStateDir = "${config.xdg.stateHome}/shared-vault/registrations";
   schedulerStateDir = "${config.xdg.stateHome}/ai-task-scheduler/registrations";
+  hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
+  stampCmd = name: manifest: stateDir: tag: cmd: ''
+    ${hmStamp} \
+      --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/${name}-settled.sha256"} \
+      --id ${lib.escapeShellArg cmd} ${lib.optionalString (tag == "prepare") "--prepare-only"} \
+      --store ${manifest} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.codex/config.toml"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.cursor/mcp.json"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/mcp.json"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/mcp.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/codex.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/cursor.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/pi.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/omp.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/activation.json"} \
+      --file ${lib.escapeShellArg stateDir} \
+      --file ${lib.escapeShellArg "${stateDir}/lock"} \
+      -- ${cmd} --${tag}
+  '';
 
   vaultConfigure = "${lib.getExe python} ${cfg.configureScript} --manifest ${vaultManifest} --state-directory ${lib.escapeShellArg vaultStateDir}";
   schedulerConfigure = "${lib.getExe python} ${cfg.configureScript} --manifest ${schedulerManifest} --state-directory ${lib.escapeShellArg schedulerStateDir}";
@@ -229,10 +248,12 @@ in
       lib.hm.dag.entryBetween [ "codexConfig" "linkGeneration" ] [ "writeBoundary" ]
         ''
           if ${if cfg.enable then "true" else "false"} || [ -e ${lib.escapeShellArg vaultStateDir} ]; then
-            run ${vaultConfigure} --prepare
+            run ${stampCmd "shared-vault" vaultManifest vaultStateDir "prepare" vaultConfigure}
           fi
           if ${if cfg.enable then "true" else "false"} || [ -e ${lib.escapeShellArg schedulerStateDir} ]; then
-            run ${schedulerConfigure} --prepare
+            run ${
+              stampCmd "ai-task-scheduler" schedulerManifest schedulerStateDir "prepare" schedulerConfigure
+            }
           fi
         '';
 
@@ -246,10 +267,10 @@ in
         ]
         ''
           if ${if cfg.enable then "true" else "false"} || [ -e ${lib.escapeShellArg vaultStateDir} ]; then
-            run ${vaultConfigure} --apply
+            run ${stampCmd "shared-vault" vaultManifest vaultStateDir "apply" vaultConfigure}
           fi
           if ${if cfg.enable then "true" else "false"} || [ -e ${lib.escapeShellArg schedulerStateDir} ]; then
-            run ${schedulerConfigure} --apply
+            run ${stampCmd "ai-task-scheduler" schedulerManifest schedulerStateDir "apply" schedulerConfigure}
           fi
         '';
   };

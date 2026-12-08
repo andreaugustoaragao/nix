@@ -83,6 +83,8 @@ let
 
         cookie=$(${pkgs.util-linux}/bin/mcookie)
         disp_num=""
+        exec 9>"/tmp/.agent-browser-xvnc-$(${pkgs.coreutils}/bin/id -u).lock"
+        ${pkgs.util-linux}/bin/flock -x 9
         for cand in $(${pkgs.coreutils}/bin/seq 40 99); do
           if [ -e "/tmp/.X11-unix/X$cand" ] || [ -e "/tmp/.X$cand-lock" ]; then
             continue
@@ -102,7 +104,7 @@ let
             -SecurityTypes None \
             -AlwaysShared=1 \
             -rfbunixpath "$vnc_sock" \
-            -rfbunixmode 0600 &
+            -rfbunixmode 0600 9>&- &
           xvnc_pid=$!
           ready=0
           for _ in $(${pkgs.coreutils}/bin/seq 1 50); do
@@ -123,6 +125,7 @@ let
           wait "$xvnc_pid" 2>/dev/null || true
           xvnc_pid=""
         done
+        exec 9>&-
         if [ -z "$disp_num" ]; then
           echo "agent-browser-${role}: failed to start private Xvnc display" >&2
           exit 1

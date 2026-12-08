@@ -81,7 +81,7 @@ in
   # so the symlink stays valid across store-path churn.
   home.activation.fuzzelTheme = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     target=fuzzel.mocha.ini
-    if mode=$(${pkgs.glib}/bin/gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null); then
+    if mode=$(GSETTINGS_SCHEMA_DIR="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas" ${pkgs.glib}/bin/gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null); then
       case "$mode" in
         *prefer-light*) target=fuzzel.latte.ini ;;
       esac

@@ -232,10 +232,33 @@ in
     );
     home.activation = {
       retireGruvboxTrial = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''
-        run ${lib.getExe python} ${./configure.py} prepare --config ${lib.escapeShellArg config.xdg.configHome} --state ${lib.escapeShellArg config.xdg.stateHome}
+        if [[ -e ${lib.escapeShellArg "${config.xdg.stateHome}/gruvbox-trial/snapshot.json"} ]]; then
+          run ${lib.getExe python} ${./configure.py} prepare --config ${lib.escapeShellArg config.xdg.configHome} --state ${lib.escapeShellArg config.xdg.stateHome}
+        fi
       '';
       gruvboxAppearance = lib.hm.dag.entryAfter [ "linkGeneration" "dconfSettings" ] ''
-        run ${lib.getExe apply} activate
+        run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+          --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/gruvbox-appearance.sha256"} \
+          --require-unset DBUS_SESSION_BUS_ADDRESS \
+          --require-unset WAYLAND_DISPLAY \
+          --store ${settings} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/Cursor/User/settings.json"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/settings.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/settings.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/qt5ct/qt5ct.conf"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/qt6ct/qt6ct.conf"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/kdeglobals"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/gridshot/theme.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/noctalia/settings.toml"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/gruvbox-mode"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/gtk-3.0/gruvbox.css"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/gtk-4.0/gruvbox.css"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/gtk-2.0/gruvbox.rc"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/qt5ct/colors/gruvbox.conf"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/qt6ct/colors/gruvbox.conf"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/omareader/current/theme/colors.toml"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/omareader/current/theme.name"} \
+          -- ${lib.getExe apply} activate
       '';
     };
     services.darkman = {

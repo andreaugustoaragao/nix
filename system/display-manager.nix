@@ -101,6 +101,12 @@ in
     };
   };
 
+  # Avoid systemd's 5s Type=idle deferral when async boot units (e.g.
+  # bt-mt7925-rebind) are still active after graphical dependencies settle.
+  systemd.services.greetd.serviceConfig = lib.mkIf (hostName == "workstation") {
+    Type = lib.mkForce "exec";
+  };
+
   services.gnome.gnome-keyring.enable = true;
 
   # Backport the OpenSession race fix until it ships in GNOME Keyring.

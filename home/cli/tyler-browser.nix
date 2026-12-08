@@ -104,6 +104,25 @@ let
     }
   );
   stateDir = "${config.xdg.stateHome}/tyler-browser/registrations";
+  hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
+  stampFlags = tag: ''
+    ${hmStamp} \
+      --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/tyler-mcp-settled.sha256"} \
+      --id ${lib.escapeShellArg configureCmd} ${
+        lib.optionalString (tag == "prepare") "--prepare-only"
+      } \
+      --store ${mcpManifest} \
+      --file ${lib.escapeShellArg stateDir} \
+      --file ${lib.escapeShellArg "${stateDir}/lock"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.cursor/mcp.json"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/mcp.json"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.gemini/config/mcp_config.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/cursor.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/pi.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/antigravity.json"} \
+      --file ${lib.escapeShellArg "${stateDir}/activation.json"} \
+      -- ${configureCmd} --${tag}
+  '';
   configureCmd = "${lib.getExe python} ${./shared-vault-configure.py} --manifest ${mcpManifest} --state-directory ${lib.escapeShellArg stateDir}";
 in
 {
@@ -134,13 +153,13 @@ in
 
   home.activation.tylerBrowserMcpPrepare = lib.mkIf isLinux (
     lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
-      run ${configureCmd} --prepare
+      run ${stampFlags "prepare"}
     ''
   );
 
   home.activation.tylerBrowserMcp = lib.mkIf isLinux (
     lib.hm.dag.entryAfter [ "linkGeneration" "vaultV2Clients" ] ''
-      run ${configureCmd} --apply
+      run ${stampFlags "apply"}
     ''
   );
 }
