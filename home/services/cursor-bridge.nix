@@ -1264,7 +1264,14 @@ lib.mkIf (role != null) {
         "lan-mouse.service"
       ];
       PartOf = [ "graphical-session.target" ];
-      ConditionEnvironment = "WAYLAND_DISPLAY";
+      ConditionEnvironment =
+        if role == "listen" then
+          [
+            "WAYLAND_DISPLAY"
+            "NIRI_SOCKET"
+          ]
+        else
+          "WAYLAND_DISPLAY";
     };
     Service = {
       ExecStart = [

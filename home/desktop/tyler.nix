@@ -90,6 +90,7 @@ let
               "html"
               "markdown"
               "pdf"
+              "image"
             ]
           )
         );
@@ -170,7 +171,7 @@ in
         enabled = lib.mkOption {
           type = lib.types.bool;
           default = true;
-          description = "Intercept downloaded .html/.md/.pdf attachments from trusted sites into Tyler previews.";
+          description = "Intercept downloaded .html/.md/.pdf/image attachments from trusted sites into Tyler previews.";
         };
         max_size_mb = lib.mkOption {
           type = lib.types.ints.between 1 256;
@@ -196,12 +197,14 @@ in
               "html"
               "markdown"
               "pdf"
+              "image"
             ]
           );
           default = [
             "html"
             "markdown"
             "pdf"
+            "image"
           ];
           description = "Attachment formats eligible for download preview interception.";
         };
@@ -229,6 +232,7 @@ in
                 "html"
                 "markdown"
                 "pdf"
+                "image"
               ];
             };
             "https://mail.google.com/chat/*" = {
@@ -238,6 +242,7 @@ in
                 "html"
                 "markdown"
                 "pdf"
+                "image"
               ];
             };
           };

@@ -169,6 +169,12 @@ in
         '';
       };
     };
+
+    # Rootless dockerd installs a global user unit wanted by default.target;
+    # skip system accounts (e.g. greetd's greeter, which has no subuid range).
+    user.services.docker = lib.mkIf enableRootlessDocker {
+      unitConfig.ConditionUser = lib.mkForce "!@system";
+    };
   };
 
   # prl-dev-vm uses the separate prl-k8s-vm; hp-laptop has no local cluster.

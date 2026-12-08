@@ -108,9 +108,21 @@ let
         restic init
       fi
 
-      restic backup --host maui --tag teka-nas-only "$source_root"
+      restic backup \
+        --host maui \
+        --tag teka-nas-only \
+        --pack-size 64 \
+        --compression auto \
+        --exclude /data/personal-archive/.staging \
+        --exclude /data/personal-archive/.building \
+        --exclude /data/personal-archive/.restore-tests \
+        --exclude /data/personal-archive/.verification-tests \
+        --exclude '/data/personal-archive/stage-transfer-v*' \
+        --exclude '/data/personal-archive/restore-nas-v*' \
+        "$source_root"
       restic forget --keep-weekly 8 --keep-monthly 12 --prune
       restic check
+      printf '{"completed_at":"%s","repo":"%s","status":"ok"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$repo" > /var/lib/maui-teka-archive-backup/last-run.json
     '';
   };
 in
@@ -204,6 +216,8 @@ in
       IOSchedulingClass = "idle";
       CacheDirectory = "maui-teka-archive-backup";
       CacheDirectoryMode = "0700";
+      StateDirectory = "maui-teka-archive-backup";
+      StateDirectoryMode = "0700";
       LoadCredential = [
         "maui_backup_env:${config.sops.secrets."maui_backup_env".path}"
       ];

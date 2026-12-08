@@ -128,6 +128,7 @@ in
         let
           patches = (old.patches or [ ]) ++ [
             ../pkgs/hyprpolkitagent-registration.patch
+            ../pkgs/hyprpolkitagent-reregister.patch
           ];
         in
         {

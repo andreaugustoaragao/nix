@@ -66,6 +66,7 @@
 
       # GRUB configuration for workstation
       (lib.mkIf isWorkstation {
+        timeout = lib.mkDefault 1;
         systemd-boot.enable = false;
         efi.canTouchEfiVariables = true;
         efi.efiSysMountPoint = "/boot";
