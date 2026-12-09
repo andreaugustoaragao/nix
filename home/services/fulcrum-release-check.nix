@@ -12,6 +12,7 @@ let
   appPkg =
     pkgs.runCommand "fulcrum-inert-app-fixture" { }
       "mkdir -p $out/bin $out/share/vault-services";
+  tylerFixturePkg = pkgs.runCommand "fulcrum-inert-tyler-fixture" { } "mkdir -p $out/bin";
   evaluate =
     mode:
     (home-manager.lib.homeManagerConfiguration {
@@ -20,6 +21,7 @@ let
         hostName = "vmw-dev-vm";
         isWorkstation = false;
         unstable-pkgs = pkgs;
+        inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler = tylerFixturePkg;
         osConfig.sops.secrets = {
           litellm_api_key.path = "/run/secrets/fixture-api-key";
           litellm_base_url.path = "/run/secrets/fixture-base-url";
@@ -85,6 +87,15 @@ assert builtins.elem "FULCRUM_SCHEDULER_SOCKET=%t/ai-task-scheduler/api.sock"
   packagedV2.Service.Environment;
 assert builtins.elem "FULCRUM_CALLBACK_SOCKET=%t/fulcrum-v2/callback.sock"
   packagedV2.Service.Environment;
+assert builtins.elem "FULCRUM_BWRAP_EXEC=${pkgs.bubblewrap}/bin/bwrap"
+  packagedV2.Service.Environment;
+assert builtins.elem "FULCRUM_TYLER_BIN=${tylerFixturePkg}/bin/tyler"
+  packagedV2.Service.Environment;
+assert builtins.elem "FULCRUM_TYLER_MCP_BIN=${tylerFixturePkg}/bin/tyler-mcp"
+  packagedV2.Service.Environment;
+assert builtins.any (lib.hasPrefix "FULCRUM_BWRAP_EXEC=") workstationV2.Service.Environment;
+assert builtins.any (lib.hasPrefix "FULCRUM_TYLER_BIN=") workstationV2.Service.Environment;
+assert builtins.any (lib.hasPrefix "FULCRUM_TYLER_MCP_BIN=") workstationV2.Service.Environment;
 assert
   !(builtins.elem "FULCRUM_DATA_DIR=${fixtureHome}/projects/work/notes/.fulcrum" packagedV2.Service.Environment);
 assert !(builtins.elem "CHROMA_BASE_URL=http://localhost:8000" packagedV2.Service.Environment);
