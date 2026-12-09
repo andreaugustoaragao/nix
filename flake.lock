@@ -262,11 +262,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796770615,
-        "narHash": "sha256-FgDxZdu7X0c3TSrVELO+e7aA6Hj4adBCSZb/9kFqeW4=",
+        "lastModified": 1796792499,
+        "narHash": "sha256-aYhImXhok6HQ1j/sFk4TqiiB7BHkwK8AAg0415eF0fc=",
         "ref": "main",
-        "rev": "5199f76879838587c6d356450d0ebaa8fc71be9b",
-        "revCount": 3401,
+        "rev": "3c19a041902db46016ec5eba8c17531cf4b8fcd3",
+        "revCount": 3409,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
@@ -516,7 +516,6 @@
         "rex": "rex",
         "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix",
-        "ttfx-src": "ttfx-src",
         "tyler": "tyler"
       }
     },
@@ -557,23 +556,6 @@
       "original": {
         "owner": "Mic92",
         "repo": "sops-nix",
-        "type": "github"
-      }
-    },
-    "ttfx-src": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1790600764,
-        "narHash": "sha256-tLqFKEZAcXocj09l9+2ksvOgFe5465Z3Y37Hr/LrDp8=",
-        "owner": "omacom",
-        "repo": "ttfx",
-        "rev": "921bd551c308c235e01c5867f0199efe0691c271",
-        "type": "github"
-      },
-      "original": {
-        "owner": "omacom",
-        "repo": "ttfx",
-        "rev": "921bd551c308c235e01c5867f0199efe0691c271",
         "type": "github"
       }
     },

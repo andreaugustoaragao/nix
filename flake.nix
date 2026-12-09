@@ -3,11 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # Pin ttfx to the upstream revision used by the screensaver.
-    ttfx-src = {
-      url = "github:omacom/ttfx/921bd551c308c235e01c5867f0199efe0691c271";
-      flake = false;
-    };
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
