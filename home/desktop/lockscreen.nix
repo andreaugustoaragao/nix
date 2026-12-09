@@ -95,7 +95,6 @@ in
       {
         timeout = 900; # 15 minutes
         command = "${screensaver} &";
-        resumeCommand = "${pkgs.procps}/bin/pkill -f -- '--wayland-app-id=org\\.aragao\\.Screensaver' || true";
       }
     ]
     ++ lib.optionals wantLock [

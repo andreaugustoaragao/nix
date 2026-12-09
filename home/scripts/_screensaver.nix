@@ -119,7 +119,7 @@ pkgs.writeShellScript "screensaver" ''
 
   for out in "''${outputs[@]}"; do
     before=$(screensaver_count)
-    if [ "$out" != "__current__" ]; then
+    if [ "$out" != "__current__" ] && [ ''${#outputs[@]} -gt 1 ]; then
       focus_output "$out"
       sleep 0.1
     fi
