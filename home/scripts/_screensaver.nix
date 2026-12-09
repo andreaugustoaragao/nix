@@ -127,7 +127,9 @@ pkgs.writeShellScript "screensaver" ''
       exec {lock_fd}>&-
       exec ${pkgs.util-linux}/bin/setsid ${pkgs.mpv}/bin/mpv \
         --no-config \
+        --vo=wlshm \
         --fullscreen \
+        --video-unscaled=downscale-big \
         --loop-file=inf \
         --no-audio \
         --no-osc \
