@@ -446,3 +446,57 @@ func TestDirtyPushedUpstreamWorktreeStillArchives(t *testing.T) {
 		t.Fatalf("expected 1 backup dir for dirty upstream worktree, got %v (err=%v)", entries, err)
 	}
 }
+
+func TestDetachedUpstreamRewindRemainsReachableAfterFetchPruneAndGC(t *testing.T) {
+	repo, remote := initRepoWithRemote(t)
+	initial := strings.TrimSpace(mustGit(t, repo, "rev-parse", "main"))
+
+	peer := filepath.Join(t.TempDir(), "peer")
+	mustGit(t, filepath.Dir(peer), "clone", remote, peer)
+	if err := os.WriteFile(filepath.Join(peer, "rewound.txt"), []byte("ephemeral\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, peer, "add", "rewound.txt")
+	mustGit(t, peer, "commit", "-m", "commit later rewound")
+	mustGit(t, peer, "push", "origin", "main")
+
+	// Repo fetches origin/main (local main stays behind at initial), then opens a clean detached worktree there.
+	mustGit(t, repo, "fetch", "origin", "main")
+	wt := filepath.Join(t.TempDir(), "wt-detached-upstream")
+	mustGit(t, repo, "worktree", "add", "--detach", wt, "origin/main")
+	detachedHead := strings.TrimSpace(mustGit(t, wt, "rev-parse", "HEAD"))
+	if detachedHead == initial {
+		t.Fatalf("expected detached worktree ahead of initial commit")
+	}
+
+	// Peer rewinds origin/main back to initial before cleanup runs (cached origin/main in repo is now stale).
+	mustGit(t, peer, "reset", "--hard", initial)
+	mustGit(t, peer, "push", "--force", "origin", "main")
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("expected detached upstream remove to succeed, got rc=%d", rc)
+	}
+
+	// Next fetch/prune + aggressive GC must not collect detachedHead.
+	mustGit(t, repo, "fetch", "--prune", "origin")
+	if got := strings.TrimSpace(mustGit(t, repo, "rev-parse", "origin/main")); got != initial {
+		t.Fatalf("expected origin/main rewound to %s, got %s", initial, got)
+	}
+	mustGit(t, repo, "reflog", "expire", "--expire=now", "--all")
+	mustGit(t, repo, "gc", "--prune=now")
+
+	mustGit(t, repo, "cat-file", "-e", detachedHead+"^{commit}")
+	entries, err := os.ReadDir(backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup dir with pin receipt, got %v (err=%v)", entries, err)
+	}
+	pinBytes, err := os.ReadFile(filepath.Join(backupDir, entries[0].Name(), "pinned-ref.txt"))
+	if err != nil {
+		t.Fatalf("missing pinned-ref.txt: %v", err)
+	}
+	pinRef := strings.TrimSpace(string(pinBytes))
+	if got := strings.TrimSpace(mustGit(t, repo, "rev-parse", "--verify", pinRef)); got != detachedHead {
+		t.Fatalf("pinned ref %s resolved to %s, want %s", pinRef, got, detachedHead)
+	}
+}

@@ -505,7 +505,7 @@ func archiveAndVerify(repo string, audit worktreeAudit, backupRoot string) (veri
 
 	// Pin unmerged detached HEADs under a durable Git ref so intermediate commits
 	// stay GC-reachable after the worktree (and its HEAD reflog) is removed.
-	if audit.Entry.Detached && !audit.InMain && !audit.InUpstream && audit.Entry.Head != "" {
+	if audit.Entry.Detached && !audit.InMain && audit.Entry.Head != "" {
 		pinRef := "refs/worktree-clean/" + filepath.Base(dest)
 		if _, err := runGit(repo, "update-ref", pinRef, audit.Entry.Head); err != nil {
 			return empty, fmt.Errorf("pin detached HEAD %s: %w", pinRef, err)
@@ -723,7 +723,7 @@ func cmdRemove(args []string) int {
 			return 1
 		}
 
-		needsArchive := *alwaysArchive || len(audit.DirtyLines) > 0 || len(audit.Ignored) > 0 || (!audit.InMain && !audit.InUpstream)
+		needsArchive := *alwaysArchive || len(audit.DirtyLines) > 0 || len(audit.Ignored) > 0 || (!audit.InMain && (audit.Entry.Detached || !audit.InUpstream))
 		if *dryRun {
 			fmt.Printf("DRY-RUN: %s (archive=%v dirty=%d ignored=%d in_main=%v in_upstream=%v)\n", absTarget, needsArchive, len(audit.DirtyLines), len(audit.Ignored), audit.InMain, audit.InUpstream)
 			continue
