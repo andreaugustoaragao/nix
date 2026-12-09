@@ -21,8 +21,8 @@
     }
   },
   "pi": {
-    "version": "1.7.0",
-    "npmDepsHash": "sha256-1HG1GGF26/k6aL6riBBcnRkIkJu9HuEwH59seSjtsQY="
+    "version": "1.9.0",
+    "npmDepsHash": "sha256-rcOzE9ENuBftoPINj3pI5BLAMe9VtAqhSKCep6jnz+M="
   },
   "cursor": {
     "version": "2026.12.01-2cce722",
