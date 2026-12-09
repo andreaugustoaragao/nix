@@ -5,6 +5,7 @@
   imagemagick,
   geist-font,
   plymouth,
+  brand ? "fioragao",
 }:
 
 let
@@ -16,31 +17,42 @@ let
     doCheck = true;
   };
   font = "${geist-font}/share/fonts/opentype/Geist-Black.otf";
+  brandMeta =
+    {
+      fioragao = {
+        title = "FIORAGAO";
+        description = "Embossed wordmark with a sweeping gold highlight";
+      };
+      avaya = {
+        title = "AVAYA";
+        description = "Embossed wordmark with an Avaya red undertone";
+      };
+    }
+    .${brand};
 in
-runCommand "fioragao-plymouth-theme"
+runCommand "${brand}-plymouth-theme"
   {
     nativeBuildInputs = [
       renderer
       imagemagick
     ];
     meta = {
-      description = "Animated embossed FIORAGAO Plymouth theme";
+      description = "Animated embossed ${brandMeta.title} Plymouth theme";
       platforms = lib.platforms.linux;
     };
   }
   ''
-    theme="$out/share/plymouth/themes/fioragao"
-    fioragao-plymouth ${font} "$theme"
+    theme="$out/share/plymouth/themes/${brand}"
+    fioragao-plymouth ${font} "$theme" ${brand}
 
     # Keep the stock two-step prompt art, without its logo or animations.
     cp ${plymouth}/share/plymouth/themes/spinner/{bullet,capslock,entry,keyboard,keymap-render,lock}.png "$theme/"
 
-    cat > "$theme/fioragao.plymouth" <<EOF
+    cat > "$theme/${brand}.plymouth" <<EOF
     [Plymouth Theme]
-    Name=FIORAGAO
-    Description=Embossed wordmark with a sweeping gold highlight
+    Name=${brandMeta.title}
+    Description=${brandMeta.description}
     ModuleName=two-step
-
     [two-step]
     Font=DejaVu Sans 12
     TitleFont=DejaVu Sans 24

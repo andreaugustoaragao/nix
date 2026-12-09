@@ -8,13 +8,18 @@
   isLaptop,
   isVm,
   isServer,
+  isWorkMachine,
   ...
 }:
+let
+  usePlymouth = isWorkstation || (isVm && isWorkMachine && !isServer);
+  plymouthBrand = if isWorkMachine then "avaya" else "fioragao";
+in
 {
   imports = [ inputs.bootvine.nixosModules.default ];
 
   services.bootvine = {
-    enable = lib.mkDefault (!isWorkstation && (isLaptop || (isVm && !isServer)));
+    enable = lib.mkDefault (!usePlymouth && (isLaptop || (isVm && !isServer)));
     settings = lib.mkIf config.services.bootvine.enable {
       colors = {
         tree.current-stage = "light-yellow";
@@ -90,11 +95,11 @@
     # Stock mainline kernel across all hosts.
     kernelPackages = pkgs.linuxPackages_latest;
 
-    plymouth = lib.mkIf isWorkstation {
+    plymouth = lib.mkIf usePlymouth {
       enable = true;
-      theme = "fioragao";
-      themePackages = [ (pkgs.callPackage ../pkgs/fioragao-plymouth.nix { }) ];
-      # Show on the EFI framebuffer without pulling amdgpu back into the initrd.
+      theme = plymouthBrand;
+      themePackages = [ (pkgs.callPackage ../pkgs/fioragao-plymouth.nix { brand = plymouthBrand; }) ];
+      # Show on the EFI framebuffer without pulling GPU drivers into the initrd.
       extraConfig = "UseSimpledrm=1";
     };
 
@@ -103,7 +108,7 @@
       "quiet"
       "loglevel=3"
     ]
-    ++ lib.optional (!isWorkstation) "splash"
+    ++ lib.optional (!usePlymouth) "splash"
     ++ [
       # Leave the text console on tty1 for boot diagnostics and recovery.
       "udev.log_priority=3"
