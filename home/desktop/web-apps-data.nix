@@ -174,6 +174,14 @@
     profile = "Personal";
   }
   {
+    key = "muse";
+    name = "Muse";
+    icon = "muse";
+    url = "https://muse.ai";
+    mode = "app";
+    profile = "Personal";
+  }
+  {
     key = "youtube";
     name = "YouTube";
     icon = "youtube";
