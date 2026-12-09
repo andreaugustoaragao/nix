@@ -524,6 +524,7 @@
           flake-bump = pkgs.callPackage ./pkgs/flake-bump.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
+          tyler-config-parity = pkgs.callPackage ./pkgs/tyler-config-parity.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -1549,6 +1550,7 @@
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.server-no-private-ssh
               self.checks.${system}.local-llm-model-parity
+              self.checks.${system}.tyler-agent-config-parity
             ];
           } ''touch "$out"'';
           git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
@@ -1896,6 +1898,45 @@
               grep -Eq "^export FULCRUM_LOCAL_LLM_MAX_TOKENS=['\"]?${toString wsLocal.maxTokens}['\"]?$" ${wsFulcrumStart}
               touch "$out"
             '';
+          tyler-agent-config-parity =
+            let
+              wsEval = self.nixosConfigurations.workstation.extendModules {
+                modules = [
+                  {
+                    home-manager.users.${metadata.user.name}.my.tyler.agent = {
+                      default_provider = nixpkgs.lib.mkForce "local";
+                      dev_inspect_origins = nixpkgs.lib.mkForce [ "https://parity.invalid" ];
+                      providers.parity = {
+                        kind = "openai_compat";
+                        model = "parity-test";
+                        base_url = "http://127.0.0.1:9999/v1";
+                      };
+                    };
+                  }
+                ];
+              };
+              wsHome = wsEval.config.home-manager.users.${metadata.user.name};
+              nixFieldsJson = pkgs.writeText "tyler-nix-agent-fields.json" (
+                builtins.toJSON (builtins.attrNames wsHome.my.tyler.agent)
+              );
+              renderedConfig = wsHome.xdg.configFile."tyler/config.toml".source;
+              agentRs = "${inputs.tyler.outPath}/crates/tyler-core/src/agent.rs";
+            in
+            pkgs.runCommand "check-tyler-agent-config-parity"
+              {
+                nativeBuildInputs = [
+                  self.packages.${system}.tyler-config-parity
+                  pkgs.toml2json
+                ];
+              }
+              ''
+                toml2json < ${renderedConfig} > rendered-config.json
+                tyler-config-parity \
+                  --agent-rs ${agentRs} \
+                  --nix-fields ${nixFieldsJson} \
+                  --config-json rendered-config.json
+                touch "$out"
+              '';
           nix-flake-check = self.packages.${system}.nix-flake-check;
           flake-bump = self.packages.${system}.flake-bump;
           server-no-private-ssh =
