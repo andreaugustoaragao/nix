@@ -6,23 +6,23 @@
   buildFHSEnv ? null,
 }:
 let
-  version = "19.4.1";
+  version = "19.4.10";
   sources = {
     aarch64-linux = {
       target = "linux-arm64";
-      hash = "sha256-a+36JYYVbnr96liFyZS09G6bYDacsETGfXvcqONq8yA=";
+      hash = "sha256-h/rLAK/6Emt+NXJyIjrQgMg1F49+zc1b3ZkrN50RW/I=";
     };
     x86_64-linux = {
       target = "linux-x64";
-      hash = "sha256-R1UGkSxZc5WM6vuMz7GlLvAgikbrN9r3S3Jtf6rQqcw=";
+      hash = "sha256-HJbp5UKojkqnGvS0wsdAZpVrlrNIqVEZm7tDf5TEHBg=";
     };
     aarch64-darwin = {
       target = "darwin-arm64";
-      hash = "sha256-yFOZeNPn2CiJJSsXDxYFsq0QAzFWkKjDVo0TN5WKFBM=";
+      hash = "sha256-2Vi7P6hxneKjL1imLrVAOsWgX9d/kOudwUy20Xv9NTk=";
     };
     x86_64-darwin = {
       target = "darwin-x64";
-      hash = "sha256-tlxoOmRgiLNpeQX9ZevAF1tOxmK241uIUYpFv+IXfpI=";
+      hash = "sha256-HykOPh6Bk6D/Kr1PZnIqim7V/xHJ6FJqmztZaAyq4X4=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};
