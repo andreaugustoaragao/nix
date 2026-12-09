@@ -566,11 +566,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796798841,
-        "narHash": "sha256-OboRrH5Rl0SPv5bQ/pbB/2bkWhXt7IHjwBy+dY7pCwA=",
+        "lastModified": 1796832142,
+        "narHash": "sha256-+VDzyZvtqLA17g58RTSffMuPRw+raoI+DS9pcRsg3jM=",
         "ref": "main",
-        "rev": "eb9867a5cfe5ad2daa96ca1dd38b09adfb375916",
-        "revCount": 140,
+        "rev": "b38fa8c0067e69531b5a11c89d4def55ef6a0d83",
+        "revCount": 141,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },
