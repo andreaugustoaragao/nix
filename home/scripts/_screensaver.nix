@@ -8,6 +8,55 @@ let
   brand = if isWorkMachine then "avaya" else "fioragao";
   plymouthTheme = pkgs.callPackage ../../pkgs/fioragao-plymouth.nix { inherit brand; };
 
+  screensaverVideo =
+    pkgs.runCommand "${brand}-screensaver.mp4" { nativeBuildInputs = [ pkgs.ffmpeg-headless ]; }
+      ''
+        ffmpeg -v error \
+          -framerate 30 \
+          -i "${plymouthTheme}/share/plymouth/themes/${brand}/throbber-%04d.png" \
+          -filter_complex "color=c=#282828:s=1120x290:r=30[bg];[bg][0:v]overlay=shortest=1,format=yuv420p" \
+          -c:v libx264 -crf 18 -preset slow -pix_fmt yuv420p -movflags +faststart \
+          "$out"
+      '';
+
+  mpvInputConf = pkgs.writeText "screensaver-mpv-input.conf" ''
+    ANY_UNICODE quit
+    ESC quit
+    ENTER quit
+    SPACE quit
+    BS quit
+    TAB quit
+    UP quit
+    DOWN quit
+    LEFT quit
+    RIGHT quit
+    MBTN_LEFT quit
+    MBTN_RIGHT quit
+    MBTN_MID quit
+    WHEEL_UP quit
+    WHEEL_DOWN quit
+  '';
+
+  # Dismiss on pointer movement after a short startup grace period so initial
+  # Wayland surface enter/focus events do not close the screensaver immediately.
+  mpvQuitOnMove = pkgs.writeText "screensaver-quit-on-move.lua" ''
+    local armed = false
+    local start_x, start_y = nil, nil
+    mp.add_timeout(0.5, function()
+      armed = true
+    end)
+    mp.observe_property("mouse-pos", "native", function(_, pos)
+      if not armed or not pos then return end
+      if start_x == nil then
+        start_x, start_y = pos.x, pos.y
+        return
+      end
+      if math.abs(pos.x - start_x) > 4 or math.abs(pos.y - start_y) > 4 then
+        mp.command("quit")
+      end
+    end)
+  '';
+
   # swayidle invokes this with PATH set to just bash — the home-manager
   # `services.swayidle` module hardcodes `Environment=PATH=<bash>/bin`, so
   # pin the must-have tools by store path; compositor IPC (niri/hyprctl)
