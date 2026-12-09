@@ -377,3 +377,72 @@ func TestUnbornHeadAbortsWhenSymbolicBranchSwitches(t *testing.T) {
 		t.Fatalf("expected checkout preserved after symbolic HEAD switch, got %q (err=%v)", string(got), err)
 	}
 }
+
+func initRepoWithRemote(t *testing.T) (string, string) {
+	t.Helper()
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	mustGit(t, filepath.Dir(remote), "init", "--bare", "--initial-branch=main", remote)
+	repo := initTestRepo(t)
+	mustGit(t, repo, "remote", "add", "origin", remote)
+	mustGit(t, repo, "push", "-u", "origin", "main")
+	return repo, remote
+}
+
+func TestCleanPushedUpstreamWorktreeRemovesWithoutArchive(t *testing.T) {
+	repo, _ := initRepoWithRemote(t)
+	wt := filepath.Join(t.TempDir(), "wt-pushed")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/pushed", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "pushed.txt"), []byte("done\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", "pushed.txt")
+	mustGit(t, wt, "commit", "-m", "pushed commit")
+	mustGit(t, wt, "push", "origin", "HEAD:refs/heads/main")
+	// Local main remains behind origin/main, so entry.Head is only reachable via origin/main.
+	mustGit(t, repo, "fetch", "origin", "main")
+
+	entries, err := listWorktrees(repo)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 2 worktrees, got %+v (err=%v)", entries, err)
+	}
+	audit := auditWorktree(repo, entries[1], false, entries[0].Branch)
+	if audit.InMain || !audit.InUpstream {
+		t.Fatalf("expected InMain=false, InUpstream=true, got %+v", audit)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("expected upstream-pushed clean remove to succeed, got rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree %s to be removed", wt)
+	}
+	if _, err := os.Stat(backupDir); !os.IsNotExist(err) {
+		t.Fatalf("expected no archive dir created when commit is already in origin/main")
+	}
+}
+
+func TestDirtyPushedUpstreamWorktreeStillArchives(t *testing.T) {
+	repo, _ := initRepoWithRemote(t)
+	wt := filepath.Join(t.TempDir(), "wt-pushed-dirty")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/pushed-dirty", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "pushed.txt"), []byte("done\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", "pushed.txt")
+	mustGit(t, wt, "commit", "-m", "pushed commit")
+	mustGit(t, wt, "push", "origin", "HEAD:refs/heads/main")
+	mustGit(t, repo, "fetch", "origin", "main")
+	if err := os.WriteFile(filepath.Join(wt, "uncommitted.txt"), []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("expected dirty upstream-pushed archive+remove to succeed, got rc=%d", rc)
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup dir for dirty upstream worktree, got %v (err=%v)", entries, err)
+	}
+}
