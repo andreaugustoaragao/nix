@@ -75,6 +75,7 @@
     mode = "app";
     profile = "Work";
     dropdownKey = "F6";
+    separateDropdown = true;
   }
   {
     key = "google-chat";
