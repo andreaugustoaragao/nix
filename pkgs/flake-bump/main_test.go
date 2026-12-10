@@ -379,11 +379,95 @@ func TestCheckGuardAbortsWhenRemoteMovesAfterSync(t *testing.T) {
 			ranCheck = true
 			return nil
 		},
-	}, &out)
+	}, &out, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "moved from") {
 		t.Fatalf("expected moved remote error, got: %v", err)
 	}
 	if ranCheck {
 		t.Fatal("checkFn must not run when remote moved after sync")
+	}
+}
+
+func TestBumpFulcrumUpdatesBothInputsWithoutDriftWarning(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	writeFile(t, filepath.Join(cloneDir, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "1111111111111111"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "1111111111111111"}}
+  },
+  "version": 7
+}
+`)
+	mustGit(t, cloneDir, "add", "flake.lock")
+	mustGit(t, cloneDir, "commit", "-m", "pin fulcrum inputs")
+
+	var sawInputs []string
+	var stdout, stderr bytes.Buffer
+	err := runWithDeps([]string{"fulcrum", "-repo", cloneDir}, bumpDeps{
+		updateFlake: func(repo string, inputs []string) error {
+			sawInputs = append([]string(nil), inputs...)
+			writeFile(t, filepath.Join(repo, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "2222222222222222"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "2222222222222222"}}
+  },
+  "version": 7
+}
+`)
+			return nil
+		},
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("flake-bump fulcrum failed: %v", err)
+	}
+	if strings.Join(sawInputs, ",") != "fulcrum-src,fulcrum-workstation-src" {
+		t.Fatalf("unexpected updated inputs: %v", sawInputs)
+	}
+	if !strings.Contains(stdout.String(), "fulcrum-src: 111111111111 -> 222222222222") ||
+		!strings.Contains(stdout.String(), "fulcrum-workstation-src: 111111111111 -> 222222222222") {
+		t.Fatalf("unexpected stdout:\n%s", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected no drift warning when both match, got:\n%s", stderr.String())
+	}
+}
+
+func TestBumpSingleFulcrumInputWarnsOnDrift(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	writeFile(t, filepath.Join(cloneDir, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "1111111111111111"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "1111111111111111"}}
+  },
+  "version": 7
+}
+`)
+	mustGit(t, cloneDir, "add", "flake.lock")
+	mustGit(t, cloneDir, "commit", "-m", "pin fulcrum inputs")
+
+	var stdout, stderr bytes.Buffer
+	err := runWithDeps([]string{"-repo", cloneDir, "fulcrum-src"}, bumpDeps{
+		updateFlake: func(repo string, _ []string) error {
+			writeFile(t, filepath.Join(repo, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "2222222222222222"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "1111111111111111"}}
+  },
+  "version": 7
+}
+`)
+			return nil
+		},
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("flake-bump fulcrum-src failed: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "warning: fulcrum-src (222222222222) and fulcrum-workstation-src (111111111111) differ") ||
+		!strings.Contains(stderr.String(), "flake-bump fulcrum") {
+		t.Fatalf("expected fulcrum drift warning on stderr, got:\n%s", stderr.String())
 	}
 }
