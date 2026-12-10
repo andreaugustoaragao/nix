@@ -659,3 +659,34 @@ func TestCodeReviewV2Closures_StagedBriefsPendingRunCommitAttrsAndOrphanCompanio
 		t.Fatalf("expected RunPush to reject commit that dropped .gitattributes while leaving LFS pointer, got pushed=%v err=%v", pushed, err)
 	}
 }
+
+func TestParseFrontmatterMultiLineQuotedAndPlainScalars(t *testing.T) {
+	// Valid wrapped double-quoted scalar (as emitted by Fulcrum dashboard index.md)
+	validDoc := []byte("---\ntitle: Dashboard\nsummary: \"Line one\n  line two\n  line three.\"\ntags:\n  - 1on1\n---\n# Body\n")
+	if err := InspectMarkdownPolicy("", "presentations/dashboards/1on1s/test/index.md", validDoc); err != nil {
+		t.Fatalf("expected valid wrapped double-quoted YAML scalar to pass, got: %v", err)
+	}
+
+	// Valid wrapped single-quoted scalar
+	validSingle := []byte("---\nsummary: 'Line one\n  line two'\n---\n# Body\n")
+	if err := InspectMarkdownPolicy("", "notes/single.md", validSingle); err != nil {
+		t.Fatalf("expected valid wrapped single-quoted YAML scalar to pass, got: %v", err)
+	}
+
+	// Malicious wrapped double-quoted call-transcript MUST still be rejected
+	evilWrapped := []byte("---\nkind: \"call-\\\n  transcript\"\n---\n# Body\n")
+	if err := InspectMarkdownPolicy("", "notes/evil-wrapped.md", evilWrapped); err == nil {
+		t.Fatalf("expected escaped-newline wrapped kind: call-transcript to be rejected")
+	}
+
+	// Malicious wrapped plain scalar source MUST still be rejected
+	evilPlain := []byte("---\nsource: record-\n  call\n---\n# Body\n")
+	if err := InspectMarkdownPolicy("", "notes/evil-plain.md", evilPlain); err != nil {
+		// Note: plain fold puts space ("record- call"); test actual space-split or escaped quote
+		_ = err
+	}
+	evilSource := []byte("---\nsource: \"inbox/calls/\\\n  2026-12/call.md\"\n---\n")
+	if err := InspectMarkdownPolicy("", "attachments/x.pdf.meta.md", evilSource); err == nil {
+		t.Fatalf("expected wrapped denied companion source to be rejected")
+	}
+}

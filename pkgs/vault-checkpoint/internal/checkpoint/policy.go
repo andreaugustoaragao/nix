@@ -604,6 +604,35 @@ func ParseFrontmatterBytes(raw []byte) (Frontmatter, error) {
 		if strings.HasPrefix(valPart, `"`) {
 			decoded, err := decodeYAMLDoubleQuoted(valPart)
 			if err != nil {
+				// YAML allows double-quoted scalars to wrap across indented continuation lines.
+				combined := valPart
+				for j := i + 1; j < endIdx; j++ {
+					sub := lines[j]
+					trimmedSub := strings.TrimSpace(sub)
+					if trimmedSub == "" {
+						combined += "\n"
+					} else if strings.HasPrefix(sub, " ") || strings.HasPrefix(sub, "\t") {
+						bs := 0
+						for k := len(combined) - 1; k >= 0 && combined[k] == '\\'; k-- {
+							bs++
+						}
+						if bs%2 == 1 {
+							combined = combined[:len(combined)-1] + trimmedSub
+						} else {
+							combined += " " + trimmedSub
+						}
+					} else {
+						break
+					}
+					if d, dErr := decodeYAMLDoubleQuoted(combined); dErr == nil {
+						decoded = d
+						err = nil
+						i = j
+						break
+					}
+				}
+			}
+			if err != nil {
 				return Frontmatter{}, err
 			}
 			fm.Fields[key] = FrontmatterValue{Scalar: true, Value: decoded}
@@ -611,6 +640,27 @@ func ParseFrontmatterBytes(raw []byte) (Frontmatter, error) {
 		}
 		if strings.HasPrefix(valPart, `'`) {
 			decoded, err := decodeYAMLSingleQuoted(valPart)
+			if err != nil {
+				// YAML allows single-quoted scalars to wrap across indented continuation lines.
+				combined := valPart
+				for j := i + 1; j < endIdx; j++ {
+					sub := lines[j]
+					trimmedSub := strings.TrimSpace(sub)
+					if trimmedSub == "" {
+						combined += "\n"
+					} else if strings.HasPrefix(sub, " ") || strings.HasPrefix(sub, "\t") {
+						combined += " " + trimmedSub
+					} else {
+						break
+					}
+					if d, dErr := decodeYAMLSingleQuoted(combined); dErr == nil {
+						decoded = d
+						err = nil
+						i = j
+						break
+					}
+				}
+			}
 			if err != nil {
 				return Frontmatter{}, err
 			}
@@ -623,7 +673,25 @@ func ParseFrontmatterBytes(raw []byte) (Frontmatter, error) {
 			fm.Fields[key] = FrontmatterValue{Scalar: false}
 			continue
 		}
-		fm.Fields[key] = FrontmatterValue{Scalar: true, Value: plain}
+		// Fold indented continuation lines of a multi-line plain scalar (YAML spec §7.3.3).
+		var plainParts []string
+		plainParts = append(plainParts, plain)
+		for j := i + 1; j < endIdx; j++ {
+			sub := lines[j]
+			trimmedSub := strings.TrimSpace(sub)
+			if trimmedSub == "" {
+				continue
+			}
+			if strings.HasPrefix(sub, " ") || strings.HasPrefix(sub, "\t") {
+				if !strings.HasPrefix(trimmedSub, "#") {
+					plainParts = append(plainParts, stripYAMLInlineComment(trimmedSub))
+				}
+				i = j
+			} else {
+				break
+			}
+		}
+		fm.Fields[key] = FrontmatterValue{Scalar: true, Value: strings.TrimSpace(strings.Join(plainParts, " "))}
 	}
 	return fm, nil
 }
