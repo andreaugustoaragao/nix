@@ -95,12 +95,13 @@ func NewTimestampLog(stream io.Writer, now func() time.Time) *TimestampLog {
 func (t *TimestampLog) WriteString(text string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	lines := strings.Split(text, "\n")
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
 	for _, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
 		if line != "" {
 			stamp := t.now().Format(time.RFC3339)
 			_, _ = fmt.Fprintf(t.stream, "[%s] %s\n", stamp, line)

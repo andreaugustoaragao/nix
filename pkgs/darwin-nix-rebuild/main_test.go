@@ -394,6 +394,17 @@ func TestStartRefusesCleanCheckoutUnlessAllowClean(t *testing.T) {
 	}
 }
 
+func TestTimestampLogSplitsCarriageReturns(t *testing.T) {
+	var buf bytes.Buffer
+	fixed := time.Date(2026, 12, 9, 19, 0, 0, 0, time.UTC)
+	log := NewTimestampLog(&buf, func() time.Time { return fixed })
+	log.WriteString("line 1\rline 2\r\nline 3\n")
+	want := "[2026-12-09T19:00:00Z] line 1\n[2026-12-09T19:00:00Z] line 2\n[2026-12-09T19:00:00Z] line 3\n"
+	if buf.String() != want {
+		t.Fatalf("got %q, want %q", buf.String(), want)
+	}
+}
+
 func TestTimestampLogAndLoggedRunPreserveJSONStdout(t *testing.T) {
 	var buf bytes.Buffer
 	fixed := time.Date(2026, 11, 25, 11, 0, 0, 0, time.UTC)
