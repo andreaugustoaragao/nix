@@ -551,7 +551,7 @@ in
       # DP-2 is the Dell S2725QS in portrait (left of DP-1); DP-1 is the
       # 32M2V landscape. transform=3 == niri's transform "270" (counter-
       # clockwise 90°). Logical sizes: DP-2 1440×2560, DP-1 3072×1728.
-      # Wildcard preserves auto-detection for hp-laptop's eDP-1, etc.
+      # Wildcard preserves auto-detection for any other attached outputs.
       monitor = [
         {
           output = "DP-2";

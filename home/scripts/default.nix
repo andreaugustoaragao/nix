@@ -54,8 +54,8 @@ in
   '';
 
   # Screensaver — terminal-based animated branding display.
-  # On non-DMS hosts (hp-laptop) this is wired into swayidle timeouts.
-  # On DMS hosts (workstation) it's available as a manual keybinding.
+  # Wired into swayidle timeouts on non-DMS hosts; available as a manual
+  # keybinding on DMS hosts.
   home.packages = [
     screensaverBin
     lockscreenBin

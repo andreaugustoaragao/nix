@@ -81,9 +81,8 @@ let
   # Per-host gating via isVm: the prl-dev-vm has virgl, which exposes
   # OpenGL 4.0 but no Vulkan ICD and only VAProfileNone:VideoProc
   # via the gallium VAAPI shim (i.e. no hardware decode profiles).
-  # The workstation (AMD RX 7900 XT, Mesa RADV) and hp-laptop (Intel
-  # iGPU, ANV + iHD) both expose real Vulkan and real VAAPI VLD
-  # profiles, so they get the extra acceleration features.
+  # The workstation (AMD RX 7900 XT, Mesa RADV) exposes real Vulkan and
+  # real VAAPI VLD profiles, so it gets the extra acceleration features.
   enableFeaturesCommon = [
     "UseOzonePlatform"
     "AcceleratedVideoDecodeLinuxGL"
