@@ -55,7 +55,10 @@ in
       # configuration attribute, so the same command works on every
       # machine in this flake without hand-rolling the hostname.
       rebuild =
-        if isDarwin then "sudo darwin-rebuild switch --flake ." else "sudo nixos-rebuild switch --flake .";
+        if isDarwin then
+          "sudo darwin-rebuild switch --flake ."
+        else
+          "nixos-rebuild switch --sudo --flake .";
       update = "nix flake update";
       nixf = "nix search nixpkgs";
 
