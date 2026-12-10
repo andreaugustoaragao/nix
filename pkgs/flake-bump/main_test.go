@@ -2,6 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +18,7 @@ import (
 func mustGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_GLOBAL=/dev/null")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s in %s failed: %v\n%s", strings.Join(args, " "), dir, err, out)
@@ -162,5 +169,221 @@ func TestRunBumpRefusesDirtyTreeAndNonMainBranchAndDivergedMain(t *testing.T) {
 	}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "cannot fast-forward") {
 		t.Fatalf("expected cannot fast-forward error, got: %v", err)
+	}
+}
+
+func expectedSRI(t *testing.T, payload string) (hexSum, sri string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:]), "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func TestBumpOmpFromMockRelease(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	ompPath := filepath.Join(cloneDir, "pkgs", "omp.nix")
+	if err := os.MkdirAll(filepath.Dir(ompPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initialOmp := `{ lib }:
+let
+  version = "19.4.1";
+  sources = {
+    aarch64-linux = {
+      target = "linux-arm64";
+      hash = "sha256-old1";
+    };
+    x86_64-linux = {
+      target = "linux-x64";
+      hash = "sha256-old2";
+    };
+    aarch64-darwin = {
+      target = "darwin-arm64";
+      hash = "sha256-old3";
+    };
+    x86_64-darwin = {
+      target = "darwin-x64";
+      hash = "sha256-old4";
+    };
+  };
+in sources
+`
+	writeFile(t, ompPath, initialOmp)
+	mustGit(t, cloneDir, "add", "pkgs/omp.nix")
+	mustGit(t, cloneDir, "commit", "-m", "add omp.nix")
+
+	hArmLin, sriArmLin := expectedSRI(t, "linux-arm64")
+	hX64Lin, sriX64Lin := expectedSRI(t, "linux-x64")
+	hArmDar, sriArmDar := expectedSRI(t, "darwin-arm64")
+	hX64Dar, sriX64Dar := expectedSRI(t, "darwin-x64")
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/can1357/oh-my-pi/releases/latest":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v19.4.10",
+				Assets: []githubReleaseAsset{{
+					Name:               "SHA256SUMS.txt",
+					BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt",
+				}},
+			})
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(
+				hArmLin + "  omp-linux-arm64\n" +
+					hX64Lin + "  omp-linux-x64\n" +
+					hArmDar + "  omp-darwin-arm64\n" +
+					hX64Dar + "  omp-darwin-x64\n",
+			))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	deps := bumpDeps{
+		httpClient:   srv.Client(),
+		githubAPIURL: srv.URL,
+	}
+	if err := runWithDeps([]string{"omp", "-repo", cloneDir}, deps, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("omp bump failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "omp: 19.4.1 -> 19.4.10") {
+		t.Fatalf("unexpected stdout: %s", out.String())
+	}
+	updated, err := os.ReadFile(ompPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(updated)
+	for _, want := range []string{`version = "19.4.10";`, sriArmLin, sriX64Lin, sriArmDar, sriX64Dar} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("updated omp.nix missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestBumpPiPreservesSiblingPinsAndUpdatesLockHash(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	agentDir := filepath.Join(cloneDir, "pkgs", "agent-binaries")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(agentDir, "package.json"), `{
+  "name": "@earendil-works/pi-coding-agent-install",
+  "version": "1.7.0",
+  "private": true,
+  "description": "Lockfile root",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0"
+  },
+  "overrides": {
+    "protobufjs": "7.6.6"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
+`)
+	writeFile(t, filepath.Join(agentDir, "releases.json"), `{
+  "codex": {
+    "version": "0.172.0",
+    "z_keep_order": true
+  },
+  "pi": {
+    "version": "1.7.0",
+    "npmDepsHash": "sha256-oldhash"
+  },
+  "cursor": {
+    "version": "2026.12.01-2cce722"
+  }
+}
+`)
+	mustGit(t, cloneDir, "add", "pkgs/agent-binaries/package.json", "pkgs/agent-binaries/releases.json")
+	mustGit(t, cloneDir, "commit", "-m", "add agent pins")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(npmPackageResponse{
+			DistTags: map[string]string{"latest": "1.9.0"},
+			Versions: map[string]json.RawMessage{"1.9.0": json.RawMessage(`{}`)},
+		})
+	}))
+	defer srv.Close()
+
+	const wantHash = "sha256-rcOzE9ENuBftoPINj3pI5BLAMe9VtAqhSKCep6jnz+M="
+	var out bytes.Buffer
+	deps := bumpDeps{
+		httpClient:     srv.Client(),
+		npmRegistryURL: srv.URL,
+		npmLockOnly: func(dir string) error {
+			writeFile(t, filepath.Join(dir, "package-lock.json"), `{"lockfileVersion":3}`+"\n")
+			return nil
+		},
+		prefetchNPMDeps: func(lockPath string) (string, error) {
+			if _, err := os.Stat(lockPath); err != nil {
+				t.Fatalf("missing lockfile before prefetch: %v", err)
+			}
+			return wantHash, nil
+		},
+	}
+	if err := runWithDeps([]string{"pi", "-repo", cloneDir}, deps, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("pi bump failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "pi: 1.7.0 -> 1.9.0 ("+wantHash+")") {
+		t.Fatalf("unexpected stdout: %s", out.String())
+	}
+	relBytes, err := os.ReadFile(filepath.Join(agentDir, "releases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relText := string(relBytes)
+	if !strings.Contains(relText, `"z_keep_order": true`) || !strings.Contains(relText, wantHash) || !strings.Contains(relText, `"version": "1.9.0"`) {
+		t.Fatalf("unexpected releases.json:\n%s", relText)
+	}
+	pkgBytes, err := os.ReadFile(filepath.Join(agentDir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pkgBytes), `"@earendil-works/pi-coding-agent": "1.9.0"`) {
+		t.Fatalf("unexpected package.json:\n%s", string(pkgBytes))
+	}
+}
+
+func TestCheckGuardAbortsWhenRemoteMovesAfterSync(t *testing.T) {
+	bareDir, cloneDir := setupRemoteAndClone(t)
+	otherDir := filepath.Join(t.TempDir(), "other")
+	mustGit(t, filepath.Dir(otherDir), "clone", bareDir, otherDir)
+	mustGit(t, otherDir, "config", "user.name", "Other")
+	mustGit(t, otherDir, "config", "user.email", "other@example.com")
+
+	ranCheck := false
+	var out bytes.Buffer
+	err := runBumpWithDeps(bumpOptions{
+		repo:   cloneDir,
+		remote: "origin",
+		branch: "main",
+		check:  true,
+		inputs: []string{"tyler"},
+	}, bumpDeps{
+		updateFlake: func(repo string, _ []string) error {
+			writeFile(t, filepath.Join(otherDir, "up.txt"), "moved\n")
+			mustGit(t, otherDir, "add", "up.txt")
+			mustGit(t, otherDir, "commit", "-m", "remote moved")
+			mustGit(t, otherDir, "push", "origin", "main")
+			// Simulate a concurrent background `git fetch` updating origin/main
+			// while the working tree remains synced to the earlier commit.
+			mustGit(t, repo, "fetch", "origin", "main")
+			return nil
+		},
+		runFlakeCheck: func(string) error {
+			ranCheck = true
+			return nil
+		},
+	}, &out)
+	if err == nil || !strings.Contains(err.Error(), "moved from") {
+		t.Fatalf("expected moved remote error, got: %v", err)
+	}
+	if ranCheck {
+		t.Fatal("checkFn must not run when remote moved after sync")
 	}
 }

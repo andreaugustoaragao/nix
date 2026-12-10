@@ -19,6 +19,7 @@ import (
 )
 
 type flakeCheckFunc func(repoDir, oid string, stderr io.Writer) error
+type lsRemoteFunc func(repoDir, remoteTarget, ref string) (string, error)
 
 type pushUpdate struct {
 	LocalRef  string
@@ -87,7 +88,7 @@ func countCherryStatus(repoDir, remoteOID, localOID string) (dupOnRemote, unique
 	if err != nil {
 		return 0, 0, err
 	}
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if strings.HasPrefix(line, "- ") {
 			dupOnRemote++
 		} else if strings.HasPrefix(line, "+ ") {
@@ -187,10 +188,76 @@ func parseUpdates(r io.Reader) ([]pushUpdate, error) {
 }
 
 func run(args []string, stdin io.Reader, stderr io.Writer) error {
-	return runWith(args, stdin, stderr, defaultFlakeCheck)
+	return runWithDeps(args, stdin, stderr, defaultFlakeCheck, defaultLSRemote)
 }
 
 func runWith(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeCheckFunc) error {
+	return runWithDeps(args, stdin, stderr, flakeCheck, defaultLSRemote)
+}
+
+func resolveRemoteTarget(repoDir, remoteName, remoteURL string) string {
+	if trimmed := strings.TrimSpace(remoteURL); trimmed != "" {
+		return trimmed
+	}
+	out, err := gitOutput(repoDir, "remote", "get-url", remoteName)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+func defaultLSRemote(repoDir, remoteTarget, ref string) (string, error) {
+	out, err := gitOutput(repoDir, "ls-remote", "--refs", "--", remoteTarget, ref)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == ref {
+			return fields[0], nil
+		}
+	}
+	return "", nil
+}
+
+func verifyRemoteTips(repoDir, remoteName, remoteURL string, updates []pushUpdate, lsRemote lsRemoteFunc) error {
+	target := resolveRemoteTarget(repoDir, remoteName, remoteURL)
+	if target == "" || lsRemote == nil {
+		return nil
+	}
+	checked := make(map[string]struct{}, len(updates))
+	for _, u := range updates {
+		if !strings.HasPrefix(u.RemoteRef, "refs/heads/") || isZeroOID(u.LocalOID) || isZeroOID(u.RemoteOID) || u.LocalOID == u.RemoteOID {
+			continue
+		}
+		if _, seen := checked[u.RemoteRef]; seen {
+			continue
+		}
+		checked[u.RemoteRef] = struct{}{}
+
+		liveOID, err := lsRemote(repoDir, target, u.RemoteRef)
+		if err != nil {
+			branch := strings.TrimPrefix(u.RemoteRef, "refs/heads/")
+			return fmt.Errorf("pre-push guard: check live remote tip for %s/%s: %w", remoteName, branch, err)
+		}
+		if liveOID != "" && liveOID != u.RemoteOID {
+			branch := strings.TrimPrefix(u.RemoteRef, "refs/heads/")
+			return fmt.Errorf(
+				"pre-push guard: remote moved on %s/%s before flake check\n"+
+					"  advertised: %s (%s)\n"+
+					"  live:       %s (%s)\n"+
+					"  fix:        git fetch %s && git rebase %s/%s",
+				remoteName, branch,
+				u.RemoteRef, shortOID(u.RemoteOID),
+				u.RemoteRef, shortOID(liveOID),
+				remoteName, remoteName, branch,
+			)
+		}
+	}
+	return nil
+}
+
+func runWithDeps(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeCheckFunc, lsRemote lsRemoteFunc) error {
 	fs := flag.NewFlagSet("git-pre-push-guard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repoDir := fs.String("C", ".", "repository directory")
@@ -203,9 +270,13 @@ func runWith(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeC
 	if fs.NArg() >= 1 && strings.TrimSpace(fs.Arg(0)) != "" {
 		remoteName = fs.Arg(0)
 	}
+	remoteURL := ""
+	if fs.NArg() >= 2 {
+		remoteURL = fs.Arg(1)
+	}
 
 	protected := make(map[string]bool)
-	for _, ref := range strings.Split(*protectedCSV, ",") {
+	for ref := range strings.SplitSeq(*protectedCSV, ",") {
 		if trimmed := strings.TrimSpace(ref); trimmed != "" {
 			protected[trimmed] = true
 		}
@@ -227,6 +298,9 @@ func runWith(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeC
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("%s", strings.Join(failures, "\n\n"))
+	}
+	if err := verifyRemoteTips(*repoDir, remoteName, remoteURL, updates, lsRemote); err != nil {
+		return err
 	}
 	for _, oid := range publishOIDs(updates) {
 		if err := flakeCheck(*repoDir, oid, stderr); err != nil {

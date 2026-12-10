@@ -49,6 +49,17 @@ let
       install -Dm755 "$src" "$out/bin/omp"
       runHook postInstall
     '';
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      ${
+        if stdenv.hostPlatform.isLinux then
+          ''"${stdenv.cc.bintools.dynamicLinker}" "$out/bin/omp" --version | grep -Fx 'omp/${version}' ''
+        else
+          ''"$out/bin/omp" --version | grep -Fx 'omp/${version}' ''
+      }
+      runHook postInstallCheck
+    '';
   };
 in
 if stdenv.hostPlatform.isLinux then

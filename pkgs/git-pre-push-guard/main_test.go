@@ -343,6 +343,9 @@ exit 1
 	if err := os.WriteFile(filepath.Join(bin, "nix"), []byte(nixScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if catPath, err := exec.LookPath("cat"); err == nil {
+		_ = os.Symlink(catPath, filepath.Join(bin, "cat"))
+	}
 	payload := "refs/heads/main abc refs/heads/main def\n"
 	cmd := exec.Command(hook, "origin", "git@example.com:repo.git")
 	cmd.Dir = t.TempDir()
@@ -423,5 +426,47 @@ func TestDefaultFlakeCheckRunsNixInCleanCheckout(t *testing.T) {
 	err = defaultFlakeCheck(repo, oid, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
 		t.Fatalf("expected nix failure, got: %v", err)
+	}
+}
+
+func TestRejectsStaleRemoteTipBeforeFlakeCheck(t *testing.T) {
+	bareDir := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-b", "main", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare failed: %v\n%s", err, out)
+	}
+
+	seedDir, baseOID := initRepoWithCommit(t)
+	gitTest(t, seedDir, "remote", "add", "origin", bareDir)
+	gitTest(t, seedDir, "push", "-u", "origin", "main")
+
+	localDir := filepath.Join(t.TempDir(), "local")
+	if out, err := exec.Command("git", "clone", "-c", "core.hooksPath=/dev/null", bareDir, localDir).CombinedOutput(); err != nil {
+		t.Fatalf("clone local failed: %v\n%s", err, out)
+	}
+	gitTest(t, localDir, "config", "user.name", "Local User")
+	gitTest(t, localDir, "config", "user.email", "local@example.com")
+	localOID := writeAndCommit(t, localDir, "local.txt", "local\n", "local commit")
+
+	otherDir := filepath.Join(t.TempDir(), "other")
+	if out, err := exec.Command("git", "clone", "-c", "core.hooksPath=/dev/null", bareDir, otherDir).CombinedOutput(); err != nil {
+		t.Fatalf("clone other failed: %v\n%s", err, out)
+	}
+	gitTest(t, otherDir, "config", "user.name", "Other User")
+	gitTest(t, otherDir, "config", "user.email", "other@example.com")
+	movedOID := writeAndCommit(t, otherDir, "other.txt", "moved\n", "remote moved")
+	gitTest(t, otherDir, "push", "origin", "main")
+
+	var checked []string
+	input := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n", localOID, baseOID)
+	var stderr bytes.Buffer
+	err := runWith([]string{"-C", localDir, "origin", bareDir}, strings.NewReader(input), &stderr, recordingCheck(t, &checked))
+	if err == nil {
+		t.Fatal("expected stale remote tip check to fail before flake check")
+	}
+	if !strings.Contains(err.Error(), "remote moved on origin/main before flake check") || !strings.Contains(err.Error(), movedOID[:7]) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(checked) != 0 {
+		t.Fatalf("flake check ran despite stale remote tip: %v", checked)
 	}
 }
