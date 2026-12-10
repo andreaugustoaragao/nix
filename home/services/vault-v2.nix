@@ -114,7 +114,7 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = false
-      unattended = true
+      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
       timeout_sec = 120
       memory_max_mb = 768
       vault_socket = "${vaultSocket}"
@@ -128,7 +128,7 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = true
-      unattended = true
+      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
       timeout_sec = 900
       memory_max_mb = 2048
 
@@ -140,7 +140,7 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = true
-      unattended = true
+      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
       timeout_sec = 900
       memory_max_mb = 2048
 
@@ -151,25 +151,25 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = false
-      unattended = true
+      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
       timeout_sec = 900
       memory_max_mb = 512
       fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
       fulcrum_token_env = "FULCRUM_SCHEDULER_TOKEN"
       ${lib.optionalString includeSelfImprovement ''
 
-        [[profiles]]
-        id = "self-improvement"
-        description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
-        runner_kind = "self_improvement"
-        allowed_roots = ["${cfg.notesDir}"]
-        working_dir = "${cfg.notesDir}"
-        allow_network = false
-        unattended = true
-        timeout_sec = 900
-        memory_max_mb = 512
-        fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
-        fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
+          [[profiles]]
+          id = "self-improvement"
+          description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
+          runner_kind = "self_improvement"
+          allowed_roots = ["${cfg.notesDir}"]
+          working_dir = "${cfg.notesDir}"
+          allow_network = false
+        unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
+          timeout_sec = 900
+          memory_max_mb = 512
+          fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
+          fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
       ''}
       ${lib.optionalString (workIntakeExecutable != null) ''
         [[profiles]]
@@ -185,7 +185,7 @@ let
         allowed_roots = ["${cfg.notesDir}"]
         working_dir = "${cfg.notesDir}"
         allow_network = true
-        unattended = true
+        unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
         timeout_sec = 3600
         memory_max_mb = 1024
         intake_state_dir = "${cfg.stateRoot}/work-intake"
@@ -200,6 +200,7 @@ let
           "XDG_DATA_HOME",
           "XDG_STATE_HOME",
           "FULCRUM_V2_STATE_DIR",
+          "VAULT_CHECKPOINT_POKE_PATH",
           "FULCRUM_SYNTHESIS_API_KEY",
           "FULCRUM_SYNTHESIS_BASE_URL",
           "FULCRUM_SYNTHESIS_MODEL",
@@ -375,6 +376,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Use the slim Bun/SQLite Work Intake runner backed by gws + call-recorder when fulcrumRelease is set.";
+    };
+    enableUnattendedWorkIntake = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Allow unattended scheduled Work Intake / Call Processing runs on this host (ADR-0024: primary writer host only).";
     };
     fulcrumRelease = lib.mkOption {
       type = lib.types.nullOr lib.types.package;

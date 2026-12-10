@@ -49,6 +49,7 @@ in
 
     git = {
       enable = true;
+      lfs.enable = true;
 
       settings = {
         # Personal identity as the top-level default. Per-scope

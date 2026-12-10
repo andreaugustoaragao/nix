@@ -39,8 +39,11 @@
     ./vault-v2.nix
   ]
   ++ lib.optionals (!personalOnly && !isDarwinHost && !isServer) [
-    ./notes-sync.nix
+    ./vault-checkpoint.nix
     ./fulcrum.nix
+  ]
+  ++ lib.optionals (!personalOnly && !isDarwinHost && !isServer && hostName == "prl-dev-vm") [
+    ./vault-confidential-backup.nix
   ]
   ++ lib.optionals (hostName == "prl-dev-vm") [
     ./registry-forward.nix
@@ -53,7 +56,7 @@
     ./fulcrum-v2.nix
   ]
   ++ lib.optionals (!personalOnly && isDarwinHost) [
-    ./notes-sync-darwin.nix
+    ./vault-checkpoint-darwin.nix
   ]
   # local-llm.nix runs in three modes: workstation server (llama.cpp +
   # ROCm + systemd), mac-work local client (its LaunchAgent), and VM

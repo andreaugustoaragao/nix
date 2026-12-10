@@ -254,6 +254,8 @@
         # Linux where the darwin/homebrew.nix module isn't imported.
         homebrewCasks = host.homebrewCasks or [ ];
         homebrewBrews = host.homebrewBrews or [ ];
+        vaultSyncRole = host.vaultSyncRole or "none";
+        vaultCheckpointActive = host.vaultCheckpointActive or false;
         inherit inputs;
       };
 
@@ -520,6 +522,7 @@
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           pi-race-bench = pkgs.callPackage ./pkgs/pi-race-bench.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
+          vault-checkpoint = pkgs.callPackage ./pkgs/vault-checkpoint.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
           flake-bump = pkgs.callPackage ./pkgs/flake-bump.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
@@ -1351,6 +1354,33 @@
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
             workIntakePkg = self.packages.${system}.fulcrum-work-intake or null;
           };
+          vault-checkpoint = self.packages.${system}.vault-checkpoint;
+          vault-confidential-backup =
+            pkgs.runCommand "check-vault-confidential-backup"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.coreutils
+                  pkgs.diffutils
+                  pkgs.restic
+                ];
+              }
+              ''
+                set -euo pipefail
+                export HOME="$TMPDIR/home"
+                mkdir -p "$HOME" "$TMPDIR/notes/inbox/calls/2026-12" "$TMPDIR/notes/attachments/transcripts/2026-12" "$TMPDIR/restore"
+                printf '%s\n' "call-canary-1" > "$TMPDIR/notes/inbox/calls/2026-12/call.md"
+                printf '%s\n' "transcript-canary-2" > "$TMPDIR/notes/attachments/transcripts/2026-12/call.md"
+                export RESTIC_REPOSITORY="$TMPDIR/restic-repo"
+                export RESTIC_PASSWORD="test-fixture-password-only"
+                restic init
+                (cd "$TMPDIR/notes" && restic backup --host prl-dev-vm --tag vault-confidential inbox/calls attachments/transcripts)
+                restic check --read-data
+                restic restore latest --target "$TMPDIR/restore"
+                diff -ru "$TMPDIR/notes/inbox/calls" "$TMPDIR/restore/inbox/calls"
+                diff -ru "$TMPDIR/notes/attachments/transcripts" "$TMPDIR/restore/attachments/transcripts"
+                touch "$out"
+              '';
           notes-sync =
             pkgs.runCommand "check-notes-sync"
               {
