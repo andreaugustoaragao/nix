@@ -7,11 +7,6 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    bootvine = {
-      url = "git+https://codeberg.org/wvhulle/bootvine";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.rust-overlay.follows = "rust-overlay";
-    };
     # Tracks nixpkgs-unstable for packages we want fresher than 26.11
     # (niri, zellij, pipewire). See `unstable-pkgs` consumers across
     # system/ and home/.
@@ -168,7 +163,6 @@
         # Opt-in isolation for fresh personal installations. Existing hosts
         # retain their mixed environment until explicitly migrated.
         personalOnly = host.personalOnly or false;
-        isLaptop = host.profile == "laptop";
         isVm = builtins.elem host.profile [
           "vm"
           "kubernetes"
@@ -1838,7 +1832,6 @@
             catalogApps = import ./home/desktop/web-apps-data.nix;
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
             vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
-            laptopHome = self.nixosConfigurations.hp-laptop.config.home-manager.users.aragao;
             darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           };
           drv-isolation =

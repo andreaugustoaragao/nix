@@ -74,9 +74,6 @@
                 DHCP = "yes";
                 IPv6AcceptRA = true;
               };
-          dhcpV4Config = lib.mkIf (hostName == "hp-laptop") {
-            RouteMetric = 1024;
-          };
           dns = lib.mkIf (isVm && hostName != "prl-dev-vm" && hostName != "vmw-dev-vm") [
             "1.1.1.1#cloudflare-dns.com"
             "8.8.8.8#dns.google"
@@ -138,8 +135,7 @@
     # already covers DNS, and adding the wifi router's resolver pushes the
     # unioned nameserver count past 3, triggering kubelet's
     # DNSConfigForming warning on every K3s pod sync (resolv.conf hard
-    # cap is 3 nameservers). hp-laptop still needs wifi DHCP DNS — it has
-    # no per-link DNS or Global resolved DNS and roams across networks.
+    # cap is 3 nameservers).
     dhcpV4Config = {
       RouteMetric = 2048; # Higher metric than ethernet (prefers ethernet when both available)
       UseDNS = lib.mkIf (hostName == "workstation") false;

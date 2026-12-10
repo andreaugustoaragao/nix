@@ -16,17 +16,6 @@ colorScheme = "gruvbox"
 useFulcrumV2 = true
 useTyler = true
 
-[machines.hp-laptop]
-hostName = "hp-laptop"
-platform = "x86_64-linux" 
-profile = "laptop"
-stateVersion = "25.05"
-wirelessInterface = "wlp2s0"
-bluetooth = true
-lockScreen = true
-autoLogin = false
-useDms = false
-
 [machines.prl-dev-vm]
 isWorkMachine = true
 hostName = "prl-dev-vm"
@@ -112,7 +101,7 @@ stateVersion = "24.05"
 # Work-issued MacBook (Apple Silicon). Built with nix-darwin instead of
 # NixOS — see darwinConfigurations in flake.nix. "profile = darwin" is
 # a sentinel: system/ modules are not imported, so the legacy
-# isWorkstation/isLaptop/isVm/isServer booleans all stay false.
+# isWorkstation/isVm/isServer booleans all stay false.
 [machines.mac-work]
 isWorkMachine = true
 hostName = "mac-work"

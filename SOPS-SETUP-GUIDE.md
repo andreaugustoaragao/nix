@@ -35,7 +35,7 @@ takes care of this transparently.
 - `tala_key`         — server host key
 - `mac_work_key`     — macOS host key at `~/.config/sops/age/keys.txt`
 - `prl_dev_vm_key`   — Parallels dev VM host key
-- a small set of inline pubkeys for the other NixOS hosts (workstation, hp-laptop, vmw-dev-vm)
+- a small set of inline pubkeys for the other NixOS hosts (workstation, vmw-dev-vm)
 
 Any recipient can decrypt the file. Adding or removing recipients
 requires re-encrypting (`sops updatekeys`).

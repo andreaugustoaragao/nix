@@ -20,7 +20,6 @@ let
     !personalOnly
     && !(builtins.elem hostName [
       "workstation"
-      "hp-laptop"
       "prl-dev-vm"
     ]);
 in
@@ -177,7 +176,7 @@ in
     };
   };
 
-  # prl-dev-vm uses the separate prl-k8s-vm; hp-laptop has no local cluster.
+  # prl-dev-vm uses the separate prl-k8s-vm; workstation uses workstation-k8s-vm.
   services.k3s = lib.mkIf enableLocalK3s (
     let
       nodeIp =

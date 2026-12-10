@@ -17,7 +17,6 @@ Defined in `machines.toml` and wired via `flake.nix`:
 | Host | Platform | Role |
 |---|---|---|
 | `workstation` | x86_64-linux | Primary desktop, k3s, LLM serving |
-| `hp-laptop` | x86_64-linux | Portable laptop, WiFi |
 | `tala` | x86_64-linux | Headless security/auth/media/log server (Authentik 2026.11.0, Immich 3.4.2, PostgreSQL 16.16, Loki, Alloy, netwatch; isolated `home/server.nix`, autonomous daily `03:00` `nixos-26.11` upgrades) |
 | `maui` | x86_64-linux | Home infrastructure server (Vaultwarden, Matrix, Grafana, Prometheus, Nginx, Time Machine SMB; autonomous daily `04:30` `nixos-26.11` upgrades) — see [`docs/maui.md`](docs/maui.md) |
 | `prl-dev-vm` | aarch64-linux | Parallels Desktop dev VM (mac-work) |
@@ -50,7 +49,6 @@ Prereqs: NixOS with flakes enabled (or nix-darwin for `mac-work`).
 ```bash
 # Linux hosts
 sudo nixos-rebuild switch --flake .#workstation
-sudo nixos-rebuild switch --flake .#hp-laptop
 sudo nixos-rebuild switch --flake .#tala
 sudo nixos-rebuild switch --flake .#maui
 sudo nixos-rebuild switch --flake .#prl-dev-vm
