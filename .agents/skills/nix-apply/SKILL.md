@@ -96,4 +96,4 @@ After `phase` becomes `done` and `busy` is false:
   any failure or cancellation. Git dirtiness is not activation status.
 
 Linux implementation: `home/desktop/noctalia-nix-rebuild.{nix,py}` (`docs/noctalia-nix-rebuild.md`).
-macOS implementation: `home/cli/darwin-nix-rebuild.{nix,py}`.
+macOS implementation: `home/cli/darwin-nix-rebuild.nix`, `pkgs/darwin-nix-rebuild/`.

@@ -64,13 +64,16 @@ let
       activator = lib.getExe activator;
       osascript = "/usr/bin/osascript";
       launchctl = "/bin/launchctl";
+      brew = "/opt/homebrew/bin/brew";
     }
   );
+
+  darwinNixRebuildBin = pkgs.callPackage ../../pkgs/darwin-nix-rebuild.nix { };
 
   darwinNixRebuild = pkgs.writeShellApplication {
     name = "darwin-nix-rebuild";
     text = ''
-      exec ${lib.getExe pkgs.python3} ${./darwin-nix-rebuild.py} --config ${settings} "$@"
+      exec ${lib.getExe darwinNixRebuildBin} --config ${settings} "$@"
     '';
   };
 in

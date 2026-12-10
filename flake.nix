@@ -525,6 +525,7 @@
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           tyler-config-parity = pkgs.callPackage ./pkgs/tyler-config-parity.nix { };
+          darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -1278,19 +1279,7 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-nix-rebuild.test.py
                 touch "$out"
               '';
-          darwin-nix-rebuild =
-            pkgs.runCommand "check-darwin-nix-rebuild"
-              {
-                nativeBuildInputs = [
-                  pkgs.git
-                  pkgs.python3
-                ];
-              }
-              ''
-                export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/cli/darwin-nix-rebuild.test.py
-                touch "$out"
-              '';
+          darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
           noctalia-herdr =
             pkgs.runCommand "check-noctalia-herdr"
               {
