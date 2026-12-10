@@ -114,7 +114,7 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = false
-      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
+      unattended = true
       timeout_sec = 120
       memory_max_mb = 768
       vault_socket = "${vaultSocket}"
@@ -128,7 +128,7 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = true
-      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
+      unattended = true
       timeout_sec = 900
       memory_max_mb = 2048
 
@@ -140,7 +140,7 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = true
-      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
+      unattended = true
       timeout_sec = 900
       memory_max_mb = 2048
 
@@ -151,25 +151,25 @@ let
       allowed_roots = ["${cfg.notesDir}"]
       working_dir = "${cfg.notesDir}"
       allow_network = false
-      unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
+      unattended = true
       timeout_sec = 900
       memory_max_mb = 512
       fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
       fulcrum_token_env = "FULCRUM_SCHEDULER_TOKEN"
       ${lib.optionalString includeSelfImprovement ''
 
-          [[profiles]]
-          id = "self-improvement"
-          description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
-          runner_kind = "self_improvement"
-          allowed_roots = ["${cfg.notesDir}"]
-          working_dir = "${cfg.notesDir}"
-          allow_network = false
-        unattended = ${if cfg.enableUnattendedWorkIntake then "true" else "false"}
-          timeout_sec = 900
-          memory_max_mb = 512
-          fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
-          fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
+        [[profiles]]
+        id = "self-improvement"
+        description = "Fulcrum v2 weekly self-improvement reflection over private Unix callback socket"
+        runner_kind = "self_improvement"
+        allowed_roots = ["${cfg.notesDir}"]
+        working_dir = "${cfg.notesDir}"
+        allow_network = false
+        unattended = true
+        timeout_sec = 900
+        memory_max_mb = 512
+        fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
+        fulcrum_token_env = "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
       ''}
       ${lib.optionalString (workIntakeExecutable != null) ''
         [[profiles]]
