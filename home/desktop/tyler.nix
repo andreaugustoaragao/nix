@@ -525,6 +525,49 @@ in
           }
         '';
       };
+
+      # Override upstream tyler.desktop so xdg-open / terminal Ctrl+Click opens
+      # a new window on the current workspace instead of adding a tab to an
+      # existing tyler-personal window on another workspace.
+      xdg.desktopEntries.tyler = {
+        name = "Tyler";
+        genericName = "Web Browser";
+        comment = "Keyboard-first, tiling-WM-friendly browser";
+        exec = "tyler --new-window %u";
+        icon = "tyler";
+        terminal = false;
+        type = "Application";
+        categories = [
+          "Network"
+          "WebBrowser"
+        ];
+        startupNotify = false;
+        mimeType = [
+          "text/html"
+          "text/markdown"
+          "text/xml"
+          "application/xhtml+xml"
+          "application/pdf"
+          "image/avif"
+          "image/gif"
+          "image/jpeg"
+          "image/png"
+          "image/svg+xml"
+          "image/webp"
+          "x-scheme-handler/http"
+          "x-scheme-handler/https"
+          "x-scheme-handler/about"
+          "x-scheme-handler/unknown"
+        ];
+        settings = {
+          StartupWMClass = "tyler-personal";
+          TryExec = "tyler";
+        };
+        actions.new-private-window = {
+          name = "New Private Window";
+          exec = "tyler --private %u";
+        };
+      };
     }
   );
 }
