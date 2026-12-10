@@ -2,22 +2,34 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
+)
+
+const (
+	defaultNPMRegistryURL = "https://registry.npmjs.org/@earendil-works/pi-coding-agent"
+	defaultGitHubAPIURL   = "https://api.github.com"
+	ompGitHubRepo         = "can1357/oh-my-pi"
 )
 
 var (
 	validInputNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	validRefRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	validSemverRe    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?$`)
+	ompVersionLineRe = regexp.MustCompile(`(?m)^(\s*version\s*=\s*")([^"]+)(";)`)
 )
 
 type bumpOptions struct {
@@ -26,7 +38,17 @@ type bumpOptions struct {
 	branch string
 	all    bool
 	noSync bool
+	check  bool
 	inputs []string
+}
+
+type releaseBumpOptions struct {
+	repo    string
+	remote  string
+	branch  string
+	noSync  bool
+	check   bool
+	version string
 }
 
 type lockFile struct {
@@ -36,6 +58,70 @@ type lockFile struct {
 			NarHash string `json:"narHash"`
 		} `json:"locked"`
 	} `json:"nodes"`
+}
+
+type piPackageJSON struct {
+	Name         string            `json:"name"`
+	Version      string            `json:"version"`
+	Private      bool              `json:"private"`
+	Description  string            `json:"description"`
+	Dependencies map[string]string `json:"dependencies"`
+	Overrides    json.RawMessage   `json:"overrides,omitempty"`
+	Engines      json.RawMessage   `json:"engines,omitempty"`
+}
+
+type piReleasePin struct {
+	Version     string `json:"version"`
+	NPMDepsHash string `json:"npmDepsHash"`
+}
+
+type releasesFile struct {
+	Codex  json.RawMessage `json:"codex"`
+	Pi     piReleasePin    `json:"pi"`
+	Cursor json.RawMessage `json:"cursor"`
+}
+
+type npmPackageResponse struct {
+	DistTags map[string]string          `json:"dist-tags"`
+	Versions map[string]json.RawMessage `json:"versions"`
+}
+
+type githubReleaseAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+type githubRelease struct {
+	TagName string               `json:"tag_name"`
+	Assets  []githubReleaseAsset `json:"assets"`
+}
+
+type bumpDeps struct {
+	httpClient      *http.Client
+	npmRegistryURL  string
+	githubAPIURL    string
+	updateFlake     func(repo string, inputs []string) error
+	npmLockOnly     func(dir string) error
+	prefetchNPMDeps func(lockPath string) (string, error)
+	runFlakeCheck   func(repo string) error
+}
+
+func defaultDeps(stdout, stderr io.Writer) bumpDeps {
+	return bumpDeps{
+		httpClient:     &http.Client{Timeout: 30 * time.Second},
+		npmRegistryURL: defaultNPMRegistryURL,
+		githubAPIURL:   defaultGitHubAPIURL,
+		updateFlake: func(repo string, inputs []string) error {
+			return runNixFlakeUpdate(repo, inputs, stdout, stderr)
+		},
+		npmLockOnly: func(dir string) error {
+			return runCommandIn(dir, stdout, stderr, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
+		},
+		prefetchNPMDeps: runPrefetchNPMDeps,
+		runFlakeCheck: func(repo string) error {
+			return runCommandIn(repo, stdout, stderr, "nix", "run", ".#nix-flake-check")
+		},
+	}
 }
 
 func validateInputName(name string) error {
@@ -50,6 +136,14 @@ func validateGitRefPart(kind, val string) error {
 		return fmt.Errorf("invalid git %s %q", kind, val)
 	}
 	return nil
+}
+
+func normalizeVersion(raw string) (string, error) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if !validSemverRe.MatchString(trimmed) {
+		return "", fmt.Errorf("invalid semver version %q", raw)
+	}
+	return trimmed, nil
 }
 
 func runGit(dir string, args ...string) (string, error) {
@@ -67,17 +161,123 @@ func runGit(dir string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-func runNixFlakeUpdate(repo string, inputs []string, stdout, stderr io.Writer) error {
-	args := []string{"flake", "update"}
-	args = append(args, inputs...)
-	cmd := exec.Command("nix", args...)
-	cmd.Dir = repo
+func runCommandIn(dir string, stdout, stderr io.Writer, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("nix %s: %w", strings.Join(args, " "), err)
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 	}
 	return nil
+}
+
+func runNixFlakeUpdate(repo string, inputs []string, stdout, stderr io.Writer) error {
+	args := []string{"flake", "update"}
+	args = append(args, inputs...)
+	return runCommandIn(repo, stdout, stderr, "nix", args...)
+}
+
+func runPrefetchNPMDeps(lockPath string) (string, error) {
+	cmd := exec.Command("prefetch-npm-deps", lockPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return "", fmt.Errorf("prefetch-npm-deps %s: %w", lockPath, err)
+		}
+		return "", fmt.Errorf("prefetch-npm-deps %s: %w (%s)", lockPath, err, msg)
+	}
+	hash := strings.TrimSpace(stdout.String())
+	if !strings.HasPrefix(hash, "sha256-") {
+		return "", fmt.Errorf("unexpected prefetch-npm-deps output %q", hash)
+	}
+	return hash, nil
+}
+
+func locateAndSyncRepo(repo, remote, branch string, noSync bool) (string, string, error) {
+	if err := validateGitRefPart("remote", remote); err != nil {
+		return "", "", err
+	}
+	if err := validateGitRefPart("branch", branch); err != nil {
+		return "", "", err
+	}
+
+	if repo == "" {
+		top, err := runGit(".", "rev-parse", "--show-toplevel")
+		if err != nil {
+			return "", "", fmt.Errorf("locate git repository: %w", err)
+		}
+		repo = strings.TrimSpace(top)
+	}
+	absRepo, err := filepath.Abs(repo)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve repo path: %w", err)
+	}
+	repo = absRepo
+
+	if _, err := os.Stat(filepath.Join(repo, "flake.nix")); err != nil {
+		return "", "", fmt.Errorf("missing flake.nix in %s: %w", repo, err)
+	}
+
+	var syncedOID string
+	if !noSync {
+		headBranch, err := runGit(repo, "symbolic-ref", "--short", "HEAD")
+		if err != nil {
+			return "", "", fmt.Errorf("refusing sync on detached HEAD in %s (expected branch %q): %w", repo, branch, err)
+		}
+		headBranch = strings.TrimSpace(headBranch)
+		if headBranch != branch {
+			return "", "", fmt.Errorf("current branch is %q in %s (expected %q); switch branches or pass -branch / -no-sync", headBranch, repo, branch)
+		}
+
+		statusOut, err := runGit(repo, "status", "--porcelain=v1", "--untracked-files=normal")
+		if err != nil {
+			return "", "", err
+		}
+		if trimmed := strings.TrimSpace(statusOut); trimmed != "" {
+			return "", "", fmt.Errorf("refusing fast-forward sync in dirty checkout %s (commit/stash or isolate in .worktrees/ first):\n%s", repo, trimmed)
+		}
+
+		if _, err := runGit(repo, "fetch", remote, branch); err != nil {
+			return "", "", err
+		}
+		targetRef := remote + "/" + branch
+		if _, err := runGit(repo, "merge", "--ff-only", targetRef); err != nil {
+			return "", "", fmt.Errorf("cannot fast-forward local %q to %s (run `git -C %s rebase %s` first): %w", branch, targetRef, repo, targetRef, err)
+		}
+		headOID, err := runGit(repo, "rev-parse", "HEAD")
+		if err != nil {
+			return "", "", fmt.Errorf("read synced HEAD in %s: %w", repo, err)
+		}
+		syncedOID = strings.TrimSpace(headOID)
+	}
+
+	return repo, syncedOID, nil
+}
+
+func verifyRemoteTipAndCheck(repo, remote, branch, syncedOID string, checkFn func(repo string) error) error {
+	if syncedOID != "" {
+		lsOut, lsErr := runGit(repo, "ls-remote", "--refs", "--", remote, "refs/heads/"+branch)
+		if lsErr != nil {
+			return fmt.Errorf("check live remote tip before nix-flake-check: %w", lsErr)
+		}
+		fields := strings.Fields(lsOut)
+		if len(fields) >= 1 && fields[0] != syncedOID {
+			live := fields[0]
+			if len(live) > 7 {
+				live = live[:7]
+			}
+			exp := syncedOID
+			if len(exp) > 7 {
+				exp = exp[:7]
+			}
+			return fmt.Errorf("%s/%s moved from %s to %s before nix-flake-check; run `git -C %s pull --rebase %s %s` first", remote, branch, exp, live, repo, remote, branch)
+		}
+	}
+	return checkFn(repo)
 }
 
 func readLockSummaries(lockPath string) (map[string]string, error) {
@@ -136,20 +336,16 @@ func formatLockSummary(before, after map[string]string, opts bumpOptions) []stri
 	var lines []string
 	for _, name := range names {
 		oldVal, hadOld := before[name]
-		newVal, hasNew := after[name]
+		newVal, hadNew := after[name]
 		switch {
-		case !hadOld && !hasNew:
-			if !opts.all {
-				lines = append(lines, fmt.Sprintf("%s: not recorded in flake.lock", name))
-			}
-		case !hadOld && hasNew:
-			lines = append(lines, fmt.Sprintf("%s: (none) -> %s", name, newVal))
-		case hadOld && !hasNew:
+		case !hadOld && hadNew:
+			lines = append(lines, fmt.Sprintf("%s: (new) -> %s", name, newVal))
+		case hadOld && !hadNew:
 			lines = append(lines, fmt.Sprintf("%s: %s -> (removed)", name, oldVal))
+		case !hadOld && !hadNew:
+			lines = append(lines, fmt.Sprintf("%s: (not present in flake.lock)", name))
 		case oldVal == newVal:
-			if !opts.all {
-				lines = append(lines, fmt.Sprintf("%s: unchanged (%s)", name, newVal))
-			}
+			lines = append(lines, fmt.Sprintf("%s: unchanged (%s)", name, newVal))
 		default:
 			lines = append(lines, fmt.Sprintf("%s: %s -> %s", name, oldVal, newVal))
 		}
@@ -162,6 +358,10 @@ func runBump(
 	updateFn func(repo string, inputs []string) error,
 	stdout io.Writer,
 ) error {
+	return runBumpWithDeps(opts, bumpDeps{updateFlake: updateFn}, stdout)
+}
+
+func runBumpWithDeps(opts bumpOptions, deps bumpDeps, stdout io.Writer) error {
 	if opts.all && len(opts.inputs) > 0 {
 		return fmt.Errorf("cannot specify input names alongside -all")
 	}
@@ -173,56 +373,10 @@ func runBump(
 			return err
 		}
 	}
-	if err := validateGitRefPart("remote", opts.remote); err != nil {
-		return err
-	}
-	if err := validateGitRefPart("branch", opts.branch); err != nil {
-		return err
-	}
 
-	repo := opts.repo
-	if repo == "" {
-		top, err := runGit(".", "rev-parse", "--show-toplevel")
-		if err != nil {
-			return fmt.Errorf("locate git repository: %w", err)
-		}
-		repo = strings.TrimSpace(top)
-	}
-	absRepo, err := filepath.Abs(repo)
+	repo, syncedOID, err := locateAndSyncRepo(opts.repo, opts.remote, opts.branch, opts.noSync)
 	if err != nil {
-		return fmt.Errorf("resolve repo path: %w", err)
-	}
-	repo = absRepo
-
-	if _, err := os.Stat(filepath.Join(repo, "flake.nix")); err != nil {
-		return fmt.Errorf("missing flake.nix in %s: %w", repo, err)
-	}
-
-	if !opts.noSync {
-		headBranch, err := runGit(repo, "symbolic-ref", "--short", "HEAD")
-		if err != nil {
-			return fmt.Errorf("refusing sync on detached HEAD in %s (expected branch %q): %w", repo, opts.branch, err)
-		}
-		headBranch = strings.TrimSpace(headBranch)
-		if headBranch != opts.branch {
-			return fmt.Errorf("current branch is %q in %s (expected %q); switch branches or pass -branch / -no-sync", headBranch, repo, opts.branch)
-		}
-
-		statusOut, err := runGit(repo, "status", "--porcelain=v1", "--untracked-files=normal")
-		if err != nil {
-			return err
-		}
-		if trimmed := strings.TrimSpace(statusOut); trimmed != "" {
-			return fmt.Errorf("refusing fast-forward sync in dirty checkout %s (commit/stash or isolate in .worktrees/ first):\n%s", repo, trimmed)
-		}
-
-		if _, err := runGit(repo, "fetch", opts.remote, opts.branch); err != nil {
-			return err
-		}
-		targetRef := opts.remote + "/" + opts.branch
-		if _, err := runGit(repo, "merge", "--ff-only", targetRef); err != nil {
-			return fmt.Errorf("cannot fast-forward local %q to %s (run `git -C %s rebase %s` first): %w", opts.branch, targetRef, repo, targetRef, err)
-		}
+		return err
 	}
 
 	lockPath := filepath.Join(repo, "flake.lock")
@@ -235,7 +389,7 @@ func runBump(
 	if !opts.all {
 		updateInputs = opts.inputs
 	}
-	if err := updateFn(repo, updateInputs); err != nil {
+	if err := deps.updateFlake(repo, updateInputs); err != nil {
 		return err
 	}
 
@@ -246,16 +400,350 @@ func runBump(
 	for _, line := range formatLockSummary(before, after, opts) {
 		fmt.Fprintln(stdout, line)
 	}
+	if opts.check {
+		return verifyRemoteTipAndCheck(repo, opts.remote, opts.branch, syncedOID, deps.runFlakeCheck)
+	}
 	return nil
 }
 
+func fetchJSON(client *http.Client, rawURL string, headers map[string]string, dst any) error {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("GET %s: HTTP %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return json.NewDecoder(resp.Body).Decode(dst)
+}
+
+func fetchText(client *http.Client, rawURL string, headers map[string]string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("GET %s: HTTP %d: %s", rawURL, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func resolvePiVersion(client *http.Client, registryURL, requested string) (string, error) {
+	var meta npmPackageResponse
+	if err := fetchJSON(client, registryURL, map[string]string{"Accept": "application/json"}, &meta); err != nil {
+		return "", fmt.Errorf("query npm metadata: %w", err)
+	}
+	if requested == "" {
+		latest := strings.TrimSpace(meta.DistTags["latest"])
+		if latest == "" {
+			return "", fmt.Errorf("npm metadata missing dist-tags.latest")
+		}
+		return normalizeVersion(latest)
+	}
+	ver, err := normalizeVersion(requested)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := meta.Versions[ver]; !ok {
+		return "", fmt.Errorf("pi version %q not found on npm", ver)
+	}
+	return ver, nil
+}
+
+func runPiBump(opts releaseBumpOptions, deps bumpDeps, stdout io.Writer) error {
+	repo, syncedOID, err := locateAndSyncRepo(opts.repo, opts.remote, opts.branch, opts.noSync)
+	if err != nil {
+		return err
+	}
+
+	targetVer, err := resolvePiVersion(deps.httpClient, deps.npmRegistryURL, opts.version)
+	if err != nil {
+		return err
+	}
+	pkgDir := filepath.Join(repo, "pkgs", "agent-binaries")
+	pkgPath := filepath.Join(pkgDir, "package.json")
+	relPath := filepath.Join(pkgDir, "releases.json")
+	lockPath := filepath.Join(pkgDir, "package-lock.json")
+
+	pkgBytes, err := os.ReadFile(pkgPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", pkgPath, err)
+	}
+	var pkg piPackageJSON
+	if err := json.Unmarshal(pkgBytes, &pkg); err != nil {
+		return fmt.Errorf("parse %s: %w", pkgPath, err)
+	}
+
+	relBytes, err := os.ReadFile(relPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", relPath, err)
+	}
+	var rel releasesFile
+	if err := json.Unmarshal(relBytes, &rel); err != nil {
+		return fmt.Errorf("parse %s: %w", relPath, err)
+	}
+
+	oldVer := rel.Pi.Version
+	pkg.Version = targetVer
+	if pkg.Dependencies == nil {
+		pkg.Dependencies = map[string]string{}
+	}
+	pkg.Dependencies["@earendil-works/pi-coding-agent"] = targetVer
+
+	newPkgBytes, err := json.MarshalIndent(&pkg, "", "  ")
+	if err != nil {
+		return err
+	}
+	newPkgBytes = append(newPkgBytes, '\n')
+	if err := os.WriteFile(pkgPath, newPkgBytes, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", pkgPath, err)
+	}
+
+	if err := deps.npmLockOnly(pkgDir); err != nil {
+		return err
+	}
+	npmHash, err := deps.prefetchNPMDeps(lockPath)
+	if err != nil {
+		return err
+	}
+
+	rel.Pi = piReleasePin{
+		Version:     targetVer,
+		NPMDepsHash: npmHash,
+	}
+	newRelBytes, err := json.MarshalIndent(&rel, "", "  ")
+	if err != nil {
+		return err
+	}
+	newRelBytes = append(newRelBytes, '\n')
+	if err := os.WriteFile(relPath, newRelBytes, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", relPath, err)
+	}
+
+	if oldVer == targetVer {
+		fmt.Fprintf(stdout, "pi: unchanged (%s, %s)\n", targetVer, npmHash)
+	} else {
+		fmt.Fprintf(stdout, "pi: %s -> %s (%s)\n", oldVer, targetVer, npmHash)
+	}
+	if opts.check {
+		return verifyRemoteTipAndCheck(repo, opts.remote, opts.branch, syncedOID, deps.runFlakeCheck)
+	}
+	return nil
+}
+
+func sha256HexToSRI(hexDigest string) (string, error) {
+	raw, err := hex.DecodeString(strings.TrimSpace(hexDigest))
+	if err != nil || len(raw) != 32 {
+		return "", fmt.Errorf("invalid sha256 hex digest %q", hexDigest)
+	}
+	return "sha256-" + base64.StdEncoding.EncodeToString(raw), nil
+}
+
+func parseOmpChecksums(body string) (map[string]string, error) {
+	required := []string{"omp-linux-arm64", "omp-linux-x64", "omp-darwin-arm64", "omp-darwin-x64"}
+	hexByFile := make(map[string]string, len(required))
+	for _, line := range strings.Split(body, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		name := filepath.Base(strings.TrimPrefix(fields[1], "*"))
+		sri, err := sha256HexToSRI(fields[0])
+		if err != nil {
+			continue
+		}
+		hexByFile[name] = sri
+	}
+
+	out := make(map[string]string, len(required))
+	for _, name := range required {
+		sri, ok := hexByFile[name]
+		if !ok {
+			return nil, fmt.Errorf("SHA256SUMS.txt missing checksum for %s", name)
+		}
+		target := strings.TrimPrefix(name, "omp-")
+		out[target] = sri
+	}
+	return out, nil
+}
+
+func replaceCapture(src string, re *regexp.Regexp, value string, errContext string) (string, string, error) {
+	locs := re.FindAllStringSubmatchIndex(src, -1)
+	if len(locs) != 1 {
+		return "", "", fmt.Errorf("expected exactly 1 %s in pkgs/omp.nix, found %d", errContext, len(locs))
+	}
+	m := locs[0]
+	oldVal := src[m[4]:m[5]]
+	return src[:m[4]] + value + src[m[5]:], oldVal, nil
+}
+
+func updateOmpNix(src, version string, hashes map[string]string) (string, string, error) {
+	updated, oldVer, err := replaceCapture(src, ompVersionLineRe, version, "version assignment")
+	if err != nil {
+		return "", "", err
+	}
+
+	for _, target := range []string{"linux-arm64", "linux-x64", "darwin-arm64", "darwin-x64"} {
+		hash, ok := hashes[target]
+		if !ok {
+			return "", "", fmt.Errorf("missing computed hash for target %s", target)
+		}
+		re := regexp.MustCompile(`(?m)(target\s*=\s*"` + regexp.QuoteMeta(target) + `";\s*\n\s*hash\s*=\s*")([^"]+)(";)`)
+		var err error
+		updated, _, err = replaceCapture(updated, re, hash, "hash assignment for target "+target)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return updated, oldVer, nil
+}
+
+func runOmpBump(opts releaseBumpOptions, deps bumpDeps, stdout io.Writer) error {
+	repo, syncedOID, err := locateAndSyncRepo(opts.repo, opts.remote, opts.branch, opts.noSync)
+	if err != nil {
+		return err
+	}
+
+	baseURL := strings.TrimRight(deps.githubAPIURL, "/")
+	relURL := fmt.Sprintf("%s/repos/%s/releases/latest", baseURL, ompGitHubRepo)
+	if opts.version != "" {
+		ver, err := normalizeVersion(opts.version)
+		if err != nil {
+			return err
+		}
+		relURL = fmt.Sprintf("%s/repos/%s/releases/tags/v%s", baseURL, ompGitHubRepo, ver)
+	}
+
+	headers := map[string]string{
+		"Accept":     "application/vnd.github+json",
+		"User-Agent": "flake-bump",
+	}
+	var rel githubRelease
+	if err := fetchJSON(deps.httpClient, relURL, headers, &rel); err != nil {
+		return fmt.Errorf("query GitHub release %s: %w", relURL, err)
+	}
+	targetVer, err := normalizeVersion(rel.TagName)
+	if err != nil {
+		return fmt.Errorf("unexpected release tag %q: %w", rel.TagName, err)
+	}
+
+	var checksumURL string
+	for _, asset := range rel.Assets {
+		if asset.Name == "SHA256SUMS.txt" {
+			checksumURL = asset.BrowserDownloadURL
+			break
+		}
+	}
+	if checksumURL == "" {
+		return fmt.Errorf("release %s has no SHA256SUMS.txt asset", rel.TagName)
+	}
+
+	checksumBody, err := fetchText(deps.httpClient, checksumURL, map[string]string{"User-Agent": "flake-bump"})
+	if err != nil {
+		return fmt.Errorf("download SHA256SUMS.txt: %w", err)
+	}
+	hashes, err := parseOmpChecksums(checksumBody)
+	if err != nil {
+		return err
+	}
+
+	ompNixPath := filepath.Join(repo, "pkgs", "omp.nix")
+	nixBytes, err := os.ReadFile(ompNixPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", ompNixPath, err)
+	}
+	updated, oldVer, err := updateOmpNix(string(nixBytes), targetVer, hashes)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(ompNixPath, []byte(updated), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", ompNixPath, err)
+	}
+
+	if oldVer == targetVer {
+		fmt.Fprintf(stdout, "omp: unchanged (%s)\n", targetVer)
+	} else {
+		fmt.Fprintf(stdout, "omp: %s -> %s\n", oldVer, targetVer)
+	}
+	if opts.check {
+		return verifyRemoteTipAndCheck(repo, opts.remote, opts.branch, syncedOID, deps.runFlakeCheck)
+	}
+	return nil
+}
+
+func runReleaseSubcommand(kind string, args []string, deps bumpDeps, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("flake-bump "+kind, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage: flake-bump %s [flags] [version]\n\n", kind)
+		fs.PrintDefaults()
+	}
+
+	var opts releaseBumpOptions
+	fs.StringVar(&opts.repo, "repo", "", "Path to flake Git checkout (defaults to current repo root)")
+	fs.StringVar(&opts.remote, "remote", "origin", "Git remote to fast-forward from")
+	fs.StringVar(&opts.branch, "branch", "main", "Expected local and remote branch to sync")
+	fs.BoolVar(&opts.noSync, "no-sync", false, "Skip branch/cleanliness/fast-forward sync checks")
+	fs.BoolVar(&opts.check, "check", false, "Verify live remote tip and run `nix run .#nix-flake-check` after updating")
+	fs.StringVar(&opts.version, "version", "", "Target version (defaults to latest published release)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return fmt.Errorf("expected at most one version argument, got %d", fs.NArg())
+	}
+	if fs.NArg() == 1 {
+		if opts.version != "" {
+			return fmt.Errorf("cannot specify both -version and positional version")
+		}
+		opts.version = fs.Arg(0)
+	}
+
+	if kind == "pi" {
+		return runPiBump(opts, deps, stdout)
+	}
+	return runOmpBump(opts, deps, stdout)
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
+	return runWithDeps(args, defaultDeps(stdout, stderr), stdout, stderr)
+}
+
+func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
+	if len(args) > 0 && (args[0] == "pi" || args[0] == "omp") {
+		return runReleaseSubcommand(args[0], args[1:], deps, stdout, stderr)
+	}
+
 	fs := flag.NewFlagSet("flake-bump", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: flake-bump [flags] <input>...\n")
-		fmt.Fprintf(stderr, "       flake-bump [flags] -all\n\n")
-		fmt.Fprintf(stderr, "Syncs a clean local branch with origin before running `nix flake update`.\n\n")
+		fmt.Fprintf(stderr, "       flake-bump [flags] -all\n")
+		fmt.Fprintf(stderr, "       flake-bump pi [flags] [version]\n")
+		fmt.Fprintf(stderr, "       flake-bump omp [flags] [version]\n\n")
+		fmt.Fprintf(stderr, "Syncs a clean local branch with origin before bumping flake inputs or tool pins.\n\n")
 		fs.PrintDefaults()
 	}
 
@@ -265,14 +753,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs.StringVar(&opts.branch, "branch", "main", "Expected local and remote branch to sync")
 	fs.BoolVar(&opts.all, "all", false, "Update all flake inputs instead of named inputs")
 	fs.BoolVar(&opts.noSync, "no-sync", false, "Skip branch/cleanliness/fast-forward sync checks")
+	fs.BoolVar(&opts.check, "check", false, "Verify live remote tip and run `nix run .#nix-flake-check` after updating")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	opts.inputs = fs.Args()
 
-	return runBump(opts, func(repo string, inputs []string) error {
-		return runNixFlakeUpdate(repo, inputs, stdout, stderr)
-	}, stdout)
+	return runBumpWithDeps(opts, deps, stdout)
 }
 
 func main() {

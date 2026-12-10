@@ -1,0 +1,4 @@
+interface:
+  display_name: "Avaya Infinity Video"
+  short_description: "Light Avaya films with dot waves and ElevenLabs audio"
+  default_prompt: "Use $avaya-infinity-video to create a narrated video about this topic with the light Avaya palette, animated dot wave, and ElevenLabs narration and instrumental music."

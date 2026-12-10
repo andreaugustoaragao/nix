@@ -145,11 +145,11 @@ in
       (pkgs.callPackage ../../pkgs/herdr-app.nix { })
       (pkgs.callPackage ../../pkgs/herdr-core.nix { })
       (pkgs.callPackage ../../pkgs/vitals.nix { })
+      (pkgs.callPackage ../../pkgs/grok-bot.nix { })
     ]
     ++ lib.optionals (hostName == "prl-dev-vm") [
       swayimg
       file-roller
-      (pkgs.callPackage ../../pkgs/grok-bot.nix { })
     ]
     ++ lib.optionals (hostName == "workstation") [
       (unstable-pkgs.antigravity-ide.override {

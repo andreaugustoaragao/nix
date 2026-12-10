@@ -339,7 +339,11 @@ class Sync:
         self.counts(self.expected_head, remote)
         ahead, behind = self.result["ahead"], self.result["behind"]
         if ahead and behind:
-            raise Stop("diverged")
+            cherry = self.git("cherry", remote, self.expected_head, operation="inspect").splitlines()
+            upstream_applied_ahead = sum(1 for line in cherry if line.startswith("- "))
+            unapplied_ahead = sum(1 for line in cherry if line.startswith("+ "))
+            raise Stop("diverged", upstream_applied_ahead=upstream_applied_ahead,
+                       unapplied_ahead=unapplied_ahead)
         if behind and self.args.direction == "push":
             raise Stop("behind_push_only")
         fast_forward = bool(behind and self.args.direction in {"pull", "both"})

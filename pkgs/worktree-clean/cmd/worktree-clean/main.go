@@ -39,6 +39,7 @@ type worktreeAudit struct {
 	DirtyLines []string
 	Ignored    []string
 	InMain     bool
+	InUpstream bool
 	SharesMain bool
 }
 
@@ -192,6 +193,15 @@ func auditWorktree(repo string, entry worktreeEntry, isPrimary bool, primaryBran
 		cmd := exec.Command("git", "-C", repo, "merge-base", "--is-ancestor", entry.Head, baseRef)
 		if cmd.Run() == nil {
 			a.InMain = true
+		}
+		if upstream, err := runGit(repo, "rev-parse", "--verify", "-q", baseRef+"@{upstream}"); err == nil {
+			upstream = strings.TrimSpace(upstream)
+			if upstream != "" {
+				ucmd := exec.Command("git", "-C", repo, "merge-base", "--is-ancestor", entry.Head, upstream)
+				if ucmd.Run() == nil {
+					a.InUpstream = true
+				}
+			}
 		}
 	}
 	return a
@@ -638,6 +648,8 @@ func cmdList(args []string) int {
 		if !a.Primary && !a.Missing {
 			if a.InMain {
 				flags = append(flags, "in-main")
+			} else if a.InUpstream {
+				flags = append(flags, "in-upstream")
 			} else {
 				flags = append(flags, "NOT-in-main")
 			}
@@ -711,9 +723,9 @@ func cmdRemove(args []string) int {
 			return 1
 		}
 
-		needsArchive := *alwaysArchive || len(audit.DirtyLines) > 0 || len(audit.Ignored) > 0 || !audit.InMain
+		needsArchive := *alwaysArchive || len(audit.DirtyLines) > 0 || len(audit.Ignored) > 0 || (!audit.InMain && (audit.Entry.Detached || !audit.InUpstream))
 		if *dryRun {
-			fmt.Printf("DRY-RUN: %s (archive=%v dirty=%d ignored=%d in_main=%v)\n", absTarget, needsArchive, len(audit.DirtyLines), len(audit.Ignored), audit.InMain)
+			fmt.Printf("DRY-RUN: %s (archive=%v dirty=%d ignored=%d in_main=%v in_upstream=%v)\n", absTarget, needsArchive, len(audit.DirtyLines), len(audit.Ignored), audit.InMain, audit.InUpstream)
 			continue
 		}
 

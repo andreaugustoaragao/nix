@@ -5,6 +5,7 @@
   unstable-pkgs,
   lib,
   hostName,
+  specialArgs,
   fulcrumSourceInput ? "fulcrum-src",
   ...
 }:
@@ -20,6 +21,12 @@ let
     if packagedRelease != null then "${packagedRelease}/share/vault-services" else sourceRoot;
   activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
   fulcrumActivate = pkgs.callPackage ../../pkgs/fulcrum-activate.nix { };
+  moduleInputs = specialArgs.inputs or { };
+  tylerPkg =
+    if pkgs.stdenv.hostPlatform.isLinux then
+      moduleInputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler or null
+    else
+      null;
   releaseArgs = lib.escapeShellArgs (
     [
       "--state-dir"
@@ -297,6 +304,13 @@ in
         "FULCRUM_PACKAGE_ROOT=${projectRoot}"
         "FULCRUM_LOCAL_PORT=${localPort}"
         "FULCRUM_WORK_INTAKE_STATE_DIR=${vaultV2.stateRoot}/work-intake"
+      ]
+      ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+        "FULCRUM_BWRAP_EXEC=${pkgs.bubblewrap}/bin/bwrap"
+      ]
+      ++ lib.optionals (tylerPkg != null) [
+        "FULCRUM_TYLER_BIN=${tylerPkg}/bin/tyler"
+        "FULCRUM_TYLER_MCP_BIN=${tylerPkg}/bin/tyler-mcp"
       ]
       ++ lib.optionals (packagedRelease != null && (vaultV2.workIntakePackage or null) != null) [
         "FULCRUM_WORK_INTAKE_CLI=${vaultV2.workIntakePackage}/bin/work-intake"

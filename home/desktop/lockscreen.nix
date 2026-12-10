@@ -94,7 +94,7 @@ in
     timeouts = [
       {
         timeout = 900; # 15 minutes
-        command = "${screensaver}";
+        command = "${screensaver} &";
       }
     ]
     ++ lib.optionals wantLock [

@@ -3,11 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    # Pin ttfx to the upstream revision used by the screensaver.
-    ttfx-src = {
-      url = "github:omacom/ttfx/921bd551c308c235e01c5867f0199efe0691c271";
-      flake = false;
-    };
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -1547,6 +1542,7 @@
               self.checks.${system}.statix
               self.checks.${system}.deadnix
               self.checks.${system}.nix-hygiene
+              self.checks.${system}.web-apps-icons
               self.checks.${system}.herdr-mods
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
@@ -1559,6 +1555,40 @@
             ];
           } ''touch "$out"'';
           git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
+          web-apps-icons =
+            let
+              catalogSpecs = map (app: {
+                inherit (app) key;
+                icon = app.icon or null;
+              }) (import ./home/desktop/web-apps-data.nix);
+              workstationSpecs =
+                if system == "x86_64-linux" then
+                  let
+                    entries = self.nixosConfigurations.workstation.config.home-manager.users.aragao.xdg.desktopEntries;
+                    webNames = builtins.filter (nixpkgs.lib.hasPrefix "web-") (builtins.attrNames entries);
+                  in
+                  map (name: {
+                    key = name;
+                    icon = entries.${name}.icon or null;
+                  }) webNames
+                else
+                  [ ];
+              iconsJson = builtins.toJSON (catalogSpecs ++ workstationSpecs);
+            in
+            pkgs.runCommand "check-web-apps-icons"
+              {
+                nativeBuildInputs = [ pkgs.go ];
+                WEB_APP_ICONS_JSON = iconsJson;
+                ICONS_DIR = "${self.outPath}/assets/icons";
+              }
+              ''
+                export HOME="$TMPDIR"
+                export CGO_ENABLED=0
+                export GOCACHE="$TMPDIR/go-cache"
+                export GOPATH="$TMPDIR/go"
+                go test -v ${self.outPath}/home/desktop/web-apps-icons_test.go
+                touch "$out"
+              '';
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = self.packages.${system}.vaultctl;
@@ -1814,6 +1844,14 @@
                 go test -v ${self.outPath}/home/desktop/web-apps-dropdown_test.go
                 touch "$out"
               '';
+          web-apps-host-scope = import ./home/desktop/web-apps-host-scope-check.nix {
+            inherit pkgs;
+            catalogApps = import ./home/desktop/web-apps-data.nix;
+            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+            vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
+            laptopHome = self.nixosConfigurations.hp-laptop.config.home-manager.users.aragao;
+            darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
+          };
           drv-isolation =
             let
               vaultPkg = self.packages.${system}.fulcrum-vault-v2;

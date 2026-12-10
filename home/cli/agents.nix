@@ -26,6 +26,7 @@
     ./unslop-ui.nix
     ./inference-optimisation.nix
     ./modern-web-guidance.nix
+    ./avaya-infinity-video.nix
   ];
   config.my.vaultV2Clients.configureScript = lib.mkDefault ./shared-vault-configure.py;
   options.my.agentHarness = {

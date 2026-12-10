@@ -185,8 +185,21 @@ class RepoSyncTests(unittest.TestCase):
         result = self.sync("--apply", exit_code=2)
         self.assertEqual(result["reason"], "diverged")
         self.assertEqual((result["ahead"], result["behind"]), (1, 1))
+        self.assertEqual(result["diagnostics"][0]["upstream_applied_ahead"], 0)
+        self.assertEqual(result["diagnostics"][0]["unapplied_ahead"], 1)
         self.assertEqual(self.oid(self.repo), local)
         self.assertEqual(self.remote_oid(), remote)
+
+    def test_divergence_reports_when_local_commits_already_landed_upstream(self):
+        self.commit(self.repo, "same patch", filename="patch.txt")
+        self.advance_remote()
+        self.commit(self.peer, "same patch", filename="patch.txt")
+        self.git(self.peer, "push", "origin", "main")
+        result = self.sync("--apply", exit_code=2)
+        self.assertEqual(result["reason"], "diverged")
+        self.assertEqual((result["ahead"], result["behind"]), (1, 2))
+        self.assertEqual(result["diagnostics"][0]["upstream_applied_ahead"], 1)
+        self.assertEqual(result["diagnostics"][0]["unapplied_ahead"], 0)
 
     def test_dirty_files_preserved_even_with_untracked_hidden_in_config(self):
         self.git(self.repo, "config", "status.showUntrackedFiles", "no")

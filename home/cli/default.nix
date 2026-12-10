@@ -340,6 +340,9 @@ in
     ++ lib.optionals (hostName == "workstation" || hostName == "mac-work") [
       unstable-pkgs.antigravity-cli
       unstable-pkgs.antigravity-acp
+    ]
+    ++ lib.optionals (hostName == "workstation") [
+      unstable-pkgs.muse-code
     ];
 
   xdg.configFile."cliamp/config.toml" = lib.mkIf (isLinux && !isBuildWorker && !isCloudAgent) {

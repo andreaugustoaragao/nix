@@ -2,6 +2,7 @@
   pkgs,
   lib,
   personalOnly,
+  hostName ? "",
   useTyler ? false,
   ...
 }:
@@ -11,9 +12,20 @@
 # .app-bundle generator can consume the exact same list.
 let
   # The Linux desktop installs the native ChatGPT app separately.
-  apps = builtins.filter (app: app.key != "chatgpt" && (!personalOnly || app.profile == "Personal")) (
-    import ./web-apps-data.nix
-  );
+  apps =
+    builtins.filter (app: app.key != "chatgpt" && (!personalOnly || app.profile == "Personal")) (
+      import ./web-apps-data.nix
+    )
+    ++ lib.optionals (hostName == "workstation") [
+      {
+        key = "muse";
+        name = "Muse";
+        icon = "muse";
+        url = "https://muse.ai";
+        mode = "app";
+        profile = "Personal";
+      }
+    ];
 
   iconsRoot = ./../../assets/icons;
 

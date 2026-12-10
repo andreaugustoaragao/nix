@@ -4,6 +4,8 @@
   makeWrapper,
   git,
   nix,
+  nodejs_26,
+  prefetch-npm-deps,
   openssh,
 }:
 
@@ -26,13 +28,15 @@ buildGoModule {
         lib.makeBinPath [
           git
           nix
+          nodejs_26
+          prefetch-npm-deps
         ]
       } \
       --suffix PATH : ${lib.makeBinPath [ openssh ]}
   '';
 
   meta = {
-    description = "Sync main with origin before running nix flake update";
+    description = "Sync main with origin before updating flake inputs or agent pins";
     license = lib.licenses.mit;
     mainProgram = "flake-bump";
     platforms = lib.platforms.unix;

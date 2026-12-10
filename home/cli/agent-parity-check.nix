@@ -35,6 +35,8 @@ let
         !(builtins.elem path [
           ".agents/skills/vault-companion"
           ".cursor/skills/vault-companion"
+          ".agents/skills/avaya-infinity-video"
+          ".cursor/skills/avaya-infinity-video"
         ])
         && lib.any (prefix: lib.hasPrefix prefix path) [
           ".agents/skills/"
@@ -209,6 +211,25 @@ assert lib.assertMsg
     && builtins.hasAttr ".cursor/skills/pocock-teach" home.home.file
   ) homes)
   "VM, workstation and worker must install Pocock, pstack, graphify, frontend-design, unslop-ui, inference-optimisation, and modern-web-guidance skills.";
+assert lib.assertMsg
+  (
+    lib.all (
+      home:
+      builtins.hasAttr ".agents/skills/avaya-infinity-video" home.home.file
+      && builtins.hasAttr ".cursor/skills/avaya-infinity-video" home.home.file
+      &&
+        lib.all (cmd: lib.findFirst (p: (p.pname or p.name or "") == cmd) null home.home.packages != null)
+          [
+            "avaya-infinity-video-mix-audio"
+            "avaya-infinity-video-preflight"
+            "avaya-infinity-video-render"
+            "avaya-infinity-video-render-fast"
+          ]
+    ) desktopHomes
+    && !(builtins.hasAttr ".agents/skills/avaya-infinity-video" workerHome.home.file)
+    && !(builtins.hasAttr ".cursor/skills/avaya-infinity-video" workerHome.home.file)
+  )
+  "Desktop hosts must install avaya-infinity-video with all runtime wrappers; worker omits both skill and runtime.";
 pkgs.runCommand "check-agent-harness-parity" { } ''
   touch "$out"
 ''

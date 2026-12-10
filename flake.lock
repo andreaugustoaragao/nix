@@ -262,11 +262,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796705072,
-        "narHash": "sha256-XrRu6HBRPhLUYeIqexllGws1wI3i3CzssvN96FcNr1A=",
+        "lastModified": 1796858696,
+        "narHash": "sha256-L/Ojwe7SfQVuIwPwUGyaje8bdS5burmZYxFGYrfNgwI=",
         "ref": "main",
-        "rev": "2f9c038bc08b807fa84a2a5ea96762879fe481bc",
-        "revCount": 3371,
+        "rev": "caac7efbfa5ba07e67783a76112cc0e730f5f919",
+        "revCount": 3450,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
@@ -516,7 +516,6 @@
         "rex": "rex",
         "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix",
-        "ttfx-src": "ttfx-src",
         "tyler": "tyler"
       }
     },
@@ -560,23 +559,6 @@
         "type": "github"
       }
     },
-    "ttfx-src": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1790600764,
-        "narHash": "sha256-tLqFKEZAcXocj09l9+2ksvOgFe5465Z3Y37Hr/LrDp8=",
-        "owner": "omacom",
-        "repo": "ttfx",
-        "rev": "921bd551c308c235e01c5867f0199efe0691c271",
-        "type": "github"
-      },
-      "original": {
-        "owner": "omacom",
-        "repo": "ttfx",
-        "rev": "921bd551c308c235e01c5867f0199efe0691c271",
-        "type": "github"
-      }
-    },
     "tyler": {
       "inputs": {
         "nixpkgs": [
@@ -584,11 +566,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796768931,
-        "narHash": "sha256-LodbFn3CJ1z8xpkuw3JJ56UtW+ay298/aBcwX7OXWA8=",
+        "lastModified": 1796832142,
+        "narHash": "sha256-+VDzyZvtqLA17g58RTSffMuPRw+raoI+DS9pcRsg3jM=",
         "ref": "main",
-        "rev": "be0310090ea37ed69899ba654575c9590cca751e",
-        "revCount": 138,
+        "rev": "b38fa8c0067e69531b5a11c89d4def55ef6a0d83",
+        "revCount": 141,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },

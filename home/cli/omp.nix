@@ -281,6 +281,9 @@ in
         - Never commit or push unless explicitly asked.
         - Prefer OMP native tools (`lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) over external duplicates, and use the progressive-disclosure `tyler` MCP (`tyler_help`/`tyler_call`) + `tyler-browser` skill for browser automation, QA, E2E, and load tests.
       '';
+      ".omp/agent/lsp.json".text = builtins.toJSON {
+        servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";
+      };
     }
     // lib.optionalAttrs appearance.isGruvbox {
       ".omp/agent/themes/gruvbox-dark.json".text = builtins.toJSON (gruvboxTheme "dark");

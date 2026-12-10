@@ -241,17 +241,56 @@ func blendPixel(dst *image.NRGBA, x, y int, r, g, b, a float64) {
 	dst.Pix[off+3] = uint8(clamp01(outA)*255.0 + 0.5)
 }
 
+type brandSpec struct {
+	word      string
+	baseTop   [3]float64
+	baseDelta [3]float64
+	glintTint [3]float64
+	liftTint  [3]float64
+	barPulse  [3]float64
+}
+
+var brands = map[string]brandSpec{
+	"fioragao": {
+		word:      "FIORAGAO",
+		baseTop:   [3]float64{0.92, 0.85, 0.68},
+		baseDelta: [3]float64{0.10, 0.13, 0.16},
+		glintTint: [3]float64{0.98, 0.80, 0.38},
+		liftTint:  [3]float64{0.98, 0.74, 0.18},
+		// Subtle #504945 recessed groove -> bright #fabd2f gold pulse
+		barPulse: [3]float64{0.67, 0.46, -0.09},
+	},
+	"avaya": {
+		word: "AVAYA",
+		// Warm pearl-ivory with official Avaya Red (#DA291C) undertone deepening on lower bevels
+		baseTop:   [3]float64{0.93, 0.78, 0.74},
+		baseDelta: [3]float64{0.08, 0.22, 0.24},
+		glintTint: [3]float64{0.96, 0.26, 0.20},
+		liftTint:  [3]float64{0.855, 0.161, 0.110},
+		// Subtle #504945 recessed groove -> official Avaya Red (#DA291C) pulse
+		barPulse: [3]float64{0.545, -0.119, -0.160},
+	},
+}
+
 func main() {
-	if len(os.Args) != 3 {
-		log.Fatalf("usage: %s FONT OUTPUT_DIRECTORY", filepath.Base(os.Args[0]))
+	if len(os.Args) < 3 || len(os.Args) > 4 {
+		log.Fatalf("usage: %s FONT OUTPUT_DIRECTORY [BRAND]", filepath.Base(os.Args[0]))
 	}
-	if err := generate(os.Args[1], os.Args[2]); err != nil {
+	brandName := "fioragao"
+	if len(os.Args) == 4 {
+		brandName = os.Args[3]
+	}
+	spec, ok := brands[brandName]
+	if !ok {
+		log.Fatalf("unknown brand %q", brandName)
+	}
+	if err := generate(os.Args[1], os.Args[2], spec); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func generate(font, outDir string) error {
-	const word = "FIORAGAO"
+func generate(font, outDir string, brand brandSpec) error {
+	word := brand.word
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
@@ -367,11 +406,10 @@ func generate(font, outDir string) error {
 						distWrap := (diagPos - (sweepX - float64(canvasW+360))) / 108.0
 						sheen += math.Exp(-distWrap * distWrap)
 
-						// Base Gruvbox warm cream -> antique champagne vertical gradient
-						baseR := 0.92 - 0.10*vRatio
-						baseG := 0.85 - 0.13*vRatio
-						baseB := 0.68 - 0.16*vRatio
-
+						// Base vertical gradient
+						baseR := brand.baseTop[0] - brand.baseDelta[0]*vRatio
+						baseG := brand.baseTop[1] - brand.baseDelta[1]*vRatio
+						baseB := brand.baseTop[2] - brand.baseDelta[2]*vRatio
 						// Bevel shading: punchy highlights on lit bevel, deep warm umber on shadow bevel
 						shade := 0.42 + 0.64*clamp01(ndotl)
 						// Extra bevel contrast where surface tilts away from flat Z
@@ -388,18 +426,17 @@ func generate(font, outDir string) error {
 						gr := baseG * shade
 						b := baseB * shade
 
-						// Warm gold & ivory specular + moving sheen (soft-knee preserves warm tone)
+						// Specular + moving sheen (soft-knee preserves tone)
 						glint := spec*(0.24+0.36*tilt) + sheen*(0.22+0.28*h)
-						r = 1.0 - math.Exp(-(r+glint*0.98)*1.35)
-						gr = 1.0 - math.Exp(-(gr+glint*0.80)*1.35)
-						b = 1.0 - math.Exp(-(b+glint*0.38)*1.35)
+						r = 1.0 - math.Exp(-(r+glint*brand.glintTint[0])*1.35)
+						gr = 1.0 - math.Exp(-(gr+glint*brand.glintTint[1])*1.35)
+						b = 1.0 - math.Exp(-(b+glint*brand.glintTint[2])*1.35)
 
 						// Subtle letter-crest glow when raised in wave
 						liftGlow := 0.045 * math.Max(0, math.Sin(phase))
-						r += liftGlow * 0.98
-						gr += liftGlow * 0.74
-						b += liftGlow * 0.18
-
+						r += liftGlow * brand.liftTint[0]
+						gr += liftGlow * brand.liftTint[1]
+						b += liftGlow * brand.liftTint[2]
 						blendPixel(img, gx0+x, gy0+y, r, gr, b, a)
 					}
 				}
@@ -426,10 +463,10 @@ func generate(font, outDir string) error {
 						dp = 1.0 - dp
 					}
 					glow := math.Exp(-(dp * dp) / (2.0 * 0.095 * 0.095))
-					// Subtle #504945 recessed groove -> bright #fabd2f gold pulse
-					r := 0.31 + 0.67*glow
-					g := 0.28 + 0.46*glow
-					b := 0.27 - 0.09*glow
+					// Subtle #504945 recessed groove -> brand accent pulse
+					r := 0.31 + brand.barPulse[0]*glow
+					g := 0.28 + brand.barPulse[1]*glow
+					b := 0.27 + brand.barPulse[2]*glow
 					blendPixel(img, px, py, r, g, b, cov*(0.55+0.45*glow))
 				}
 			}
