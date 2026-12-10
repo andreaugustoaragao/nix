@@ -155,6 +155,10 @@ homebrewCasks = [
     "obsidian",
     "bitwarden",
     "telegram",
+    # Cloud storage client: GoogleDrive.pkg requires one-time interactive `sudo`
+    # (`brew install --cask google-drive`) before unattended activation; the cask
+    # sets `auto_updates = true`, so later activations retain it without prompting.
+    "google-drive",
     # NOTE on zoom: deliberately NOT in this list. Its cask runs a
     # `.pkg` installer via `sudo /usr/sbin/installer`, and brew bundle
     # under nix-darwin activation has no attached tty for the sudo
