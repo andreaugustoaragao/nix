@@ -16,6 +16,7 @@ colorScheme = "gruvbox"
 useFulcrumV2 = true
 useTyler = true
 vaultSyncRole = "secondary"
+vaultCheckpointActive = true
 
 [machines.prl-dev-vm]
 isWorkMachine = true
@@ -31,6 +32,7 @@ colorScheme = "gruvbox"
 useFulcrumV2 = true
 useTyler = true
 vaultSyncRole = "primary"
+vaultCheckpointActive = true
 # Portrait framebuffer 2160x3840 at Niri scale 1.5 (Retina stays enabled).
 dp2Dimensions = { width = 1440, height = 2560 }
 
@@ -117,6 +119,7 @@ lockScreen = false
 autoLogin = false
 useDms = false
 vaultSyncRole = "secondary"
+vaultCheckpointActive = true
 # Declarative Homebrew casks. nix-darwin runs `brew install/upgrade` to
 # match this list on every activation. Homebrew itself must be installed
 # manually once (see https://brew.sh) — nix-darwin does not bootstrap it.
