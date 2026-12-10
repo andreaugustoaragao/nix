@@ -351,7 +351,7 @@ func (c *RunnerConfig) checkFilterAttrsAt(sourceRef string, paths []string) (map
 	if len(paths) == 0 {
 		return result, nil
 	}
-	args := []string{"check-attr"}
+	args := []string{"-c", "core.ignorecase=false", "check-attr"}
 	if strings.TrimSpace(sourceRef) != "" {
 		args = append(args, "--source="+sourceRef)
 	}
