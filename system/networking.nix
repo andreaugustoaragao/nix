@@ -27,10 +27,11 @@
               {
                 Address = "10.211.55.4/24";
                 Gateway = "10.211.55.1";
+                # Use only the Parallels host DNS proxy so systemd-resolved
+                # never rotates onto public resolvers and breaks split-horizon
+                # corporate/VPN DNS.
                 DNS = [
                   "10.211.55.1"
-                  "1.1.1.1"
-                  "8.8.8.8"
                 ];
                 IPv6AcceptRA = true;
               }
@@ -42,10 +43,10 @@
               {
                 Address = "192.168.150.5/24";
                 Gateway = "192.168.150.2";
+                # Use only the VMware NAT DNS proxy so split-horizon corporate/VPN
+                # DNS stays reachable through mac-work.
                 DNS = [
                   "192.168.150.2"
-                  "1.1.1.1"
-                  "8.8.8.8"
                 ];
                 IPv6AcceptRA = true;
               }
