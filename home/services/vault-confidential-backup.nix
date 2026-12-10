@@ -12,9 +12,9 @@ let
   enabled = vaultCheckpointActive && vaultSyncRole == "primary";
   notesDir = "${config.home.homeDirectory}/projects/work/notes";
   stateDir = "${config.xdg.stateHome}/vault-confidential-backup";
-  rcloneConfig = "${config.xdg.configHome}/rclone/rclone.conf";
   passwordFile = "${config.xdg.configHome}/vault-confidential-backup/restic-password";
-  resticRepo = "rclone:gdrive-work:fulcrum-vault-confidential-restic";
+  remoteDriveMount = "/Users/aragao/Library/CloudStorage/GoogleDrive-aragao@avaya.com/My Drive";
+  resticRepo = "sftp:mac-work:${remoteDriveMount}/fulcrum-vault-confidential-restic";
 
   alertHelpers = ''
     STATE_DIR="${stateDir}"
@@ -79,10 +79,15 @@ let
       exit 0
     fi
 
-    require_private_file "${rcloneConfig}" "rclone-config" "backup"
     require_private_file "${passwordFile}" "restic-password" "backup"
 
-    export RCLONE_CONFIG="${rcloneConfig}"
+    if ! ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 mac-work \
+      "test -d '${remoteDriveMount}' && test -d '${remoteDriveMount}/fulcrum-vault-confidential-restic'"; then
+      echo "Fatal: corporate Google Drive restic target on mac-work is unreachable or unmounted" >&2
+      alert_once "backup" "remote-unmounted" "Vault Confidential Backup Failed" "Corporate Google Drive backup target on mac-work is unreachable or unmounted."
+      exit 1
+    fi
+
     export RESTIC_REPOSITORY="${resticRepo}"
     export RESTIC_PASSWORD_FILE="${passwordFile}"
 
@@ -105,7 +110,9 @@ let
     fi
 
     cd "${notesDir}"
-    if ! ${pkgs.restic}/bin/restic backup \
+    if ! ${pkgs.restic}/bin/restic \
+      -o "sftp.args=-o BatchMode=yes -o ConnectTimeout=10" \
+      backup \
       --host "${hostName}" \
       --tag vault-confidential \
       --compression auto \
@@ -128,14 +135,21 @@ let
       exit 1
     fi
 
-    require_private_file "${rcloneConfig}" "rclone-config" "check"
     require_private_file "${passwordFile}" "restic-password" "check"
 
-    export RCLONE_CONFIG="${rcloneConfig}"
+    if ! ${pkgs.openssh}/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 mac-work \
+      "test -d '${remoteDriveMount}' && test -d '${remoteDriveMount}/fulcrum-vault-confidential-restic'"; then
+      echo "Fatal: corporate Google Drive restic target on mac-work is unreachable or unmounted" >&2
+      alert_once "check" "remote-unmounted" "Vault Confidential Backup Check Failed" "Corporate Google Drive backup target on mac-work is unreachable or unmounted."
+      exit 1
+    fi
+
     export RESTIC_REPOSITORY="${resticRepo}"
     export RESTIC_PASSWORD_FILE="${passwordFile}"
 
-    if ! ${pkgs.restic}/bin/restic forget \
+    if ! ${pkgs.restic}/bin/restic \
+      -o "sftp.args=-o BatchMode=yes -o ConnectTimeout=10" \
+      forget \
       --host "${hostName}" \
       --tag vault-confidential \
       --keep-daily 14 \
@@ -146,7 +160,9 @@ let
       exit 1
     fi
 
-    if ! ${pkgs.restic}/bin/restic check --read-data-subset=1/7; then
+    if ! ${pkgs.restic}/bin/restic \
+      -o "sftp.args=-o BatchMode=yes -o ConnectTimeout=10" \
+      check --read-data-subset=1/7; then
       alert_once "check" "restic-check" "Vault Confidential Backup Integrity Check Failed" "Restic integrity check failed (inspect journalctl --user -u vault-confidential-backup-check)."
       exit 1
     fi
@@ -156,7 +172,7 @@ in
 lib.mkIf enabled {
   systemd.user.services.vault-confidential-backup = {
     Unit = {
-      Description = "Encrypted restic + rclone backup of local-only Vault Call Transcripts to corporate Google Drive";
+      Description = "Encrypted restic backup of local-only Vault Call Transcripts to corporate Google Drive via mac-work SFTP";
       After = [ "network-online.target" ];
       Wants = [ "network-online.target" ];
     };
@@ -164,7 +180,7 @@ lib.mkIf enabled {
       Type = "oneshot";
       UMask = "0077";
       Environment = [
-        "PATH=${pkgs.restic}/bin:${pkgs.rclone}/bin:${pkgs.coreutils}/bin:${pkgs.util-linux}/bin:${pkgs.libnotify}/bin"
+        "PATH=${pkgs.restic}/bin:${pkgs.openssh}/bin:${pkgs.coreutils}/bin:${pkgs.util-linux}/bin:${pkgs.libnotify}/bin"
       ];
       ExecStart = "${backupScript}";
     };
@@ -195,7 +211,7 @@ lib.mkIf enabled {
       Type = "oneshot";
       UMask = "0077";
       Environment = [
-        "PATH=${pkgs.restic}/bin:${pkgs.rclone}/bin:${pkgs.coreutils}/bin:${pkgs.util-linux}/bin:${pkgs.libnotify}/bin"
+        "PATH=${pkgs.restic}/bin:${pkgs.openssh}/bin:${pkgs.coreutils}/bin:${pkgs.util-linux}/bin:${pkgs.libnotify}/bin"
       ];
       ExecStart = "${checkScript}";
     };
