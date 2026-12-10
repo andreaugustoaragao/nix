@@ -350,20 +350,47 @@ func TestRunPushRefusesManualAddThenDeleteRestrictedBlobAndPathFreeAlerts(t *tes
 }
 
 func TestPerPathLFSRequirementBlocksUppercaseUnfilteredBinary(t *testing.T) {
-	repoDir, _ := initTestVaultRepo(t)
-	stateDir := t.TempDir()
-	// Lowercase .gitattributes only: uppercase .PDF does NOT match filter=lfs on Linux!
-	writeTestFile(t, repoDir, ".gitattributes", "*.pdf filter=lfs diff=lfs merge=lfs -text\n")
-	writeTestFile(t, repoDir, "attachments/deck.PDF", "fake pdf bytes\n")
+	for _, ignoreCase := range []string{"false", "true"} {
+		t.Run("ignorecase="+ignoreCase, func(t *testing.T) {
+			repoDir, _ := initTestVaultRepo(t)
+			runTestGit(t, repoDir, "config", "core.ignorecase", ignoreCase)
+			stateDir := t.TempDir()
+			// Lowercase .gitattributes only: fails closed under BOTH core.ignorecase=false
+			// (missing filter=lfs) and core.ignorecase=true (native/portable disagreement).
+			writeTestFile(t, repoDir, ".gitattributes", "*.pdf filter=lfs diff=lfs merge=lfs -text\n")
+			writeTestFile(t, repoDir, "attachments/deck.PDF", "fake pdf bytes\n")
 
-	cfg := &RunnerConfig{
-		RepoDir:    repoDir,
-		StateDir:   stateDir,
-		Host:       "prl-dev-vm",
-		RequireLFS: true,
-	}
-	if _, err := cfg.RunNow(); err == nil || !strings.Contains(err.Error(), "filter=lfs") {
-		t.Fatalf("expected RequireLFS=true to reject uppercase .PDF lacking filter=lfs attr, got: %v", err)
+			cfg := &RunnerConfig{
+				RepoDir:    repoDir,
+				StateDir:   stateDir,
+				Host:       "prl-dev-vm",
+				RequireLFS: true,
+			}
+			if _, err := cfg.RunNow(); err == nil || !strings.Contains(err.Error(), "filter=lfs") {
+				t.Fatalf("expected RequireLFS=true (ignorecase=%s) to reject uppercase .PDF lacking portable filter=lfs attr, got: %v", ignoreCase, err)
+			}
+
+			// Uppercase *.MD filter=lfs MUST also fail closed on lowercase .md even when
+			// core.ignorecase=true (prevents APFS native filter=lfs from hiding behind ignorecase=false).
+			repoDir2, _ := initTestVaultRepo(t)
+			runTestGit(t, repoDir2, "config", "core.ignorecase", ignoreCase)
+			writeTestFile(t, repoDir2, ".gitattributes", "*.MD filter=lfs diff=lfs merge=lfs -text\n")
+			writeTestFile(t, repoDir2, "notes/hidden.md", "plain markdown\n")
+			cfg2 := &RunnerConfig{
+				RepoDir:    repoDir2,
+				StateDir:   t.TempDir(),
+				Host:       "prl-dev-vm",
+				RequireLFS: false,
+			}
+			_, err2 := cfg2.RunNow()
+			if ignoreCase == "true" {
+				if err2 == nil || !strings.Contains(err2.Error(), "filter=lfs") {
+					t.Fatalf("expected ignorecase=true to fail closed on *.MD filter=lfs matching lowercase .md, got: %v", err2)
+				}
+			} else if err2 != nil {
+				t.Fatalf("expected ignorecase=false to allow lowercase .md when only *.MD is listed, got: %v", err2)
+			}
+		})
 	}
 }
 

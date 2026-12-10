@@ -344,14 +344,14 @@ func (c *RunnerConfig) verifyLFSReady() error {
 	return nil
 }
 
-// checkFilterAttrsAt queries Git's exact resolved `filter` attribute per literal path,
-// optionally evaluated against a specific commit/tree (`--source=<ref>`).
-func (c *RunnerConfig) checkFilterAttrsAt(sourceRef string, paths []string) (map[string]string, error) {
+// runCheckAttrFilter invokes `git check-attr filter` with optional config overrides and `--source`.
+func (c *RunnerConfig) runCheckAttrFilter(sourceRef string, paths []string, extraPrefix ...string) (map[string]string, error) {
 	result := make(map[string]string, len(paths))
 	if len(paths) == 0 {
 		return result, nil
 	}
-	args := []string{"-c", "core.ignorecase=false", "check-attr"}
+	args := append([]string{}, extraPrefix...)
+	args = append(args, "check-attr")
 	if strings.TrimSpace(sourceRef) != "" {
 		args = append(args, "--source="+sourceRef)
 	}
@@ -368,6 +368,33 @@ func (c *RunnerConfig) checkFilterAttrsAt(sourceRef string, paths []string) (map
 		result[p] = val
 	}
 	return result, nil
+}
+
+// checkFilterAttrsAt queries BOTH native Git attributes (what git add/checkout will actually
+// apply under the repo's real core.ignorecase) AND portable case-sensitive attributes
+// (`-c core.ignorecase=false`). If the two disagree on `filter=lfs` for any path (e.g.
+// `*.pdf` matching `.PDF` or `*.MD` matching `.md` on APFS), it fails closed so non-portable
+// or sneaky case-dependent LFS filters can never bypass either commit or outgoing push checks.
+func (c *RunnerConfig) checkFilterAttrsAt(sourceRef string, paths []string) (map[string]string, error) {
+	if len(paths) == 0 {
+		return map[string]string{}, nil
+	}
+	native, err := c.runCheckAttrFilter(sourceRef, paths)
+	if err != nil {
+		return nil, err
+	}
+	portable, err := c.runCheckAttrFilter(sourceRef, paths, "-c", "core.ignorecase=false")
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		nv := native[p]
+		pv := portable[p]
+		if nv != pv && (nv == "lfs" || pv == "lfs") {
+			return nil, fmt.Errorf("fail-closed: case-dependent filter=lfs attribute for %q (native=%q, case-sensitive=%q); use case-insensitive .gitattributes patterns", p, nv, pv)
+		}
+	}
+	return portable, nil
 }
 
 func (c *RunnerConfig) checkFilterAttrs(paths []string) (map[string]string, error) {
