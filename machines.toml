@@ -146,7 +146,7 @@ homebrewCasks = [
     # Editors mirroring the Linux home/desktop/{vscode,zed}.nix set.
     "visual-studio-code",
     "vscodium",
-    "cursor",
+    "grok-build-app",
     "zed",
     "grok-bot",
     "antigravity",
