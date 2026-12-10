@@ -15,7 +15,7 @@ let
   whisperPkg =
     if isWorkstation then pkgs.whisper-cpp.override { vulkanSupport = true; } else pkgs.whisper-cpp;
 
-  # On non-workstation hosts (prl-dev-vm, vmw-dev-vm, hp-laptop) the
+  # On non-workstation hosts (prl-dev-vm, vmw-dev-vm) the
   # local CPU build of whisper-cli is hopelessly slow for real-time
   # call transcription. Point the script at the mac-work LaunchAgent
   # (darwin/services/whisper-server.nix) by default; users can

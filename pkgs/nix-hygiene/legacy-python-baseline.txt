@@ -32,8 +32,6 @@ home/cli/agent-json-configure.py
 home/cli/agent-json-configure.test.py
 home/cli/codex-configure.py
 home/cli/codex-configure.test.py
-home/cli/darwin-nix-rebuild.py
-home/cli/darwin-nix-rebuild.test.py
 home/cli/herdr-configure.py
 home/cli/herdr-configure.test.py
 home/cli/herdr-helpers/codex-name.py

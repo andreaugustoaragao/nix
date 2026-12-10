@@ -18,7 +18,7 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 
 ## Repo invariants
 
-- **Hosts**: `machines.toml` is the single source of truth for host metadata, platforms, profiles, and flags. Gate platform/profile differences via `pkgs.stdenv.hostPlatform.system` or `specialArgs` (`isWorkstation`, `isLaptop`, `isVm`, `isServer`, `isDarwinHost`, `isWorkMachine`, `personalOnly`, `useNoctalia`, `useDms`, `appearance`).
+- **Hosts**: `machines.toml` is the single source of truth for host metadata, platforms, profiles, and flags. Gate platform/profile differences via `pkgs.stdenv.hostPlatform.system` or `specialArgs` (`isWorkstation`, `isVm`, `isServer`, `isDarwinHost`, `isWorkMachine`, `personalOnly`, `useNoctalia`, `useDms`, `appearance`).
 - **Unstable packages**: take `unstable-pkgs` from module arguments (`flake.nix` instantiates one shared set per host). Never call `import inputs.nixpkgs-unstable` inside a module.
 - **Flake inputs**: pin transitive nixpkgs dependencies with `inputs.nixpkgs.follows = "nixpkgs"`, sync a clean `main` checkout with `origin/main` first via `nix run .#flake-bump -- <name>` (or `git fetch origin && git merge --ff-only origin/main` before `nix flake update <name>`), and keep `flake.lock` intact.
 - **Package scope**: add user apps/dotfiles under `home/` (`home.packages`) and system-wide tools/services under `system/` (`environment.systemPackages`). Use `.override` / `.overrideAttrs` before adding an overlay; inside overlays use `final` for dependencies and `prev` for the modified package.
