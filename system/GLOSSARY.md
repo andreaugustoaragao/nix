@@ -9,7 +9,7 @@ A named machine entry in `machines.toml` built into a NixOS or nix-darwin system
 _Avoid_: box, node (except for Kubernetes), machine
 
 **Profile**:
-The coarse operational role assigned to a Host (`workstation`, `laptop`, `vm`, `server`, `maui`, `darwin`, `worker`, `kubernetes`, `gcp-agent`).
+The coarse operational role assigned to a Host (`workstation`, `vm`, `server`, `maui`, `darwin`, `worker`, `kubernetes`, `gcp-agent`).
 _Avoid_: role, flavor, preset
 
 **Work Machine**:

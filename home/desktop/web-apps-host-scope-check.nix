@@ -3,7 +3,6 @@
   catalogApps,
   workstationHome,
   vmHome,
-  laptopHome,
   darwinHome,
 }:
 let
@@ -45,17 +44,6 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   vmHome.xdg.desktopEntries ? web-fulcrum
 ) "prl-dev-vm must expose web-fulcrum.";
-
-assert lib.assertMsg (
-  !(laptopHome.xdg.desktopEntries ? web-muse)
-) "hp-laptop must not expose workstation-only web-muse.";
-assert lib.assertMsg (
-  !(hasPackage laptopHome "muse-code")
-) "hp-laptop must not install workstation-only muse-code.";
-assert lib.assertMsg (!(hasPackage laptopHome "grok-bot")) "hp-laptop must not install grok-bot.";
-assert lib.assertMsg (
-  !(laptopHome.xdg.desktopEntries ? web-chatgpt)
-) "hp-laptop must omit web-chatgpt.";
 
 assert lib.assertMsg (
   !(darwinHome.home.file ? "Applications/Web Apps/Muse.app")

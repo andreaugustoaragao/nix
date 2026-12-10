@@ -7,11 +7,6 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    bootvine = {
-      url = "git+https://codeberg.org/wvhulle/bootvine";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.rust-overlay.follows = "rust-overlay";
-    };
     # Tracks nixpkgs-unstable for packages we want fresher than 26.11
     # (niri, zellij, pipewire). See `unstable-pkgs` consumers across
     # system/ and home/.
@@ -168,7 +163,6 @@
         # Opt-in isolation for fresh personal installations. Existing hosts
         # retain their mixed environment until explicitly migrated.
         personalOnly = host.personalOnly or false;
-        isLaptop = host.profile == "laptop";
         isVm = builtins.elem host.profile [
           "vm"
           "kubernetes"
@@ -528,6 +522,7 @@
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           tyler-config-parity = pkgs.callPackage ./pkgs/tyler-config-parity.nix { };
+          darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -1281,19 +1276,7 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-nix-rebuild.test.py
                 touch "$out"
               '';
-          darwin-nix-rebuild =
-            pkgs.runCommand "check-darwin-nix-rebuild"
-              {
-                nativeBuildInputs = [
-                  pkgs.git
-                  pkgs.python3
-                ];
-              }
-              ''
-                export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/cli/darwin-nix-rebuild.test.py
-                touch "$out"
-              '';
+          darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
           noctalia-herdr =
             pkgs.runCommand "check-noctalia-herdr"
               {
@@ -1349,11 +1332,6 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/cli/shared-vault-configure.test.py
                 touch "$out"
               '';
-          fulcrum-packaged-runtime = import ./home/services/fulcrum-release-check.nix {
-            inherit pkgs home-manager;
-            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
-            workIntakePkg = self.packages.${system}.fulcrum-work-intake or null;
-          };
           vault-checkpoint = self.packages.${system}.vault-checkpoint;
           vault-confidential-backup =
             pkgs.runCommand "check-vault-confidential-backup"
@@ -1621,6 +1599,11 @@
               '';
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          fulcrum-packaged-runtime = import ./home/services/fulcrum-release-check.nix {
+            inherit pkgs home-manager;
+            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+            workIntakePkg = self.packages.${system}.fulcrum-work-intake or null;
+          };
           vaultctl = self.packages.${system}.vaultctl;
           niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
           # Recorder regression suite for the default Python record-call
@@ -1879,7 +1862,6 @@
             catalogApps = import ./home/desktop/web-apps-data.nix;
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
             vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
-            laptopHome = self.nixosConfigurations.hp-laptop.config.home-manager.users.aragao;
             darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           };
           drv-isolation =

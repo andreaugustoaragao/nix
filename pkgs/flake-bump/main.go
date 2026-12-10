@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -353,15 +354,43 @@ func formatLockSummary(before, after map[string]string, opts bumpOptions) []stri
 	return lines
 }
 
+func warnFulcrumDrift(after map[string]string, inputs []string, all bool, stderr io.Writer) {
+	if stderr == nil {
+		return
+	}
+	srcRev, hasSrc := after["fulcrum-src"]
+	wsRev, hasWS := after["fulcrum-workstation-src"]
+	if !hasSrc || !hasWS || srcRev == wsRev {
+		return
+	}
+	bumpedSrc := slices.Contains(inputs, "fulcrum-src")
+	bumpedWS := slices.Contains(inputs, "fulcrum-workstation-src")
+	if !all && bumpedSrc != bumpedWS {
+		fmt.Fprintf(
+			stderr,
+			"warning: fulcrum-src (%s) and fulcrum-workstation-src (%s) differ in flake.lock; workstation (x86_64-linux) uses fulcrum-workstation-src while other hosts use fulcrum-src (run `flake-bump fulcrum` to update both)\n",
+			srcRev, wsRev,
+		)
+		return
+	}
+	if bumpedSrc && bumpedWS {
+		fmt.Fprintf(
+			stderr,
+			"warning: fulcrum-src (%s) and fulcrum-workstation-src (%s) still differ in flake.lock after updating both inputs\n",
+			srcRev, wsRev,
+		)
+	}
+}
+
 func runBump(
 	opts bumpOptions,
 	updateFn func(repo string, inputs []string) error,
 	stdout io.Writer,
 ) error {
-	return runBumpWithDeps(opts, bumpDeps{updateFlake: updateFn}, stdout)
+	return runBumpWithDeps(opts, bumpDeps{updateFlake: updateFn}, stdout, io.Discard)
 }
 
-func runBumpWithDeps(opts bumpOptions, deps bumpDeps, stdout io.Writer) error {
+func runBumpWithDeps(opts bumpOptions, deps bumpDeps, stdout, stderr io.Writer) error {
 	if opts.all && len(opts.inputs) > 0 {
 		return fmt.Errorf("cannot specify input names alongside -all")
 	}
@@ -400,6 +429,7 @@ func runBumpWithDeps(opts bumpOptions, deps bumpDeps, stdout io.Writer) error {
 	for _, line := range formatLockSummary(before, after, opts) {
 		fmt.Fprintln(stdout, line)
 	}
+	warnFulcrumDrift(after, opts.inputs, opts.all, stderr)
 	if opts.check {
 		return verifyRemoteTipAndCheck(repo, opts.remote, opts.branch, syncedOID, deps.runFlakeCheck)
 	}
@@ -731,9 +761,39 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return runWithDeps(args, defaultDeps(stdout, stderr), stdout, stderr)
 }
 
+func runFulcrumSubcommand(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("flake-bump fulcrum", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage: flake-bump fulcrum [flags]\n\n")
+		fmt.Fprintf(stderr, "Updates both fulcrum-src and fulcrum-workstation-src in flake.lock.\n\n")
+		fs.PrintDefaults()
+	}
+
+	var opts bumpOptions
+	fs.StringVar(&opts.repo, "repo", "", "Path to flake Git checkout (defaults to current repo root)")
+	fs.StringVar(&opts.remote, "remote", "origin", "Git remote to fast-forward from")
+	fs.StringVar(&opts.branch, "branch", "main", "Expected local and remote branch to sync")
+	fs.BoolVar(&opts.noSync, "no-sync", false, "Skip branch/cleanliness/fast-forward sync checks")
+	fs.BoolVar(&opts.check, "check", false, "Verify live remote tip and run `nix run .#nix-flake-check` after updating")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments for fulcrum subcommand: %s", strings.Join(fs.Args(), " "))
+	}
+	opts.inputs = []string{"fulcrum-src", "fulcrum-workstation-src"}
+	return runBumpWithDeps(opts, deps, stdout, stderr)
+}
+
 func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
-	if len(args) > 0 && (args[0] == "pi" || args[0] == "omp") {
-		return runReleaseSubcommand(args[0], args[1:], deps, stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "pi", "omp":
+			return runReleaseSubcommand(args[0], args[1:], deps, stdout, stderr)
+		case "fulcrum":
+			return runFulcrumSubcommand(args[1:], deps, stdout, stderr)
+		}
 	}
 
 	fs := flag.NewFlagSet("flake-bump", flag.ContinueOnError)
@@ -741,6 +801,7 @@ func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: flake-bump [flags] <input>...\n")
 		fmt.Fprintf(stderr, "       flake-bump [flags] -all\n")
+		fmt.Fprintf(stderr, "       flake-bump fulcrum [flags]\n")
 		fmt.Fprintf(stderr, "       flake-bump pi [flags] [version]\n")
 		fmt.Fprintf(stderr, "       flake-bump omp [flags] [version]\n\n")
 		fmt.Fprintf(stderr, "Syncs a clean local branch with origin before bumping flake inputs or tool pins.\n\n")
@@ -759,7 +820,7 @@ func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 	}
 	opts.inputs = fs.Args()
 
-	return runBumpWithDeps(opts, deps, stdout)
+	return runBumpWithDeps(opts, deps, stdout, stderr)
 }
 
 func main() {

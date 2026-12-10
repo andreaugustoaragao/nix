@@ -28,8 +28,8 @@ in
       };
       # MT7925 combo chip: firmware is already provided by linux-firmware
       # (via hardware.enableRedistributableFirmware in hardware-configuration.nix).
-      # broadcom-bt-firmware is kept here for other hosts (hp-laptop) that may
-      # use Broadcom adapters; it's a no-op on the workstation.
+      # broadcom-bt-firmware is kept here for hosts with Broadcom adapters;
+      # it's a no-op on the workstation.
       firmware = [ pkgs.broadcom-bt-firmware ];
     };
 

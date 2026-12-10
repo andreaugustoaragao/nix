@@ -22,6 +22,10 @@ let
 in
 
 {
+  home.packages = [
+    (pkgs.callPackage ../../pkgs/git-pre-push-guard.nix { })
+  ];
+
   programs = {
     delta = {
       enable = true;
@@ -130,6 +134,17 @@ in
                   "E42EDF7958831F08";
             };
           };
+        }
+        # Scope .githooks strictly to this repo's main .git dir and its linked
+        # worktrees (not a trailing `/` on nix/, which Git expands with `**`
+        # and would opt unrelated nested clones into running their own hooks).
+        {
+          condition = "gitdir:${config.home.homeDirectory}/projects/personal/nix/.git";
+          contents.core.hooksPath = ".githooks";
+        }
+        {
+          condition = "gitdir:${config.home.homeDirectory}/projects/personal/nix/.git/worktrees/";
+          contents.core.hooksPath = ".githooks";
         }
       ]
       ++ lib.optionals (!personalOnly) [

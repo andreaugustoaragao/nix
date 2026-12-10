@@ -61,7 +61,7 @@
   # local-llm.nix runs in three modes: workstation server (llama.cpp +
   # ROCm + systemd), mac-work local client (its LaunchAgent), and VM
   # client (mac-work's LaunchAgent over mDNS). The gate keeps it off
-  # hosts where none apply (hp-laptop, tala).
+  # hosts where none apply (tala).
   ++
     lib.optionals
       (
