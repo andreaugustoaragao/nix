@@ -15,13 +15,13 @@ Use **Tyler** as the default browser engine for interactive web automation, fron
 The registered `tyler` MCP server exposes only **2 compact tools (~450 tokens)**:
 
 1. **`tyler_help`** (zero browser startup):
-   - `{}` or `{"category": "session|nav|interact|inspect|qa|network|media"}` -> compact catalog of all 43 tools.
+   - `{}` or `{"category": "session|nav|interact|inspect|qa|network|media"}` -> compact catalog of all 48 tools.
    - `{"tool": "<name>"}` -> exact JSON `inputSchema` for any single tool.
 2. **`tyler_call`** (`{"tool": "<name>", "arguments": {...}}`):
    - Typical flow:
-     1. `create_ephemeral_tab` (`{"url": "http://127.0.0.1:3000", "return_observation": true}`) -> returns `tab_id` + sanitized interactive hints.
-     2. Drive UI with `batch_actions` (multi-step in one roundtrip), `locator_action` (role/label/testid/text/css with push auto-wait), or `click_hint` / `type_hint` / `press_key`.
-     3. Inspect & audit with `audit_page` (a11y/overflow/overlap/broken-images), `get_console_logs`, `get_network_requests`, `capture_screenshot` (inline PNG/JPEG), `emulate_viewport`, `emulate_media`, `evaluate_js`.
+     1. `create_ephemeral_tab` (`{"url": "http://127.0.0.1:3000", "wait_until": "idle", "keep_alive": true, "return_observation": true}`) -> returns `tab_id` + sanitized interactive hints (`keep_alive` exempts from idle TTL cleanup).
+     2. Drive UI with `batch_actions` (multi-step in one roundtrip), `locator_action` (role/label/testid/text/css with push auto-wait, dblclick/right_click/check/press/get_attribute/is_visible/all_texts), `mouse_action`, `type_text`, or `click_hint` / `type_hint` / `press_key`.
+     3. Inspect & audit with `audit_page` (a11y/overflow/overlap/broken-images), `get_console_logs`, `get_network_requests`, `get_routes`, `get_downloads`, `capture_screenshot` (inline PNG/JPEG), `emulate_viewport`, `emulate_media`, `emulate_environment`, `evaluate_js`.
      4. Clean up with `close_leased_tab` (`{"tab_id": N}`).
 
 **No-MCP / Shell fallback** (same progressive disclosure):
@@ -29,6 +29,7 @@ The registered `tyler` MCP server exposes only **2 compact tools (~450 tokens)**
 tyler-mcp schema                          # categorized catalog (zero browser startup)
 tyler-mcp schema locator_action           # exact JSON schema for one tool
 tyler-mcp --profile=automation --auto-spawn --background call create_ephemeral_tab '{"url":"http://127.0.0.1:3000"}'
+tyler-mcp --dev --visible                 # isolated zero-disk temp dev profile + ephemeral password fill
 ```
 
 ## 2. Deterministic E2E Testing (`tyler-test`)

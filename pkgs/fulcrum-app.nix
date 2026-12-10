@@ -15,10 +15,17 @@
   sourceRevision,
   fulcrumNodeModules ? callPackage ./fulcrum-node-modules.nix { inherit src; },
   fulcrumV2WebNodeModules ? callPackage ./fulcrum-v2-web-node-modules.nix { inherit src; },
-  fulcrumBun ? callPackage ./fulcrum-bun.nix { },
+  fulcrumBun ? null,
 }:
 let
   pkg = builtins.fromJSON (builtins.readFile "${src}/package.json");
+  resolvedFulcrumBun =
+    if fulcrumBun != null then
+      fulcrumBun
+    else
+      callPackage ./fulcrum-bun.nix {
+        version = lib.removePrefix "bun@" (pkg.packageManager or "bun@1.4.2");
+      };
   packageVersion = pkg.version;
   srcRoot = toString src;
 
@@ -67,7 +74,7 @@ let
     strictDeps = true;
 
     nativeBuildInputs = [
-      fulcrumBun
+      resolvedFulcrumBun
     ];
 
     buildPhase = ''
@@ -121,7 +128,7 @@ let
   };
 in
 assert builtins.match "[a-f0-9]{40}" sourceRevision != null;
-assert (pkg.packageManager or null) == "bun@${fulcrumBun.version}";
+assert (pkg.packageManager or null) == "bun@${resolvedFulcrumBun.version}";
 stdenvNoCC.mkDerivation {
   pname = "fulcrum-app";
   version = packageVersion;
@@ -129,7 +136,7 @@ stdenvNoCC.mkDerivation {
   strictDeps = true;
 
   nativeBuildInputs = [
-    fulcrumBun
+    resolvedFulcrumBun
     jq
   ];
 
@@ -146,7 +153,7 @@ stdenvNoCC.mkDerivation {
     fi
     ln -s "${fulcrumNodeModules}/node_modules" "$out/share/vault-services/node_modules"
     printf '%s\n' ${lib.escapeShellArg releaseManifest} > "$out/share/vault-services/release.json"
-    ln -s "${fulcrumBun}/bin/bun" "$out/bin/bun"
+    ln -s "${resolvedFulcrumBun}/bin/bun" "$out/bin/bun"
     runHook postInstall
   '';
 

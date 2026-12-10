@@ -6,10 +6,19 @@
   callPackage,
   cacert,
   src,
-  fulcrumBun ? callPackage ./fulcrum-bun.nix { },
+  fulcrumBun ? null,
   fodHashes ? builtins.fromJSON (builtins.readFile ./fulcrum-v2-web-node-modules-hash.json),
 }:
 let
+  pkgPath = "${src}/package.json";
+  pkg = if builtins.pathExists pkgPath then builtins.fromJSON (builtins.readFile pkgPath) else { };
+  resolvedFulcrumBun =
+    if fulcrumBun != null then
+      fulcrumBun
+    else
+      callPackage ./fulcrum-bun.nix {
+        version = lib.removePrefix "bun@" (pkg.packageManager or "bun@1.4.2");
+      };
   srcRoot = toString src;
   webDepsSrc = builtins.path {
     name = "fulcrum-v2-web-deps-src";
@@ -31,7 +40,7 @@ stdenv.mkDerivation {
   src = webDepsSrc;
 
   nativeBuildInputs = [
-    fulcrumBun
+    resolvedFulcrumBun
     cacert
   ];
 

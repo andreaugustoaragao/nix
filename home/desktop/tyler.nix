@@ -271,6 +271,16 @@ in
         default = "assisted";
         description = "Policy tier enforced in Rust (persistent tabs always clamp autonomous back to assisted).";
       };
+      eval_js = lib.mkOption {
+        type = lib.types.enum [
+          "disabled"
+          "ephemeral_and_loopback"
+          "confirm"
+          "always"
+        ];
+        default = "ephemeral_and_loopback";
+        description = "Scoped native-V8 evaluate_js policy enforced in Rust.";
+      };
       blind_vault_login = lib.mkOption {
         type = lib.types.bool;
         default = true;
@@ -329,6 +339,11 @@ in
         default = true;
         description = "Allow external tyler-mcp clients to open isolated ephemeral container tabs.";
       };
+      ephemeral_password_fill = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Allow agent tools to fill/click non-Vault password inputs strictly inside isolated ephemeral container tabs.";
+      };
       mcp_allow_authoring = lib.mkOption {
         type = lib.types.bool;
         default = false;
@@ -343,6 +358,11 @@ in
         type = lib.types.ints.between 0 86400;
         default = 300;
         description = "Idle timeout in seconds before on-demand automation/background/headless Tyler processes gracefully exit (interactive windows are unaffected).";
+      };
+      dev_inspect_origins = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Additional HTTP(S) origins permitted for scrubbed 4xx/5xx error body inspection in get_network_requests.";
       };
       providers = lib.mkOption {
         type = lib.types.attrsOf agentProviderType;
@@ -456,6 +476,7 @@ in
           inherit (cfg.agent)
             enabled
             trust_level
+            eval_js
             blind_vault_login
             max_steps
             request_timeout_secs
@@ -468,6 +489,7 @@ in
             mcp_enabled
             mcp_allow_ephemeral_tabs
             mcp_allow_authoring
+            ephemeral_password_fill
             ephemeral_tab_idle_ttl_secs
             idle_shutdown_secs
             ;
@@ -477,6 +499,9 @@ in
         }
         // lib.optionalAttrs (cleanAgentProviders != { }) {
           providers = cleanAgentProviders;
+        }
+        // lib.optionalAttrs (cfg.agent.dev_inspect_origins != [ ]) {
+          inherit (cfg.agent) dev_inspect_origins;
         };
       };
     in

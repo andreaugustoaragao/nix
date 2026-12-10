@@ -2,7 +2,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { clean, panel, progress, stepsOf, type Action, type Plan, type Status } from "./panel.ts";
+import { clean, isComplete, panel, progress, stepsOf, type Action, type Plan, type Status } from "./panel.ts";
 
 const KEY = "work-plan:v1";
 const statuses = ["pending", "active", "done", "blocked"] as const;
@@ -51,22 +51,28 @@ export default function (pi: ExtensionAPI) {
 	let redraw: (() => void) | undefined, tick: ReturnType<typeof setInterval> | undefined;
 	let started: number | undefined, calls = 0, phase = "Working", mounted = false;
 	let visibleStart = 0, maxScroll = 0;
+	// Completed plans stay on the branch; showing one is a temporary view choice.
+	let reviewingCompleted: Plan | undefined;
 	const executing = new Set<string>();
 	const display = () => demo ?? plan;
+	const visiblePlan = () => {
+		const current = display();
+		return current && (!isComplete(current) || reviewingCompleted === current) ? current : undefined;
+	};
 	const stopClock = () => { if (tick) clearInterval(tick); tick = undefined; };
 	const clock = () => {
-		if (!mounted || started === undefined || !plan || demo) return stopClock();
+		if (!mounted || started === undefined) return stopClock();
 		if (!tick) { tick = setInterval(() => redraw?.(), 160); tick.unref(); }
 	};
 	function refresh(ctx: ExtensionContext) {
 		if (ctx.mode !== "tui") return;
-		if (!display()) {
+		if (!visiblePlan() && started === undefined) {
 			if (mounted) { ctx.ui.setWidget(KEY, undefined); ctx.ui.setWidget(KEY + ":keys", undefined); mounted = false; redraw = undefined; }
 		} else if (!mounted) {
 			mounted = true;
 			ctx.ui.setWidget(KEY, (tui, theme) => {
 				redraw = () => tui.requestRender();
-				return panel(tui, theme, () => ({ plan: display()!, demo: !!demo, folded, offset,
+				return panel(tui, theme, () => ({ plan: visiblePlan(), demo: !!demo && started === undefined, folded, offset,
 					running: started !== undefined, elapsed: started === undefined ? 0 : performance.now() - started, calls,
 					phase: executing.size ? "Using tools" : phase }),
 					(a) => { void control(a, ctx); }, (n) => { offset = n; redraw?.(); },
@@ -76,6 +82,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.setWidget(KEY + ":keys", (_tui, theme) => ({
 				invalidate() {},
 				render(width) {
+					if (!visiblePlan()) return [];
 					const keys = getKeybindings();
 					const busy = started !== undefined;
 					const text = (s: string) => theme.fg("muted", s);
@@ -92,7 +99,7 @@ export default function (pi: ExtensionAPI) {
 		clock(); redraw?.();
 	}
 	function sync(ctx: ExtensionContext) {
-		plan = demo = undefined; folded = false; offset = undefined;
+		plan = demo = reviewingCompleted = undefined; folded = false; offset = undefined;
 		const entries = ctx.sessionManager.getBranch();
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const e = entries[i]!;
@@ -105,25 +112,35 @@ export default function (pi: ExtensionAPI) {
 		offset = undefined; refresh(ctx);
 	}
 	async function control(a: Action, ctx: ExtensionContext) {
-		if (a === "toggle") folded = !folded;
+		if (a === "toggle") {
+			const current = display();
+			if (current && isComplete(current)) reviewingCompleted = undefined;
+			else folded = !folded;
+		}
 		else if (a === "exit") { demo = undefined; offset = undefined; folded = false; }
 		else if (a === "next" && demo) {
 			const steps = stepsOf(demo), i = steps.findIndex((s) => s.status === "active");
 			if (i < 0) demo = demoPlan();
 			else { steps[i]!.status = "done"; if (steps[i + 1]) steps[i + 1]!.status = "active"; }
+			if (isComplete(demo)) demo = undefined; // End the preview; restore the real plan, if any.
 			offset = undefined;
 		} else if (a === "clear" && plan && !demo) {
 			const existing = plan;
 			if (!await ctx.ui.confirm("Clear work plan?", "Remove the plan from this branch. This does not cancel the agent.") || plan !== existing) return;
-			plan = undefined; persist(ctx); return;
+			plan = reviewingCompleted = undefined; persist(ctx); return;
 		}
 		refresh(ctx);
 	}
-	pi.on("session_start", (_, ctx) => sync(ctx));
+	pi.on("session_start", (_, ctx) => {
+		// Only replace the working loader. Retry and compaction remain Pi-owned.
+		if (ctx.mode === "tui") ctx.ui.setWorkingVisible(false);
+		sync(ctx);
+	});
 	pi.on("session_tree", (_, ctx) => sync(ctx));
 	pi.on("session_shutdown", (_, ctx) => {
 		stopClock(); started = undefined; executing.clear();
 		if (ctx.mode === "tui" && mounted) { ctx.ui.setWidget(KEY, undefined); ctx.ui.setWidget(KEY + ":keys", undefined); }
+		if (ctx.mode === "tui") ctx.ui.setWorkingVisible(true);
 		mounted = false; redraw = undefined;
 	});
 	pi.on("agent_start", (_, ctx) => {
@@ -139,7 +156,8 @@ export default function (pi: ExtensionAPI) {
 		executing.add(e.toolCallId); calls++;
 	});
 	pi.on("tool_execution_end", (e) => { executing.delete(e.toolCallId); });
-	pi.on("agent_settled", (_, ctx) => { started = undefined; calls = 0; executing.clear(); refresh(ctx); });
+	// End each working interval before Pi starts a retry or compaction indicator.
+	pi.on("agent_end", (_, ctx) => { started = undefined; calls = 0; executing.clear(); refresh(ctx); });
 	pi.registerTool<typeof schema, { summary: string }>({
 		name: "work_plan", label: "Work plan", parameters: schema, executionMode: "sequential",
 		description: "Maintain a visible, grouped checklist for multi-stage tasks. create(title, groups:[{name, steps:string[]}]) replaces the plan; update(step,status) sets one step by its 1-based number; list returns the current plan. Creating a plan does not execute it.",
@@ -149,12 +167,16 @@ export default function (pi: ExtensionAPI) {
 			signal?.throwIfAborted();
 			if (args.action === "create") {
 				if (!args.title || !args.groups?.length) throw new Error("create requires a title and groups of steps");
-				plan = makePlan(args.title, args.groups); folded = false; demo = undefined; persist(ctx);
+				plan = makePlan(args.title, args.groups); folded = false; demo = reviewingCompleted = undefined; persist(ctx);
 			} else if (args.action === "update") {
 				if (!plan || !args.step || !isStatus(args.status)) throw new Error("update requires a current plan, step number and status");
 				const next = structuredClone(plan), step = stepsOf(next)[args.step - 1];
 				if (!step) throw new Error(`No step ${args.step} in the current plan`);
-				step.status = args.status; plan = next; demo = undefined; persist(ctx);
+				const wasComplete = isComplete(plan);
+				step.status = args.status;
+				if (wasComplete && !isComplete(next)) folded = false;
+				reviewingCompleted = wasComplete && reviewingCompleted === plan && isComplete(next) ? next : undefined;
+				plan = next; demo = undefined; persist(ctx);
 			}
 			let i = 0;
 			const summary = plan ? `${progress(stepsOf(plan))} · ${plan.title}` : "No work plan";
@@ -180,9 +202,14 @@ export default function (pi: ExtensionAPI) {
 			else if (cmd === "exit" || cmd === "next") { if (demo) await control(cmd, ctx); return; }
 			else if (!display()) { ctx.ui.notify("No plan yet. Try /work-plan demo or ask Pi to plan a multi-stage task.", "info"); return; }
 			else if (cmd === "clear") { if (demo) await control("exit", ctx); else await control(cmd, ctx); return; }
-			else if (cmd === "up" || cmd === "down") { folded = false; offset = Math.max(0, Math.min(maxScroll, visibleStart + (cmd === "up" ? -3 : 3))); }
-			else if (cmd === "follow") { offset = undefined; folded = false; }
-			else if (cmd === "show" || cmd === "hide" || !cmd) folded = cmd === "hide" || (!cmd && !folded);
+			else if (["up", "down", "follow", "show"].includes(cmd) || (!cmd && !visiblePlan())) {
+				const current = display()!;
+				reviewingCompleted = isComplete(current) ? current : undefined;
+				folded = false;
+				if (cmd === "follow") offset = undefined;
+				if (cmd === "up" || cmd === "down") offset = Math.max(0, Math.min(maxScroll, visibleStart + (cmd === "up" ? -3 : 3)));
+			}
+			else if (cmd === "hide" || !cmd) { reviewingCompleted = undefined; folded = cmd === "hide" || !folded; }
 			else { ctx.ui.notify("Use /work-plan demo|next|exit|show|hide|up|down|follow|clear", "info"); return; }
 			refresh(ctx);
 		},

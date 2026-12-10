@@ -19,11 +19,18 @@
   zlib,
   libxcb,
   src,
-  fulcrumBun ? callPackage ./fulcrum-bun.nix { },
+  fulcrumBun ? null,
   fodHashes ? builtins.fromJSON (builtins.readFile ./fulcrum-node-modules-hash.json),
 }:
 let
   pkg = builtins.fromJSON (builtins.readFile "${src}/package.json");
+  resolvedFulcrumBun =
+    if fulcrumBun != null then
+      fulcrumBun
+    else
+      callPackage ./fulcrum-bun.nix {
+        version = lib.removePrefix "bun@" (pkg.packageManager or "bun@1.4.2");
+      };
   # Omit `version` and `scripts` so routine releases do not invalidate the FOD.
   depsManifest = writeText "fulcrum-deps-package.json" (
     builtins.toJSON (
@@ -65,7 +72,7 @@ let
     src = depsSrc;
 
     nativeBuildInputs = [
-      fulcrumBun
+      resolvedFulcrumBun
       cacert
     ];
 

@@ -7,19 +7,33 @@
   autoPatchelfHook,
   unzip,
   openssl,
+  version ? "1.4.2",
 }:
 let
-  version = "1.4.2";
-  sources = {
-    aarch64-linux = {
-      asset = "bun-linux-aarch64";
-      hash = "sha256-VDKLvC2cjgyfiSxUTWbFeoO4QTnjSQnl7oF1jxrI/ac=";
+  sourcesByVersion = {
+    "1.4.2" = {
+      aarch64-linux = {
+        asset = "bun-linux-aarch64";
+        hash = "sha256-VDKLvC2cjgyfiSxUTWbFeoO4QTnjSQnl7oF1jxrI/ac=";
+      };
+      x86_64-linux = {
+        asset = "bun-linux-x64";
+        hash = "sha256-NjaPrvdSeHXV/6UuU81IAhdB8qg+tiCKjdZAaNQiqRM=";
+      };
     };
-    x86_64-linux = {
-      asset = "bun-linux-x64";
-      hash = "sha256-NjaPrvdSeHXV/6UuU81IAhdB8qg+tiCKjdZAaNQiqRM=";
+    "1.4.5" = {
+      aarch64-linux = {
+        asset = "bun-linux-aarch64";
+        hash = "sha256-GGVqO/DqVkH1eWrkITt1JVV5pwoP3tLzN5M3hVaM34Q=";
+      };
+      x86_64-linux = {
+        asset = "bun-linux-x64";
+        hash = "sha256-lFWbO1KJlaSUUvnyQEzsdPLv19BuCgAKjNIUsCw2Zus=";
+      };
     };
   };
+  sources =
+    sourcesByVersion.${version} or (throw "Unsupported Bun version for fulcrum-bun: ${version}");
   source =
     sources.${stdenvNoCC.hostPlatform.system}
       or (throw "Unsupported system for fulcrum-bun: ${stdenvNoCC.hostPlatform.system}");

@@ -665,7 +665,7 @@ in
     # Footer status-bar throughput metric: live ~tok/s estimate while the
     # assistant streams, replaced by the exact usage.output rate on completion.
     home.file.".pi/agent/extensions/throughput.ts".source = ./pi-extensions/throughput.ts;
-    home.file.".pi/agent/extensions/usage-footer.ts".source = ./pi-extensions/usage-footer.ts;
+    home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
 
     # One-shot NixOS bridge supplements Pi native MCP. This tool spawns
