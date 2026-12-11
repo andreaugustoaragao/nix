@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   wirelessInterface,
@@ -6,10 +7,16 @@
   kubernetesVmAddress,
   isVm,
   isServer,
+  isWorkMachine,
   personalOnly,
   ...
 }:
 
+let
+  enNetwork = config.systemd.network.networks."10-ethernet";
+  enConfig = enNetwork.networkConfig;
+  resolveSettings = config.services.resolved.settings.Resolve;
+in
 {
   # Install wpa_gui when wireless is enabled
   environment.systemPackages = lib.mkIf (wirelessInterface != null) [
@@ -179,6 +186,20 @@
         Domains = "faragao.net";
         MulticastDNS = "no";
       })
+      (lib.mkIf (hostName == "prl-dev-vm") {
+        # Keep positive caching but never cache negative (NODATA/NXDOMAIN)
+        # answers across host sleep/wake or VPN reconnect windows, and disable
+        # compiled-in public FallbackDNS so carrier flaps never bypass the
+        # Parallels host DNS proxy.
+        DNS = "10.211.55.1";
+        FallbackDNS = "";
+        Cache = "no-negative";
+      })
+      (lib.mkIf (hostName == "vmw-dev-vm") {
+        DNS = "192.168.150.2";
+        FallbackDNS = "";
+        Cache = "no-negative";
+      })
     ];
   };
 
@@ -342,4 +363,28 @@
       iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 22 -j nixos-fw-accept
     '';
   };
+
+  assertions = lib.optionals (isWorkMachine && isVm) [
+    {
+      assertion =
+        (enConfig ? Gateway)
+        && builtins.isString enConfig.Gateway
+        && enConfig.Gateway != ""
+        && (enConfig.DNS or [ ]) == [ enConfig.Gateway ]
+        && (enNetwork.dns or [ ]) == [ ];
+      message = "${hostName}: work VM 10-ethernet DNS must list only its hypervisor gateway so split-horizon corporate/VPN DNS never rotates onto public resolvers.";
+    }
+    {
+      assertion = (resolveSettings.DNS or null) == (enConfig.Gateway or null);
+      message = "${hostName}: services.resolved.settings.Resolve.DNS must match the hypervisor gateway (${enConfig.Gateway or "unset"}).";
+    }
+    {
+      assertion = (resolveSettings.FallbackDNS or null) == "";
+      message = "${hostName}: services.resolved.settings.Resolve.FallbackDNS must be empty to disable compiled-in public fallback resolvers.";
+    }
+    {
+      assertion = (resolveSettings.Cache or null) == "no-negative";
+      message = "${hostName}: services.resolved.settings.Resolve.Cache must be \"no-negative\" to avoid stale NODATA caching across host sleep/wake or VPN reconnects.";
+    }
+  ];
 }
