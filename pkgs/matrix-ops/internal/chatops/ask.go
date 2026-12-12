@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"faragao.net/matrix-ops/internal/briefing"
 	"faragao.net/matrix-ops/internal/changes"
 	"faragao.net/matrix-ops/internal/matrix"
+	"faragao.net/matrix-ops/internal/upgrade"
 )
 
 type Assistant struct {
@@ -57,6 +59,9 @@ func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 		if len(q) > 400 {
 			q = q[:400]
 		}
+	}
+	if ev.RoomID == b.ChangesRoomID && kind == "ask" && q != "" {
+		kind = "changes"
 	}
 	raw, _ := json.Marshal(map[string]any{"room": ev.RoomID, "root": root, "id": ev.EventID, "kind": kind, "question": q, "ts": ev.OriginServerTS, "console": ev.RoomID == b.ConsoleRoomID})
 	req, _ := http.NewRequestWithContext(a.ctx, http.MethodPost, "http://agent/event", bytes.NewReader(raw))
@@ -103,7 +108,7 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tool", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Name, Query string }
+		var input struct{ Name, Query, Root, Host string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&input) != nil || len(input.Query) > 400 {
 			w.WriteHeader(400)
 			return
@@ -111,6 +116,36 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		now := time.Now().UTC()
+		if input.Name == "changes_report" {
+			if len(input.Root) > 512 || len(input.Host) > 80 {
+				w.WriteHeader(400)
+				return
+			}
+			report, err := mx.UpgradeReport(ctx, b.ChangesRoomID, b.BotMXID, input.Root, input.Host)
+			if err != nil {
+				fmt.Fprint(w, "Matrix history unavailable.")
+				return
+			}
+			if report == nil {
+				fmt.Fprint(w, "No matching bot upgrade notice found in the selected event or recent Changes history.")
+				return
+			}
+			if input.Query == "packages" {
+				fmt.Fprintf(w, "%s · %s\n%s", report.Host, report.Timestamp.Format(time.RFC3339), report.Diff)
+				return
+			}
+			fmt.Fprintf(w, "Changes room, %s, nixos-upgrade on %s. %s\n", report.Timestamp.Format(time.RFC3339), report.Host, upgrade.Summary(report.Diff))
+			if report.Host == "maui" {
+				if link, e := os.Readlink("/nix/var/nix/profiles/system"); e == nil {
+					fmt.Fprintf(w, "Current maui profile: %s. The Matrix assistant is running now.\n", filepath.Base(link))
+					if reported := upgrade.Generation(report.Diff); reported != "" && reported != filepath.Base(link) {
+						fmt.Fprintf(w, "The reported generation %s is not the current profile. Do not describe its removals as current outages.\n", reported)
+					}
+				}
+			}
+			fmt.Fprint(w, report.Diff)
+			return
+		}
 		result := b.lookup(ctx, input.Name, input.Query, now)
 		fmt.Fprintf(w, "maui %s\n%s", now.Format(time.RFC3339), result)
 	})

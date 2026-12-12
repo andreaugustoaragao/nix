@@ -1,5 +1,6 @@
 { config, pkgs, ... }:
 let
+  matrixOps = pkgs.callPackage ../../pkgs/matrix-ops.nix { };
   hcPing = pkgs.writeShellScript "hc-ping" ''
     url=$(cat "$CREDENTIALS_DIRECTORY/hc-url")
     exec ${pkgs.curl}/bin/curl -fsS --retry 3 --max-time 10 "$url$1"
@@ -69,33 +70,12 @@ let
     fi
 
     host=$(${pkgs.nettools}/bin/hostname)
-    plain_msg="nixos-upgrade complete on $host:"$'\n\n'"$diff_text"
 
     token=$(${pkgs.coreutils}/bin/cat ${config.sops.secrets.matrix_bot_token.path})
     txn=$(${pkgs.coreutils}/bin/date +%s%N)
 
-    # HTML-escape happens inside jq via gsub, so jq fully owns string
-    # encoding (avoids the bash-parameter-expansion edge case where
-    # earlier attempts produced "gt;" without the leading "&"). Plain
-    # <pre> with no <code> — Element's syntax highlighter on <code>
-    # blocks was stripping the entities mid-render.
-    body=$(${pkgs.jq}/bin/jq -n \
-      --arg plain "$plain_msg" \
-      --arg host "$host" \
-      --arg diff "$diff_text" \
-      '{
-        msgtype: "m.notice",
-        body: $plain,
-        format: "org.matrix.custom.html",
-        formatted_body: (
-          "nixos-upgrade complete on " + $host + ":<br><br><pre>"
-          + ($diff
-             | gsub("&"; "&amp;")
-             | gsub("<"; "&lt;")
-             | gsub(">"; "&gt;"))
-          + "</pre>"
-        )
-      }')
+    # Keep the full bounded comparison in the event for threaded explanations.
+    body=$(printf "%s" "$diff_text" | ${matrixOps}/bin/matrix-ops upgrade-report "$host")
 
     exec ${pkgs.curl}/bin/curl -fsS --retry 3 --max-time 30 -X PUT \
       "http://127.0.0.1:6167/_matrix/client/v3/rooms/$room/send/m.room.message/$txn" \

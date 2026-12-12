@@ -108,3 +108,28 @@ func TestAskGuards(t *testing.T) {
 		t.Fatal("unauthorized dispatch")
 	}
 }
+
+func TestChangesContext(t *testing.T) {
+	a := NewAssistant(t.Context(), []string{"console", "alerts", "briefings", "changes"})
+	b := Bot{Ask: a, AllowedUser: "andre", BotMXID: "bot", ConsoleRoomID: "console", ChangesRoomID: "changes"}
+	now := time.Now()
+	for _, tc := range []struct{ body, reply, kind, root string }{
+		{"!ask explain the last update on maui", "", "changes", "$question"},
+		{"> <bot> package list\n\nWhat does this mean?", "$report", "changes", "$report"},
+		{"!packages", "$report", "packages", "$report"},
+	} {
+		calls := 0
+		a.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			var j struct{ Kind, Root string }
+			if json.NewDecoder(r.Body).Decode(&j) != nil || j.Kind != tc.kind || j.Root != tc.root {
+				t.Errorf("%+v", j)
+			}
+			return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+		})
+		b.HandleEvent(t.Context(), matrix.RoomEvent{RoomID: "changes", Sender: "andre", OriginServerTS: now.UnixMilli(), MsgType: "m.text", EventID: "$question", Body: tc.body, ReplyTo: tc.reply}, now)
+		if calls != 1 {
+			t.Errorf("missed %q", tc.body)
+		}
+	}
+}

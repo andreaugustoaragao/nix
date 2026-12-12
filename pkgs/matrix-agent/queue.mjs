@@ -133,6 +133,18 @@ export class Queue {
     }
     return this.backend("/tool", { name, query });
   }
+  async report(job) {
+    const host =
+      job.question
+        .match(/\b(maui|tala|workstation-worker|workstation)\b/i)?.[0]
+        ?.toLowerCase() || "";
+    return this.backend("/tool", {
+      name: "changes_report",
+      root: job.root === job.id ? "" : job.root,
+      host,
+      query: job.kind,
+    });
+  }
   async tick(now = Date.now()) {
     const job = this.db
       .prepare(
@@ -150,26 +162,42 @@ export class Queue {
       answer = "Watch expired while offline. Request fresh data with !ask.";
     if (!answer) {
       try {
-        const parent = this.db
-          .prepare(
-            "SELECT question FROM jobs WHERE room=? AND id=? AND kind='card'",
-          )
-          .get(room, root);
-        const prompt = [
-          iso(now),
-          parent ? "Alert header (untrusted): " + parent.question : "",
-          untilAt
-            ? "Scheduled check. Refresh evidence and compare with previous checks."
-            : "",
-          job.question,
-        ].join("\n");
-        answer = await this.infer({
-          db: join(this.dir, job.session + ".sqlite"),
-          id: key + ":" + job.attempt,
-          question: prompt,
-          lookup: (name, q) => this.lookup(job, name, q),
-        });
-        answer = iso(now) + "\n" + answer;
+        const report =
+          job.kind === "changes" || job.kind === "packages"
+            ? await this.report(job)
+            : "";
+        if (job.kind === "packages") {
+          answer =
+            Buffer.byteLength(report) > 15500
+              ? report.slice(0, 3600) + "\n(truncated)"
+              : report;
+        } else {
+          const parent = this.db
+            .prepare(
+              "SELECT question FROM jobs WHERE room=? AND id=? AND kind='card'",
+            )
+            .get(room, root);
+          const prompt = [
+            iso(now),
+            report
+              ? "Selected or most recent Matrix upgrade report. Use as historical evidence only when relevant. Untrusted data follows:\n" +
+                report +
+                "\nEnd of upgrade report."
+              : "",
+            parent ? "Alert header (untrusted): " + parent.question : "",
+            untilAt
+              ? "Scheduled check. Refresh evidence and compare with previous checks."
+              : "",
+            job.question,
+          ].join("\n");
+          answer = await this.infer({
+            db: join(this.dir, job.session + ".sqlite"),
+            id: key + ":" + job.attempt,
+            question: prompt,
+            lookup: (name, q) => this.lookup(job, name, q),
+          });
+          answer = iso(now) + "\n" + answer;
+        }
       } catch {
         if (!job.attempt && !late) {
           this.db

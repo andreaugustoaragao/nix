@@ -139,3 +139,38 @@ test(
     );
   },
 );
+
+test("Changes uses the selected or latest host report and permits raw inspection without inference", async (t) => {
+  const { open, job, now, sent } = setup(t);
+  const queue = open();
+  const requests = [];
+  queue.backend = async (path, data) => {
+    if (path === "/reply") {
+      sent.push(data);
+      return;
+    }
+    requests.push(data);
+    return "nixos-upgrade on maui removed matrix-agent";
+  };
+  queue.admit(
+    {
+      ...job,
+      kind: "changes",
+      question: "Summarize the last update on maui",
+      root: job.id,
+    },
+    now,
+  );
+  await queue.tick(now);
+  assert.equal(requests[0].host, "maui");
+  assert.equal(requests[0].root, "");
+  assert.match(sent[0].answer, /removed matrix-agent/);
+  queue.infer = async () => {
+    throw Error("model offline");
+  };
+  queue.admit({ ...job, id: "$details", kind: "packages" }, now + 1);
+  await queue.tick(now + 2);
+  assert.equal(requests[1].root, job.root);
+  assert.equal(sent[1].answer, "nixos-upgrade on maui removed matrix-agent");
+  queue.db.close();
+});

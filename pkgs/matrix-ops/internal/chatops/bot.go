@@ -100,6 +100,10 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 			cmd := strings.ToLower(f[0])
 			kind := ""
 			switch cmd {
+			case "!packages":
+				if ev.RoomID == b.ChangesRoomID {
+					kind = "packages"
+				}
 			case "!ask":
 				kind = "ask"
 			case "!watch":
@@ -107,7 +111,7 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 			case "!stop":
 				kind = "stop"
 			default:
-				if ev.ThreadRoot != "" && !strings.HasPrefix(question, "!") {
+				if (ev.ThreadRoot != "" || (ev.RoomID == b.ChangesRoomID && ev.ReplyTo != "")) && !strings.HasPrefix(question, "!") {
 					kind = "ask"
 				}
 			}

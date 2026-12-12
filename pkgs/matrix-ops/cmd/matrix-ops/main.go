@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"faragao.net/matrix-ops/internal/matrix"
 	"faragao.net/matrix-ops/internal/metrics"
 	"faragao.net/matrix-ops/internal/state"
+	"faragao.net/matrix-ops/internal/upgrade"
 	"faragao.net/matrix-ops/internal/webhooks"
 )
 
@@ -30,6 +33,18 @@ func main() {
 		switch os.Args[1] {
 		case "-h", "--help", "help":
 			fmt.Fprintln(os.Stderr, "Usage: matrix-ops [serve]")
+			return
+		case "upgrade-report":
+			if len(os.Args) != 3 {
+				log.Fatal("usage: matrix-ops upgrade-report HOST")
+			}
+			raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32768))
+			if err != nil {
+				log.Fatal(err)
+			}
+			if err := json.NewEncoder(os.Stdout).Encode(upgrade.Render(os.Args[2], string(raw))); err != nil {
+				log.Fatal(err)
+			}
 			return
 		case "serve":
 		default:
