@@ -347,6 +347,9 @@ in
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg q4Shard2Path}"
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg mmprojPath}"
       ];
+      # Favor the R9700 while leaving room for the full context and vision.
+      # Single-GPU decoding timed out on both RADV compute and graphics queues.
+      # The GGUF includes an MTP head. The main model verifies its drafts.
       ExecStart = ''
         ${llamaCpp}/bin/llama-server \
           --model ${lib.escapeShellArg q4Shard1Path} \
@@ -355,7 +358,9 @@ in
           --host 127.0.0.1 \
           --port 8080 \
           --device Vulkan1,Vulkan2 \
-          --tensor-split 2,1 \
+          --tensor-split 92,8 \
+          --spec-type draft-mtp \
+          --spec-draft-n-max 2 \
           --n-gpu-layers 99 \
           --ctx-size ${toString model.contextWindow} \
           -fa on \
