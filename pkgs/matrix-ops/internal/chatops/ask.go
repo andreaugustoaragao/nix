@@ -46,6 +46,19 @@ func NewAssistant(ctx context.Context, rooms []string) *Assistant {
 	return a
 }
 
+func (a *Assistant) role(b *Bot, room string) string {
+	switch room {
+	case a.alerts:
+		return "Alerts"
+	case a.briefings:
+		return "Briefings"
+	case b.ChangesRoomID:
+		return "Changes"
+	default:
+		return "Console"
+	}
+}
+
 func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 	root := ev.ThreadRoot
 	if root == "" {
@@ -63,7 +76,12 @@ func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 	if ev.RoomID == b.ChangesRoomID && kind == "ask" && q != "" {
 		kind = "changes"
 	}
-	raw, _ := json.Marshal(map[string]any{"room": ev.RoomID, "root": root, "id": ev.EventID, "kind": kind, "question": q, "ts": ev.OriginServerTS, "console": ev.RoomID == b.ConsoleRoomID})
+	id := ev.EventID
+	if kind == "digest" {
+		id = "digest:" + ev.EventID
+		root = ev.EventID
+	}
+	raw, _ := json.Marshal(map[string]any{"room": ev.RoomID, "root": root, "id": id, "kind": kind, "question": q, "ts": ev.OriginServerTS, "console": ev.RoomID == b.ConsoleRoomID, "role": a.role(b, ev.RoomID), "thread": ev.ThreadRoot != ""})
 	req, _ := http.NewRequestWithContext(a.ctx, http.MethodPost, "http://agent/event", bytes.NewReader(raw))
 	res, err := a.client.Do(req)
 	if err == nil {
@@ -73,7 +91,7 @@ func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 		}
 	}
 	log.Print("Matrix AI admission unavailable")
-	if kind != "card" && kind != "brief" {
+	if kind != "card" && kind != "digest" {
 		go func() {
 			ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 			defer cancel()
@@ -89,8 +107,15 @@ func (a *Assistant) observe(b *Bot, ev matrix.RoomEvent, now time.Time) {
 	if ev.RoomID == a.alerts && (strings.HasPrefix(ev.Body, "[FIRING:") || strings.HasPrefix(ev.Body, "[RESOLVED") || strings.HasPrefix(ev.Body, "[UNIT FAILED]") || strings.HasPrefix(ev.Body, "[URGENT]")) {
 		a.submit(b, ev, "card", ev.Body)
 	}
-	if ev.RoomID == a.briefings && strings.HasPrefix(ev.Body, "[ATTENTION] faragao.net Fleet Scorecard") {
-		a.submit(b, ev, "brief", "Brief me on the fleet exceptions, changes and relevant history.")
+	if ev.RoomID != b.ConsoleRoomID && matrix.Automated(ev.Body) {
+		source := ev.Body
+		if strings.HasPrefix(source, "[UNIT FAILED]") || strings.HasPrefix(source, "[Changes]") {
+			source, _, _ = strings.Cut(source, "\n")
+		}
+		if len(source) > 4000 {
+			source = source[:4000]
+		}
+		a.submit(b, ev, "digest", source)
 	}
 }
 
@@ -116,6 +141,19 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		now := time.Now().UTC()
+		if input.Name == "web_search" {
+			if !validSearch(input.Query) {
+				fmt.Fprint(w, `{"error":"Search blocked. Use public product names and versions only, without private identifiers or URLs."}`)
+				return
+			}
+			hits, err := searchWeb(ctx, input.Query)
+			if err != nil || len(hits) == 0 {
+				fmt.Fprint(w, `{"error":"No usable web results. Exa may be unavailable or rate limited."}`)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"hits": hits})
+			return
+		}
 		if input.Name == "changes_report" {
 			if len(input.Root) > 512 || len(input.Host) > 80 {
 				w.WriteHeader(400)
@@ -150,13 +188,14 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		fmt.Fprintf(w, "maui %s\n%s", now.Format(time.RFC3339), result)
 	})
 	mux.HandleFunc("POST /reply", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Room, Root, ID, Answer string }
+		var input matrix.Presentation
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&input) != nil || !a.rooms[input.Room] || !strings.HasPrefix(input.Root, "$") || input.ID == "" || len(input.Answer) > 16000 {
 			w.WriteHeader(400)
 			return
 		}
 		txn := fmt.Sprintf("ai-%x", sha256.Sum256([]byte(input.ID)))
-		if _, err := mx.SendTransaction(r.Context(), input.Room, "m.notice", "Local AI · "+input.Answer, "", input.Root, txn); err != nil {
+		input.Role = a.role(b, input.Room)
+		if err := mx.Present(r.Context(), input, txn, b.BotMXID); err != nil {
 			w.WriteHeader(502)
 			return
 		}

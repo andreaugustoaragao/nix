@@ -55,11 +55,14 @@ const server = createServer(async (req, res) => {
 });
 rmSync(socket, { force: true });
 server.listen(socket, () => chmodSync(socket, 0o660));
-for (;;) {
-  try {
-    if (!(await queue.tick())) await sleep(300);
-  } catch {
-    console.error("Matrix AI queue unavailable, retrying");
-    await sleep(5000);
+async function run(background) {
+  for (;;) {
+    try {
+      if (!(await queue.tick(Date.now(), background))) await sleep(300);
+    } catch {
+      console.error("Matrix AI queue unavailable, retrying");
+      await sleep(5000);
+    }
   }
 }
+await Promise.all([run(false), run(true)]);

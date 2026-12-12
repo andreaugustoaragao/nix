@@ -106,5 +106,5 @@ func Summary(diff string) string {
 }
 
 func Render(host, diff string) Notice {
-	return Notice{"m.notice", Prefix + host + ":\n" + Summary(diff) + "\n\nReply with !ask for an explanation or !packages for the package list.", diff}
+	return Notice{"m.notice", Prefix + host + ":\n" + Summary(diff) + "\n\nReply with a question, or use !packages for the package list.", diff}
 }

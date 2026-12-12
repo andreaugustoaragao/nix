@@ -92,6 +92,9 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 	line := strings.TrimSpace(ev.Body)
 	if askRoom {
 		question := line
+		if b.BotMXID != "" && strings.HasPrefix(question, b.BotMXID) {
+			question = strings.TrimLeft(strings.TrimPrefix(question, b.BotMXID), ":,- ")
+		}
 		if strings.HasPrefix(question, "> <") {
 			_, question, _ = strings.Cut(question, "\n\n")
 			question = strings.TrimSpace(question)
@@ -111,7 +114,7 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 			case "!stop":
 				kind = "stop"
 			default:
-				if (ev.ThreadRoot != "" || (ev.RoomID == b.ChangesRoomID && ev.ReplyTo != "")) && !strings.HasPrefix(question, "!") {
+				if !strings.HasPrefix(question, "!") {
 					kind = "ask"
 				}
 			}
@@ -272,7 +275,7 @@ Bounded audited writes (Phase C):
 Out of scope (SSH + ./bin/netctl only): OPNsense, tamatoa switch, NixOS switches, SOPS secrets.`)
 
 	if b.Ask != nil {
-		plain += "\n\nAll four Ops rooms: !ask <question>, !watch 1h <question>, !stop (in thread)"
+		plain += "\n\nAsk naturally in any Ops room. Say “Search the web for …” for public sources. Use !watch 1h <question>, !stop, or !packages in Changes."
 	}
 	h := `<strong>faragao.net ChatOps Commands</strong> (<code>#ops-console</code>)<br/>` +
 		`<pre><code>` + html.EscapeString(plain) + `</code></pre>`

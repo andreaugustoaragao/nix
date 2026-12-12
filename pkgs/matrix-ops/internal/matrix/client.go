@@ -120,6 +120,9 @@ func (c *Client) SendTransaction(ctx context.Context, roomID, msgType, plain, ht
 		}
 	}
 
+	return c.sendContent(ctx, roomID, txnID, payload)
+}
+func (c *Client) sendContent(ctx context.Context, roomID, txnID string, payload map[string]any) (string, error) {
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -235,7 +238,7 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 	var events []RoomEvent
 	for rID, rm := range decoded.Rooms.Join {
 		for _, ev := range rm.Timeline.Events {
-			if ev.Type != "m.room.message" {
+			if ev.Type != "m.room.message" || ev.Content.Relation.Type == "m.replace" {
 				continue
 			}
 			root := ""

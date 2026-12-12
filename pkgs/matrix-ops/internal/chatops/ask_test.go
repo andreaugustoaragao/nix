@@ -133,3 +133,48 @@ func TestChangesContext(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchBoundary(t *testing.T) {
+	for _, q := range []string{"maui logs", "192.168.40.3", "status faragao.net", "abc@corp", "token abc", "fd00::5", "https://example.com", "teka status", "10.0.0.1 logs"} {
+		if validSearch(q) {
+			t.Errorf("unexpected public search %s", q)
+		}
+	}
+	if !validSearch("NixOS 26.11 release notes site:nixos.org") {
+		t.Fatal("public query blocked")
+	}
+	hits := parseSearch("event: message\ndata: " + `{"result":{"content":[{"text":"Title: Notes\nURL: https://example.org/\nHighlights: version\n---\nTitle: Bad\nURL: javascript:bad\nx"}]}}` + "\n")
+	if len(hits) != 1 || hits[0].Title != "Notes" {
+		t.Fatal(hits)
+	}
+}
+func TestPlainRooms(t *testing.T) {
+	rooms := []string{"console", "alerts", "briefings", "changes"}
+	a := NewAssistant(t.Context(), rooms)
+	b := Bot{Ask: a, AllowedUser: "andre", BotMXID: "bot", ConsoleRoomID: "console", ChangesRoomID: "changes"}
+	now := time.Now()
+	var jobs []map[string]any
+	a.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		var j map[string]any
+		json.NewDecoder(r.Body).Decode(&j)
+		jobs = append(jobs, j)
+		return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+	})
+	ev := matrix.RoomEvent{Sender: "andre", OriginServerTS: now.UnixMilli(), MsgType: "m.text", EventID: "$q", Body: "What just happened?"}
+	for _, room := range rooms {
+		ev.RoomID = room
+		b.HandleEvent(t.Context(), ev, now)
+		if len(jobs) == 0 || strings.ToLower(jobs[len(jobs)-1]["role"].(string)) != room {
+			t.Fatal(jobs)
+		}
+	}
+	ev.Sender = "bot"
+	ev.Body = "nixos-upgrade complete on maui:\nupdate"
+	ev.MsgType = "m.notice"
+	b.HandleEvent(t.Context(), ev, now)
+	ev.Body = "Changes · Local AI\nexample"
+	b.HandleEvent(t.Context(), ev, now)
+	if len(jobs) != 5 || jobs[4]["kind"] != "digest" {
+		t.Fatal(jobs)
+	}
+}

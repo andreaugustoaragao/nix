@@ -174,3 +174,106 @@ test("Changes uses the selected or latest host report and permits raw inspection
   assert.equal(sent[1].answer, "nixos-upgrade on maui removed matrix-agent");
   queue.db.close();
 });
+
+test("independent room memory, isolated summaries and source links", async (t) => {
+  const { open, job, now } = setup(t);
+  const queue = open(),
+    calls = [],
+    incoming = [],
+    answers = [];
+  queue.backend = async (path, data) => {
+    if (path === "/reply") {
+      answers.push(data);
+      return;
+    }
+    calls.push(data);
+    assert.equal(data.name, "web_search");
+    return JSON.stringify({
+      hits: [
+        { URL: "https://nixos.org/", Title: "NixOS", Excerpt: "Release notes" },
+      ],
+    });
+  };
+  queue.infer = async (opts) => {
+    incoming.push(opts);
+    return "ok";
+  };
+  for (const [i, room] of ["alerts", "alerts", "briefings"].entries()) {
+    queue.admit(
+      {
+        ...job,
+        room,
+        id: "$" + i,
+        root: "$" + i,
+        role: room === "alerts" ? "Alerts" : "Briefings",
+      },
+      now,
+    );
+    await queue.tick(now);
+  }
+  assert.equal(incoming[0].db, incoming[1].db);
+  assert.notEqual(incoming[0].db, incoming[2].db);
+  queue.admit(
+    {
+      ...job,
+      id: "digest:$r",
+      root: "$r",
+      kind: "digest",
+      role: "Alerts",
+      question: "search the web for should never leave",
+    },
+    now,
+  );
+  assert.equal(await queue.tick(now), false);
+  await queue.tick(now, true);
+  assert.equal(incoming.at(-1).automatic, true);
+  assert.equal(answers.at(-1).edit, "$r");
+  assert.equal(calls.length, 0);
+  queue.admit(
+    {
+      ...job,
+      id: "$web",
+      role: "Alerts",
+      question: "Can you search the web for NixOS release notes?",
+    },
+    now,
+  );
+  await queue.tick(now);
+  assert.deepEqual(calls, [
+    { name: "web_search", query: "NixOS release notes" },
+  ]);
+  assert.equal(answers.at(-1).sources[0].URL, "https://nixos.org/");
+  assert.equal(incoming.at(-1).db, ":memory:");
+  queue.db.close();
+});
+
+test("silent fallback when automatic explanation fails", async (t) => {
+  const { open, job, now, sent } = setup(t);
+  const queue = open();
+  queue.infer = async () => {
+    throw Error("offline");
+  };
+  queue.admit(
+    { ...job, id: "digest:$r", kind: "digest", question: "[URGENT] Test" },
+    now,
+  );
+  await queue.tick(now, true);
+  await queue.tick(now + 16000, true);
+  assert.equal(await queue.tick(now + 32000, true), false);
+  assert.equal(sent.length, 0);
+  queue.db.close();
+});
+
+test("older upgrade does not become an ongoing outage", async (t) => {
+  const { open, job, now, sent } = setup(t);
+  const queue = open();
+  queue.backend = async (path, data) =>
+    path === "/reply"
+      ? sent.push(data)
+      : "This update removed the Matrix assistant. The Matrix assistant is running now.";
+  queue.infer = async () => "The assistant is no longer available.";
+  queue.admit({ ...job, kind: "changes", question: "Explain the update" }, now);
+  await queue.tick(now);
+  assert.match(sent[0].answer, /running again/);
+  queue.db.close();
+});
