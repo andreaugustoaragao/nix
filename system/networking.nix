@@ -138,15 +138,14 @@ in
       DHCP = "yes";
       IPv6AcceptRA = true;
     };
-    # On workstation only: don't accept DHCP/RA-supplied DNS on wifi.
-    # resolved's Global DNS (192.168.100.2) plus the ethernet per-link list
-    # already covers DNS, and adding the wifi router's resolver pushes the
-    # unioned nameserver count past 3, triggering kubelet's
-    # DNSConfigForming warning on every K3s pod sync (resolv.conf hard
-    # cap is 3 nameservers).
+    # On workstation only: don't accept DHCP/RA-supplied DNS on wifi, and
+    # skip DHCPv4 NTP host routes so 192.168.100.2/32 doesn't hijack OPNsense
+    # SSH/DNS/NTP traffic onto wlp12s0 while lan0 is up (while keeping UseNTP
+    # and the metric-2048 default route as automatic wired fallback).
     dhcpV4Config = {
       RouteMetric = 2048; # Higher metric than ethernet (prefers ethernet when both available)
       UseDNS = lib.mkIf (hostName == "workstation") false;
+      RoutesToNTP = lib.mkIf (hostName == "workstation") false;
     };
     ipv6AcceptRAConfig = {
       RouteMetric = 2048;
