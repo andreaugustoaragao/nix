@@ -211,7 +211,7 @@ export class Queue {
       .get(room, job.ts, root);
     const prompt = [
       iso(now),
-      roles[meta.role] || "",
+      terms || automatic ? "" : roles[meta.role] || "",
       report
         ? "Historical Matrix upgrade evidence. Apply only to relevant questions. Describe previous generations in the past tense. Never claim removed features are still unavailable if this profile superseded the report.\n" +
           report +
