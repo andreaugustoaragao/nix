@@ -246,3 +246,20 @@ func (w *Watcher) markSeen(entries []clients.LogEntry, now time.Time) {
 		w.recent[dedupeKey(e)] = exp
 	}
 }
+
+// RecentSummary uses the watcher filters without exposing raw log lines.
+func RecentSummary(ctx context.Context, be *clients.Backend, now time.Time) string {
+	var out strings.Builder
+	for _, q := range changeQueries {
+		entries, err := be.QueryLokiRange(ctx, q.LogQL, now.Add(-time.Hour).UnixNano(), now.UnixNano(), 1, "backward")
+		switch {
+		case err != nil:
+			fmt.Fprintf(&out, "%s unavailable\n", q.Name)
+		case len(entries) == 0:
+			fmt.Fprintf(&out, "%s no match\n", q.Name)
+		default:
+			fmt.Fprintf(&out, "%s latest match %s\n", q.Name, entries[0].Timestamp.UTC().Format(time.RFC3339))
+		}
+	}
+	return out.String()
+}

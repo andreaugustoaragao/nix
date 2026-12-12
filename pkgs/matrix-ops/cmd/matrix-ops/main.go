@@ -132,7 +132,12 @@ func runServe() error {
 	}()
 
 	go watcher.Run(ctx)
-	go runSyncLoop(ctx, mx, bot, wh, st, reg, cfg.ConsoleRoomID)
+	rooms := []string{cfg.ConsoleRoomID}
+	if os.Getenv("MATRIX_OPS_ASK") == "1" {
+		rooms = append(rooms, cfg.AlertsRoomID, cfg.BriefingsRoomID, cfg.ChangesRoomID)
+		bot.Ask = chatops.NewAssistant(ctx, rooms)
+	}
+	go runSyncLoop(ctx, mx, bot, wh, st, reg, rooms)
 
 	select {
 	case <-ctx.Done():
@@ -144,7 +149,7 @@ func runServe() error {
 	}
 }
 
-func runSyncLoop(ctx context.Context, mx *matrix.Client, bot *chatops.Bot, wh *webhooks.Server, st *state.Store, reg *metrics.Registry, consoleRoomID string) {
+func runSyncLoop(ctx context.Context, mx *matrix.Client, bot *chatops.Bot, wh *webhooks.Server, st *state.Store, reg *metrics.Registry, rooms []string) {
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -165,7 +170,7 @@ func runSyncLoop(ctx context.Context, mx *matrix.Client, bot *chatops.Bot, wh *w
 			timeoutMS = 0
 		}
 
-		nextBatch, events, err := mx.SyncOnce(ctx, since, consoleRoomID, timeoutMS)
+		nextBatch, events, err := mx.SyncOnce(ctx, since, rooms, timeoutMS)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

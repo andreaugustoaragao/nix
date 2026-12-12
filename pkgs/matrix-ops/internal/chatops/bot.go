@@ -46,8 +46,9 @@ var (
 	}
 )
 
-// Bot processes Matrix /sync room events from ConsoleRoomID for AllowedUser only.
+// Bot processes Matrix /sync room events for AllowedUser only. Administrative commands stay in Console.
 type Bot struct {
+	Ask            *Assistant
 	Sender         matrix.Sender
 	Backend        *clients.Backend
 	Metrics        *metrics.Registry
@@ -65,7 +66,8 @@ type Bot struct {
 
 // HandleEvent validates sender, room, freshness, and rate limit before dispatching commands.
 func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Time) {
-	if ev.RoomID != b.ConsoleRoomID {
+	askRoom := b.Ask != nil && b.Ask.rooms[ev.RoomID]
+	if ev.RoomID != b.ConsoleRoomID && !askRoom {
 		return
 	}
 	if ev.Sender == b.BotMXID {
@@ -85,6 +87,22 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 	}
 
 	line := strings.TrimSpace(ev.Body)
+	if askRoom {
+		question := line
+		if strings.HasPrefix(question, "> <") {
+			_, question, _ = strings.Cut(question, "\n\n")
+			question = strings.TrimSpace(question)
+		}
+		if f := strings.Fields(question); len(f) > 0 && strings.EqualFold(f[0], "!ask") {
+			if ev.MsgType == "m.text" && ev.EventID != "" && ev.OriginServerTS > 0 && ev.OriginServerTS <= now.Add(time.Minute).UnixMilli() && b.allowRate(now) {
+				b.Ask.start(b, ev, strings.TrimSpace(question[len(f[0]):]), now)
+			}
+			return
+		}
+	}
+	if ev.RoomID != b.ConsoleRoomID {
+		return
+	}
 	// Support optional client auto-complete mention prefix before command.
 	if b.BotMXID != "" {
 		if strings.HasPrefix(line, b.BotMXID) {
@@ -227,6 +245,9 @@ Bounded audited writes (Phase C):
 
 Out of scope (SSH + ./bin/netctl only): OPNsense, tamatoa switch, NixOS switches, SOPS secrets.`)
 
+	if b.Ask != nil {
+		plain += "\n\nAll four Ops rooms: !ask <question including device or alert name> (read-only local AI)"
+	}
 	h := `<strong>faragao.net ChatOps Commands</strong> (<code>#ops-console</code>)<br/>` +
 		`<pre><code>` + html.EscapeString(plain) + `</code></pre>`
 	return plain, h
