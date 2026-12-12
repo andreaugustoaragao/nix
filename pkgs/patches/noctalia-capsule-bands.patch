@@ -174,7 +174,7 @@
    }
 --- a/docs/user/bar/index.mdx
 +++ b/docs/user/bar/index.mdx
-@@ -295,6 +295,12 @@
+@@ -348,6 +348,12 @@
  
  ## Capsule groups
  
@@ -184,6 +184,6 @@
 +stays inside the capsule's border and end corners. Omit the key for the group fill.
 +Accordion groups ignore bands. For example, `[widget.cpu] capsule_band = "surface_container_high"`.
 +
- A **capsule group** is a container that holds several widgets and renders them inside one shared capsule with a single common style. A group is a real item in the lane - its members live *inside* it, so inserting another widget elsewhere can never split it. Grouping is managed entirely from the Settings GUI:
+ A **capsule group** renders several widgets inside one shared capsule with a common style. The group is a single item in the lane, so inserting widgets elsewhere never splits it. Manage groups in Settings:
  
  1. Open **Settings → Bar → Bar Widgets**.

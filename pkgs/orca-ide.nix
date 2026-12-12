@@ -43,17 +43,17 @@
 }:
 
 let
-  version = "1.4.243";
+  version = "1.4.306";
   sources = {
     aarch64-linux = {
       debArch = "arm64";
       nodeArch = "arm64";
-      hash = "sha256-ic1b7x5T3K0SlsLXprELedOP8Jac2acvBuf4KxYMxow=";
+      hash = "sha256-r064zshix3KdOT924lB9/qiUwDkSZSJFxLT9+HDfe+g=";
     };
     x86_64-linux = {
       debArch = "amd64";
       nodeArch = "x64";
-      hash = "sha256-nwptDQqD6qELlDIYZHLdmOZJe07N0T1Sc5qzHPMM46U=";
+      hash = "sha256-biZ6qI42O5ypZjSQWQ+UV7jSpBMXriV58qZIKXfurCg=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};
@@ -140,7 +140,7 @@ stdenv.mkDerivation {
     patchShebangs "$out/opt/Orca/resources/bin/orca-ide"
     substituteInPlace "$out/share/applications/orca-ide.desktop" \
       --replace-fail 'Exec=/opt/Orca/orca-ide %U' "Exec=$out/bin/orca-desktop %U"
-
+    rm -rf "$out"/opt/Orca/resources/node_modules/@koromix/koffi-linux-*/musl_*
     runHook postInstall
   '';
 

@@ -5,14 +5,14 @@
 }:
 
 let
-  version = "2.9.0";
+  version = "2.13.0";
   whisperServerApp = pkgs.stdenvNoCC.mkDerivation {
     pname = "whisper-server-fluid";
     inherit version;
 
     src = pkgs.fetchurl {
       url = "https://github.com/pfrankov/whisper-server/releases/download/${version}/WhisperServer.zip";
-      hash = "sha256-2ZVXbYFFqc0+QH0udTdaD/CMkH5KNfFLrwMyCbDv2Og=";
+      hash = "sha256-ZwwSO2pg2nzRLSHTvqCQS6QHsxRmxGqVsAWH7ixV2Gw=";
     };
 
     nativeBuildInputs = [ pkgs.unzip ];

@@ -10,8 +10,8 @@ let
     mktplcRef = {
       name = "sqlite-viewer";
       publisher = "qwtel";
-      version = "26.2.5";
-      sha256 = "sha256-fAhUWv2hyoh2G9EXQwKeBuMEwp+1kjBl12WM8/W/4zs=";
+      version = "26.9.1";
+      sha256 = "sha256-AENEAycdg+6uCuFk/Tz1XyVvvKEiZ6UEJfw7RU+cSlI=";
     };
   };
 
@@ -19,8 +19,8 @@ let
     mktplcRef = {
       name = "markdown-editor";
       publisher = "zaaack";
-      version = "0.1.9";
-      sha256 = "sha256-aukUsWvqabRqx0Kgw3fmfwE9p4nZZf9Q58G5onZk1BA=";
+      version = "0.1.22";
+      sha256 = "sha256-Kev1Aq8ayg1j9sXq6AV3xsMHRki4Ea2d/+hbmSpVa8s=";
     };
   };
 in

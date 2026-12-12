@@ -9,8 +9,8 @@ let
   upstream = pkgs.fetchFromGitHub {
     owner = "mattpocock";
     repo = "skills";
-    rev = "abeeaf95660ba9e8b7c753eb38f441ca707a8823";
-    hash = "sha256-fc5+qmchp1IQ/rQP1olWKC1eC4VdYhaB7YYzC3+JBe0=";
+    rev = "26fa27ad68141638ee4bc87a99b37dbca79a13da";
+    hash = "sha256-RPcdUwGU7SzAYaHYAIeFCTlageKF7TOx17rVgL659bE=";
   };
 
   # All engineering + productivity skills, with `tdd` and `teach` renamed to

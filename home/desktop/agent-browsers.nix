@@ -20,10 +20,7 @@ let
     zig = unstable-pkgs.zig_0_17;
     browser-task = browserTask;
   };
-  chromium = import ../../pkgs/chromium-ahead.nix {
-    inherit (pkgs) lib;
-    inherit (unstable-pkgs) chromium;
-  };
+  inherit (unstable-pkgs) chromium;
 
   openboxConfig = pkgs.writeText "agent-browser-openbox.xml" ''
     <?xml version="1.0" encoding="UTF-8"?>

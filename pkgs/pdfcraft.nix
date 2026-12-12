@@ -18,15 +18,15 @@
 }:
 
 let
-  version = "0.23.1";
+  version = "0.23.2";
   sources = {
     aarch64-linux = {
       arch = "aarch64";
-      hash = "sha256-BMYQWVTC2G+aAZDPzcL6VKuqZQs3UpaSV696oUjWUKI=";
+      hash = "sha256-d6feDgc4kbYLR/EUrKKSdi/NmOeLTNtOsG+nQihO9fM=";
     };
     x86_64-linux = {
       arch = "x86_64";
-      hash = "sha256-y6K59CU47YCL0H46T1JtfrvXOj9pWwtdSSMu78jNlDU=";
+      hash = "sha256-gihdRb2cpFCsRTEyjUW7JfGmBjzpqO8+gMp2V46khX4=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};

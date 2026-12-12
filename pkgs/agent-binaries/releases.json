@@ -1,47 +1,47 @@
 {
   "codex": {
-    "version": "0.172.0",
+    "version": "0.177.3",
     "sources": {
       "x86_64-linux": {
-        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-x64.tgz",
-        "hash": "sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg=="
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz",
+        "hash": "sha256-Hwc74sdOXiN35+BZC6QosWOPOOIpObwXlvjZBAGHwAg="
       },
       "aarch64-linux": {
-        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-arm64.tgz",
-        "hash": "sha512-qLH5VdeTkPlknWgKkU11IlGMyyxKXp9vcj65libT3Zp4P3Kt7gEbK4YDXlDBqWtA09+fGnIUpWERs6BaNo86DA=="
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz",
+        "hash": "sha256-sOJaARG2MC7eMHzpc22qdiPIjP4XTas0XQqU9oQKkd0="
       },
       "x86_64-darwin": {
-        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-x64.tgz",
-        "hash": "sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA=="
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-darwin-x64.tgz",
+        "hash": "sha256-ayEpu7yjrNPMKXotiCxqARzEsQZmMxr6W/91AQjVyO8="
       },
       "aarch64-darwin": {
-        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-arm64.tgz",
-        "hash": "sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ=="
+        "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-darwin-arm64.tgz",
+        "hash": "sha256-NsG+IDWMtp3iFSJl6+3gUun8XMAWDyanOdQp6Hzr41c="
       }
     }
   },
   "pi": {
-    "version": "1.9.0",
-    "npmDepsHash": "sha256-rcOzE9ENuBftoPINj3pI5BLAMe9VtAqhSKCep6jnz+M="
+    "version": "1.10.0",
+    "npmDepsHash": "sha256-LhwJG8dh0tHWNk/vkvMnz64FYGQ4NrxkZapBgLYzKqg="
   },
   "cursor": {
-    "version": "2026.12.01-2cce722",
+    "version": "2026.12.10-bbb5732",
     "sources": {
       "x86_64-linux": {
-        "url": "https://downloads.cursor.com/lab/2026.12.01-2cce722/linux/x64/agent-cli-package.tar.gz",
-        "hash": "sha256-xOtYgGshr/wOhPUlAfNCnFrMPH2TBygueSTxaXU5bLY="
+        "url": "https://downloads.cursor.com/lab/2026.12.10-bbb5732/linux/x64/agent-cli-package.tar.gz",
+        "hash": "sha256-BcxGCdQVuJ0u8IdznZjAjBzvjgH5b/r46tdmurd5TfU="
       },
       "aarch64-linux": {
-        "url": "https://downloads.cursor.com/lab/2026.12.01-2cce722/linux/arm64/agent-cli-package.tar.gz",
-        "hash": "sha256-sOZ+XE0MPyGy05cb5e7Au0i474ux39QLiBYJiMMMS+E="
+        "url": "https://downloads.cursor.com/lab/2026.12.10-bbb5732/linux/arm64/agent-cli-package.tar.gz",
+        "hash": "sha256-hnECqMBj8d/5MzxEPrfwSkw6RGuumk8DIn1jr6cDlcw="
       },
       "x86_64-darwin": {
-        "url": "https://downloads.cursor.com/lab/2026.12.01-2cce722/darwin/x64/agent-cli-package.tar.gz",
-        "hash": "sha256-/GFkvxcDLtZyu/CyYKRjKykVMlSS5MtH4gqXVqHimSM="
+        "url": "https://downloads.cursor.com/lab/2026.12.10-bbb5732/darwin/x64/agent-cli-package.tar.gz",
+        "hash": "sha256-OoctYbrCadrDjGjDerc10qSWzs7XNCO2QH9pCzpq+V0="
       },
       "aarch64-darwin": {
-        "url": "https://downloads.cursor.com/lab/2026.12.01-2cce722/darwin/arm64/agent-cli-package.tar.gz",
-        "hash": "sha256-EMPsh4KSI4tB7YgwtXGypT4pnp7xS+gpfFiVSZa0/2o="
+        "url": "https://downloads.cursor.com/lab/2026.12.10-bbb5732/darwin/arm64/agent-cli-package.tar.gz",
+        "hash": "sha256-z1D/113RRoK+l8ywPHSCxoOv6rArSC+5zucM+1YCY38="
       }
     }
   }

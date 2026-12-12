@@ -69,8 +69,7 @@ in
         nodejs_22 # Node.js runtime (includes npm)
         pnpm # Fast package manager
         yarn # Alternative package manager
-        # Bun pinned ahead of nixpkgs (unstable still 1.4.2); see pkgs/bun-ahead.nix.
-        (pkgs.callPackage ../../pkgs/bun-ahead.nix { })
+        unstable-pkgs.bun
         typescript # TypeScript compiler
         nodemon # Development server with auto-restart
 

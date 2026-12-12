@@ -91,8 +91,8 @@ let
   dms-registry = pkgs.fetchFromGitHub {
     owner = "AvengeMedia";
     repo = "dms-plugin-registry";
-    rev = "ffdc299f9da9f5c30599c9c5ea01849d4627d48a";
-    sha256 = "1wyw08q7r4d1c9ccm9gnr9j87yj1z8vz6nrw6yf827pw0vvgg7mv";
+    rev = "dbc536b268f2c448db6b325394fbacf3ea990e41";
+    hash = "sha256-RcdDlmEM4cA6BgRX/zZDG0fGwHNFViaeB58cyjjyE8M=";
   };
 
   # The five themes that should ship with this machine. Each maps the
@@ -112,8 +112,8 @@ let
     cavaVisualizer = pkgs.fetchFromGitHub {
       owner = "ernestowgg";
       repo = "cava-visualizer";
-      rev = "e4b65a207652bc3204121401fafd5566b8d22c37";
-      hash = "sha256-3Cr+PzPkNGWeIrOqucEc/bLh4xndHI/M3k/srBRCdAQ=";
+      rev = "2d08bef95bc7cd170ad5730a27791c9af6d80a52";
+      hash = "sha256-nRXJL/3P0prVSPaiRa93775KvE7JkO6os5Xa/1rURyw=";
     };
     # In-tree DankBar pill: toggles `record-call` and reflects state
     # changes made from the CLI by polling its session.env state file.
@@ -133,14 +133,14 @@ let
   # uses. Not in nixpkgs, so we build from upstream against a pinned rev.
   danksearch = pkgs.buildGoModule {
     pname = "danksearch";
-    version = "unstable-2026-04-25";
+    version = "0.3.1-unstable-2026-11-10";
     src = pkgs.fetchFromGitHub {
       owner = "AvengeMedia";
       repo = "danksearch";
-      rev = "18591ecaa4b87acb222391f9aedd2fbbef9c087f";
-      sha256 = "06gb90cb7xq7sdpfima457l4jbjly7q63pips4mw31wj8nz20b59";
+      rev = "a25a7be5626ef4776a1600b1013583cff5ed71f9";
+      hash = "sha256-gZENm8lqgHN4UIg7pceXZEvYRy4UkbnW5cdsz2l1f3E=";
     };
-    vendorHash = "sha256-nvAgDX8dS3ZwAGTdPvNK1/XzlY28/QjRSW8cmqhp9io=";
+    vendorHash = "sha256-MkRBJPsHHgH2z/hTt8Z6SM/+KNQ8PuipBALW8qbJldE=";
     meta = {
       description = "Indexed filesystem search backend for DankMaterialShell";
       homepage = "https://github.com/AvengeMedia/danksearch";

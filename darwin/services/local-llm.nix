@@ -14,10 +14,10 @@ let
   # executes zero Python or remote code from model repositories.
   llama-cpp-metal = pkgs.stdenvNoCC.mkDerivation {
     pname = "llama-cpp";
-    version = "b13004";
+    version = "b13171";
     src = pkgs.fetchurl {
-      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13004/llama-b13004-bin-macos-arm64.tar.gz";
-      sha256 = "fff2280a4b4dd78344554d5c418517f9d24bbc62719bd65ae249669f63cec9ac";
+      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-macos-arm64.tar.gz";
+      hash = "sha256-KqvGvkf3KHwwxzTGryEYp2W44dsXvehK86NME0Vh2Es=";
     };
     dontConfigure = true;
     dontBuild = true;
