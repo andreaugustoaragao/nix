@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"faragao.net/matrix-ops/internal/cards"
 )
 
 const Prefix = "nixos-upgrade complete on "
@@ -14,6 +16,8 @@ type Notice struct {
 	MsgType string `json:"msgtype"`
 	Body    string `json:"body"`
 	Diff    string `json:"net.faragao.nvd"`
+	Format  string `json:"format,omitempty"`
+	HTML    string `json:"formatted_body,omitempty"`
 }
 
 var row = regexp.MustCompile(`^\[([A-Z])[A-Za-z.]*\]\s+#[0-9]+\s+(\S+)`)
@@ -106,5 +110,6 @@ func Summary(diff string) string {
 }
 
 func Render(host, diff string) Notice {
-	return Notice{"m.notice", Prefix + host + ":\n" + Summary(diff) + "\n\nReply with a question, or use !packages for the package list.", diff}
+	summary := Summary(diff)
+	return Notice{MsgType: "m.notice", Body: Prefix + host + ":\n" + summary + "\n\nReply with a question, or use !packages for the package list.", Diff: diff, Format: "org.matrix.custom.html", HTML: cards.Upgrade(host, summary, diff)}
 }

@@ -32,7 +32,14 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "-h", "--help", "help":
-			fmt.Fprintln(os.Stderr, "Usage: matrix-ops [serve]")
+			fmt.Fprintln(os.Stderr, "Usage: matrix-ops [serve] or matrix-ops preview ROOM --send")
+			return
+		case "preview":
+			id, err := preview(os.Args[2:])
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(id)
 			return
 		case "upgrade-report":
 			if len(os.Args) != 3 {

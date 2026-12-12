@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"faragao.net/matrix-ops/internal/briefing"
+	"faragao.net/matrix-ops/internal/cards"
 	"faragao.net/matrix-ops/internal/clients"
 	"faragao.net/matrix-ops/internal/matrix"
 	"faragao.net/matrix-ops/internal/metrics"
@@ -237,6 +239,13 @@ func (s *Server) Handler() http.Handler {
 			})
 			return
 		}
+		if mx, ok := s.Sender.(*matrix.Client); ok {
+			var chartErr error
+			res.Plain, res.HTML, chartErr = mx.AttachTraffic(r.Context(), s.Backend, res.Plain, res.HTML)
+			if chartErr != nil {
+				log.Print("briefing chart unavailable, sending scorecard alone")
+			}
+		}
 		evID, err := s.Sender.SendMessage(r.Context(), s.BriefingsRoomID, "m.notice", res.Plain, res.HTML, "")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -326,21 +335,17 @@ func (s *Server) handleAlertmanager(ctx context.Context, p alertmanagerWebhook) 
 	plainParts = append(plainParts, fmt.Sprintf("Dashboard: %s (%s) · Logs: %s", dashTitle, dashURL, lokiURL))
 	plain := strings.Join(plainParts, "\n")
 
-	badgeColor := "#d9534f"
-	if status == "RESOLVED" {
-		badgeColor = "#198754"
-	} else if severity == "WARNING" {
-		badgeColor = "#f0ad4e"
+	tone := cards.Alert(status)
+	if status == "FIRING" && severity == "WARNING" {
+		tone = cards.Review
 	}
-
 	var h strings.Builder
-	fmt.Fprintf(&h, `<strong><font color="%s">[%s:%d]</font> %s</strong> (<code>%s</code> · <code>%s</code>)<br/>`,
-		badgeColor, html.EscapeString(status), n, html.EscapeString(alertName), html.EscapeString(severity), html.EscapeString(device))
+	fmt.Fprintf(&h, `%s <strong>%s</strong><br><code>%s</code> · %s · %d signal(s)<br>`, cards.Badge(tone, status), html.EscapeString(alertName), html.EscapeString(device), html.EscapeString(severity), n)
 	if summary != "" {
 		fmt.Fprintf(&h, "%s<br/>", html.EscapeString(summary))
 	}
 	if desc != "" && desc != summary {
-		fmt.Fprintf(&h, "<i>%s</i><br/>", html.EscapeString(desc))
+		h.WriteString(cards.Details("Technical details", desc))
 	}
 	fmt.Fprintf(&h, `<a href="%s">%s</a> · <a href="%s">Logs Explorer</a>`,
 		html.EscapeString(dashURL), html.EscapeString(dashTitle), html.EscapeString(lokiURL))
@@ -377,7 +382,6 @@ func (s *Server) handleNetwatch(ctx context.Context, p netwatchWebhook) (string,
 	}
 
 	prefix := "NETWATCH"
-	color := "#d9534f"
 	room := s.AlertsRoomID
 	msgType := "m.text"
 	logicalRoom := "alerts"
@@ -386,26 +390,21 @@ func (s *Server) handleNetwatch(ctx context.Context, p netwatchWebhook) (string,
 	switch kind {
 	case "urgent":
 		prefix = "URGENT"
-		color = "#d9534f"
 	case "resolution":
 		prefix = "RESOLVED"
-		color = "#198754"
 		msgType = "m.notice"
 		if s.Store != nil && p.FindingID != "" {
 			replyTo = s.Store.ThreadEvent("nw:" + p.FindingID)
 		}
 	case "unit_alert":
 		prefix = "UNIT FAILED"
-		color = "#d9534f"
 	case "daily":
 		prefix = "DAILY SECURITY"
-		color = "#0d6efd"
 		room = s.BriefingsRoomID
 		msgType = "m.notice"
 		logicalRoom = "briefings"
 	case "weekly":
 		prefix = "WEEKLY DIGEST"
-		color = "#0d6efd"
 		room = s.BriefingsRoomID
 		msgType = "m.notice"
 		logicalRoom = "briefings"
@@ -437,8 +436,7 @@ func (s *Server) handleNetwatch(ctx context.Context, p netwatchWebhook) (string,
 
 	plain := fmt.Sprintf("[%s] %s (%s)\n%s\n%s: %s", prefix, p.Title, target, summary, dashTitle, dashURL)
 	var h strings.Builder
-	fmt.Fprintf(&h, `<strong><font color="%s">[%s]</font> %s</strong>`,
-		color, html.EscapeString(prefix), html.EscapeString(p.Title))
+	fmt.Fprintf(&h, `%s <strong>%s</strong>`, cards.Badge(cards.Alert(prefix), prefix), html.EscapeString(p.Title))
 	if target != "" {
 		fmt.Fprintf(&h, " (<code>%s</code>)", html.EscapeString(target))
 	}
@@ -483,10 +481,10 @@ func (s *Server) handleUnitAlert(ctx context.Context, p unitAlertWebhook) (strin
 	plain := fmt.Sprintf("[UNIT FAILED] %s on %s (result=%s exit=%s)\n%s\nServers: %s · Logs: %s",
 		p.Unit, host, p.Result, p.ExitCode, journal, serversURL, lokiURL)
 	var h strings.Builder
-	fmt.Fprintf(&h, `<strong><font color="#d9534f">[UNIT FAILED]</font> <code>%s</code> on <code>%s</code></strong> (result=<code>%s</code>, exit=<code>%s</code>)<br/>`,
+	fmt.Fprintf(&h, `%s <code>%s</code> on <strong>%s</strong> (result=<code>%s</code>, exit=<code>%s</code>)<br>`, cards.Badge(cards.Critical, "Unit failed"),
 		html.EscapeString(p.Unit), html.EscapeString(host), html.EscapeString(p.Result), html.EscapeString(p.ExitCode))
 	if journal != "" {
-		fmt.Fprintf(&h, "<pre><code>%s</code></pre>", html.EscapeString(journal))
+		h.WriteString(cards.Details("Service log", journal))
 	}
 	fmt.Fprintf(&h, `<a href="%s">03 · Servers</a> · <a href="%s">07 · Logs Explorer</a>`,
 		html.EscapeString(serversURL), html.EscapeString(lokiURL))

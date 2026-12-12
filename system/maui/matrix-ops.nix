@@ -66,6 +66,8 @@ in
 
       environment = {
         TZ = "America/Denver";
+        MATRIX_RESVG = "${pkgs.resvg}/bin/resvg";
+        MATRIX_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts/truetype";
         MATRIX_OPS_ASK = "1";
         MATRIX_OPS_LISTEN_ADDR = "0.0.0.0:9099";
         MATRIX_OPS_STATE_FILE = "/var/lib/matrix-ops/state.json";

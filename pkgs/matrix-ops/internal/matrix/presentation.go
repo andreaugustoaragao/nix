@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	"encoding/json"
+	"faragao.net/matrix-ops/internal/cards"
 	"fmt"
 	"html"
 	"io"
@@ -30,7 +31,7 @@ func inline(s string) string {
 }
 
 func renderAnswer(p Presentation) (string, string) {
-	label := p.Role + " · Local AI"
+	label := map[string]string{"Changes": "🛠️ ", "Console": "🧭 ", "Briefings": "📋 ", "Alerts": "🔔 "}[p.Role] + p.Role + " · Local AI"
 	plain := label + "\n" + p.Answer
 	var rich strings.Builder
 	rich.WriteString("<strong>" + html.EscapeString(label) + "</strong>")
@@ -117,7 +118,11 @@ func (c *Client) Present(ctx context.Context, p Presentation, txn, bot string) e
 		plain = head + "\n" + plain
 		if strings.HasPrefix(body, "nixos-upgrade complete on ") {
 			plain += "\nReply with !packages for details."
-			detail = "<em>Reply with <code>!packages</code> for the package list.</em>"
+			diff, _ := e.Content["net.faragao.nvd"].(string)
+			if diff == "" {
+				diff = rest
+			}
+			detail = cards.Details("Package changes", diff) + "<em>Reply with <code>!packages</code> for the package list.</em>"
 		} else {
 			plain += "\n\n" + rest
 		}

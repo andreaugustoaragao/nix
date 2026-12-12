@@ -123,6 +123,9 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 					question = strings.TrimSpace(question[len(f[0]):])
 				}
 				if ev.MsgType == "m.text" && ev.EventID != "" && ev.OriginServerTS > 0 && ev.OriginServerTS <= now.Add(time.Minute).UnixMilli() && len(question) <= 1500 && b.allowRate(now) {
+					if kind == "ask" && b.dispatchFigure(ev, question) {
+						return
+					}
 					b.Ask.submit(b, ev, kind, question)
 				}
 				return
