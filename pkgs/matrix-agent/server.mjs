@@ -2,9 +2,10 @@ import { createServer, request } from "node:http";
 import { rmSync, chmodSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Queue } from "./queue.mjs";
-import { investigate } from "./harness.mjs";
+import { investigate, modelReady } from "./harness.mjs";
 
 const socket = process.env.AGENT_SOCKET || "/run/matrix-agent/agent.sock";
+const modelSocket = process.env.MODEL_SOCKET || "/run/matrix-model/model.sock";
 const backend = (path, payload) =>
   new Promise((resolve, reject) => {
     const req = request(
@@ -32,11 +33,8 @@ const backend = (path, payload) =>
 const queue = new Queue(
   process.env.STATE_DIRECTORY || "/var/lib/matrix-agent",
   backend,
-  (options) =>
-    investigate({
-      ...options,
-      socketPath: process.env.MODEL_SOCKET || "/run/matrix-model/model.sock",
-    }),
+  (options) => investigate({ ...options, socketPath: modelSocket }),
+  () => modelReady(modelSocket),
 );
 const server = createServer(async (req, res) => {
   try {

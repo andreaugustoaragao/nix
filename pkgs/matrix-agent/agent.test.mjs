@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, connect } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { Queue, advisoryRequest } from "./queue.mjs";
-import { investigate } from "./harness.mjs";
+import { investigate, modelReady } from "./harness.mjs";
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), "matrix-test-"));
@@ -27,6 +28,7 @@ function setup(t) {
         sent.push(data);
       },
       async (options) => options.question,
+      async () => true,
     );
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return { dir, sent, now, job, open };
@@ -97,6 +99,110 @@ test("retry after unavailable inference and restart with pending reply", async (
   q = open();
   await q.tick(now + 17000);
   assert.match(sent[0].answer, /unavailable/);
+  assert.doesNotMatch(sent[0].answer, /workstation/i);
+  q.db.close();
+});
+
+test("model readiness requires a healthy response on the forwarded socket", async (t) => {
+  const { dir } = setup(t);
+  const socket = join(dir, "health.sock");
+  assert.equal(await modelReady(socket), false);
+  const responses = [
+    [200, '{"status":"ok"}'],
+    [503, '{"status":"ok"}'],
+    [200, '{"status":"loading"}'],
+    [200, "invalid"],
+    [302, ""],
+    [200, null],
+  ];
+  const server = createHttpServer((req, res) => {
+    assert.equal(req.url, "/health");
+    assert.equal(req.method, "GET");
+    const [status, body] = responses.shift();
+    if (status === 302) res.setHeader("Location", "/unexpected");
+    res.writeHead(status);
+    if (body === null) res.flushHeaders();
+    else res.end(body);
+  });
+  await new Promise((resolve) => server.listen(socket, resolve));
+  t.after(() => server.close());
+  assert.equal(await modelReady(socket), true);
+  for (let i = 0; i < 4; i++) assert.equal(await modelReady(socket), false);
+  assert.equal(await modelReady(socket, 100), false);
+  assert.equal(responses.length, 0);
+});
+
+test("final inference failure explains an outage and retains links through delivery retries", async (t) => {
+  const { open, job, now, sent } = setup(t);
+  const q = open();
+  let probes = 0;
+  q.modelReady = async () => {
+    probes++;
+    return false;
+  };
+  q.infer = async () => {
+    throw Error("internal detail");
+  };
+  q.backend = async (path) => {
+    if (path === "/reply") throw Error("delivery failed");
+    return JSON.stringify({
+      hits: [
+        {
+          Title: "Public result",
+          URL: "https://example.org/",
+          Excerpt: "Test",
+        },
+      ],
+    });
+  };
+  q.admit({ ...job, question: "Search the web for NixOS" }, now);
+  await q.tick(now);
+  assert.equal(probes, 0);
+  await assert.rejects(q.tick(now + 15000), /delivery failed/);
+  assert.equal(probes, 1);
+  q.db.close();
+  const restarted = open();
+  await restarted.tick(now + 16000);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].answer, /workstation.*model is temporarily unavailable/);
+  assert.match(sent[0].answer, /!status or !alerts/);
+  assert.doesNotMatch(sent[0].answer, /internal detail/);
+  assert.equal(sent[0].sources[0].Title, "Public result");
+  restarted.db.close();
+});
+
+test("recovery, background failures and tool errors do not announce model outages", async (t) => {
+  const { open, job, now, sent } = setup(t);
+  const q = open();
+  let probes = 0;
+  q.modelReady = async () => {
+    probes++;
+    return false;
+  };
+  q.infer = async () => {
+    throw Error("transient");
+  };
+  q.admit(job, now);
+  await q.tick(now);
+  q.infer = async () => "Recovered";
+  await q.tick(now + 15000);
+  assert.equal(sent[0].answer, "Recovered");
+  q.infer = async () => {
+    throw Error("failed");
+  };
+  q.admit({ ...job, kind: "digest", id: "digest:$test" }, now);
+  await q.tick(now, true);
+  await q.tick(now + 15000, true);
+  assert.equal(sent.length, 1);
+  q.backend = async (path, data) => {
+    if (path === "/reply") return sent.push(data);
+    throw Error("history unavailable");
+  };
+  q.admit({ ...job, kind: "changes", id: "$change" }, now);
+  await q.tick(now);
+  await q.tick(now + 15000);
+  assert.doesNotMatch(sent[1].answer, /workstation/);
+  assert.equal(probes, 0);
   q.db.close();
 });
 test(
@@ -107,11 +213,14 @@ test(
     const socketPath = join(dir, "model.sock");
     const server = createServer((s) => {
       const up = connect(8080, "127.0.0.1");
+      up.on("error", () => s.destroy());
+      s.on("error", () => up.destroy());
       s.pipe(up).pipe(s);
       s.on("close", () => up.destroy());
     });
     await new Promise((resolve) => server.listen(socketPath, resolve));
     t.after(() => server.close());
+    assert.equal(await modelReady(socketPath), true);
     const calls = [];
     const opts = {
       db: join(dir, "session.sqlite"),
@@ -310,10 +419,11 @@ test("typing survives a retry and stops after a failure reply or stale job", asy
   q.infer = async () => {
     throw Error("offline");
   };
+  q.modelReady = async () => false;
   await q.tick(now);
   assert.deepEqual(q.typingRooms(now + 5000), ["alerts"]);
   await q.tick(now + 15000);
-  assert.match(sent[0].answer, /unavailable/);
+  assert.match(sent[0].answer, /workstation.*model is temporarily unavailable/);
   assert.deepEqual(q.typingRooms(now + 15000), []);
   q.admit({ ...job, kind: "packages", id: "$new" }, now + 16000);
   assert.deepEqual(q.typingRooms(now + 16000), ["alerts"]);
@@ -372,6 +482,14 @@ test("natural CVE questions resolve locally before isolated public summaries", a
   );
   await q.tick(now + 2, true);
   assert.equal(calls.length, 2);
+  q.modelReady = async () => false;
+  q.admit({ ...job, id: "$offline", question: request }, now + 3);
+  await q.tick(now + 3);
+  assert.match(
+    replies[2].answer,
+    /workstation.*model is temporarily unavailable/,
+  );
+  assert.equal(replies[2].sources[0].Title, "CVE-2024-12345");
   q.db.close();
 });
 

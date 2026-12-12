@@ -43,6 +43,28 @@ const descriptions = {
     "Search previous alert cards and investigations in this room for one keyword or empty query.",
 };
 
+// Probe the same forwarded socket as inference. A listening SSH tunnel by
+// itself does not mean the workstation is ready to serve a request.
+export async function modelReady(socketPath, timeoutMs = 2000) {
+  if (!socketPath) return false;
+  const dispatcher = new Agent({
+    connect: { socketPath },
+    maxResponseSize: 4096,
+  });
+  try {
+    const response = await fetch("http://localhost/health", {
+      dispatcher,
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "error",
+    });
+    return response.status === 200 && (await response.json()).status === "ok";
+  } catch {
+    return false;
+  } finally {
+    await dispatcher.destroy();
+  }
+}
+
 export async function investigate({
   db,
   id,

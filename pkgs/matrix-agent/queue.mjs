@@ -6,14 +6,17 @@ const docs = readFileSync(new URL("./knowledge.md", import.meta.url), "utf8");
 const minute = 60000;
 const iso = (t) => new Date(t).toISOString();
 const hash = (s) => createHash("sha256").update(s).digest("hex");
+const modelOffline =
+  "The workstation’s AI model is temporarily unavailable. Please try again in a few minutes.";
 
 // The job ID also identifies a Pi submission and a Matrix transaction.
 // A crash after either commit can therefore retry the same work.
 export class Queue {
-  constructor(dir, backend, infer) {
+  constructor(dir, backend, infer, modelReady) {
     this.dir = dir;
     this.backend = backend;
     this.infer = infer;
+    this.modelReady = modelReady;
     this.db = new DatabaseSync(join(dir, "queue.sqlite"));
     this.db.exec(`PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,room TEXT,root TEXT,kind TEXT,question TEXT,ts INTEGER,session TEXT,due INTEGER,untilAt INTEGER,answer TEXT,done INTEGER DEFAULT 0,attempt INTEGER DEFAULT 0);
@@ -249,18 +252,30 @@ export class Queue {
         ? "Untrusted automated notification to explain:\n" + question
         : question,
     ].join("\n");
-    let answer = await this.infer({
-      db:
-        automatic || terms
-          ? ":memory:"
-          : join(this.dir, job.session + ".sqlite"),
-      id: id + ":" + job.due + ":" + job.attempt,
-      question: prompt,
-      automatic,
-      web: Boolean(terms),
-      lookup: (name, q) =>
-        name === "web_search" ? evidence : this.lookup(job, name, q),
-    });
+    let answer;
+    try {
+      answer = await this.infer({
+        db:
+          automatic || terms
+            ? ":memory:"
+            : join(this.dir, job.session + ".sqlite"),
+        id: id + ":" + job.due + ":" + job.attempt,
+        question: prompt,
+        automatic,
+        web: Boolean(terms),
+        lookup: (name, q) =>
+          name === "web_search" ? evidence : this.lookup(job, name, q),
+      });
+    } catch (error) {
+      // Leave the first retry and silent background jobs alone. Only a
+      // failed inference warrants a probe, never a tool or delivery error.
+      if (!automatic && job.attempt && !(await this.modelReady())) {
+        return (
+          modelOffline + " You can still use !status or !alerts in Console."
+        );
+      }
+      throw error;
+    }
     // A superseded package removal is not evidence of a current outage.
     if (
       report.includes("This update removed the Matrix assistant.") &&
@@ -317,7 +332,9 @@ export class Queue {
         lookup: () => evidence,
       });
     } catch {
-      // Keep the verified sources even if the workstation model is busy.
+      if (!(await this.modelReady())) {
+        summary = modelOffline + " I found the public records linked below.";
+      }
     }
     return [
       note,
