@@ -121,6 +121,8 @@ in
       ExecStartPost = [
         "-${hcPing}"
         "-${upgradeReport}"
+        # Record the read-only UI check in the upgrade journal without failing a completed switch.
+        "-${pkgs.curl}/bin/curl --silent --show-error --fail-with-body --max-time 12 --retry 2 --retry-connrefused http://127.0.0.1:9099/internal/verify-matrix-ui"
       ];
     };
     onFailure = [

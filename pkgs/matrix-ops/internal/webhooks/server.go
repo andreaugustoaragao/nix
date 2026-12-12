@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"faragao.net/matrix-ops/internal/briefing"
@@ -28,6 +29,7 @@ const maxWebhookBytes = 1 << 20
 
 // Server wraps handlers for webhooks, self-metrics, and briefings.
 type Server struct {
+	checking        atomic.Bool
 	Sender          matrix.Sender
 	Backend         *clients.Backend
 	Store           *state.Store
@@ -37,6 +39,7 @@ type Server struct {
 	WebhookToken    string
 	AlertsRoomID    string
 	BriefingsRoomID string
+	ConsoleRoomID   string
 	ChangesRoomID   string
 	GrafanaBaseURL  string
 	Timezone        string
@@ -78,6 +81,7 @@ type unitAlertWebhook struct {
 // Handler builds the HTTP router for port 9099.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/internal/verify-matrix-ui", s.verifyUI)
 	expectedToken := []byte(strings.TrimSpace(s.WebhookToken))
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

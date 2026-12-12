@@ -105,6 +105,7 @@ func runServe() error {
 		WebhookToken:    cfg.WebhookToken,
 		AlertsRoomID:    cfg.AlertsRoomID,
 		BriefingsRoomID: cfg.BriefingsRoomID,
+		ConsoleRoomID:   cfg.ConsoleRoomID,
 		ChangesRoomID:   cfg.ChangesRoomID,
 		GrafanaBaseURL:  cfg.GrafanaBaseURL,
 		Timezone:        cfg.Timezone,
