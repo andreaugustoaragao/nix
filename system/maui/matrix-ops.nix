@@ -17,7 +17,36 @@ in
   };
   users.groups.matrix-ops = { };
 
+  users.users.matrix-agent = {
+    isSystemUser = true;
+    group = "matrix-ops";
+  };
+  systemd.tmpfiles.rules = [ "d /run/matrix-model 2750 adm matrix-ops - -" ];
+
   systemd.services = {
+    matrix-agent = {
+      description = "Local Pi Durable network investigations";
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        ExecStart = "${pkgs.callPackage ../../pkgs/matrix-agent.nix { }}/bin/matrix-agent";
+        User = "matrix-agent";
+        Group = "matrix-ops";
+        StateDirectory = "matrix-agent";
+        StateDirectoryMode = "0700";
+        RuntimeDirectory = "matrix-agent";
+        RuntimeDirectoryMode = "0750";
+        UMask = "0077";
+        Restart = "always";
+        RestartSec = "5s";
+        MemoryMax = "768M";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+      };
+    };
+
     faragao-matrix-ops = {
       description = "faragao.net Matrix Ops Webhook, Briefing, Change Watcher & ChatOps Daemon";
       after = [
@@ -37,6 +66,7 @@ in
 
       environment = {
         TZ = "America/Denver";
+        MATRIX_OPS_ASK = "1";
         MATRIX_OPS_LISTEN_ADDR = "0.0.0.0:9099";
         MATRIX_OPS_STATE_FILE = "/var/lib/matrix-ops/state.json";
       };
@@ -53,6 +83,8 @@ in
           "fleet_reporter_env:${config.sops.secrets.fleet_reporter_env.path}"
         ];
         StateDirectory = "matrix-ops";
+        RuntimeDirectory = "matrix-ops";
+        RuntimeDirectoryMode = "0750";
         StateDirectoryMode = "0700";
         Restart = "on-failure";
         RestartSec = "10s";
@@ -66,6 +98,7 @@ in
         ProtectKernelModules = true;
         ProtectKernelTunables = true;
         RestrictAddressFamilies = [
+          "AF_UNIX"
           "AF_INET"
           "AF_INET6"
         ];

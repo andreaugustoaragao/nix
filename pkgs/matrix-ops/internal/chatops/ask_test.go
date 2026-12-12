@@ -2,10 +2,10 @@ package chatops
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,60 +17,77 @@ import (
 type notices chan string
 
 func (n notices) SendMessage(_ context.Context, room, kind, plain, html, root string) (string, error) {
-	n <- room + " " + kind + " " + root + " " + html + plain
+	n <- room + " " + kind + " " + root + " " + plain
 	return "$sent", nil
 }
 
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestAskRooms(t *testing.T) {
+	rooms := []string{"console", "alerts", "briefings", "changes"}
+	now := time.Now()
+	n := make(notices, 4)
+	a := NewAssistant(t.Context(), rooms)
+	b := Bot{Ask: a, Sender: n, AllowedUser: "andre", BotMXID: "bot", ConsoleRoomID: "console"}
+	for _, room := range rooms {
+		called := false
+		a.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			called = true
+			var job struct{ Room, Root, Question, Kind string }
+			if json.NewDecoder(r.Body).Decode(&job) != nil || job.Room != room || job.Root != "$root" || job.Question != "status?" || job.Kind != "ask" {
+				t.Errorf("bad job %+v", job)
+			}
+			return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+		})
+		ev := matrix.RoomEvent{RoomID: room, Sender: "andre", EventID: "$q", ThreadRoot: "$root", OriginServerTS: now.UnixMilli(), MsgType: "m.text", Body: "> <bot> ignored\n\n!ask status?"}
+		if room == "changes" {
+			ev.Body = "status?"
+		}
+		b.HandleEvent(t.Context(), ev, now)
+		if !called {
+			t.Errorf("no admission for %s", room)
+		}
+	}
+	a.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) { return nil, io.EOF })
+	b.HandleEvent(t.Context(), matrix.RoomEvent{RoomID: "alerts", Sender: "andre", EventID: "$q", OriginServerTS: now.UnixMilli(), MsgType: "m.text", Body: "!ask test"}, now)
+	select {
+	case m := <-n:
+		if !strings.Contains(m, "alerts m.notice $q Assistant unavailable") {
+			t.Error(m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no fallback")
+	}
+}
+func TestEvidenceBoundary(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/alerts":
-			io.WriteString(w, `[{"labels":{"alertname":"APDown","device":"upstairs"},"annotations":{"summary":"excluded"}}]`)
-		case "/infer":
-			raw, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(raw), "APDown") || strings.Contains(string(raw), "excluded") || r.Header.Get("Authorization") != "" {
-				t.Error("unexpected model input")
+			io.WriteString(w, `[{"labels":{"alertname":"APDown"},"annotations":{"summary":"excluded"}}]`)
+		case "/loki/api/v1/query_range":
+			if !strings.Contains(r.URL.Query().Get("query"), `\\.\\*`) {
+				t.Error("unescaped search")
 			}
-			io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"Check AP"}}]}`)
+			io.WriteString(w, `{"status":"success","data":{"result":[]}}`)
 		default:
-			http.Error(w, "offline", 503)
+			t.Error("unexpected request")
 		}
 	}))
 	defer srv.Close()
-	rooms := []string{"alerts", "briefings", "changes", "console"}
-	now := time.Now()
-	for _, room := range rooms {
-		n := make(notices, 2)
-		a := NewAssistant(t.Context(), rooms)
-		a.endpoint = srv.URL + "/infer"
-		b := Bot{Ask: a, Sender: n, AllowedUser: "andre", ConsoleRoomID: "console", Backend: clients.NewBackend(srv.URL, srv.URL, srv.URL, "test", srv.URL, "test")}
-		ev := matrix.RoomEvent{RoomID: room, Sender: "andre", EventID: "$q", OriginServerTS: now.UnixMilli(), MsgType: "m.text", Body: "!ask status?"}
-		if room == "changes" {
-			ev.ThreadRoot = "$root"
-			ev.Body = "> <bot> excluded\n\n!ask status?"
-		}
-		if room == "console" {
-			a.endpoint = srv.URL + "/offline"
-		}
-		b.HandleEvent(t.Context(), ev, now)
-		select {
-		case msg := <-n:
-			root, want := "$q", "Check AP"
-			if room == "changes" {
-				root = "$root"
-			}
-			if room == "console" {
-				want = "Local model unavailable"
-			}
-			if !strings.HasPrefix(msg, room+" m.notice "+root+" ") || !strings.Contains(msg, want) {
-				t.Error(msg)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("missing answer")
-		}
+	b := Bot{Backend: clients.NewBackend(srv.URL, srv.URL, srv.URL, "test", srv.URL, "")}
+	run := func(name, q string) string { return b.lookup(t.Context(), name, q, time.Now()) }
+	if answer := run("get_active_alerts", ""); !strings.Contains(answer, "APDown") || strings.Contains(answer, "excluded") {
+		t.Fatal(answer)
+	}
+	if run("execute", "") != "Unknown tool" || !strings.Contains(run("search_logs", "all test"), "Supply") {
+		t.Fatal("unsafe dispatch")
+	}
+	if !strings.Contains(run("search_logs", "maui .*"), "0 matches") {
+		t.Fatal("Loki search")
 	}
 }
-
 func TestAskGuards(t *testing.T) {
 	now := time.Now()
 	b := Bot{Ask: NewAssistant(t.Context(), []string{"alerts", "console"}), AllowedUser: "andre", ConsoleRoomID: "console"}
@@ -90,19 +107,4 @@ func TestAskGuards(t *testing.T) {
 	if len(b.cmdHistory) != 0 {
 		t.Fatal("unauthorized dispatch")
 	}
-}
-
-func TestWorkstationModel(t *testing.T) {
-	if os.Getenv("TEST_WORKSTATION_MODEL") != "1" {
-		t.Skip("opt-in synthetic model test")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	a := NewAssistant(ctx, nil)
-	a.endpoint = "http://127.0.0.1:8080/v1/chat/completions"
-	answer := a.complete(ctx, "Did the update break the internet?", "Synthetic 09:15 MST. Prometheus from maui: WAN probe passed, upstairs AP scrape failed. Alertmanager APDown. Loki unavailable.")
-	if answer == "" {
-		t.Fatal("missing model response")
-	}
-	t.Log(answer)
 }

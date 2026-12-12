@@ -25,6 +25,7 @@ type Sender interface {
 // RoomEvent represents an inbound m.room.message timeline event returned by /sync.
 type RoomEvent struct {
 	ThreadRoot     string
+	ReplyTo        string
 	RoomID         string
 	EventID        string
 	Sender         string
@@ -89,6 +90,11 @@ func (c *Client) WhoAmI(ctx context.Context) (string, error) {
 
 // SendMessage delivers plain + HTML formatted message content to roomID and returns its event_id.
 func (c *Client) SendMessage(ctx context.Context, roomID, msgType, plain, htmlBody, threadRootEventID string) (string, error) {
+	return c.SendTransaction(ctx, roomID, msgType, plain, htmlBody, threadRootEventID, c.nextTxnID())
+}
+
+// SendTransaction lets a durable outbox retry the same Matrix transaction.
+func (c *Client) SendTransaction(ctx context.Context, roomID, msgType, plain, htmlBody, threadRootEventID, txnID string) (string, error) {
 	if strings.TrimSpace(roomID) == "" {
 		return "", fmt.Errorf("empty target roomID")
 	}
@@ -118,7 +124,6 @@ func (c *Client) SendMessage(ctx context.Context, roomID, msgType, plain, htmlBo
 	if err != nil {
 		return "", err
 	}
-	txnID := c.nextTxnID()
 	endpoint := fmt.Sprintf("%s/_matrix/client/v3/rooms/%s/send/m.room.message/%s",
 		c.baseURL, url.PathEscape(roomID), url.PathEscape(txnID))
 
@@ -211,8 +216,11 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 							MsgType  string `json:"msgtype"`
 							Body     string `json:"body"`
 							Relation struct {
-								Type string `json:"rel_type"`
-								ID   string `json:"event_id"`
+								Type  string `json:"rel_type"`
+								Reply struct {
+									ID string `json:"event_id"`
+								} `json:"m.in_reply_to"`
+								ID string `json:"event_id"`
 							} `json:"m.relates_to"`
 						} `json:"content"`
 					} `json:"events"`
@@ -236,6 +244,7 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 			}
 			events = append(events, RoomEvent{
 				ThreadRoot:     root,
+				ReplyTo:        ev.Content.Relation.Reply.ID,
 				RoomID:         rID,
 				EventID:        ev.EventID,
 				Sender:         ev.Sender,

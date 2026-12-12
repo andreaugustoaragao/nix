@@ -303,6 +303,29 @@ in
     };
   };
 
+  # Reverse Unix socket keeps inference off the LAN. Only the monitoring group can connect.
+  systemd.user.services.matrix-model-forward = lib.mkIf isWorkstation {
+    Unit = {
+      Description = "Forward local inference to Matrix Ops on maui";
+      After = [
+        "network-online.target"
+        "local-llm.service"
+      ];
+    };
+    Service =
+      let
+        ssh = "${pkgs.openssh}/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=20 -o ServerAliveCountMax=3";
+        socket = "/run/matrix-model/model.sock";
+      in
+      {
+        ExecStartPre = "${ssh} maui rm -f ${socket}";
+        ExecStart = "${ssh} -o ExitOnForwardFailure=yes -R ${socket}:127.0.0.1:8080 maui chmod 660 ${socket} && exec sleep infinity";
+        Restart = "always";
+        RestartSec = "30s";
+      };
+    Install.WantedBy = [ "default.target" ];
+  };
+
   # Server-side systemd unit — only on workstation. On VM hosts the
   # equivalent role is filled by mac-work's launchd LaunchAgent (see
   systemd.user.services.local-llm = lib.mkIf isWorkstation {

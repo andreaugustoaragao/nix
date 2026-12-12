@@ -71,6 +71,9 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 		return
 	}
 	if ev.Sender == b.BotMXID {
+		if askRoom {
+			b.Ask.observe(b, ev, now)
+		}
 		return
 	}
 	if ev.Sender != b.AllowedUser {
@@ -93,11 +96,30 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 			_, question, _ = strings.Cut(question, "\n\n")
 			question = strings.TrimSpace(question)
 		}
-		if f := strings.Fields(question); len(f) > 0 && strings.EqualFold(f[0], "!ask") {
-			if ev.MsgType == "m.text" && ev.EventID != "" && ev.OriginServerTS > 0 && ev.OriginServerTS <= now.Add(time.Minute).UnixMilli() && b.allowRate(now) {
-				b.Ask.start(b, ev, strings.TrimSpace(question[len(f[0]):]), now)
+		if f := strings.Fields(question); len(f) > 0 {
+			cmd := strings.ToLower(f[0])
+			kind := ""
+			switch cmd {
+			case "!ask":
+				kind = "ask"
+			case "!watch":
+				kind = "watch"
+			case "!stop":
+				kind = "stop"
+			default:
+				if ev.ThreadRoot != "" && !strings.HasPrefix(question, "!") {
+					kind = "ask"
+				}
 			}
-			return
+			if kind != "" {
+				if strings.HasPrefix(cmd, "!") {
+					question = strings.TrimSpace(question[len(f[0]):])
+				}
+				if ev.MsgType == "m.text" && ev.EventID != "" && ev.OriginServerTS > 0 && ev.OriginServerTS <= now.Add(time.Minute).UnixMilli() && len(question) <= 1500 && b.allowRate(now) {
+					b.Ask.submit(b, ev, kind, question)
+				}
+				return
+			}
 		}
 	}
 	if ev.RoomID != b.ConsoleRoomID {
@@ -246,7 +268,7 @@ Bounded audited writes (Phase C):
 Out of scope (SSH + ./bin/netctl only): OPNsense, tamatoa switch, NixOS switches, SOPS secrets.`)
 
 	if b.Ask != nil {
-		plain += "\n\nAll four Ops rooms: !ask <question including device or alert name> (read-only local AI)"
+		plain += "\n\nAll four Ops rooms: !ask <question>, !watch 1h <question>, !stop (in thread)"
 	}
 	h := `<strong>faragao.net ChatOps Commands</strong> (<code>#ops-console</code>)<br/>` +
 		`<pre><code>` + html.EscapeString(plain) + `</code></pre>`
