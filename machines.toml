@@ -6,6 +6,7 @@ fullName = "Andre Aragao"
 hostName = "workstation"
 platform = "x86_64-linux"
 profile = "workstation"
+role = "workstation-dual"
 stateVersion = "25.05"
 wirelessInterface = "wlp12s0"
 bluetooth = true
@@ -15,12 +16,14 @@ desktopShell = "noctalia"
 colorScheme = "gruvbox"
 useFulcrumV2 = true
 useTyler = true
+workUser = "aragao-work"
+workLanAddress = "192.168.10.76"
 
 [machines.prl-dev-vm]
-isWorkMachine = true
 hostName = "prl-dev-vm"
 platform = "aarch64-linux"
 profile = "vm"
+role = "work"
 stateVersion = "25.05"
 bluetooth = false
 lockScreen = false
@@ -31,13 +34,13 @@ useFulcrumV2 = true
 useTyler = true
 # Portrait framebuffer 2160x3840 at Niri scale 1.5 (Retina stays enabled).
 dp2Dimensions = { width = 1440, height = 2560 }
-
 # Dedicated cluster VM. This profile uses system/kubernetes, with its
 # own credentials and no desktop/Home Manager or shared SOPS imports.
 [machines.prl-k8s-vm]
 hostName = "prl-k8s-vm"
 platform = "aarch64-linux"
 profile = "kubernetes"
+role = "work-server"
 stateVersion = "26.05"
 address = "10.211.55.5"
 
@@ -46,6 +49,7 @@ address = "10.211.55.5"
 hostName = "workstation-k8s-vm"
 platform = "x86_64-linux"
 profile = "kubernetes"
+role = "work-server"
 stateVersion = "26.05"
 address = "172.30.75.2"
 
@@ -54,38 +58,40 @@ address = "172.30.75.2"
 hostName = "workstation-worker"
 platform = "x86_64-linux"
 profile = "worker"
+role = "work-server"
 stateVersion = "26.05"
 address = "172.30.76.2"
 colorScheme = "gruvbox"
 
-
 # Remote AI agent coding VM on GCP (Axion ARM64, IAP-only SSH, Vertex AI ADC).
 [machines.gcp-aragao-agent-wk]
-isWorkMachine = true
 hostName = "gcp-aragao-agent-wk"
 platform = "aarch64-linux"
 profile = "gcp-agent"
+role = "work-server"
 stateVersion = "26.05"
 colorScheme = "gruvbox"
+
 # Same shape as prl-dev-vm, but runs under VMware Fusion on Apple
 # Silicon (mac-work). The hypervisor split lives entirely in
 # hardware/<host>/hardware-configuration.nix — vmw_pvscsi/vmxnet3 and
 # virtualisation.vmware.guest replace the Parallels guest agent.
 [machines.vmw-dev-vm]
-isWorkMachine = true
 hostName = "vmw-dev-vm"
 platform = "aarch64-linux"
 profile = "vm"
+role = "work"
 stateVersion = "25.05"
 bluetooth = false
 lockScreen = false
-autoLogin = true
+autoLogin = false
 useDms = true
 
 [machines.tala]
 hostName = "tala"
 platform = "x86_64-linux"
 profile = "server"
+role = "personal-server"
 stateVersion = "25.05"
 bluetooth = false
 lockScreen = false
@@ -96,6 +102,7 @@ useDms = false
 hostName = "maui"
 platform = "x86_64-linux"
 profile = "maui"
+role = "personal-server"
 stateVersion = "24.05"
 
 # Work-issued MacBook (Apple Silicon). Built with nix-darwin instead of
@@ -103,16 +110,18 @@ stateVersion = "24.05"
 # a sentinel: system/ modules are not imported, so the legacy
 # isWorkstation/isVm/isServer booleans all stay false.
 [machines.mac-work]
-isWorkMachine = true
 hostName = "mac-work"
 platform = "aarch64-darwin"
 profile = "darwin"
+role = "work"
 stateVersion = "25.11"
 colorScheme = "gruvbox"
 bluetooth = false
 lockScreen = false
 autoLogin = false
 useDms = false
+# Optional reserved LAN IP (e.g. "192.168.10.XX") for narrowing
+# workstation-worker SSH forwarding once pinned via DHCP reservation.
 # Declarative Homebrew casks. nix-darwin runs `brew install/upgrade` to
 # match this list on every activation. Homebrew itself must be installed
 # manually once (see https://brew.sh) — nix-darwin does not bootstrap it.

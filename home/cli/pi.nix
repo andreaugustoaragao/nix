@@ -2,10 +2,10 @@
   config,
   lib,
   pkgs,
-  personalOnly,
   osConfig ? { },
   isServer ? false,
   isCloudAgent ? false,
+  isBuildWorker ? false,
   appearance,
   ...
 }:
@@ -691,31 +691,37 @@ in
     # ANTHROPIC_API_KEY (fish-exported from /run/secrets); the LiteLLM
     # wildcard includes the complete shared WebAI catalog. The local wildcard
     # selects Qwen3.6 on the workstation and Bonsai 2 on VM hosts using mac-work.
-    services.piModels.enabledModels = [
-      "anthropic/claude-opus-4-7"
-    ]
-    ++ lib.optionals (!personalOnly && (!isServer || isCloudAgent)) [ "litellm/*" ]
-    ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
+    services.piModels.enabledModels =
+      lib.optionals config.my.role.isPersonal [ "anthropic/claude-opus-4-7" ]
+      ++ lib.optionals (config.my.role.isWork && (!isServer || isCloudAgent || isBuildWorker)) [
+        "litellm/*"
+      ]
+      ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
 
-    services.piModels.defaultModel = lib.mkIf (
-      !personalOnly && (!isServer || isCloudAgent)
-    ) "litellm/gpt-6.2-sol";
+    services.piModels.defaultModel =
+      if config.my.role.isWork && (!isServer || isCloudAgent || isBuildWorker) then
+        "litellm/gpt-6.2-sol"
+      else if config.my.role.isPersonal && (config.services.piModels.providers ? llama-cpp) then
+        "llama-cpp/qwen4-35b-a3b-local"
+      else
+        null;
 
-    services.piModels.modelThinkingLevels = lib.mkIf (!personalOnly && (!isServer || isCloudAgent)) {
-      "litellm/gpt-6.2-sol" = "high";
-    };
+    services.piModels.modelThinkingLevels =
+      lib.mkIf (config.my.role.isWork && (!isServer || isCloudAgent || isBuildWorker))
+        {
+          "litellm/gpt-6.2-sol" = "high";
+        };
     assertions = [
       {
         assertion =
           !(
-            personalOnly
+            config.my.role.isPersonal
             && (config.services.piModels.providers ? llama-cpp)
             && config.services.piModels.defaultModel == null
           );
-        message = "A personal-only host with local LLM must explicitly select its Pi default model.";
+        message = "A personal host with local LLM must explicitly select its Pi default model.";
       }
     ];
-
     # Global pi context file. Loaded into every pi session's system prompt.
     # See: pi-coding-agent/README.md (Context Files).
     home.file.".pi/agent/AGENTS.md".text = ''
@@ -723,8 +729,7 @@ in
       offer concrete scope instead (files touched, comparable prior work,
       decision points, unknowns).
     ''
-    + import ./browser-instructions.nix;
-
+    + import ./browser-instructions.nix { inherit (config.my.role) isWork; };
     # Pi skill: exploratory frontend testing powered by Tyler (progressive-disclosure MCP).
     home.file.".pi/agent/skills/explore-frontend/SKILL.md".text = ''
       ---

@@ -1,6 +1,11 @@
-{ pkgs, ... }:
-
 {
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+lib.mkIf config.my.role.isWork {
   home.packages = [
     (pkgs.writeShellScriptBin "bw-query" ''
       #!/usr/bin/env bash

@@ -1,6 +1,7 @@
 {
   pkgs,
   config,
+  lib,
   inputs,
   isWorkstation,
   isDarwinHost ? false,
@@ -576,7 +577,7 @@ let
 
   callRecorderV2 = inputs.call-recorder.packages.${pkgs.stdenv.hostPlatform.system}.default;
 in
-{
+lib.mkIf config.my.role.isWork {
   home.packages = [
     callRecorderV2
     (pkgs.writeShellScriptBin "record-call" ''

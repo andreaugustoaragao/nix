@@ -5,11 +5,11 @@ The shared coding-agent stack, skill distribution, parity contracts, automated b
 ## Agent Stack
 
 **Agent Harness**:
-The coding-agent runtimes, pinned binaries, model routing, hooks, and managed instructions shared across `prl-dev-vm`, `workstation`, and `workstation-worker`. The workstation and dev VM run Grok Build for `grok`, `agent`, and `cursor-agent`. The worker uses the Cursor CLI.
+The coding-agent runtimes, pinned binaries, model routing, hooks, and managed instructions shared across `prl-dev-vm`, the `workstation` Work User (`aragao-work`), and `workstation-worker`. The dev VM and `workstation` Work User run Grok Build for `grok`, `agent`, and `cursor-agent`; the worker uses the Cursor CLI.
 _Avoid_: AI tools, CLI agents
 
 **Parity Contract**:
-The flake evaluation check (`agent-desktop-parity`) verifies shared skills, instructions, model defaults, settings, and versions for the shared runtimes. It also verifies Grok Build parity across the two desktops and the worker's Cursor CLI.
+The flake evaluation check (`agent-desktop-parity`) verifies shared skills, instructions, model defaults, settings, and versions for `prl-dev-vm`, `aragao-work` on `workstation`, and `workstation-worker`, while keeping personal accounts free of work credentials and skills.
 _Avoid_: sync check, config match
 
 **Portable Skill**:
@@ -33,11 +33,11 @@ _Avoid_: manual browser mode, visible browser
 ## Knowledge & Work Tooling
 
 **Shared Vault**:
-The `vault-v2` semantic/graph knowledge store and MCP server (`my.vaultV2`) shared across agents on Work Machines, separate from legacy notes sync.
+The `vault-v2` semantic/graph knowledge store and MCP server (`my.vaultV2`) shared across agents in graphical Work Contexts, separate from legacy notes sync.
 _Avoid_: notes repo, obsidian vault
 
 **Fulcrum**:
-The work-machine application suite (`fulcrum-src` flake input) providing `fulcrum-app`, `fulcrum-vault-v2`, and the `work-intake` Go CLI + Herdr mod.
+The Work Context application suite (`fulcrum-src` flake input) providing `fulcrum-app`, `fulcrum-vault-v2`, and the `work-intake` Go CLI + Herdr mod.
 _Avoid_: work app, intake dashboard
 
 **Local Scratch**:

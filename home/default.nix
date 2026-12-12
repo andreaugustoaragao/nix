@@ -2,7 +2,8 @@
   config,
   lib,
   owner,
-  personalOnly,
+  workUser ? "aragao-work",
+  isDualWorkstation ? false,
   isServer ? false,
   # Comes from flake.nix specialArgs. Using pkgs.stdenv.hostPlatform here
   # would recurse: imports must evaluate before _module.args resolves pkgs.
@@ -11,9 +12,13 @@
   ...
 }:
 
+let
+  effectiveUser = if isDualWorkstation && config.my.role.isWork then workUser else owner.name;
+in
 {
-  # Import LazyVim configuration
+  # Import role schema and LazyVim configuration
   imports = [
+    ./role.nix
     ./appearance
     ./cli
     ./fonts.nix
@@ -35,8 +40,8 @@
   ];
 
   home = {
-    username = owner.name;
-    homeDirectory = "${homePrefix}/${owner.name}";
+    username = lib.mkDefault effectiveUser;
+    homeDirectory = lib.mkDefault "${homePrefix}/${effectiveUser}";
     stateVersion = "24.11"; # Auto-rebuild test
 
     # Prioritize ~/.local/bin in PATH
@@ -47,11 +52,13 @@
     activation = {
       # Ensure project directories are created via Home Manager activation
       createProjectDirs = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        # Create project directories
-        ${lib.optionalString (!personalOnly) ''
+        # Create project directories scoped to the user role context
+        ${lib.optionalString config.my.role.isWork ''
           $DRY_RUN_CMD mkdir -p "${config.home.homeDirectory}/projects/work"
         ''}
-        $DRY_RUN_CMD mkdir -p "${config.home.homeDirectory}/projects/personal"
+        ${lib.optionalString config.my.role.isPersonal ''
+          $DRY_RUN_CMD mkdir -p "${config.home.homeDirectory}/projects/personal"
+        ''}
         echo "Created project directories"
       '';
 
@@ -103,9 +110,11 @@
 
     extraConfig = {
       PROJECTS = "${config.home.homeDirectory}/projects";
+    }
+    // lib.optionalAttrs config.my.role.isPersonal {
       PERSONAL = "${config.home.homeDirectory}/projects/personal";
     }
-    // lib.optionalAttrs (!personalOnly) {
+    // lib.optionalAttrs config.my.role.isWork {
       WORK = "${config.home.homeDirectory}/projects/work";
     };
   };

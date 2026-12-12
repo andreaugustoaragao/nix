@@ -2,27 +2,40 @@
   pkgs,
   lib,
   owner,
-  hostName,
-  personalOnly,
+  workUser,
+  isDualWorkstation,
   ...
 }:
 
 {
-  users.users.${owner.name} = {
-    isNormalUser = true;
-    description = owner.fullName;
-    extraGroups = [
-      "wheel"
-      "audio"
-      "video"
-      "input"
-      "lp"
-      "scanner"
-    ]
-    ++ lib.optional (hostName != "prl-dev-vm" && hostName != "workstation" && !personalOnly) "docker";
-    shell = pkgs.zsh;
+  users.users = {
+    ${owner.name} = {
+      uid = 1000;
+      isNormalUser = true;
+      homeMode = "0700";
+      description = owner.fullName;
+      extraGroups = [
+        "wheel"
+        "audio"
+        "video"
+        "input"
+        "lp"
+        "scanner"
+      ];
+      shell = pkgs.zsh;
+    };
+  }
+  // lib.optionalAttrs isDualWorkstation {
+    ${workUser} = {
+      uid = 1001;
+      isNormalUser = true;
+      linger = true;
+      homeMode = "0700";
+      description = "${owner.fullName} (Work)";
+      extraGroups = [ ];
+      shell = pkgs.zsh;
+    };
   };
-
   programs = {
     zsh.enable = true;
     command-not-found.enable = false;
@@ -38,18 +51,8 @@
   security.sudo = {
     enable = true;
     wheelNeedsPassword = true;
-    extraConfig =
-      if hostName == "prl-dev-vm" || hostName == "workstation" || hostName == "tala" || personalOnly then
-        ''
-          # Automatic builds run unprivileged. Activation requires sudo
-          # authentication, even when the flake path is fixed.
-          Defaults timestamp_timeout=5
-        ''
-      else
-        ''
-          Defaults timestamp_timeout=60
-          # Other hosts retain their existing policy until migrated.
-          ${owner.name} ALL=(ALL) NOPASSWD: /run/current-system/sw/bin/nixos-rebuild
-        '';
+    extraConfig = ''
+      Defaults timestamp_timeout=5
+    '';
   };
 }

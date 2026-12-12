@@ -3,7 +3,7 @@
   pkgs,
   wallpapers,
   displays,
-  personalOnly,
+  isPersonalContext ? false,
   lockScreen,
   appearance ? null,
   homeDirectory ? null,
@@ -13,6 +13,7 @@
   landscapeWidth ? 3072.0,
   landscapeHeight ? 1728.0,
   allowEmptyPassword ? false,
+  showRebuild ? true,
 }:
 let
   barScale = 0.825;
@@ -134,8 +135,9 @@ lib.recursiveUpdate
         inherit
           lib
           displays
-          personalOnly
+          isPersonalContext
           showTemperatures
+          showRebuild
           ;
       })
       (

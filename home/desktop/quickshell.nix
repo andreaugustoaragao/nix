@@ -3,7 +3,6 @@
   pkgs,
   lib,
   hostName,
-  personalOnly,
   inputs,
   unstable-pkgs,
   wallpapers,
@@ -127,8 +126,7 @@ let
     # icon-click toggles mute. Sits next to the control-center button.
     volumeSlider = ./dms-plugins/volume-slider;
   }
-  // lib.optionalAttrs (!personalOnly) { recordCall = ./dms-plugins/record-call; };
-
+  // lib.optionalAttrs config.my.role.isWork { recordCall = ./dms-plugins/record-call; };
   # `danksearch` is the indexed filesystem search backend DMS's launcher
   # uses. Not in nixpkgs, so we build from upstream against a pinned rev.
   danksearch = pkgs.buildGoModule {
@@ -263,7 +261,7 @@ let
             // {
               rightWidgets = builtins.filter (
                 w:
-                !(personalOnly && w.id == "recordCall")
+                !(config.my.role.isPersonal && w.id == "recordCall")
                 && !(builtins.elem w.id [
                   "thermalMonitor"
                   "gpuTemp"
@@ -333,7 +331,7 @@ let
 
   desiredPluginSettings = {
     recordCall = {
-      enabled = !personalOnly;
+      enabled = config.my.role.isWork;
     };
     memoryUsageBar = {
       enabled = true;

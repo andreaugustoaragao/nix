@@ -9,6 +9,7 @@
 }:
 
 let
+  isLocalServer = isWorkstation && (config.my.role.isPersonal or true);
   # Model identity is unified across workstation (Strata HIP gfx1100,
   # Qwen4-35B-A3B-UD-IQ4_XS + PLE-Q8_0 + Q8_0 MTP + elastic GPU vision)
   # and mac-work / dev VMs (Strata Metal in darwin/services/local-llm.nix).
@@ -241,8 +242,7 @@ in
       # Server-side wrappers only ship where the server actually runs.
       # On VM hosts these are no-ops at best and misleading at worst
       # (`local-llm-logs` would tail a non-existent journal unit).
-      lib.optionals isWorkstation [
-        strata
+      lib.optionals isLocalServer [
         (pkgs.writeShellScriptBin "local-llm-download" ''
           set -euo pipefail
 
@@ -351,15 +351,13 @@ in
         '')
       ];
 
-    sessionVariables = lib.optionalAttrs isWorkstation {
+    sessionVariables = lib.optionalAttrs isLocalServer {
       LOCAL_STRATA = "${strata}";
     };
 
-    # Workstation also owns the model-store directory; client hosts
-    # don't need it. The models.json contribution is unconditional
-    # (every host with this module gets a llama-cpp entry pointing
-    # either at 127.0.0.1 or mac-work.local).
-    file = lib.optionalAttrs isWorkstation {
+    # Workstation personal user owns the model-store directory and server;
+    # work user and VM client hosts consume 127.0.0.1:8080 or mac-work.local.
+    file = lib.optionalAttrs isLocalServer {
       ".local/share/llm/models/.keep".text = "";
     };
   };
@@ -418,7 +416,7 @@ in
   # Server-side systemd unit — only on workstation. On VM hosts the
   # equivalent role is filled by mac-work's launchd LaunchAgent (see
   # darwin/services/local-llm.nix).
-  systemd.user.services.local-llm = lib.mkIf isWorkstation {
+  systemd.user.services.local-llm = lib.mkIf isLocalServer {
     Unit = {
       Description = "Local Strata coding model server (Qwen4-35B-A3B HIP gfx1100)";
       After = [ "network-online.target" ];

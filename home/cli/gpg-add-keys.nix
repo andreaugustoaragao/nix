@@ -1,7 +1,11 @@
-{ pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
-  # Create a script to preload GPG keys into the agent cache
   home.packages = [
     (pkgs.writeShellApplication {
       name = "gpg-add-keys";
@@ -96,21 +100,26 @@
         PERSONAL_PASSPHRASE="/run/secrets/gpg_passphrase_personal"
         WORK_PASSPHRASE="/run/secrets/gpg_passphrase_work"
 
-        # Work email comes from sops too (employer-revealing).
-        WORK_EMAIL_FILE="/run/secrets/git_email_work"
-        if WORK_EMAIL=$(get_sops_value "$WORK_EMAIL_FILE"); then
-          :
-        else
-          WORK_EMAIL=""
-          echo "-- Work email secret missing; will skip work-key preset"
-        fi
+        ${lib.optionalString config.my.role.isWork ''
+          # Work email comes from sops too (employer-revealing).
+          WORK_EMAIL_FILE="/run/secrets/git_email_work"
+          if WORK_EMAIL=$(get_sops_value "$WORK_EMAIL_FILE"); then
+            :
+          else
+            WORK_EMAIL=""
+            echo "-- Work email secret missing; will skip work-key preset"
+          fi
+        ''}
 
         echo "Presetting GPG passphrases..."
-        preset_key "andrearag@gmail.com" "personal" "$PERSONAL_PASSPHRASE"
-        if [[ -n "$WORK_EMAIL" ]]; then
-          preset_key "$WORK_EMAIL" "work" "$WORK_PASSPHRASE"
-        fi
-
+        ${lib.optionalString config.my.role.isPersonal ''
+          preset_key "andrearag@gmail.com" "personal" "$PERSONAL_PASSPHRASE"
+        ''}
+        ${lib.optionalString config.my.role.isWork ''
+          if [[ -n "$WORK_EMAIL" ]]; then
+            preset_key "$WORK_EMAIL" "work" "$WORK_PASSPHRASE"
+          fi
+        ''}
         # Show cache status
         echo ""
         cached_count=$(gpg-connect-agent 'keyinfo --list' /bye 2>/dev/null | grep -c "KEYINFO" || echo "0")

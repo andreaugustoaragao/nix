@@ -8,13 +8,15 @@
 #      outside the Vault Directory as an explicit rollback backup until operator removal.
 {
   config,
-  osConfig,
+  osConfig ? { },
   lib,
   pkgs,
   hostName ? "prl-dev-vm",
   ...
 }:
 let
+  runtimeUid = osConfig.users.users.${config.home.username}.uid or 1000;
+  defaultRuntimeDir = "/run/user/${toString runtimeUid}";
   cfg = config.my.vaultV2;
   vaultSocket = "${cfg.runtimeDir}/shared-vault-v2/api.sock";
   schedulerSocket = "${cfg.runtimeDir}/ai-task-scheduler/api.sock";
@@ -395,7 +397,7 @@ in
     };
     runtimeDir = lib.mkOption {
       type = lib.types.str;
-      default = "/run/user/1000";
+      default = defaultRuntimeDir;
     };
     onnxruntimeLib = lib.mkOption {
       type = lib.types.str;

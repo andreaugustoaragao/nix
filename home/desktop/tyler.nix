@@ -423,10 +423,9 @@ in
 
         vault = {
           server_url = "https://vw.faragao.net";
-          email = "andre@faragao.net";
+          email = if config.my.role.isWork then "aragao@avaya.com" else "andre@faragao.net";
           auto_lock_minutes = 15;
         };
-
         tabs.tree = {
           enabled = true;
         };
@@ -533,7 +532,7 @@ in
         name = "Tyler";
         genericName = "Web Browser";
         comment = "Keyboard-first, tiling-WM-friendly browser";
-        exec = "tyler --new-window %u";
+        exec = "tyler --profile=${if config.my.role.isWork then "work" else "personal"} --new-window %u";
         icon = "tyler";
         terminal = false;
         type = "Application";
@@ -560,7 +559,7 @@ in
           "x-scheme-handler/unknown"
         ];
         settings = {
-          StartupWMClass = "tyler-personal";
+          StartupWMClass = "tyler-${if config.my.role.isWork then "work" else "personal"}";
           TryExec = "tyler";
         };
         actions.new-private-window = {

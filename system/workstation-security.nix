@@ -2,11 +2,14 @@
   config,
   lib,
   owner,
+  workUser,
   ...
 }:
 let
   sudo = config.security.sudo;
   passwordRequired = command: !(builtins.isAttrs command && builtins.elem "NOPASSWD" command.options);
+  workHome = config.home-manager.users.${workUser};
+  personalHome = config.home-manager.users.${owner.name};
 in
 {
   # Rex Mobile needs the standard SHA-256 MAC for its SSH connection.
@@ -19,7 +22,6 @@ in
 
   systemd = {
     sockets.docker = lib.mkIf config.virtualisation.docker.enable {
-      # NixOS leaves active sockets open; tmpfiles applies permissions immediately.
       socketConfig = {
         SocketMode = lib.mkForce "0600";
         SocketGroup = lib.mkForce "root";
@@ -51,6 +53,24 @@ in
     {
       assertion = !(builtins.elem "docker" config.users.users.${owner.name}.extraGroups);
       message = "Workstation development uses rootless Docker; the desktop user must not control the rootful socket.";
+    }
+    {
+      assertion =
+        !(builtins.elem "wheel" config.users.users.${workUser}.extraGroups)
+        && !(builtins.elem "docker" config.users.users.${workUser}.extraGroups)
+        && !(builtins.elem "vault-access" config.users.users.${workUser}.extraGroups);
+      message = "Workstation work user must remain unprivileged (no wheel, docker, or vault-access membership).";
+    }
+    {
+      assertion = config.security.pki.certificateFiles == [ ];
+      message = "Workstation system PKI must not install corporate MITM CAs globally.";
+    }
+    {
+      assertion =
+        !(config.services.howdy.enable or false)
+        && !(personalHome.my.noctalia.allowEmptyPassword or false)
+        && !(workHome.my.noctalia.allowEmptyPassword or false);
+      message = "Workstation lockscreens must disable Howdy RGB webcam unlock and allow_empty_password.";
     }
   ];
 }

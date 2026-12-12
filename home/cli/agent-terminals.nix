@@ -2,6 +2,8 @@
   lib,
   pkgs,
   isServer ? false,
+  isBuildWorker ? false,
+  isCloudAgent ? false,
   ...
 }:
 
@@ -92,7 +94,7 @@ in
     }
   ];
 
-  xdg.configFile = lib.mkIf (!isServer) {
+  xdg.configFile = lib.mkIf (!isServer || isBuildWorker || isCloudAgent) {
     "herdr-core/config.toml" = {
       force = true;
       source = (pkgs.formats.toml { }).generate "herdr-core-config.toml" {

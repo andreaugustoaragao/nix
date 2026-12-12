@@ -2,6 +2,7 @@
   pkgs,
   vmHome,
   workstationHome,
+  workstationPersonalHome,
   workerHome,
 }:
 let
@@ -23,8 +24,10 @@ let
     lib.all (root: lib.all (name: builtins.hasAttr "${root}/${name}" home.home.file) skills) roots;
   normalize =
     value:
-    lib.concatStrings (
-      lib.filter builtins.isString (builtins.split "/nix/store/[a-z0-9]{32}-" (builtins.toJSON value))
+    builtins.replaceStrings [ "/home/aragao-work" ] [ "/home/aragao" ] (
+      lib.concatStrings (
+        lib.filter builtins.isString (builtins.split "/nix/store/[a-z0-9]{32}-" (builtins.toJSON value))
+      )
     );
   same = project: lib.all (home: normalize (project home) == normalize (project vmHome)) homes;
   managedFiles =
@@ -230,6 +233,16 @@ assert lib.assertMsg
     && !(builtins.hasAttr ".cursor/skills/avaya-infinity-video" workerHome.home.file)
   )
   "Desktop hosts must install avaya-infinity-video with all runtime wrappers; worker omits both skill and runtime.";
+assert lib.assertMsg
+  (
+    hasPortableSkills workstationPersonalHome
+    && !(builtins.hasAttr ".agents/skills/vault-companion" workstationPersonalHome.home.file)
+    && !(builtins.hasAttr ".cursor/skills/vault-companion" workstationPersonalHome.home.file)
+    && !(builtins.hasAttr ".agents/skills/avaya-infinity-video" workstationPersonalHome.home.file)
+    && !(builtins.hasAttr ".cursor/skills/avaya-infinity-video" workstationPersonalHome.home.file)
+    && !(workstationPersonalHome.services.piModels.providers ? litellm)
+  )
+  "Workstation personal user keeps shared portable skills without work-only vault-companion, avaya-infinity-video, or litellm.";
 pkgs.runCommand "check-agent-harness-parity" { } ''
   touch "$out"
 ''

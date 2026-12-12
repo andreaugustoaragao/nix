@@ -15,7 +15,7 @@ set -euo pipefail
 #     [--repo /path/to/repo] \
 #     [--hostname myhost] \
 #     [--sops-yaml .sops.yaml] \
-#     [--secrets-file secrets/secrets.yaml] \
+#     [--secrets-file secrets/personal.yaml] \
 #     [--no-updatekeys]
 #
 # Defaults:
@@ -23,8 +23,7 @@ set -euo pipefail
 #   repo:          git rev-parse --show-toplevel || pwd
 #   hostname:      hostnamectl --static || hostname -s || hostname
 #   sops-yaml:     $REPO/.sops.yaml
-#   secrets-file:  $REPO/secrets/secrets.yaml
-
+#   secrets-file:  $REPO/secrets/hosts/<hostname>.yaml
 KEYFILE="/var/lib/sops-nix/key.txt"
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 HOSTNAME="$(hostnamectl --static 2>/dev/null || hostname -s 2>/dev/null || hostname 2>/dev/null)"
@@ -57,9 +56,8 @@ if [[ -z "$SOPS_YAML" ]]; then
   SOPS_YAML="$REPO/.sops.yaml"
 fi
 if [[ -z "$SECRETS_FILE" ]]; then
-  SECRETS_FILE="$REPO/secrets/secrets.yaml"
+  SECRETS_FILE="$REPO/secrets/hosts/${HOSTNAME}.yaml"
 fi
-
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
     echo "Missing required command: $1" >&2

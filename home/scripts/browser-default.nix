@@ -1,9 +1,9 @@
 {
+  config,
   useTyler ? false,
   pkgs,
   ...
 }:
-
 {
   home.packages = [
     (pkgs.writeShellScriptBin "browser-default" (
@@ -21,9 +21,9 @@
             url="$2"
             exec tyler --profile="$profile" "$url"
           elif [[ $# -eq 1 ]]; then
-            exec tyler --profile=personal "$1"
+            exec tyler --profile=${if config.my.role.isWork then "work" else "personal"} "$1"
           else
-            exec tyler --profile=personal
+            exec tyler --profile=${if config.my.role.isWork then "work" else "personal"}
           fi
         ''
       else
@@ -40,9 +40,11 @@
             url="$2"
             exec brave --profile-directory="$profile" "$url"
           elif [[ $# -eq 1 ]]; then
-            exec brave --profile-directory=Personal "$1"
+            exec brave --profile-directory=${if config.my.role.isWork then "Work" else "Personal"} "$1"
           else
-            exec brave --profile-directory=Personal brave://newtab/
+            exec brave --profile-directory=${
+              if config.my.role.isWork then "Work" else "Personal"
+            } brave://newtab/
           fi
         ''
     ))

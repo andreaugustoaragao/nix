@@ -1194,8 +1194,9 @@ let
   bridgePort = 4243;
   bridgeLanPort = 4244;
   release = ''["KeyScrollLock"]'';
+  isWork = config.my.role.isWork or true;
   role =
-    if hostName == "workstation" then
+    if hostName == "workstation" && isWork then
       "listen"
     else if hostName == "prl-dev-vm" then
       "dial"

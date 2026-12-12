@@ -9,13 +9,9 @@ let
   identity = "/home/.worker-identity";
   encrypted = ../../secrets/workers + "/workstation-worker.yaml";
   ready = builtins.pathExists encrypted;
-  credentialNames = builtins.filter (name: name != "anthropic_api_key") (
-    builtins.fromJSON (builtins.readFile ../../secrets/workers/credential-names.json)
-  );
+  credentialNames = builtins.fromJSON (builtins.readFile ../../secrets/workers/credential-names.json);
   sshPaths = {
-    ssh_key_github_personal = "/home/${owner.name}/.ssh/id_rsa_personal";
     ssh_key_github_work = "/home/${owner.name}/.ssh/id_rsa_work";
-    ssh_pubkey_github_personal = "/home/${owner.name}/.ssh/id_rsa_personal.pub";
     ssh_pubkey_github_work = "/home/${owner.name}/.ssh/id_rsa_work.pub";
   };
 in
@@ -43,7 +39,6 @@ in
         //
           lib.optionalAttrs
             (builtins.elem name [
-              "gpg_key_personal"
               "gpg_key_work"
             ])
             {

@@ -5,9 +5,12 @@
   owner,
   hostName,
   stateVersion,
+  macWorkLanAddress,
   ...
 }:
 let
+  workerClientCidr =
+    if macWorkLanAddress != null then "${macWorkLanAddress}/32" else "192.168.10.0/24";
   keys =
     role:
     map (host: lib.fileContents (../../secrets/workers/clients + "/${role}-${host}.pub")) [
@@ -82,7 +85,10 @@ let
   '';
 in
 {
-  imports = [ ./identity.nix ];
+  imports = [
+    ../security-base.nix
+    ./identity.nix
+  ];
   nixpkgs.config.allowUnfree = true;
   networking = {
     inherit hostName;
@@ -93,7 +99,7 @@ in
       allowedTCPPorts = [ ];
       extraCommands = ''
         iptables -A nixos-fw -s 172.30.76.1/32 -p tcp --dport 22 -j nixos-fw-accept
-        iptables -A nixos-fw -s 192.168.10.0/24 -p tcp --dport 22 -j nixos-fw-accept
+        iptables -A nixos-fw -s ${workerClientCidr} -p tcp --dport 22 -j nixos-fw-accept
       '';
     };
   };
@@ -224,6 +230,14 @@ in
       enable = true;
       package = pkgs.docker_29;
       setSocketVariable = true;
+      extraPackages = [ pkgs.systemd ];
+      daemon.settings = {
+        log-driver = "local";
+        default-runtime = "runc-rootless";
+        runtimes.runc-rootless.path = "${
+          pkgs.callPackage ../../pkgs/rootless-runc.nix { inherit (pkgs) docker_29; }
+        }/bin/runc";
+      };
     };
   };
   programs = {

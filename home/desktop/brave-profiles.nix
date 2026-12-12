@@ -2,7 +2,6 @@
   config,
   pkgs,
   lib,
-  personalOnly,
   ...
 }:
 # Reproducible Brave profile bring-up. Used on both Linux and macOS.
@@ -52,10 +51,8 @@ let
   # Single source of truth. Directory name == display name == the
   # value passed as `profile = ...` in home/desktop/web-apps-data.nix.
   profileNames = [
-    "Personal"
-  ]
-  ++ lib.optional (!personalOnly) "Work";
-
+    (if config.my.role.isWork then "Work" else "Personal")
+  ];
   # Seed Preferences. Brave rewrites this file constantly while
   # running, but it reads what's on disk at startup, so a fresh profile
   # picks up these as initial values. profile.name pins the picker
@@ -111,7 +108,7 @@ let
           # last_used picks which profile opens when Brave is launched
           # with no --profile-directory flag. Personal feels like the
           # safer default given the web-app split.
-          last_used = "Personal";
+          last_used = if config.my.role.isWork then "Work" else "Personal";
         };
       }
       // lib.optionalAttrs (!isDarwin) {

@@ -2,7 +2,6 @@
   config,
   pkgs,
   lib,
-  personalOnly,
   hostName,
   isVm ? false,
   ...
@@ -13,15 +12,17 @@ let
   term = import ./default-terminal.nix { inherit isVm; };
   bookmarkDefaults = pkgs.writeText "gtk-bookmarks-defaults" ''
     file://${config.home.homeDirectory}/downloads downloads
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString config.my.role.isWork ''
       file://${config.home.homeDirectory}/projects/work work
     ''}
-    file://${config.home.homeDirectory}/projects/personal personal
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString config.my.role.isPersonal ''
+      file://${config.home.homeDirectory}/projects/personal personal
+    ''}
+    ${lib.optionalString config.my.role.isWork ''
       file://${config.home.homeDirectory}/projects/work/notes notes
     ''}
     file://${config.home.homeDirectory}/pictures/screenshots screenshots
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString config.my.role.isWork ''
       file://${config.home.homeDirectory}/projects/work/infinity-core infinity-core
     ''}
   '';
@@ -64,11 +65,12 @@ in
   home.activation.configureThunar = lib.mkIf enableThunar (
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       # Create project directories if they don't exist
-      ${lib.optionalString (!personalOnly) ''
+      ${lib.optionalString config.my.role.isWork ''
         mkdir -p "${config.home.homeDirectory}/projects/work"
       ''}
-      mkdir -p "${config.home.homeDirectory}/projects/personal"
-      echo "Created project directories"
+      ${lib.optionalString config.my.role.isPersonal ''
+        mkdir -p "${config.home.homeDirectory}/projects/personal"
+      ''}
 
       # Configure Thunar via xfconf-query during home-manager activation
       if command -v xfconf-query >/dev/null 2>&1; then

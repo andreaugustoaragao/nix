@@ -96,21 +96,7 @@ in
       externalInterface = "enp5s0f0";
       internalInterfaces = [ "k3s-tap" ];
       internalIPs = [ "172.30.75.0/30" ];
-      forwardPorts =
-        map
-          (port: {
-            proto = "tcp";
-            sourcePort = port;
-            destination = "172.30.75.2:${toString port}";
-            loopbackIPs = [ "192.168.10.75" ];
-          })
-          [
-            80
-            443
-            6443
-          ];
     };
-    # The guest can receive replies, but cannot initiate connections to host services.
     networking.firewall.extraCommands = ''
       iptables -I nixos-fw -i k3s-tap -m conntrack --ctstate NEW -j nixos-fw-refuse
     '';

@@ -3,341 +3,244 @@
   pkgs,
   lib,
   owner,
-  isServer,
+  workUser,
   hostName,
+  isPersonalRole,
+  isWorkRole,
+  isPersonalServer,
+  isDualWorkstation,
   ...
 }:
 
+let
+  hostSopsFile =
+    if isPersonalServer then ../secrets/tala.yaml else ../secrets/hosts + "/${hostName}.yaml";
+  personalOwner = owner.name;
+  workOwner = if isDualWorkstation then workUser else owner.name;
+  personalSecrets = lib.optionalAttrs (isPersonalRole || isDualWorkstation) {
+    "ssh_key_github_personal" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+      path = "/home/${personalOwner}/.ssh/id_rsa_personal";
+    };
+    "ssh_pubkey_github_personal" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0444";
+      path = "/home/${personalOwner}/.ssh/id_rsa_personal.pub";
+    };
+    "ssh_passphrase_personal" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "gpg_key_personal" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "gpg_passphrase_personal" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "open_ai_key" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "anthropic_api_key" = {
+      sopsFile = ../secrets/personal.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+    };
+  };
+  workSecrets = lib.optionalAttrs (isWorkRole || isDualWorkstation) {
+    "ssh_key_github_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+      path = "/home/${workOwner}/.ssh/id_rsa_work";
+    };
+    "ssh_pubkey_github_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0444";
+      path = "/home/${workOwner}/.ssh/id_rsa_work.pub";
+    };
+    "ssh_passphrase_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "gpg_key_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "gpg_passphrase_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "litellm_api_key" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "litellm_base_url" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "git_email_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "vault_email_work" = {
+      sopsFile = ../secrets/work.yaml;
+      owner = workOwner;
+      group = "users";
+      mode = "0400";
+    };
+  };
+  hostSecrets = {
+    "user_password" = {
+      sopsFile = hostSopsFile;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+      neededForUsers = true;
+    };
+    "root_password" = {
+      sopsFile = hostSopsFile;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+      neededForUsers = true;
+    };
+  }
+  // lib.optionalAttrs isDualWorkstation {
+    "work_user_password" = {
+      sopsFile = hostSopsFile;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+      neededForUsers = true;
+    };
+  }
+  // lib.optionalAttrs (isPersonalRole || isPersonalServer || isDualWorkstation) {
+    "matrix/bot_token" = {
+      sopsFile = hostSopsFile;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+    };
+    "matrix/alert_room_id" = {
+      sopsFile = hostSopsFile;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+  }
+  // lib.optionalAttrs (isPersonalRole || isDualWorkstation) {
+    "wifi_env" = {
+      sopsFile = hostSopsFile;
+      owner = if config.networking.wireless.enable then "wpa_supplicant" else "root";
+      group = if config.networking.wireless.enable then "wpa_supplicant" else "root";
+      mode = "0400";
+      path = "/run/secrets/wifi_env";
+      restartUnits = lib.mkIf config.networking.wireless.enable (
+        map (i: "wpa_supplicant-${i}.service") config.networking.wireless.interfaces
+      );
+    };
+  };
+  cursorBridgeSecrets =
+    lib.optionalAttrs
+      (builtins.elem hostName [
+        "workstation"
+        "prl-dev-vm"
+      ])
+      {
+        "cursor-bridge/cert" = {
+          sopsFile = ../secrets/cursor-bridge.yaml;
+          owner = workOwner;
+          group = "users";
+          mode = "0400";
+        };
+        "cursor-bridge/key" = {
+          sopsFile = ../secrets/cursor-bridge.yaml;
+          owner = workOwner;
+          group = "users";
+          mode = "0400";
+        };
+      };
+  netadminSecrets = lib.optionalAttrs isDualWorkstation {
+    "ssh_key_netadmin" = {
+      sopsFile = ../secrets/netadmin.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0400";
+      path = "/home/${personalOwner}/.ssh/id_ed25519_netadmin";
+    };
+    "ssh_pubkey_netadmin" = {
+      sopsFile = ../secrets/netadmin.yaml;
+      owner = personalOwner;
+      group = "users";
+      mode = "0444";
+      path = "/home/${personalOwner}/.ssh/id_ed25519_netadmin.pub";
+    };
+  };
+in
 {
-  # Install sops package system-wide
   environment.systemPackages = with pkgs; [ sops ];
 
-  # sops-nix configuration
   sops = {
-    # Scope tala strictly to secrets/tala.yaml so it never accesses shared work/personal secrets.
-    defaultSopsFile = if hostName == "tala" then ../secrets/tala.yaml else ../secrets/secrets.yaml;
+    defaultSopsFile = hostSopsFile;
+    validateSopsFiles = true;
 
-    # Validate sops files at build time
-    validateSopsFiles = true; # Set to true once you have secrets file
-
-    # Age key configuration
     age = {
-      # Path to age key for decryption - use metadata owner name
       keyFile = "/var/lib/sops-nix/key.txt";
-      # Generate host key automatically if it doesn't exist
       generateKey = true;
     };
 
-    # Secret definitions
-    secrets = {
-      # User passwords (commented out for initial setup)
-      "user_password" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        neededForUsers = true;
-      }
-      // lib.optionalAttrs (hostName == "tala") {
-        sopsFile = ../secrets/tala.yaml;
-      };
-
-      "root_password" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        neededForUsers = true;
-      }
-      // lib.optionalAttrs (hostName == "tala") {
-        sopsFile = ../secrets/tala.yaml;
-      };
-
-      # Matrix bot credentials — used by system/matrix-alert.nix and
-      # system/auto-upgrade.nix to post failure alerts and upgrade
-      # diffs to the alert room on matrix.faragao.net (homeserver
-      # runs on maui). Loaded into units via systemd LoadCredential.
-      "matrix/bot_token" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      }
-      // lib.optionalAttrs (hostName == "tala") {
-        sopsFile = ../secrets/tala.yaml;
-      };
-      "matrix/alert_room_id" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-      }
-      // lib.optionalAttrs (hostName == "tala") {
-        sopsFile = ../secrets/tala.yaml;
-      };
-    }
-    // lib.optionalAttrs (hostName != "tala") {
-      # SSH keys for GitHub
-      "ssh_key_github_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-        path = "/home/${owner.name}/.ssh/id_rsa_work";
-      };
-
-      "ssh_key_github_personal" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-        path = "/home/${owner.name}/.ssh/id_rsa_personal";
-      };
-
-      # SSH public keys (for reference/automation)
-      "ssh_pubkey_github_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0444";
-        path = "/home/${owner.name}/.ssh/id_rsa_work.pub";
-      };
-
-      "ssh_pubkey_github_personal" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0444";
-        path = "/home/${owner.name}/.ssh/id_rsa_personal.pub";
-      };
-
-      # GPG keys for signing/encryption
-      "gpg_key_personal" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      "gpg_key_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # SSH key passphrases for automatic loading
-      "ssh_passphrase_personal" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      "ssh_passphrase_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # GPG key passphrases for automatic unlocking
-      "gpg_passphrase_personal" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      "gpg_passphrase_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # WiFi environment file for wpa_supplicant
-      "wifi_env" = {
-        owner = if config.networking.wireless.enable then "wpa_supplicant" else "root";
-        group = if config.networking.wireless.enable then "wpa_supplicant" else "root";
-        mode = "0400";
-        path = "/run/secrets/wifi_env";
-        restartUnits = lib.mkIf config.networking.wireless.enable (
-          map (i: "wpa_supplicant-${i}.service") config.networking.wireless.interfaces
-        );
-      };
-    }
-    // lib.optionalAttrs (!isServer && hostName != "workstation") {
-      # Legacy graphical bw-query hosts. The workstation uses a separately unlocked broker.
-      "bitwarden/master_password" = {
-        sopsFile = ../secrets/bitwarden.yaml;
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-      "bitwarden/server_url" = {
-        sopsFile = ../secrets/bitwarden.yaml;
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-      "bitwarden/email" = {
-        sopsFile = ../secrets/bitwarden.yaml;
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-    }
-    // lib.optionalAttrs (!isServer) {
-      # Corporate LiteLLM gateway bearer token — exported as
-      # LITELLM_API_KEY by home/cli/fish.nix and consumed by codex
-      # (configured in home/cli/codex.nix).
-      "litellm_api_key" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # Optional direct OpenAI API credentials for Codex.
-      "open_ai_key" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # Corporate LiteLLM gateway base URL — split from the API key
-      # so the hostname (which encodes the employer DNS) stays out of
-      # the public Nix sources. Rendered into ~/.codex/config.toml at
-      # home-manager activation time by home/cli/codex.nix.
-      "litellm_base_url" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # Work git/GPG email — same employer-disclosure rationale as
-      # litellm_base_url. Consumed by:
-      #   - home/cli/git.nix       (includeIf for projects/work/)
-      #   - home/cli/gpg.nix       (key import + passphrase preset)
-      #   - home/services/notes-sync.nix (commit author)
-      # Stored as the raw email string with no trailing newline.
-      "git_email_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-    }
-    //
-      lib.optionalAttrs
-        (builtins.elem hostName [
-          "workstation"
-          "prl-dev-vm"
-        ])
-        {
-          # Shared pointer bridge (prl-dev-vm <-> workstation) — pinned
-          # certificate and PKCS#8 private key loaded by cursor-bridge via
-          # systemd LoadCredential. Scoped strictly to the two participating hosts.
-          "cursor-bridge/cert" = {
-            owner = owner.name;
-            group = "users";
-            mode = "0400";
-          };
-          "cursor-bridge/key" = {
-            owner = owner.name;
-            group = "users";
-            mode = "0400";
-          };
-        }
-    // lib.optionalAttrs (isServer && hostName != "tala") {
-      # ACME — Cloudflare API token for DNS-01 challenge.
-      # File contents: CLOUDFLARE_DNS_API_TOKEN=<token>
-      "cloudflare_dns_token" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [ "acme-faragao.net.service" ];
-      };
-
-      # LLDAP admin password. Read directly by lldap (via
-      # services.lldap.settings.ldap_user_pass_file) and by Authelia
-      # (via AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE). Must
-      # contain exactly the password bytes (no trailing newline).
-      "lldap/admin_password" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [
-          "lldap.service"
-          "authelia-main.service"
-        ];
-      };
-
-      # Authelia secrets — all consumed via LoadCredential by the
-      # authelia-main systemd unit, so root ownership is fine.
-      "authelia/jwt_secret" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [ "authelia-main.service" ];
-      };
-      "authelia/storage_encryption_key" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [ "authelia-main.service" ];
-      };
-      "authelia/session_secret" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [ "authelia-main.service" ];
-      };
-      "authelia/hmac_secret" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [ "authelia-main.service" ];
-      };
-      # OIDC issuer private key — RSA PEM. Generate with:
-      #   openssl genrsa -out issuer.pem 4096
-      "authelia/jwt_private_key" = {
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        restartUnits = [ "authelia-main.service" ];
-      };
-    }
-    // lib.optionalAttrs (hostName == "workstation") {
-      # Dedicated network admin SSH key (~/.ssh/id_ed25519_netadmin) encrypted
-      # strictly to *admin_key and *workstation_key; passphrase stays with the user.
-      "ssh_key_netadmin" = {
-        sopsFile = ../secrets/netadmin.yaml;
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-        path = "/home/${owner.name}/.ssh/id_ed25519_netadmin";
-      };
-      "ssh_pubkey_netadmin" = {
-        sopsFile = ../secrets/netadmin.yaml;
-        owner = owner.name;
-        group = "users";
-        mode = "0444";
-        path = "/home/${owner.name}/.ssh/id_ed25519_netadmin.pub";
-      };
-    };
+    secrets = hostSecrets // personalSecrets // workSecrets // cursorBridgeSecrets // netadminSecrets;
   };
 
-  # Account passwords are sourced from sops-managed files. `neededForUsers
-  # = true` on the corresponding secrets (see above) ensures sops-nix
-  # decrypts them in an early activation step that runs before the `users`
-  # step, so these paths are guaranteed to exist by the time NixOS creates
-  # the accounts.
-  #
-  # Do NOT guard these with `builtins.pathExists` — that runs at Nix
-  # evaluation time on the builder, where /run/secrets-for-users/ does not
-  # exist yet, so the override silently falls back to `initialPassword`.
-  # For genuine first-boot installs (host age key not yet provisioned),
-  # handle bootstrap out-of-band (installer-set password, `passwd` on first
-  # login, or a dedicated bootstrap flag).
-  # Declarative /etc/shadow for tala so sops-managed password rotations in
-  # secrets/tala.yaml are applied to existing accounts on switch (NixOS
-  # skips updating /etc/shadow for existing users when mutableUsers = true).
-  users.mutableUsers = lib.mkIf (hostName == "tala") false;
+  users.mutableUsers = lib.mkIf isPersonalServer false;
 
-  users.users.${owner.name}.hashedPasswordFile = config.sops.secrets.user_password.path;
-  users.users.root.hashedPasswordFile = config.sops.secrets.root_password.path;
-
-  # Ensure SSH directory exists with proper permissions
+  users.users = {
+    ${owner.name}.hashedPasswordFile = config.sops.secrets.user_password.path;
+    root.hashedPasswordFile = config.sops.secrets.root_password.path;
+  }
+  // lib.optionalAttrs isDualWorkstation {
+    ${workUser}.hashedPasswordFile = config.sops.secrets.work_user_password.path;
+  };
   system.activationScripts.sops-ssh-setup = lib.stringAfter [ "users" ] ''
-    # Create .ssh directory for ${owner.name} if it doesn't exist
     mkdir -p /home/${owner.name}/.ssh
     chown ${owner.name}:users /home/${owner.name}/.ssh
     chmod 700 /home/${owner.name}/.ssh
+    ${lib.optionalString isDualWorkstation ''
+      mkdir -p /home/${workUser}/.ssh
+      chown ${workUser}:users /home/${workUser}/.ssh
+      chmod 700 /home/${workUser}/.ssh
+    ''}
   '';
 }

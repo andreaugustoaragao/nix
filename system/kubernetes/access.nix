@@ -1,4 +1,9 @@
-{ owner, lib, ... }:
+{
+  owner,
+  lib,
+  hostName,
+  ...
+}:
 
 {
   users.groups.k3s-admin = { };
@@ -12,11 +17,11 @@
     # Set a local password from the installer for authenticated sudo.
     # SSH keys work independently of the disabled initial password.
     initialHashedPassword = "!";
-    openssh.authorizedKeys.keys = [
-      # Existing desktop personal public key; its private key stays there.
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIECX5xCCeHXtKMa98SL3Z6ZLDVkQdLKD7hcywXNjlWcm andrearag@gmail.com"
-      (lib.fileContents ../../secrets/ssh_pubkeys/mac-work_peers.pub)
-    ];
+    openssh.authorizedKeys.keys =
+      if hostName == "workstation-k8s-vm" then
+        [ (lib.fileContents ../../secrets/workers/clients/agent-workstation.pub) ]
+      else
+        [ (lib.fileContents ../../secrets/ssh_pubkeys/mac-work_peers.pub) ];
   };
   users.users.root.initialHashedPassword = "!";
 

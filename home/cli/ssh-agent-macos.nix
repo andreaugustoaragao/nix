@@ -1,4 +1,5 @@
 {
+  lib,
   pkgs,
   config,
   ...
@@ -66,9 +67,12 @@ let
         "${pkgs.openssh}/bin/ssh-add" "$key" </dev/null
     }
 
-    add_key "${homeDir}/.ssh/id_rsa_personal" "/run/secrets/ssh_passphrase_personal"
-    add_key "${homeDir}/.ssh/id_rsa_work"     "/run/secrets/ssh_passphrase_work"
-
+    ${lib.optionalString config.my.role.isPersonal ''
+      add_key "${homeDir}/.ssh/id_rsa_personal" "/run/secrets/ssh_passphrase_personal"
+    ''}
+    ${lib.optionalString config.my.role.isWork ''
+      add_key "${homeDir}/.ssh/id_rsa_work" "/run/secrets/ssh_passphrase_work"
+    ''}
     # Peer identity key — generated locally by `nix run .#peers-bootstrap`,
     # never enters sops. No passphrase, so we bypass ASKPASS entirely and
     # call ssh-add directly. Missing key is non-fatal (host hasn't run

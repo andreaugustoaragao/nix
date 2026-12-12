@@ -1,4 +1,6 @@
 {
+  config,
+  lib,
   pkgs,
   ...
 }:
@@ -94,6 +96,6 @@ let
     '';
   };
 in
-{
+lib.mkIf config.my.role.isWork {
   home.packages = [ wake ];
 }

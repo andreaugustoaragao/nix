@@ -157,13 +157,13 @@ let
 in
 {
   imports = [
+    ../security-base.nix
     ../nix.nix
     ../packages.nix
     ../nvim.nix
     ../env.nix
     ../ssh.nix
   ];
-
   sops = {
     defaultSopsFile = ../../secrets/gcp/gcp-aragao-agent-wk.yaml;
     validateSopsFiles = true;
@@ -192,13 +192,10 @@ in
 
   nixpkgs.config.allowUnfree = true;
 
-  # Override nix.nix workstation/matrix defaults for cloud VM.
   nix.settings.trusted-users = [
     "root"
-    "@wheel"
   ];
   systemd.services.nix-gc.onFailure = lib.mkForce [ ];
-
   # GCE networking: C4A uses gve (gVNIC) on enp0s0 with 1460 MTU and DHCP.
   networking = {
     inherit hostName;
@@ -253,7 +250,6 @@ in
     description = owner.fullName;
     extraGroups = [
       "wheel"
-      "docker"
     ];
     shell = pkgs.zsh;
     openssh.authorizedKeys.keys = [
@@ -263,7 +259,8 @@ in
 
   security.sudo = {
     enable = true;
-    wheelNeedsPassword = false;
+    wheelNeedsPassword = true;
+    extraConfig = "Defaults timestamp_timeout=5";
   };
 
   programs = {
@@ -278,8 +275,22 @@ in
     nix-index-database.comma.enable = true;
   };
 
-  virtualisation.docker.enable = true;
-
+  virtualisation.docker = {
+    enable = false;
+    rootless = {
+      enable = true;
+      package = pkgs.docker_29;
+      setSocketVariable = true;
+      extraPackages = [ pkgs.systemd ];
+      daemon.settings = {
+        log-driver = "local";
+        default-runtime = "runc-rootless";
+        runtimes.runc-rootless.path = "${
+          pkgs.callPackage ../../pkgs/rootless-runc.nix { inherit (pkgs) docker_29; }
+        }/bin/runc";
+      };
+    };
+  };
   environment.systemPackages = [
     keepAwake
   ];

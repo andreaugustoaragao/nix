@@ -7,11 +7,13 @@
 }:
 {
   imports = [
+    ./role.nix
     ./cli
     ./worker-desktop.nix
     ./services/pi-models.nix
     ./services/litellm.nix
   ];
+  my.role.context = "work-server";
   home = {
     username = owner.name;
     homeDirectory = "/home/${owner.name}";

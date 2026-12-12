@@ -2,7 +2,8 @@
   owner,
   hostName,
   lib,
-  personalOnly,
+  isPersonalRole,
+  hasPersonalRole,
   ...
 }:
 
@@ -17,7 +18,7 @@
       # Leave room for the graphical session on the Parallels VM, where
       # rebuilds run alongside Kubernetes and browser calls.
       cores =
-        if hostName == "prl-dev-vm" || personalOnly then
+        if hostName == "prl-dev-vm" || isPersonalRole then
           4
         else if hostName == "workstation" then
           8
@@ -29,7 +30,7 @@
             "prl-dev-vm"
             "workstation"
           ]
-          || personalOnly
+          || isPersonalRole
         then
           2
         else
@@ -62,7 +63,7 @@
   # Bubble GC failures (lock contention, ENOSPC, /nix store inconsistency)
   # into the alert room. Without this you only learn the weekly GC bailed
   # by reading journalctl after disks fill.
-  systemd.services.nix-gc.onFailure = lib.optionals (!personalOnly) [ "matrix-alert@nix-gc.service" ];
+  systemd.services.nix-gc.onFailure = lib.optionals hasPersonalRole [ "matrix-alert@nix-gc.service" ];
 
   nixpkgs.config.allowUnfree = true;
 

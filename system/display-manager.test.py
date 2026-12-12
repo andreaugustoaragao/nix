@@ -145,9 +145,10 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
             )
             self.assertNotIn(forbidden, added)
         self.assertIn("tests.logind-session", self.source)
-        self.assertIn('"/proc".options = [ "hidepid=2" ];',
+        self.assertIn("imports = [ ./security-base.nix ];",
                       (ROOT / "system/security.nix").read_text())
-        self.assertIn("untrusted-session", self.test_src)
+        self.assertIn('"/proc".options = [ "hidepid=2" ];',
+                      (ROOT / "system/security-base.nix").read_text())
         self.assertIn("user-display-session-id-mismatch", self.test_src)
 
     def test_doc_records_pending_relogin(self):

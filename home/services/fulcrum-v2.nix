@@ -1,5 +1,6 @@
 {
   config,
+  osConfig ? { },
   fulcrumSourceInput,
   hostName,
   inputs,
@@ -8,6 +9,9 @@
   ...
 }:
 let
+  isWork = config.my.role.isWork or true;
+  runtimeUid = osConfig.users.users.${config.home.username}.uid or 1000;
+  runtimeDir = "/run/user/${toString runtimeUid}";
   source = inputs.${fulcrumSourceInput};
   vaultV2 = pkgs.callPackage ../../pkgs/vault-v2.nix {
     src = source;
@@ -46,7 +50,7 @@ let
     ln -s "${onnxModel}" "$model/onnx/model.onnx"
   '';
 in
-{
+lib.mkIf isWork {
   my.vaultV2 = {
     enable = true;
     package = vaultV2;
@@ -56,7 +60,7 @@ in
     vaultId = "work-notes";
     notesDir = "${config.home.homeDirectory}/projects/work/notes";
     stateRoot = "${config.xdg.dataHome}/fulcrum-v2";
-    runtimeDir = "/run/user/1000";
+    inherit runtimeDir;
     codexExecutable = "${config.home.homeDirectory}/.local/bin/codex";
     piExecutable = "${config.home.homeDirectory}/.local/bin/pi";
     companionSkillSource = "${fulcrumApp}/share/vault-services/config/user-skills/skills/vault-companion";
@@ -64,8 +68,8 @@ in
   my.vaultV2Clients = {
     enable = true;
     package = vaultV2;
-    vaultSocket = "/run/user/1000/shared-vault-v2/api.sock";
-    schedulerSocket = "/run/user/1000/ai-task-scheduler/api.sock";
+    vaultSocket = "${runtimeDir}/shared-vault-v2/api.sock";
+    schedulerSocket = "${runtimeDir}/ai-task-scheduler/api.sock";
     clients = [
       "codex"
       "cursor"

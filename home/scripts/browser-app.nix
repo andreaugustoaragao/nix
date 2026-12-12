@@ -1,9 +1,9 @@
 {
+  config,
   useTyler ? false,
   pkgs,
   ...
 }:
-
 {
   home.packages = [
     (pkgs.writeShellScriptBin "browser-app" (
@@ -29,7 +29,7 @@
             profile="''${1,,}"
             url="$2"
           else
-            profile="personal"
+            profile="${if config.my.role.isWork then "work" else "personal"}"
             url="$1"
           fi
 
@@ -66,7 +66,7 @@
             profile="$1"
             url="$2"
           else
-            profile="Personal"
+            profile="${if config.my.role.isWork then "Work" else "Personal"}"
             url="$1"
           fi
 

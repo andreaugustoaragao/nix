@@ -5,6 +5,8 @@
   inputs,
   unstable-pkgs,
   owner,
+  workUser,
+  isDualWorkstation,
   hostName,
   autoLogin,
   useDms ? false,
@@ -168,6 +170,7 @@ in
     # variant.
     shells = [
       "/etc/profiles/per-user/${owner.name}/bin/zsh"
-    ];
+    ]
+    ++ lib.optional isDualWorkstation "/etc/profiles/per-user/${workUser}/bin/zsh";
   };
 }

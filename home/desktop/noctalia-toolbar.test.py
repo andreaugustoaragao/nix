@@ -1,12 +1,12 @@
 """Exercise the real Luau adapters without changing host audio or recording."""
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
-
 
 LUAU = "luau"
 PLUGINS = pathlib.Path(__file__).with_name("noctalia-plugins") / "dms-toolbar"
@@ -187,17 +187,21 @@ end
             subprocess.run([LUAU, str(script)], check=True)
 
     def test_centered_console_keeps_essential_controls(self):
-        toolbar = pathlib.Path(__file__).with_name("noctalia-toolbar.nix")
-        expression = r'''
+        precomputed = os.environ.get("NOCTALIA_TOOLBAR_EVAL_JSON")
+        if precomputed:
+            rendered = json.loads(pathlib.Path(precomputed).read_text())
+        else:
+            toolbar = pathlib.Path(__file__).with_name("noctalia-toolbar.nix")
+            expression = r'''
 let
   lib = {
     optional = cond: elem: if cond then [ elem ] else [ ];
     optionals = cond: list: if cond then list else [ ];
     splitString = sep: s: builtins.throw "splitString should stay lazy";
   };
-  load = personalOnly: showTemperatures:
+  load = isPersonalContext: showTemperatures:
     import __TOOLBAR__ {
-      inherit lib personalOnly showTemperatures;
+      inherit lib isPersonalContext showTemperatures;
       displays = { dp2 = "DP-2"; };
     };
   lists = cfg: {
@@ -232,24 +236,24 @@ in {
   personal = lists (load true false);
 }
 '''.replace("__TOOLBAR__", json.dumps(str(toolbar)))
-        result = subprocess.run(
-            [
-                "nix",
-                "eval",
-                "--offline",
-                "--impure",
-                "--option",
-                "allow-import-from-derivation",
-                "false",
-                "--json",
-                "--expr",
-                expression,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        rendered = json.loads(result.stdout)
+            result = subprocess.run(
+                [
+                    "nix",
+                    "eval",
+                    "--offline",
+                    "--impure",
+                    "--option",
+                    "allow-import-from-derivation",
+                    "false",
+                    "--json",
+                    "--expr",
+                    expression,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            rendered = json.loads(result.stdout)
         primary = [
             "launcher",
             "workspaces",
@@ -350,11 +354,15 @@ in {
             self.assertEqual(output["notification"], "top_center")
 
     def test_bar_font_is_noto_sans_medium(self):
-        settings = pathlib.Path(__file__).with_name("noctalia-settings.nix")
-        lock = json.loads(settings.parents[2].joinpath("flake.lock").read_text())
-        locked = lock["nodes"][lock["nodes"]["root"]["inputs"]["nixpkgs"]]["locked"]
-        nixpkgs = f"github:{locked['owner']}/{locked['repo']}/{locked['rev']}"
-        expression = r'''
+        precomputed = os.environ.get("NOCTALIA_SETTINGS_EVAL_JSON")
+        if precomputed:
+            rendered = json.loads(pathlib.Path(precomputed).read_text())
+        else:
+            settings = pathlib.Path(__file__).with_name("noctalia-settings.nix")
+            lock = json.loads(settings.parents[2].joinpath("flake.lock").read_text())
+            locked = lock["nodes"][lock["nodes"]["root"]["inputs"]["nixpkgs"]]["locked"]
+            nixpkgs = f"github:{locked['owner']}/{locked['repo']}/{locked['rev']}"
+            expression = r'''
 let
   lib = (builtins.getFlake __NIXPKGS__).lib;
   cfg = import __SETTINGS__ {
@@ -362,7 +370,7 @@ let
     pkgs = { };
     wallpapers = "/unused";
     displays = { dp2 = "DP-2"; };
-    personalOnly = false;
+    isPersonalContext = false;
     lockScreen = false;
     preview = true;
   };
@@ -429,24 +437,24 @@ in {
   rebuild = cfg.widget."nix-rebuild".type;
 }
 '''.replace("__NIXPKGS__", json.dumps(nixpkgs)).replace("__SETTINGS__", json.dumps(str(settings)))
-        result = subprocess.run(
-            [
-                "nix",
-                "eval",
-                "--offline",
-                "--impure",
-                "--option",
-                "allow-import-from-derivation",
-                "false",
-                "--json",
-                "--expr",
-                expression,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        rendered = json.loads(result.stdout)
+            result = subprocess.run(
+                [
+                    "nix",
+                    "eval",
+                    "--offline",
+                    "--impure",
+                    "--option",
+                    "allow-import-from-derivation",
+                    "false",
+                    "--json",
+                    "--expr",
+                    expression,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            rendered = json.loads(result.stdout)
         primary = [
             "launcher",
             "workspaces",

@@ -4,8 +4,8 @@
   appearance,
   unstable-pkgs,
   lib,
-  personalOnly,
   hostName,
+  isDualWorkstation ? false,
   useDms ? false,
   useNoctalia ? false,
   useFulcrumV2 ? false,
@@ -23,11 +23,10 @@ let
   hasVitals = hostName == "prl-dev-vm" || hostName == "workstation";
   hasHerdr = hostName == "prl-dev-vm" || hostName == "workstation";
   herdrFocus = lib.getExe (pkgs.callPackage ../../pkgs/herdr-focus.nix { });
-  webDropdowns = lib.optionals (!personalOnly) (
-    builtins.filter (app: app ? dropdownKey && (app.key != "fulcrum" || useFulcrumV2)) (
-      import ./web-apps-data.nix
-    )
-  );
+  targetProfile = if config.my.role.isWork then "Work" else "Personal";
+  webDropdowns = builtins.filter (
+    app: app ? dropdownKey && app.profile == targetProfile && (app.key != "fulcrum" || useFulcrumV2)
+  ) (import ./web-apps-data.nix);
   webAppClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
   webDropdownClass =
     app:
@@ -54,8 +53,10 @@ let
   # fall back to kitty because ghostty's OpenGL renderer needs a GL
   # version the guest 3D driver doesn't expose.
   term = import ./default-terminal.nix { inherit isVm; };
-  browserProfiles = import ../../pkgs/browser-profiles.nix;
-
+  browserProfiles = import ../../pkgs/browser-profiles-role.nix {
+    inherit isDualWorkstation;
+    inherit (config.my.role) isWork;
+  };
   inherit (lib.generators) mkLuaInline;
   toLua = lib.generators.toLua { };
   dsp = mkLuaInline;
@@ -216,12 +217,11 @@ let
 
   notepadCommand =
     if useNoctalia then
-      if personalOnly then "codium" else "notes"
-    else if useDms || personalOnly then
+      if config.my.role.isPersonal then "codium" else "notes"
+    else if useDms || config.my.role.isPersonal then
       "dms ipc call notepad toggle"
     else
       "notes";
-
   # Lock binding (only when lockScreen is enabled).
   lockBind = lib.optionals lockScreen [
     (bind {
@@ -397,6 +397,8 @@ let
     // {
       "special:vereda" = fileManager;
       "special:bitwarden" = "bitwarden";
+    }
+    // lib.optionalAttrs (browserProfiles ? accounts) {
       "special:agent-browser-accounts" = "agent-browser-viewer --view-only accounts";
     }
     // lib.optionalAttrs useTyler {
@@ -1060,11 +1062,13 @@ in
           key = "F3";
           dispatcher = exec "${hyprDropdown}/bin/hypr-dropdown --special bitwarden --class '(?i)^bitwarden$'";
         })
-        (bind {
-          main = true;
-          key = "F10";
-          dispatcher = exec "agent-browser-toggle accounts";
-        })
+      ]
+      ++ lib.optional (browserProfiles ? accounts) (bind {
+        main = true;
+        key = "F10";
+        dispatcher = exec "agent-browser-toggle accounts";
+      })
+      ++ [
         (bind {
           main = true;
           mods = [ "SHIFT" ];
@@ -1377,7 +1381,7 @@ in
           dispatcher = exec notepadCommand;
         })
       ]
-      ++ lib.optionals (!personalOnly) [
+      ++ lib.optionals config.my.role.isWork [
         (bind {
           main = true;
           mods = [ "SHIFT" ];

@@ -1,13 +1,12 @@
 {
+  config,
   pkgs,
   lib,
   unstable-pkgs,
-  personalOnly,
   appearance,
   hostName,
   isBuildWorker ? false,
   isCloudAgent ? false,
-  # Provided via specialArgs in flake.nix; safe to use in `imports`.
   # Reading pkgs.stdenv.hostPlatform inside imports triggers infinite
   # recursion since pkgs comes from _module.args, which depends on
   # config, which depends on imports being resolved.
@@ -62,10 +61,12 @@ in
       [
         ./mise.nix
       ]
-  ++ lib.optionals (!personalOnly) [ ./ssh-config.nix ]
-  ++ lib.optionals (!personalOnly && !isBuildWorker && !isCloudAgent) [ ./gcp-agent.nix ]
+  ++ [
+    ./ssh-config.nix
+    ./personal-identity.nix
+  ]
+  ++ lib.optionals (!isBuildWorker && !isCloudAgent) [ ./gcp-agent.nix ]
   ++ lib.optionals isBuildWorker [ ./worker-git-credentials.nix ]
-  ++ lib.optionals personalOnly [ ./personal-identity.nix ]
   ++ lib.optionals (!isDarwinHost) [
     # Google Workspace CLI wrappers backed by the Linux-only browser-task broker.
     ./chat-send.nix
@@ -80,8 +81,6 @@ in
     # itself is undefined on Darwin), so the entire feature lives in a
     # separately-imported module.
     ./desktop-entries.nix
-  ]
-  ++ lib.optionals (!isDarwinHost && !personalOnly && !isBuildWorker && !isCloudAgent) [
     ./gpg.nix
     ./ssh-add-keys.nix
     ./gpg-add-keys.nix
@@ -341,7 +340,7 @@ in
       unstable-pkgs.antigravity-cli
       unstable-pkgs.antigravity-acp
     ]
-    ++ lib.optionals (hostName == "workstation") [
+    ++ lib.optionals (hostName == "workstation" && config.my.role.isPersonal) [
       unstable-pkgs.muse-code
     ];
 

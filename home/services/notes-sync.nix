@@ -6,12 +6,12 @@
 }:
 
 let
+  isWork = config.my.role.isWork or true;
   reconcile = pkgs.writeShellScript "notes-sync-reconcile" (
     builtins.readFile ./notes-sync-reconcile.sh
   );
 in
-{
-  # Systemd service to sync notes directory with GitHub
+lib.mkIf isWork {
   systemd.user.services.notes-sync = {
     Unit = {
       Description = "Sync notes directory with GitHub";

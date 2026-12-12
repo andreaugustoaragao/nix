@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   ...
@@ -25,10 +26,10 @@ let
     fulcrum = "https://prl-dev-vm.local:3100";
   };
 
+  targetProfile = if config.my.role.isWork then "Work" else "Personal";
   apps = map (
     app: app // lib.optionalAttrs (macUrlOverrides ? ${app.key}) { url = macUrlOverrides.${app.key}; }
-  ) rawApps;
-
+  ) (builtins.filter (app: app.profile == targetProfile) rawApps);
   # Path inside the Brave cask. Homebrew installs all casks into
   # /Applications/ on macOS, and the executable always lives at
   # Contents/MacOS/<DisplayName>.
@@ -75,7 +76,7 @@ let
       profile="$1"
       url="$2"
     else
-      profile="Personal"
+      profile="${targetProfile}"
       url="$1"
     fi
     exec "${braveBin}" --profile-directory="$profile" --app="$url"

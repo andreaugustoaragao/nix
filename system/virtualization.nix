@@ -3,25 +3,15 @@
   lib,
   hostName,
   owner,
-  personalOnly,
+  isWorkRole,
   ...
 }:
 
 let
-  rootlessDocker =
-    builtins.elem hostName [
-      "prl-dev-vm"
-      "workstation"
-    ]
-    || personalOnly;
-  enableRootlessDocker = rootlessDocker || hostName == "workstation";
+  rootlessDocker = true;
+  enableRootlessDocker = true;
   rootlessRunc = pkgs.callPackage ../pkgs/rootless-runc.nix { };
-  enableLocalK3s =
-    !personalOnly
-    && !(builtins.elem hostName [
-      "workstation"
-      "prl-dev-vm"
-    ]);
+  enableLocalK3s = isWorkRole && hostName != "prl-dev-vm";
 in
 {
   virtualisation.docker = {

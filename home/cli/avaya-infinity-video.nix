@@ -1,4 +1,5 @@
 {
+  config,
   lib,
   pkgs,
   isServer ? false,
@@ -22,8 +23,7 @@ let
     ${lib.getExe python} ${./make-explicit-skill.py} "$out"
   '';
 
-  installRuntime = !isBuildWorker && !isServer;
-
+  installRuntime = config.my.role.isWork && !isBuildWorker && !isServer;
   chromiumExecutable =
     if pkgs.stdenv.hostPlatform.isLinux then
       "${pkgs.chromium}/bin/chromium"

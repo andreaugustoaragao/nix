@@ -1,6 +1,11 @@
-{ pkgs, ... }:
-
 {
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+lib.mkIf config.my.role.isWork {
   home.packages = [
     (pkgs.writeShellScriptBin "bookmarks" ''
       #!/usr/bin/env bash

@@ -4,10 +4,10 @@
   pkgs,
   unstable-pkgs,
   wallpapers,
-  personalOnly,
   appearance,
   hostName,
   isVm,
+  isDualWorkstation ? false,
   useNoctalia ? false,
   lockScreen ? false,
   ...
@@ -32,15 +32,17 @@ let
       exec record-call "$@"
     '';
   };
+  showRebuild = !isDualWorkstation || config.my.role.isPersonal;
   settings = import ./noctalia-settings.nix {
     inherit
       lib
       pkgs
       wallpapers
-      personalOnly
       lockScreen
       appearance
       ;
+    isPersonalContext = config.my.role.isPersonal;
+    inherit showRebuild;
     inherit (config.home) homeDirectory;
     inherit (config.my) displays;
     showTemperatures = !isVm;
@@ -50,7 +52,7 @@ let
     ];
     landscapeWidth = if hostName == "prl-dev-vm" then 1645.0 else 3072.0;
     landscapeHeight = if hostName == "prl-dev-vm" then 1032.0 else 1728.0;
-    allowEmptyPassword = hostName == "workstation";
+    allowEmptyPassword = config.my.noctalia.allowEmptyPassword;
   };
   rawConfig = (pkgs.formats.toml { }).generate "config.toml" settings;
   validatedConfig = pkgs.runCommand "noctalia-config.toml" { } ''
@@ -59,6 +61,12 @@ let
   '';
 in
 {
+  options.my.noctalia.allowEmptyPassword = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Whether Noctalia lockscreen permits empty passwords (always false in hardened hosts).";
+  };
+
   # Manage Noctalia directly here instead of importing `package.src + "/nix/home-module.nix"`
   # (an IFD that forces realizing Linux fetchFromGitHub derivations during `nix flake check --no-build`
   # on Darwin hosts). Preserves build-time `noctalia config validate` and the exact upstream unit.
@@ -68,9 +76,8 @@ in
     home.packages = [
       package
       recorder
-      rebuild
-    ];
-
+    ]
+    ++ lib.optional showRebuild rebuild;
     systemd.user.services.noctalia = {
       Unit = {
         Description = "Noctalia - A lightweight Wayland shell and bar";
@@ -106,14 +113,16 @@ in
           "XDG_SESSION_ID=auto"
           "\"TERMINAL=${term.command}\""
           "PATH=${
-            lib.makeBinPath [
-              package
-              recorder
-              rebuild
-              pkgs.wireplumber
-              pkgs.glib
-              pkgs.darkman
-            ]
+            lib.makeBinPath (
+              [
+                package
+                recorder
+                pkgs.wireplumber
+                pkgs.glib
+                pkgs.darkman
+              ]
+              ++ lib.optional showRebuild rebuild
+            )
           }:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
         ];
       };

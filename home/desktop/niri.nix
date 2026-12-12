@@ -4,8 +4,8 @@
   unstable-pkgs,
   lib,
   hostName,
-  personalOnly,
   appearance,
+  isDualWorkstation ? false,
   isVm ? false,
   isWorkstation ? false,
   lockScreen ? false,
@@ -27,11 +27,10 @@ let
   hasVitals = hostName == "prl-dev-vm" || hostName == "workstation";
   hasHerdr = hostName == "prl-dev-vm" || hostName == "workstation";
   herdrFocus = lib.getExe (pkgs.callPackage ../../pkgs/herdr-focus.nix { });
-  webDropdowns = lib.optionals (!personalOnly) (
-    builtins.filter (app: app ? dropdownKey && (app.key != "fulcrum" || useFulcrumV2)) (
-      import ./web-apps-data.nix
-    )
-  );
+  targetProfile = if config.my.role.isWork then "Work" else "Personal";
+  webDropdowns = builtins.filter (
+    app: app ? dropdownKey && app.profile == targetProfile && (app.key != "fulcrum" || useFulcrumV2)
+  ) (import ./web-apps-data.nix);
   webAppClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
   webDropdownClass =
     app:
@@ -89,7 +88,10 @@ let
   # Daily-driver terminal (see ./default-terminal.nix for selection
   # logic and per-consumer string forms).
   term = import ./default-terminal.nix { inherit isVm; };
-  browserProfiles = import ../../pkgs/browser-profiles.nix;
+  browserProfiles = import ../../pkgs/browser-profiles-role.nix {
+    inherit isDualWorkstation;
+    inherit (config.my.role) isWork;
+  };
   browserWindowRules =
     lib.concatStringsSep "\n" (
       lib.mapAttrsToList (role: _: ''
@@ -619,18 +621,19 @@ in
         Mod+F2 repeat=false hotkey-overlay-title="Toggle Vereda" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "${fileManagerAppId}" "--" "${fileManager}"; }
         Mod+F3 repeat=false hotkey-overlay-title="Toggle Bitwarden" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "(?i)^bitwarden$" "--" "bitwarden"; }
         ${lib.optionalString hasHerdr ''Mod+F5 repeat=false hotkey-overlay-title="Toggle Herdr focus" { spawn "${herdrFocus}" "niri"; }''}
-        Mod+F10 repeat=false hotkey-overlay-title="Toggle Accounts Browser" { spawn "agent-browser-toggle"; }
+        ${lib.optionalString (browserProfiles ? accounts)
+          ''Mod+F10 repeat=false hotkey-overlay-title="Toggle Accounts Browser" { spawn "agent-browser-toggle"; }''
+        }
         ${lib.optionalString useTyler ''Mod+Shift+F10 repeat=false hotkey-overlay-title="Toggle Tyler Automation Browser" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^tyler-automation$" "--width-pct" "76" "--height-pct" "80" "--" "tyler" "--profile=automation" "--ephemeral-mcp" "--background"; }''}
         ${lib.concatMapStringsSep "\n" (app: ''
           Mod+${app.dropdownKey} repeat=false hotkey-overlay-title="Toggle ${app.name}" { spawn "${niriDropdown}/bin/niri-dropdown" "--app-id" "^${webDropdownClass app}$" "--" ${webAppSpawnArgs app}; }
         '') webDropdowns}
         Mod+Shift+T { spawn "${fileManager}"; }
         Mod+Shift+B { spawn "browser-default"; }
-        ${lib.optionalString (!personalOnly) ''
+        ${lib.optionalString config.my.role.isWork ''
           Mod+Shift+M { spawn "bookmarks"; }
           Mod+Shift+N { spawn "notes"; }
         ''}
-        Mod+Backslash { spawn "bitwarden"; }
         Mod+Shift+A { spawn "browser-app" "--class=${
           if useTyler then "tyler-grok" else "brave-grok"
         }" "https://grok.com"; }
@@ -811,7 +814,7 @@ in
           Mod+Ctrl+Semicolon { spawn "${noctalia}" "msg" "notification-clear-active"; }
           Mod+Shift+I { spawn "${noctalia}" "msg" "caffeine-toggle"; }
           Mod+Alt+N { spawn "${noctalia}" "msg" "nightlight-toggle"; }
-          Mod+N { spawn "${if personalOnly then "codium" else "notes"}"; }
+          Mod+N { spawn "${if config.my.role.isPersonal then "codium" else "notes"}"; }
         ''}
         ${lib.optionalString hasVoxtype ''
           F9 repeat=false hotkey-overlay-title="Toggle voice dictation" { spawn "${voxtypeBin}" "record" "toggle"; }

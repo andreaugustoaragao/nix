@@ -1,8 +1,9 @@
 {
+  config,
   pkgs,
   lib,
   hostName,
-  personalOnly,
+  isDualWorkstation ? false,
   ...
 }:
 
@@ -150,12 +151,11 @@ in
 
       # Match fish.nix: expose LiteLLM credentials from sops for interactive
       # zsh sessions too.
-      ${lib.optionalString (!personalOnly) ''
+      ${lib.optionalString config.my.role.isWork ''
         if [[ -z "''${LITELLM_API_KEY:-}" && -r /run/secrets/litellm_api_key ]]; then
           export LITELLM_API_KEY="$(</run/secrets/litellm_api_key)"
         fi
       ''}
-
       # Double-ESC toggles `sudo ` at the start of the current command line
       # (replaces oh-my-zsh's sudo plugin without OMZ's startup overhead).
       _sudo_command_line() {
@@ -170,26 +170,28 @@ in
       bindkey -M emacs '\e\e' _sudo_command_line
       bindkey -M vicmd '\e\e' _sudo_command_line
       bindkey -M viins '\e\e' _sudo_command_line
-      # Edit a sops file. On macOS the personal age key sits at the
-      # default ~/.config/sops/age/keys.txt (see darwin/sops.nix) so
-      # plain sops works. On NixOS the decryption key is the host
-      # key at /var/lib/sops-nix/key.txt (root-only), so we sudo into
-      # it explicitly and restore ownership defensively afterwards.
-      sops-edit() {
-        if [[ "$(uname)" == "Darwin" ]]; then
-          command sops "$@"
-          return
-        fi
-        sudo -E env SOPS_AGE_KEY_FILE=/var/lib/sops-nix/key.txt sops "$@"
-        local rc=$?
-        local arg
-        for arg in "$@"; do
-          if [[ -e "$arg" && "$(stat -c %u "$arg" 2>/dev/null)" == "0" ]]; then
-            sudo chown "$(id -u):$(id -gn)" "$arg"
+      ${lib.optionalString (!isDualWorkstation || config.my.role.isPersonal) ''
+        # Edit a sops file. On macOS the personal age key sits at the
+        # default ~/.config/sops/age/keys.txt (see darwin/sops.nix) so
+        # plain sops works. On NixOS the decryption key is the host
+        # key at /var/lib/sops-nix/key.txt (root-only), so we sudo into
+        # it explicitly and restore ownership defensively afterwards.
+        sops-edit() {
+          if [[ "$(uname)" == "Darwin" ]]; then
+            command sops "$@"
+            return
           fi
-        done
-        return $rc
-      }
+          sudo -E env SOPS_AGE_KEY_FILE=/var/lib/sops-nix/key.txt sops "$@"
+          local rc=$?
+          local arg
+          for arg in "$@"; do
+            if [[ -e "$arg" && "$(stat -c %u "$arg" 2>/dev/null)" == "0" ]]; then
+              sudo chown "$(id -u):$(id -gn)" "$arg"
+            fi
+          done
+          return $rc
+        }
+      ''}
     '';
   };
 }

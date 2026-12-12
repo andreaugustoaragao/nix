@@ -1,11 +1,12 @@
-_:
+{ config, lib, ... }:
 
 let
   # Public aliases and capabilities from WebAI /model/info and /models.
   # Both clients use this catalog; embedding endpoints cannot run agents.
   catalog = builtins.fromJSON (builtins.readFile ./litellm-models.json);
+  isWork = config.my.role.isWork or true;
 in
-{
+lib.mkIf isWork {
   services.piModels = {
     baseUrlSubstitutions."@@LITELLM_BASE_URL@@" = "/run/secrets/litellm_base_url";
 

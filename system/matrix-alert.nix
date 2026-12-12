@@ -1,9 +1,9 @@
 {
   config,
+  lib,
   pkgs,
   ...
 }:
-
 let
   # POST a one-line "alert" to the Matrix room. Used as the OnFailure
   # handler for any service whose failure should land in the alert
@@ -65,9 +65,8 @@ let
       -d "$body"
   '';
 in
-{
+lib.mkIf (config.sops.secrets ? "matrix/bot_token") {
   systemd.services."matrix-alert@" = {
-    description = "Post Matrix alert for %i";
     unitConfig.ConditionPathExists = [
       config.sops.secrets."matrix/bot_token".path
       config.sops.secrets."matrix/alert_room_id".path

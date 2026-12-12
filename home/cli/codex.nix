@@ -3,10 +3,9 @@
   lib,
   hostName,
   isBuildWorker ? false,
-  osConfig,
+  osConfig ? { },
   pkgs,
   unstable-pkgs,
-  personalOnly,
   appearance,
   ...
 }:
@@ -75,11 +74,10 @@ let
     # Keep tokens in Codex's credential store, outside this generated config.
     mcp_oauth_credentials_store = "auto"
 
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString config.my.role.isWork ''
       [mcp_servers.atlassian]
       url = "https://mcp.atlassian.com/v2/mcp"
     ''}
-
     # User-level registration applies to every project. Leaving cwd unset
     # lets each Codex session supply its working directory to the launcher.
     [mcp_servers.lsp]
@@ -127,7 +125,7 @@ let
       stream_max_retries = 100
     ''}
 
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString config.my.role.isWork ''
       [model_providers.litellm]
       name = "LiteLLM"
       base_url = "@@LITELLM_BASE_URL@@"
@@ -141,28 +139,33 @@ let
       args = ["/run/secrets/litellm_api_key"]
     ''}
 
-    ${lib.optionalString (osConfig ? sops && osConfig.sops.secrets ? open_ai_key) ''
-      # Optional direct API access selected with model_provider="openai-sops".
-      [model_providers.openai-sops]
-      name = "OpenAI (SOPS)"
-      base_url = "https://api.openai.com/v1"
-      wire_api = "responses"
-      request_max_retries = 100
-      stream_max_retries = 100
+    ${lib.optionalString
+      (config.my.role.isPersonal && osConfig ? sops && osConfig.sops.secrets ? open_ai_key)
+      ''
+        # Optional direct API access selected with model_provider="openai-sops".
+        [model_providers.openai-sops]
+        name = "OpenAI (SOPS)"
+        base_url = "https://api.openai.com/v1"
+        wire_api = "responses"
+        request_max_retries = 100
+        stream_max_retries = 100
 
-      # Accept a bare key or OPENAI_API_KEY=... without exporting it globally.
-      [model_providers.openai-sops.auth]
-      command = "${pkgs.gnused}/bin/sed"
-      args = ["s/^OPENAI_API_KEY=//", "${osConfig.sops.secrets.open_ai_key.path}"]
+        # Accept a bare key or OPENAI_API_KEY=... without exporting it globally.
+        [model_providers.openai-sops.auth]
+        command = "${pkgs.gnused}/bin/sed"
+        args = ["s/^OPENAI_API_KEY=//", "${osConfig.sops.secrets.open_ai_key.path}"]
+      ''
+    }
+
+    ${lib.optionalString config.my.role.isPersonal ''
+      [projects."${trustedNixPath}"]
+      trust_level = "trusted"
+
+      [projects."${trustedPersonalFulcrumPath}"]
+      trust_level = "trusted"
     ''}
 
-    [projects."${trustedNixPath}"]
-    trust_level = "trusted"
-
-    [projects."${trustedPersonalFulcrumPath}"]
-    trust_level = "trusted"
-
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString config.my.role.isWork ''
       [projects."${trustedWorkFulcrumPath}"]
       trust_level = "trusted"
 
@@ -175,7 +178,6 @@ let
       [projects."${trustedNotesPath}"]
       trust_level = "trusted"
     ''}
-
     [tui]
     ${lib.optionalString appearance.isGruvbox ''
       # ANSI syntax colors follow the terminal palette in both light and dark mode.
@@ -239,7 +241,7 @@ in
     and changes that do not depend on an uncertain external API. Use
     openaiDeveloperDocs for Codex/OpenAI behavior and configuration.
 
-    ${import ./browser-instructions.nix}
+    ${import ./browser-instructions.nix { inherit (config.my.role) isWork; }}
   '';
 
   # User-level explicit-only frontend-design skill across OMP, Codex, and Cursor.
@@ -249,12 +251,11 @@ in
   # The managed launcher preserves terminal context around the pinned binary.
   home.file.".local/bin/codex".source = codexLauncher;
 
-  home.file.".local/bin/codex-webai" = lib.mkIf (!personalOnly) {
+  home.file.".local/bin/codex-webai" = lib.mkIf config.my.role.isWork {
     source = pkgs.writeShellScript "codex-webai" ''
       exec "${config.home.homeDirectory}/.local/bin/codex" -c 'model="gpt-6.2-sol"' -c 'model_provider="litellm"' "$@"
     '';
   };
-
   # Use Codex's saved OpenAI login, independently of optional API-key secrets.
   home.file.".local/bin/codex-openai".source = pkgs.writeShellScript "codex-openai" ''
     exec "${config.home.homeDirectory}/.local/bin/codex" -c 'model_provider="openai"' "$@"
@@ -269,7 +270,7 @@ in
         codex_config_tmp="$(mktemp "$target.XXXXXX")"
 
         base_url=""
-        ${lib.optionalString (!personalOnly) ''
+        ${lib.optionalString config.my.role.isWork ''
           if [[ -f "${baseUrlSecretPath}" ]]; then
             candidate="$(cat "${baseUrlSecretPath}")"
             # The placeholder check mirrors the pattern used by
@@ -280,7 +281,6 @@ in
             fi
           fi
         ''}
-
         if [[ -n "$base_url" ]]; then
           # Substitute via sed -- the placeholder token is distinctive so
           # no false positives on real config syntax.
@@ -339,7 +339,7 @@ in
         chmod 0600 "$target"
       '';
       extraFiles =
-        lib.optional (!personalOnly) baseUrlSecretPath
+        lib.optional config.my.role.isWork baseUrlSecretPath
         ++ lib.optionals (hostName == "prl-dev-vm") [
           "${config.xdg.dataHome}/tracker-capture/codex.toml"
           "${config.xdg.dataHome}/tracker-capture/connection.json"

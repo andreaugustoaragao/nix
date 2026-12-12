@@ -2,9 +2,13 @@
   config,
   lib,
   isServer,
+  isPersonalRole,
+  isWorkRole,
+  isPersonalServer,
+  isDualWorkstation,
+  hasPersonalRole,
   hostName,
   stateVersion,
-  personalOnly,
   ...
 }:
 
@@ -19,8 +23,10 @@
     ./security.nix # Security hardening configuration
     ./env.nix
     ./nvim.nix
+    ./ssh.nix
+    ./sops.nix
   ]
-  ++ lib.optionals (hostName == "workstation") [
+  ++ lib.optionals isDualWorkstation [
     ./workstation-security.nix
     ./vaultctl.nix
     {
@@ -33,19 +39,17 @@
     }
     ./workstation-kubernetes.nix
     ./workstation-worker.nix
-    ./howdy.nix
+    ./local-llm.nix
   ]
   ++ lib.optionals (builtins.elem hostName [
     "workstation"
     "prl-dev-vm"
   ]) [ ./workstation-build-client.nix ]
   ++ lib.optionals (hostName == "prl-dev-vm") [ ./prl-linux-builder.nix ]
-  ++ lib.optionals (!personalOnly) [
-    ./auto-upgrade.nix
+  ++ lib.optionals isPersonalServer [ ./auto-upgrade.nix ]
+  ++ lib.optionals hasPersonalRole [
     ./matrix-alert.nix
     ./flake-update.nix
-    ./ssh.nix
-    ./sops.nix
   ]
   ++ lib.optionals (!isServer) [
     ./desktop.nix
@@ -63,24 +67,22 @@
     ./accounts.nix
     ./kmscon.nix
   ]
-  ++ lib.optionals (!personalOnly && hostName != "workstation" && !isServer) [
+  ++ lib.optionals (!isPersonalRole && hostName != "workstation" && !isServer) [
     ./loki.nix
     ./grafana.nix
   ]
   ++
-    lib.optionals (!personalOnly && !isServer && hostName != "workstation" && hostName != "prl-dev-vm")
+    lib.optionals
+      (!isPersonalRole && !isServer && hostName != "workstation" && hostName != "prl-dev-vm")
       [
         ./caddy.nix
       ]
-  ++ lib.optionals (!personalOnly && !isServer && hostName != "workstation") [
-    # Workstation runs Chroma in its rootless Docker user service.
-    # Other source-mode Fulcrum hosts use the system service.
+  ++ lib.optionals (!isPersonalRole && !isServer && hostName != "workstation") [
     ./chroma.nix
   ]
   ++ lib.optionals isServer [
     ./server
   ];
-
   config =
     let
       isAmdHost =
@@ -138,9 +140,10 @@
         }
       ];
       # Corporate internal CAs + the MITM TLS-intercepting proxy root.
-      # Required for curl/git/openssl to validate connections that go
-      # through the corporate egress proxy or hit internal services.
-      security.pki.certificateFiles = lib.optionals (!personalOnly) (
+      # Installed system-wide ONLY on dedicated work NixOS hosts; workstation-dual
+      # scopes corporate CAs strictly to aragao-work's user environment so personal
+      # and personal-server contexts never trust corporate MITM roots.
+      security.pki.certificateFiles = lib.optionals isWorkRole (
         [
           ../certs/internal-root-2.pem
           ../certs/internal-root-1.pem

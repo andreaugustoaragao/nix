@@ -3,6 +3,9 @@
   lib,
   pkgs,
   owner,
+  workUser,
+  isDualWorkstation,
+  workLanAddress,
   hostName,
   ...
 }:
@@ -12,6 +15,9 @@ let
   ready = builtins.pathExists hostKey && builtins.pathExists cacheKey;
   signing = pkgs.callPackage ../pkgs/workstation-build-client-identity.nix { };
   clientKey = ../secrets/workers/clients + "/cache-${hostName}.pub";
+  sshTargetUser = if isDualWorkstation then workUser else owner.name;
+  builderHost = if isDualWorkstation then "172.30.76.2" else workLanAddress;
+  builderPort = if isDualWorkstation then 22 else 2222;
   builder = {
     hostName = "workstation-worker-builder";
     protocol = "ssh-ng";
@@ -86,15 +92,16 @@ in
       knownHosts.workstation-worker = {
         hostNames = [
           "workstation-worker"
+          "172.30.76.2"
           "[workstation-worker]:2222"
-          "[192.168.10.75]:2222"
+          "[${workLanAddress}]:2222"
         ];
         publicKey = lib.fileContents hostKey;
       };
       extraConfig = ''
         Host workstation-worker-builder
-          HostName 192.168.10.75
-          Port 2222
+          HostName ${builderHost}
+          Port ${toString builderPort}
           User nix-ssh
           HostKeyAlias workstation-worker
           StrictHostKeyChecking yes
@@ -103,9 +110,9 @@ in
           ConnectionAttempts 1
       '';
     };
-    home-manager.users.${owner.name}.programs.ssh.settings.workstation-worker = {
-      HostName = "192.168.10.75";
-      Port = 2222;
+    home-manager.users.${sshTargetUser}.programs.ssh.settings.workstation-worker = {
+      HostName = builderHost;
+      Port = builderPort;
       User = owner.name;
       IdentityFile = "~/.ssh/id_ed25519_agent_workstation_worker";
       IdentitiesOnly = true;

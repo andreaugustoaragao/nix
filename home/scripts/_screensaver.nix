@@ -1,11 +1,11 @@
 {
   pkgs,
-  isWorkMachine ? false,
+  isWorkBrand ? false,
   ...
 }:
 
 let
-  brand = if isWorkMachine then "avaya" else "fioragao";
+  brand = if isWorkBrand then "avaya" else "fioragao";
   plymouthTheme = pkgs.callPackage ../../pkgs/fioragao-plymouth.nix { inherit brand; };
 
   screensaverVideo =

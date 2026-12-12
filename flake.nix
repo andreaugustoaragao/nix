@@ -142,127 +142,144 @@
         shell;
 
       # Set special args for each machine
-      setSpecialArgs = host: {
-        appearance = import ./home/appearance/palette.nix {
-          inherit (nixpkgs) lib;
-          colorScheme = host.colorScheme or "catppuccin";
+      setSpecialArgs =
+        host:
+        let
+          inherit (host) role;
+          validRoles = [
+            "personal"
+            "work"
+            "personal-server"
+            "work-server"
+            "workstation-dual"
+          ];
+          isDualWorkstation = role == "workstation-dual";
+        in
+        assert builtins.elem role validRoles;
+        assert isDualWorkstation == (host.profile == "workstation");
+        assert !(host ? isWorkMachine);
+        assert !(host ? personalOnly);
+        {
+          appearance = import ./home/appearance/palette.nix {
+            inherit (nixpkgs) lib;
+            colorScheme = host.colorScheme or "catppuccin";
+          };
+          # Shared alternate-nixpkgs instance, instantiated ONCE per host
+          # eval and threaded to every consumer through specialArgs /
+          # extraSpecialArgs. Modules must take `unstable-pkgs` as a
+          # function argument instead of calling
+          # `import inputs.nixpkgs-unstable { ... }` locally — each such
+          # import re-evaluates the entire package set, and at one point
+          # 15+ modules were paying that cost independently.
+          unstable-pkgs = unstablePkgsBySystem.${host.platform};
+          inherit role isDualWorkstation;
+          isPersonalRole = role == "personal";
+          isWorkRole = role == "work";
+          isPersonalServer = role == "personal-server";
+          isWorkServer = role == "work-server";
+          hasWorkRole = builtins.elem role [
+            "work"
+            "work-server"
+            "workstation-dual"
+          ];
+          hasPersonalRole = builtins.elem role [
+            "personal"
+            "personal-server"
+            "workstation-dual"
+          ];
+          workUser = if isDualWorkstation then (host.workUser or "aragao-work") else null;
+          personalLanAddress = "192.168.10.75";
+          workLanAddress = host.workLanAddress or "192.168.10.76";
+          macWorkLanAddress = metadata.machines.mac-work.lanAddress or null;
+          isWorkstation = host.profile == "workstation";
+          isBuildWorker = host.profile == "worker";
+          isCloudAgent = host.profile == "gcp-agent";
+          isVm = builtins.elem host.profile [
+            "vm"
+            "kubernetes"
+            "worker"
+            "gcp-agent"
+          ];
+          isServer = builtins.elem role [
+            "personal-server"
+            "work-server"
+          ];
+          hostAddress = host.address or null;
+          kubernetesVmAddress = metadata.machines.prl-k8s-vm.address;
+          isDarwinHost = isDarwinPlatform host.platform;
+          homePrefix = homePrefixFor host.platform;
+          owner = metadata.user // {
+            name = getUserName metadata.user host;
+          };
+          inherit (host) hostName stateVersion profile;
+          wirelessInterface = host.wirelessInterface or null;
+          bluetooth = host.bluetooth or false;
+          lockScreen = host.lockScreen or false;
+          autoLogin = host.autoLogin or false;
+          useDms = desktopShellFor host == "dms";
+          useNoctalia = desktopShellFor host == "noctalia";
+          useFulcrumV2 = host.useFulcrumV2 or false;
+          useTyler = host.useTyler or false;
+          fulcrumSourceInput = fulcrumInputFor host.platform;
+          displays =
+            host.displays or (
+              if host.profile == "vm" then
+                {
+                  dp1 = "Virtual-1";
+                  dp2 = "Virtual-2";
+                }
+              else
+                {
+                  dp1 = "DP-1";
+                  dp2 = "DP-2";
+                }
+            );
+          dp2Dimensions =
+            host.dp2Dimensions or (
+              if host.profile == "vm" then
+                {
+                  width = 1692;
+                  height = 3008;
+                }
+              else
+                {
+                  width = 1440;
+                  height = 2560;
+                }
+            );
+          homebrewCasks = host.homebrewCasks or [ ];
+          homebrewBrews = host.homebrewBrews or [ ];
+          inherit inputs;
         };
-        # Shared alternate-nixpkgs instance, instantiated ONCE per host
-        # eval and threaded to every consumer through specialArgs /
-        # extraSpecialArgs. Modules must take `unstable-pkgs` as a
-        # function argument instead of calling
-        # `import inputs.nixpkgs-unstable { ... }` locally — each such
-        # import re-evaluates the entire package set, and at one point
-        # 15+ modules were paying that cost independently.
-        unstable-pkgs = unstablePkgsBySystem.${host.platform};
-        isWorkstation = host.profile == "workstation";
-        isBuildWorker = host.profile == "worker";
-        isCloudAgent = host.profile == "gcp-agent";
-        # Branding follows ownership, independently of the hardware profile.
-        isWorkMachine = host.isWorkMachine or false;
-        # Opt-in isolation for fresh personal installations. Existing hosts
-        # retain their mixed environment until explicitly migrated.
-        personalOnly = host.personalOnly or false;
-        isVm = builtins.elem host.profile [
-          "vm"
-          "kubernetes"
-          "worker"
-          "gcp-agent"
-        ];
-        isServer = builtins.elem host.profile [
-          "server"
-          "kubernetes"
-          "gcp-agent"
-          "maui"
-        ];
-        hostAddress = host.address or null;
-        kubernetesVmAddress = metadata.machines.prl-k8s-vm.address;
-        isDarwinHost = isDarwinPlatform host.platform;
-        homePrefix = homePrefixFor host.platform;
-        owner = metadata.user // {
-          name = getUserName metadata.user host;
-        };
-        inherit (host) hostName stateVersion profile;
-        # Optional wireless configuration
-        wirelessInterface = host.wirelessInterface or null;
-        # Optional bluetooth configuration
-        bluetooth = host.bluetooth or false;
-        # Optional lock screen configuration
-        lockScreen = host.lockScreen or false;
-        # Optional auto login configuration
-        autoLogin = host.autoLogin or false;
-        # Enable DankMaterialShell on this host. When true, conflicting
-        # daemons (waybar, mako, hyprpaper, swayidle, swayosd,
-        # hyprpolkitagent) are not autostarted so DMS owns the screen.
-        useDms = desktopShellFor host == "dms";
-        useNoctalia = desktopShellFor host == "noctalia";
-        useFulcrumV2 = host.useFulcrumV2 or false;
-        useTyler = host.useTyler or false;
-        fulcrumSourceInput = fulcrumInputFor host.platform;
-        # Per-host connector name map. The DMS config (and anywhere else
-        # this flake references monitor outputs by name) thinks in
-        # canonical dp1/dp2 slots — landscape primary on the right,
-        # portrait secondary on the left on the workstation. The Wayland
-        # connector names are platform-dependent: bare-metal DP outputs
-        # come up as DP-1/DP-2, while Parallels (and VMware) virtio_gpu
-        # exposes Virtual-1/Virtual-2. Map them here so screenPreferences,
-        # monitorWallpapers, etc. resolve to the right strings without
-        # per-host branches downstream. Override in machines.toml if a
-        # host needs different names (e.g. eDP-1 on a laptop).
-        displays =
-          host.displays or (
-            if host.profile == "vm" then
-              {
-                dp1 = "Virtual-1";
-                dp2 = "Virtual-2";
-              }
-            else
-              {
-                dp1 = "DP-1";
-                dp2 = "DP-2";
-              }
-          );
-        # Logical dimensions of the dp2 slot (the portrait/secondary
-        # screen) in scaled pixels. Used by DMS to anchor desktop widgets
-        # — the cava visualizer in particular has its rectangle computed
-        # from these so it lands flush with the bottom edge on whatever
-        # connector the slot resolves to. Workstation = Dell S2725QS
-        # rotated 270° at scale 1.5 (3840x2160 → 1440x2560 portrait); VM
-        # = Parallels Virtual-2 retina mode at scale 2.0 (3384x6016 →
-        # 1692x3008). Override in machines.toml if the Parallels window
-        # size or workstation monitor changes.
-        dp2Dimensions =
-          host.dp2Dimensions or (
-            if host.profile == "vm" then
-              {
-                width = 1692;
-                height = 3008;
-              }
-            else
-              {
-                width = 1440;
-                height = 2560;
-              }
-          );
-        # Optional homebrew casks / brews for Darwin hosts. Ignored on
-        # Linux where the darwin/homebrew.nix module isn't imported.
-        homebrewCasks = host.homebrewCasks or [ ];
-        homebrewBrews = host.homebrewBrews or [ ];
-        inherit inputs;
-      };
 
-      # Set Home Manager template (works for both NixOS and nix-darwin
-      # since both expose `home-manager = { useUserPackages, useGlobalPkgs,
-      # ... }` once the corresponding HM module is imported).
-      setHomeManagerTemplate = host: {
-        home-manager = {
-          useUserPackages = true;
-          useGlobalPkgs = true;
-          extraSpecialArgs = setSpecialArgs host;
-          users.${getUserName metadata.user host} = import ./home;
-          backupFileExtension = "hm-backup";
+      # Set Home Manager template (works for both NixOS and nix-darwin).
+      # On workstation-dual, provision separate personal and work Home Manager users.
+      setHomeManagerTemplate =
+        host:
+        let
+          personalName = getUserName metadata.user host;
+          workName = host.workUser or "aragao-work";
+        in
+        {
+          home-manager = {
+            useUserPackages = true;
+            useGlobalPkgs = true;
+            extraSpecialArgs = setSpecialArgs host;
+            users = {
+              ${personalName} = {
+                imports = [ ./home ];
+                my.role.context = if host.role == "workstation-dual" then "personal" else host.role;
+              };
+            }
+            // nixpkgs.lib.optionalAttrs (host.role == "workstation-dual") {
+              ${workName} = {
+                imports = [ ./home ];
+                my.role.context = "work";
+              };
+            };
+            backupFileExtension = "hm-backup";
+          };
         };
-      };
 
       # Partition machines.toml entries by platform.
       machinesBy = pred: nixpkgs.lib.filterAttrs (_: host: pred host.platform) metadata.machines;
@@ -410,11 +427,21 @@
                     "prl-dev-vm"
                   ])
                   {
-                    home-manager.users.${metadata.user.name} = {
-                      imports = [ inputsSet.rex.homeManagerModules.default ];
-                      programs.rex.enable = true;
-                      programs.rex.sshGuard = false;
-                      services.rex.enable = true;
+                    home-manager.users = {
+                      ${metadata.user.name} = {
+                        imports = [ inputsSet.rex.homeManagerModules.default ];
+                        programs.rex.enable = true;
+                        programs.rex.sshGuard = false;
+                        services.rex.enable = true;
+                      };
+                    }
+                    // nixpkgs.lib.optionalAttrs (host.role == "workstation-dual") {
+                      ${host.workUser or "aragao-work"} = {
+                        imports = [ inputsSet.rex.homeManagerModules.default ];
+                        programs.rex.enable = true;
+                        programs.rex.sshGuard = false;
+                        services.rex.enable = true;
+                      };
                     };
                   }
           );
@@ -520,6 +547,7 @@
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           tyler-config-parity = pkgs.callPackage ./pkgs/tyler-config-parity.nix { };
           darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
+          sops-role-split = pkgs.callPackage ./pkgs/sops-role-split.nix { };
           uml-viewer = umlViewer;
         }
         // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
@@ -1022,12 +1050,12 @@
                     (
                       { lib, ... }:
                       {
-                        home-manager.users.aragao.home.homeDirectory = lib.mkForce testHome;
+                        home-manager.users.aragao-work.home.homeDirectory = lib.mkForce testHome;
                       }
                     )
                   ];
                 };
-                wsHome = wsTest.config.home-manager.users.aragao;
+                wsHome = wsTest.config.home-manager.users.aragao-work;
                 hookNames = [
                   "tylerBrowserMcpPrepare"
                   "vaultV2ClientsPrepare"
@@ -1274,6 +1302,146 @@
                 touch "$out"
               '';
           darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
+          noctalia-toolbar =
+            if nixpkgs.lib.hasSuffix "-linux" system then
+              let
+                lazyLib = {
+                  inherit (nixpkgs.lib) optional optionals;
+                  splitString = _sep: _s: builtins.throw "splitString should stay lazy";
+                };
+                loadToolbar =
+                  isPersonalContext: showTemperatures:
+                  import ./home/desktop/noctalia-toolbar.nix {
+                    lib = lazyLib;
+                    inherit isPersonalContext showTemperatures;
+                    displays = {
+                      dp2 = "DP-2";
+                    };
+                  };
+                projectToolbar = cfg: {
+                  inherit (cfg.bar.main) start center end;
+                  groups = cfg.bar.main.capsule_group;
+                  inherit (cfg.bar.main.monitor) portrait third;
+                  bands = builtins.mapAttrs (_: widget: widget.capsule_band or null) cfg.widget;
+                  inherit (cfg.widget)
+                    cpu
+                    ram
+                    disk
+                    download
+                    upload
+                    network
+                    bluetooth
+                    privacy
+                    ;
+                  cpuTemp = cfg.widget.cpu-temp;
+                  gpuTemp = cfg.widget.gpu-temp;
+                  inlineVolume = cfg.widget."inline-volume".type;
+                  recorder = cfg.widget.recorder.type;
+                  rebuild = cfg.widget."nix-rebuild".type;
+                  herdr = cfg.widget.herdr.type;
+                  plugins = cfg.plugins.enabled;
+                  inherit (cfg.shell) panel;
+                  notification = cfg.notification.position;
+                };
+                toolbarJson = pkgs.writeText "noctalia-toolbar-eval.json" (
+                  builtins.toJSON {
+                    shared = projectToolbar (loadToolbar false false);
+                    workstation = projectToolbar (loadToolbar false true);
+                    personal = projectToolbar (loadToolbar true false);
+                  }
+                );
+                settingsCfg = import ./home/desktop/noctalia-settings.nix {
+                  inherit (nixpkgs) lib;
+                  pkgs = { };
+                  wallpapers = "/unused";
+                  displays = {
+                    dp2 = "DP-2";
+                  };
+                  isPersonalContext = false;
+                  lockScreen = false;
+                  preview = true;
+                };
+                planeKeys = [
+                  "background_opacity"
+                  "border"
+                  "border_width"
+                  "margin_edge"
+                  "capsule"
+                  "capsule_fill"
+                  "capsule_opacity"
+                  "capsule_radius"
+                  "capsule_border"
+                  "capsule_thickness"
+                  "compositor_blur"
+                ];
+                projectMonitor =
+                  name:
+                  let
+                    m = settingsCfg.bar.main.monitor.${name};
+                  in
+                  {
+                    inherit (m)
+                      match
+                      start
+                      center
+                      end
+                      ;
+                    overridesPlane = builtins.any (k: builtins.hasAttr k m) planeKeys;
+                  };
+                settingsJson = pkgs.writeText "noctalia-settings-eval.json" (
+                  builtins.toJSON {
+                    fontFamily = settingsCfg.bar.main.font_family;
+                    fontWeight = settingsCfg.bar.main.font_weight;
+                    fontScale = settingsCfg.bar.main.font_scale;
+                    shellFont = settingsCfg.shell.font_family;
+                    inherit (settingsCfg.bar.main)
+                      thickness
+                      radius
+                      scale
+                      position
+                      shadow
+                      capsule
+                      start
+                      center
+                      end
+                      ;
+                    widgetSpacing = settingsCfg.bar.main.widget_spacing;
+                    capsulePadding = settingsCfg.bar.main.capsule_padding;
+                    backgroundOpacity = settingsCfg.bar.main.background_opacity;
+                    borderWidth = settingsCfg.bar.main.border_width;
+                    borderSet = settingsCfg.bar.main ? border;
+                    marginEdge = settingsCfg.bar.main.margin_edge;
+                    compositorBlur = settingsCfg.bar.main.compositor_blur;
+                    capsuleFill = settingsCfg.bar.main.capsule_fill;
+                    capsuleOpacity = settingsCfg.bar.main.capsule_opacity;
+                    capsuleRadiusSet = settingsCfg.bar.main ? capsule_radius;
+                    capsuleBorderSet = settingsCfg.bar.main ? capsule_border;
+                    capsuleThicknessSet = settingsCfg.bar.main ? capsule_thickness;
+                    inherit (builtins.head settingsCfg.bar.main.capsule_group) members;
+                    portrait = projectMonitor "portrait";
+                    third = projectMonitor "third";
+                    inherit (settingsCfg.widget) cpu download upload;
+                    ram = settingsCfg.widget.ram.type;
+                    disk = settingsCfg.widget.disk.type;
+                    rebuild = settingsCfg.widget."nix-rebuild".type;
+                  }
+                );
+              in
+              pkgs.runCommand "check-noctalia-toolbar"
+                {
+                  nativeBuildInputs = [
+                    pkgs.python3
+                    pkgs.luau
+                  ];
+                  NOCTALIA_TOOLBAR_EVAL_JSON = toolbarJson;
+                  NOCTALIA_SETTINGS_EVAL_JSON = settingsJson;
+                }
+                ''
+                  PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-toolbar.test.py
+                  touch "$out"
+                ''
+            else
+              self.checks.x86_64-linux.noctalia-toolbar;
           noctalia-herdr =
             pkgs.runCommand "check-noctalia-herdr"
               {
@@ -1374,7 +1542,8 @@
           agent-desktop-parity = import ./home/cli/agent-parity-check.nix {
             inherit pkgs;
             vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
-            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao-work;
+            workstationPersonalHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
             workerHome = self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao;
           };
           workstation-jobs =
@@ -1514,6 +1683,7 @@
                 nix-hygiene ${self.outPath}
                 touch "$out"
               '';
+          sops-role-split = self.packages.${system}.sops-role-split;
           fast = pkgs.runCommand "check-fast" {
             checks = [
               self.checks.${system}.format
@@ -1522,11 +1692,14 @@
               self.checks.${system}.nix-hygiene
               self.checks.${system}.web-apps-icons
               self.checks.${system}.herdr-mods
+              self.checks.${system}.sops-role-split
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
+              self.checks.${system}.noctalia-toolbar
             ]
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
+              self.checks.${system}.role-isolation
               self.checks.${system}.server-no-private-ssh
               self.checks.${system}.local-llm-model-parity
               self.checks.${system}.tyler-agent-config-parity
@@ -1542,7 +1715,9 @@
               workstationSpecs =
                 if system == "x86_64-linux" then
                   let
-                    entries = self.nixosConfigurations.workstation.config.home-manager.users.aragao.xdg.desktopEntries;
+                    entries =
+                      self.nixosConfigurations.workstation.config.home-manager.users.aragao.xdg.desktopEntries
+                      // self.nixosConfigurations.workstation.config.home-manager.users.aragao-work.xdg.desktopEntries;
                     webNames = builtins.filter (nixpkgs.lib.hasPrefix "web-") (builtins.attrNames entries);
                   in
                   map (name: {
@@ -1568,10 +1743,16 @@
                 touch "$out"
               '';
         }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          role-isolation = import ./system/role-isolation-check.nix {
+            inherit pkgs;
+            inherit (self) nixosConfigurations darwinConfigurations;
+          };
+        }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           fulcrum-packaged-runtime = import ./home/services/fulcrum-release-check.nix {
             inherit pkgs home-manager;
-            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao-work;
             workIntakePkg = self.packages.${system}.fulcrum-work-intake or null;
           };
           vaultctl = self.packages.${system}.vaultctl;
@@ -1599,20 +1780,18 @@
             builtins.filter (p: (p.pname or "") == "lan-mouse")
               (
                 if system == "x86_64-linux" then
-                  self.nixosConfigurations.workstation
+                  self.nixosConfigurations.workstation.config.home-manager.users.aragao-work
                 else
-                  self.nixosConfigurations.prl-dev-vm
-              ).config.home-manager.users.aragao.home.packages
+                  self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao
+              ).home.packages
           );
           tyler-userscripts =
             let
               hostHome =
-                (
-                  if system == "x86_64-linux" then
-                    self.nixosConfigurations.workstation
-                  else
-                    self.nixosConfigurations.prl-dev-vm
-                ).config.home-manager.users.aragao;
+                if system == "x86_64-linux" then
+                  self.nixosConfigurations.workstation.config.home-manager.users.aragao-work
+                else
+                  self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
               configuredScript =
                 hostHome.xdg.configFile."tyler/userscripts/google-chat-preview-click.user.js".source;
               upstreamScript = "${
@@ -1636,12 +1815,10 @@
           tyler-config =
             let
               hostHome =
-                (
-                  if system == "x86_64-linux" then
-                    self.nixosConfigurations.workstation
-                  else
-                    self.nixosConfigurations.prl-dev-vm
-                ).config.home-manager.users.aragao;
+                if system == "x86_64-linux" then
+                  self.nixosConfigurations.workstation.config.home-manager.users.aragao-work
+                else
+                  self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
               configuredToml = hostHome.xdg.configFile."tyler/config.toml".source;
               tylerctl = inputs.tyler.packages.${system}.tylerctl;
               previewDownloads = hostHome.my.tyler.preview.downloads;
@@ -1754,12 +1931,10 @@
           agent-browser-viewer =
             let
               hostHome =
-                (
-                  if system == "x86_64-linux" then
-                    self.nixosConfigurations.workstation
-                  else
-                    self.nixosConfigurations.prl-dev-vm
-                ).config.home-manager.users.aragao;
+                if system == "x86_64-linux" then
+                  self.nixosConfigurations.workstation.config.home-manager.users.aragao-work
+                else
+                  self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
               togglePkg = builtins.head (
                 builtins.filter (p: (p.name or "") == "agent-browser-toggle") hostHome.home.packages
               );
@@ -1792,12 +1967,10 @@
           web-apps-dropdown =
             let
               hostHome =
-                (
-                  if system == "x86_64-linux" then
-                    self.nixosConfigurations.workstation
-                  else
-                    self.nixosConfigurations.prl-dev-vm
-                ).config.home-manager.users.aragao;
+                if system == "x86_64-linux" then
+                  self.nixosConfigurations.workstation.config.home-manager.users.aragao-work
+                else
+                  self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
               dropdownApps = builtins.filter (
                 app: app ? dropdownKey && hostHome.xdg.desktopEntries ? ${"web-${app.key}"}
               ) (import ./home/desktop/web-apps-data.nix);
@@ -1830,7 +2003,8 @@
           web-apps-host-scope = import ./home/desktop/web-apps-host-scope-check.nix {
             inherit pkgs;
             catalogApps = import ./home/desktop/web-apps-data.nix;
-            workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+            workstationPersonalHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+            workstationWorkHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao-work;
             vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
             darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           };
@@ -1902,11 +2076,11 @@
           tyler = builtins.head (
             builtins.filter (
               p: (p.pname or "") == "tyler"
-            ) self.nixosConfigurations.workstation.config.home-manager.users.aragao.home.packages
+            ) self.nixosConfigurations.workstation.config.home-manager.users.aragao-work.home.packages
           );
           local-llm-model-parity =
             let
-              wsHome = self.nixosConfigurations.workstation.config.home-manager.users.${metadata.user.name};
+              wsHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao-work;
               wsLocal = builtins.head wsHome.services.piModels.providers.llama-cpp.models;
               wsTylerLocal = wsHome.my.tyler.agent.providers.local;
               rawFulcrumStart = wsHome.systemd.user.services.fulcrum.Service.ExecStart;
@@ -1928,7 +2102,7 @@
               wsEval = self.nixosConfigurations.workstation.extendModules {
                 modules = [
                   {
-                    home-manager.users.${metadata.user.name}.my.tyler.agent = {
+                    home-manager.users.aragao-work.my.tyler.agent = {
                       default_provider = nixpkgs.lib.mkForce "local";
                       dev_inspect_origins = nixpkgs.lib.mkForce [ "https://parity.invalid" ];
                       providers.parity = {
@@ -1940,7 +2114,7 @@
                   }
                 ];
               };
-              wsHome = wsEval.config.home-manager.users.${metadata.user.name};
+              wsHome = wsEval.config.home-manager.users.aragao-work;
               nixFieldsJson = pkgs.writeText "tyler-nix-agent-fields.json" (
                 builtins.toJSON (builtins.attrNames wsHome.my.tyler.agent)
               );

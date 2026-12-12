@@ -1,12 +1,12 @@
 {
+  config,
   pkgs,
   lib,
   hostName,
-  personalOnly,
+  isDualWorkstation ? false,
   appearance,
   ...
 }:
-
 let
   inherit (pkgs.stdenv.hostPlatform) isDarwin;
   # Pre-generate the static fish init at build time instead of spawning
@@ -155,6 +155,7 @@ in
           ''
         else
           ''
+            ${lib.optionalString (!isDarwin) "set -gx DOCKER_HOST unix://$XDG_RUNTIME_DIR/docker.sock"}
             # Use local k3s kubeconfig when no KUBECONFIG is set.
             if test -r /etc/rancher/k3s/k3s.yaml; and not set -q KUBECONFIG
               set -gx KUBECONFIG /etc/rancher/k3s/k3s.yaml
@@ -167,77 +168,79 @@ in
         if isDarwin then
           ''"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"''
         else
-          "/etc/profiles/per-user/aragao/bin/brave"
+          "/etc/profiles/per-user/${config.home.username}/bin/brave"
       }
 
       # Codex talks to the corporate LiteLLM gateway via env_key; load
       # the decrypted token from sops if it has been deployed on this
       # host. Guarded on `set -q` so only the first shell in a session
       # pays the file-read cost; child shells inherit the exported value.
-      ${lib.optionalString (!personalOnly) ''
+      ${lib.optionalString config.my.role.isWork ''
         if not set -q LITELLM_API_KEY; and test -r /run/secrets/litellm_api_key
           set -gx LITELLM_API_KEY (cat /run/secrets/litellm_api_key)
         end
       ''}
     '';
 
-    functions = {
-      sops-edit = {
-        description = "Edit a sops file: sudo + host key on Linux, direct on macOS";
-        body = ''
-          # On macOS the personal age key lives at the default location
-          # ~/.config/sops/age/keys.txt (see darwin/sops.nix), so sops
-          # finds it without any wrapper magic.
-          if test (uname) = Darwin
-            command sops $argv
-            return $status
-          end
+    functions =
+      lib.optionalAttrs (!isDualWorkstation || config.my.role.isPersonal) {
+        sops-edit = {
+          description = "Edit a sops file: sudo + host key on Linux, direct on macOS";
+          body = ''
+            # On macOS the personal age key lives at the default location
+            # ~/.config/sops/age/keys.txt (see darwin/sops.nix), so sops
+            # finds it without any wrapper magic.
+            if test (uname) = Darwin
+              command sops $argv
+              return $status
+            end
 
-          # On NixOS the decryption key is the host key managed by
-          # sops-nix at /var/lib/sops-nix/key.txt — root-readable only.
-          # Override SOPS_AGE_KEY_FILE explicitly so sudo's env-reset
-          # can't drop it.
-          sudo -E env SOPS_AGE_KEY_FILE=/var/lib/sops-nix/key.txt sops $argv
-          set -l rc $status
+            # On NixOS the decryption key is the host key managed by
+            # sops-nix at /var/lib/sops-nix/key.txt — root-readable only.
+            # Override SOPS_AGE_KEY_FILE explicitly so sudo's env-reset
+            # can't drop it.
+            sudo -E env SOPS_AGE_KEY_FILE=/var/lib/sops-nix/key.txt sops $argv
+            set -l rc $status
 
-          # Defensive: sops normally preserves ownership on rewrite,
-          # but if a path argument ended up root-owned, hand it back.
-          set -l my_uid (id -u)
-          set -l my_grp (id -gn)
-          for arg in $argv
-            if test -e "$arg"
-              set -l owner_uid (stat -c %u "$arg" 2>/dev/null)
-              if test "$owner_uid" = 0
-                sudo chown $my_uid:$my_grp "$arg"
+            # Defensive: sops normally preserves ownership on rewrite,
+            # but if a path argument ended up root-owned, hand it back.
+            set -l my_uid (id -u)
+            set -l my_grp (id -gn)
+            for arg in $argv
+              if test -e "$arg"
+                set -l owner_uid (stat -c %u "$arg" 2>/dev/null)
+                if test "$owner_uid" = 0
+                  sudo chown $my_uid:$my_grp "$arg"
+                end
               end
             end
-          end
-          return $rc
-        '';
-      };
+            return $rc
+          '';
+        };
+      }
+      // {
+        fish_greeting = {
+          description = "Show fastfetch and colorful fortune on startup";
+          body = ''
+            # Skip fastfetch inside Herdr terminals (narrow sidebar panes and
+            # frequent tab creation); keep the fortune below.
+            set -l showed_fastfetch 0
+            if test -z "$HC_TERMINAL_ID"
+              fastfetch
+              set showed_fastfetch 1
+            end
 
-      fish_greeting = {
-        description = "Show fastfetch and colorful fortune on startup";
-        body = ''
-          # Skip fastfetch inside Herdr terminals (narrow sidebar panes and
-          # frequent tab creation); keep the fortune below.
-          set -l showed_fastfetch 0
-          if test -z "$HC_TERMINAL_ID"
-            fastfetch
-            set showed_fastfetch 1
-          end
-
-          # Display a colorful random fortune below
-          if command -v fortune >/dev/null 2>&1 && command -v lolcat >/dev/null 2>&1
-            test $showed_fastfetch -eq 1 && echo
-            fortune | lolcat
-          else if command -v fortune >/dev/null 2>&1
-            test $showed_fastfetch -eq 1 && echo
-            fortune
-          end
-        '';
+            # Display a colorful random fortune below
+            if command -v fortune >/dev/null 2>&1 && command -v lolcat >/dev/null 2>&1
+              test $showed_fastfetch -eq 1 && echo
+              fortune | lolcat
+            else if command -v fortune >/dev/null 2>&1
+              test $showed_fastfetch -eq 1 && echo
+              fortune
+            end
+          '';
+        };
       };
-    };
 
     plugins = [
       {

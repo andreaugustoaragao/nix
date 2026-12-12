@@ -1,9 +1,11 @@
 {
+  config,
+  lib,
   pkgs,
   ...
 }:
 
-{
+lib.mkIf config.my.role.isWork {
   home.packages = [
     (pkgs.writeShellScriptBin "fulcrum_logs" ''
       JQ_FILTER='

@@ -11,8 +11,7 @@ import subprocess
 import tempfile
 
 
-IDENTITIES = ("personal", "work")
-
+IDENTITIES = ("work",)
 
 def prepare(home, uid, gid):
     target = home / ".ssh"
@@ -94,7 +93,7 @@ def refresh(home, state, secret_directory, ssh_add, ssh_keygen, askpass):
         previous = set()
         if ledger.exists():
             value = json.loads(ledger.read_text())
-            if value.get("version") != 1 or set(value.get("keys", {})) != set(IDENTITIES):
+            if value.get("version") != 1 or not isinstance(value.get("keys"), dict):
                 raise ValueError("Invalid managed SSH identity ledger")
             pending = value.get("pending", [])
             if not isinstance(pending, list):

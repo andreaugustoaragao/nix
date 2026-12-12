@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   ...
@@ -83,19 +84,19 @@
       fi
     }
 
-    # Work email comes from sops (kept out of /nix/store). On an
-    # unprovisioned host work_email stays empty and import_key only
-    # skips the trust step — the key itself still imports.
-    work_email=""
-    WORK_EMAIL_FILE="/run/secrets/git_email_work"
-    if [[ -f "$WORK_EMAIL_FILE" ]]; then
-      candidate="$($CAT "$WORK_EMAIL_FILE")"
-      if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
-        work_email="$candidate"
+    ${lib.optionalString config.my.role.isPersonal ''
+      import_key /run/secrets/gpg_key_personal andrearag@gmail.com
+    ''}
+    ${lib.optionalString config.my.role.isWork ''
+      work_email=""
+      WORK_EMAIL_FILE="/run/secrets/git_email_work"
+      if [[ -f "$WORK_EMAIL_FILE" ]]; then
+        candidate="$($CAT "$WORK_EMAIL_FILE")"
+        if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
+          work_email="$candidate"
+        fi
       fi
-    fi
-
-    import_key /run/secrets/gpg_key_personal andrearag@gmail.com
-    import_key /run/secrets/gpg_key_work     "$work_email"
+      import_key /run/secrets/gpg_key_work "$work_email"
+    ''}
   '';
 }

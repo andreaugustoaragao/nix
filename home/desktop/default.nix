@@ -4,7 +4,6 @@
   lib,
   unstable-pkgs,
   hostName,
-  personalOnly,
   ...
 }:
 let
@@ -68,7 +67,7 @@ in
     ./foot.nix
     ./alacritty.nix
   ]
-  ++ lib.optionals (!personalOnly) [
+  ++ [
     ./fulcrum.nix
     ./notes.nix
   ]
@@ -130,9 +129,11 @@ in
       obsidian
       swayimg
     ]
-    ++ lib.optionals (!personalOnly && (hostName != "prl-dev-vm" && hostName != "workstation")) [
-      teams-for-linux
-    ]
+    ++
+      lib.optionals (config.my.role.isWork && (hostName != "prl-dev-vm" && hostName != "workstation"))
+        [
+          teams-for-linux
+        ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux" && hostName != "workstation") [
       zoom-us
       aptakube
@@ -151,7 +152,7 @@ in
       swayimg
       file-roller
     ]
-    ++ lib.optionals (hostName == "workstation") [
+    ++ lib.optionals (hostName == "workstation" && config.my.role.isPersonal) [
       (unstable-pkgs.antigravity-ide.override {
         commandLineArgs = "--password-store=gnome-libsecret";
       }).fhs

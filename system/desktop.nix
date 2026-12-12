@@ -4,6 +4,8 @@
   unstable-pkgs,
   hostName,
   owner,
+  workUser,
+  isDualWorkstation,
   ...
 }:
 
@@ -84,11 +86,35 @@
 
   systemd = {
     user.services.xdg-document-portal.restartIfChanged = false;
-    services."home-manager-${owner.name}".environment = {
-      GIO_USE_VFS = "local";
-      GVFS_DISABLE_FUSE = "1";
+    services = {
+      "home-manager-${owner.name}".environment = {
+        GIO_USE_VFS = "local";
+        GVFS_DISABLE_FUSE = "1";
+      };
+    }
+    // lib.optionalAttrs isDualWorkstation {
+      "home-manager-${workUser}".environment = {
+        GIO_USE_VFS = "local";
+        GVFS_DISABLE_FUSE = "1";
+      };
+    }
+    // lib.optionalAttrs (hostName != "prl-dev-vm" && hostName != "workstation") {
+      # SwayOSD LibInput backend needs to run as system service for proper D-Bus access
+      swayosd-libinput-backend = {
+        description = "SwayOSD LibInput backend for input device events";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "dbus.service" ];
+        requires = [ "dbus.service" ];
+        serviceConfig = {
+          Type = "simple";
+          ExecStart = "${pkgs.swayosd}/bin/swayosd-libinput-backend";
+          Restart = "on-failure";
+          RestartSec = 2;
+          User = "root";
+          Group = "input";
+        };
+      };
     };
-
     user.services.niri-graphical-session = {
       description = "Pull graphical-session.target up for niri (started outside niri.service)";
       bindsTo = [ "graphical-session.target" ];
@@ -99,24 +125,6 @@
         ExecStart = "${pkgs.coreutils}/bin/true";
       };
     };
-
-    # SwayOSD LibInput backend needs to run as system service for proper D-Bus access
-    services.swayosd-libinput-backend =
-      lib.mkIf (hostName != "prl-dev-vm" && hostName != "workstation")
-        {
-          description = "SwayOSD LibInput backend for input device events";
-          wantedBy = [ "multi-user.target" ];
-          after = [ "dbus.service" ];
-          requires = [ "dbus.service" ];
-          serviceConfig = {
-            Type = "simple";
-            ExecStart = "${pkgs.swayosd}/bin/swayosd-libinput-backend";
-            Restart = "on-failure";
-            RestartSec = 2;
-            User = "root";
-            Group = "input";
-          };
-        };
   };
 
   services = {

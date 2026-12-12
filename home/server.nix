@@ -11,6 +11,7 @@
 # private `git+ssh://` flake inputs during unattended nixos-upgrade runs.
 {
   imports = [
+    ./role.nix
     ./cli/zsh.nix
     ./cli/fish.nix
     ./cli/tmux.nix
@@ -22,7 +23,7 @@
     ./cli/fzf.nix
     ./cli/git.nix
   ];
-
+  my.role.context = "personal-server";
   home = {
     username = owner.name;
     homeDirectory = "/home/${owner.name}";

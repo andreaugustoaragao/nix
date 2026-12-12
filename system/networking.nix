@@ -6,10 +6,29 @@
   kubernetesVmAddress,
   isVm,
   isServer,
-  personalOnly,
+  isPersonalRole,
+  isPersonalServer,
+  isDualWorkstation,
+  personalLanAddress,
+  workLanAddress,
   ...
 }:
 
+let
+  serverSshCidrs = [
+    "192.168.10.75/32"
+    "192.168.20.0/24"
+    "192.168.40.0/24"
+    "192.168.50.0/24"
+    "192.168.60.0/24"
+  ];
+  workstationSshCidrs = [
+    "192.168.10.0/24"
+    "192.168.20.0/24"
+    "192.168.50.0/24"
+    "192.168.60.0/24"
+  ];
+in
 {
   # Install wpa_gui when wireless is enabled
   environment.systemPackages = lib.mkIf (wirelessInterface != null) [
@@ -51,7 +70,7 @@
               }
             else if hostName == "workstation" then
               {
-                Address = "192.168.10.75/24";
+                Address = "${personalLanAddress}/24";
                 Gateway = "192.168.10.1";
                 DNS = [
                   "192.168.100.2"
@@ -74,6 +93,44 @@
                 DHCP = "yes";
                 IPv6AcceptRA = true;
               };
+          addresses = lib.optionals isDualWorkstation [
+            { Address = "${workLanAddress}/24"; }
+          ];
+          routes = lib.optionals isDualWorkstation [
+            {
+              Destination = "192.168.10.0/24";
+              Scope = "link";
+              PreferredSource = workLanAddress;
+              Table = 1001;
+            }
+            {
+              Gateway = "192.168.10.1";
+              PreferredSource = workLanAddress;
+              Table = 1001;
+            }
+          ];
+          routingPolicyRules = lib.optionals isDualWorkstation [
+            {
+              Priority = 900;
+              To = "127.0.0.0/8";
+              Table = "main";
+            }
+            {
+              Priority = 901;
+              To = "172.30.75.0/30";
+              Table = "main";
+            }
+            {
+              Priority = 902;
+              To = "172.30.76.0/30";
+              Table = "main";
+            }
+            {
+              Priority = 1000;
+              User = "1001";
+              Table = 1001;
+            }
+          ];
           dns = lib.mkIf (isVm && hostName != "prl-dev-vm" && hostName != "vmw-dev-vm") [
             "1.1.1.1#cloudflare-dns.com"
             "8.8.8.8#dns.google"
@@ -225,12 +282,13 @@
   # Local DNS — friendly names for reverse-proxied services
   # ============================================================================
   networking.extraHosts = lib.mkIf (hostName == "workstation") ''
-    192.168.10.75  infinity.local
+    172.30.75.2    infinity.local
     127.0.1.1      workstation.faragao.net workstation
   '';
 
   networking.hosts."127.0.0.1" =
-    lib.optionals (!personalOnly && !isServer && hostName != "workstation" && hostName != "prl-dev-vm")
+    lib.optionals
+      (!isPersonalRole && !isServer && hostName != "workstation" && hostName != "prl-dev-vm")
       [
         "grafana.local"
         "loki.local"
@@ -240,8 +298,6 @@
       "fulcrum.local"
     ]
     ++ lib.optionals (hostName == "workstation") [ "llm.local" ];
-
-  # The Parallels desktop uses ingress on the dedicated Kubernetes VM.
   networking.hosts.${kubernetesVmAddress} = lib.mkIf (hostName == "prl-dev-vm") [
     "infinity.local"
   ];
@@ -276,12 +332,11 @@
 
     # Allowed TCP ports
     allowedTCPPorts =
-      lib.optionals (!personalOnly && hostName != "prl-dev-vm") [ 22 ] # SSH
-      ++
-        lib.optionals (!personalOnly && !isServer && hostName != "prl-dev-vm" && hostName != "workstation")
-          [
-            6443 # K3s API server (required for pod-to-API-server traffic after kube-proxy DNAT)
-          ]
+      lib.optionals
+        (!isPersonalRole && !isServer && hostName != "prl-dev-vm" && hostName != "workstation")
+        [
+          6443 # K3s API server (required for pod-to-API-server traffic after kube-proxy DNAT)
+        ]
       ++ lib.optionals (hostName == "vmw-dev-vm") [
         80 # K3s ingress (istio-ingress via klipper-lb) — infinity.local
         443
@@ -293,52 +348,143 @@
         3100
       ];
 
-    # Allowed UDP ports
-    allowedUDPPorts = lib.optionals (hostName == "workstation") [
-      # cursor-bridge. The VM dials out through the Mac's LAN address, which
-      # this host has no record of, so the port is open on the LAN. The
-      # connection is authenticated by the pinned certificate.
-      4243
-    ];
+    allowedUDPPorts = [ ];
 
-    # Allowed TCP port ranges
-    allowedTCPPortRanges = [
-      # { from = 30000; to = 32767; }  # K3s NodePorts (uncomment if needed)
-    ];
-
-    # Allowed UDP port ranges
-    allowedUDPPortRanges = [
-      # { from = 30000; to = 32767; }  # K3s NodePorts (uncomment if needed)
-    ];
+    allowedTCPPortRanges = [ ];
+    allowedUDPPortRanges = [ ];
 
     # Trust local interfaces for Docker and K3s
     trustedInterfaces =
-      lib.optionals (!personalOnly && hostName != "prl-dev-vm" && hostName != "workstation") [ "docker0" ]
+      lib.optionals (!isPersonalRole && hostName != "prl-dev-vm" && hostName != "workstation") [
+        "docker0"
+      ]
       ++
-        lib.optionals (!personalOnly && !isServer && hostName != "prl-dev-vm" && hostName != "workstation")
+        lib.optionals
+          (!isPersonalRole && !isServer && hostName != "prl-dev-vm" && hostName != "workstation")
           [
             "cni0"
             "flannel.1"
           ];
 
-    # Log refused packets (useful for debugging)
     logRefusedConnections = true;
-    logRefusedPackets = false; # Set to true only for debugging (can be noisy)
-
-    # Allow ping
+    logRefusedPackets = false;
     allowPing = true;
 
-    # Extra firewall commands (if needed)
     extraCommands = ''
-      # Allow established connections
       iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-
-      # Allow loopback
       iptables -A INPUT -i lo -j ACCEPT
     ''
     + lib.optionalString (hostName == "prl-dev-vm") ''
-      # SSH to this VM is only used by its Parallels Mac host.
       iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 22 -j nixos-fw-accept
+    ''
+    + lib.optionalString (hostName == "vmw-dev-vm") ''
+      iptables -w -A nixos-fw -s 192.168.150.1/32 -p tcp --dport 22 -j nixos-fw-accept
+    ''
+    + lib.optionalString isPersonalServer ''
+      ${lib.concatMapStringsSep "\n" (cidr: ''
+        iptables -w -A nixos-fw -s ${cidr} -p tcp --dport 22 -j nixos-fw-accept
+      '') serverSshCidrs}
+    ''
+    + lib.optionalString isDualWorkstation ''
+      ${lib.concatMapStringsSep "\n" (cidr: ''
+        iptables -w -A nixos-fw -s ${cidr} -p tcp --dport 22 -j nixos-fw-accept
+      '') workstationSshCidrs}
+      # cursor-bridge listens only on the workstation's work LAN IP.
+      iptables -w -A nixos-fw -d ${workLanAddress}/32 -p udp --dport 4243 -j nixos-fw-accept
+
+      # Dual-role UID isolation chains (IPv4 OUTPUT + tap FORWARD).
+      iptables -w -N work-uid-out 2>/dev/null || iptables -w -F work-uid-out
+      iptables -w -D OUTPUT -m owner --uid-owner 1001 -j work-uid-out 2>/dev/null || true
+      iptables -w -I OUTPUT 1 -m owner --uid-owner 1001 -j work-uid-out
+
+      # Loopback cross-UID guard: block work user from personal CDP (9332) and personal local IP.
+      iptables -w -A work-uid-out -o lo -d 127.0.0.1 -p tcp --dport 9332 -j REJECT --reject-with tcp-reset
+      iptables -w -A work-uid-out -o lo -d ${personalLanAddress}/32 -j REJECT --reject-with icmp-admin-prohibited
+      iptables -w -A work-uid-out -o lo -j RETURN
+
+      # Non-loopback anti-spoof + homelab boundary: allow Maui :443 for vw.faragao.net only.
+      iptables -w -A work-uid-out -s ${personalLanAddress}/32 -j DROP
+      iptables -w -A work-uid-out -d ${personalLanAddress}/32 -j DROP
+      iptables -w -A work-uid-out -d 192.168.50.0/24 -j DROP
+      iptables -w -A work-uid-out -d 192.168.100.0/24 -p udp --dport 53 -j RETURN
+      iptables -w -A work-uid-out -d 192.168.100.0/24 -p tcp --dport 53 -j RETURN
+      iptables -w -A work-uid-out -d 192.168.100.0/24 -j DROP
+      iptables -w -A work-uid-out -d 192.168.40.3/32 -p tcp --dport 443 -j RETURN
+      iptables -w -A work-uid-out -d 192.168.40.0/24 -j DROP
+
+      iptables -w -N personal-uid-out 2>/dev/null || iptables -w -F personal-uid-out
+      iptables -w -D OUTPUT -m owner --uid-owner 1000 -j personal-uid-out 2>/dev/null || true
+      iptables -w -I OUTPUT 1 -m owner --uid-owner 1000 -j personal-uid-out
+
+      # Block personal user from work loopback listeners (Fulcrum + work CDP), work IP, and work VMs.
+      iptables -w -A personal-uid-out -o lo -d 127.0.0.1 -p tcp -m multiport --dports 3100,3102,9331,9334 -j REJECT --reject-with tcp-reset
+      iptables -w -A personal-uid-out -o lo -d ${workLanAddress}/32 -j REJECT --reject-with icmp-admin-prohibited
+      iptables -w -A personal-uid-out -o lo -j RETURN
+      iptables -w -A personal-uid-out -s ${workLanAddress}/32 -j DROP
+      iptables -w -A personal-uid-out -d ${workLanAddress}/32 -j DROP
+      iptables -w -A personal-uid-out -d 172.30.75.2/32 -j DROP
+      iptables -w -A personal-uid-out -d 172.30.76.2/32 -j DROP
+
+      # Block forwarded work-VM traffic from reaching homelab/management/personal host IPs.
+      iptables -w -N work-tap-fwd 2>/dev/null || iptables -w -F work-tap-fwd
+      iptables -w -D FORWARD -i k3s-tap -j work-tap-fwd 2>/dev/null || true
+      iptables -w -D FORWARD -i worker-tap -j work-tap-fwd 2>/dev/null || true
+      iptables -w -I FORWARD 1 -i k3s-tap -j work-tap-fwd
+      iptables -w -I FORWARD 1 -i worker-tap -j work-tap-fwd
+      iptables -w -A work-tap-fwd -d ${personalLanAddress}/32 -j DROP
+      iptables -w -A work-tap-fwd -d ${workLanAddress}/32 -j DROP
+      iptables -w -A work-tap-fwd -d 192.168.50.0/24 -j DROP
+      iptables -w -A work-tap-fwd -d 192.168.100.0/24 -p udp --dport 53 -j RETURN
+      iptables -w -A work-tap-fwd -d 192.168.100.0/24 -p tcp --dport 53 -j RETURN
+      iptables -w -A work-tap-fwd -d 192.168.100.0/24 -j DROP
+      iptables -w -A work-tap-fwd -d 192.168.40.0/24 -j DROP
+
+      # Mirror loopback and local ULA isolation in ip6tables.
+      ip6tables -w -N work-uid6-out 2>/dev/null || ip6tables -w -F work-uid6-out
+      ip6tables -w -D OUTPUT -m owner --uid-owner 1001 -j work-uid6-out 2>/dev/null || true
+      ip6tables -w -I OUTPUT 1 -m owner --uid-owner 1001 -j work-uid6-out
+      ip6tables -w -A work-uid6-out -o lo -d ::1 -p tcp --dport 9332 -j REJECT --reject-with tcp-reset
+      ip6tables -w -A work-uid6-out -o lo -j RETURN
+      ip6tables -w -A work-uid6-out -d fc00::/7 -j DROP
+
+      ip6tables -w -N personal-uid6-out 2>/dev/null || ip6tables -w -F personal-uid6-out
+      ip6tables -w -D OUTPUT -m owner --uid-owner 1000 -j personal-uid6-out 2>/dev/null || true
+      ip6tables -w -I OUTPUT 1 -m owner --uid-owner 1000 -j personal-uid6-out
+      ip6tables -w -A personal-uid6-out -o lo -d ::1 -p tcp -m multiport --dports 3100,3102,9331,9334 -j REJECT --reject-with tcp-reset
+    '';
+
+    extraStopCommands = lib.optionalString isDualWorkstation ''
+      iptables -w -D OUTPUT -m owner --uid-owner 1001 -j work-uid-out 2>/dev/null || true
+      iptables -w -F work-uid-out 2>/dev/null || true
+      iptables -w -X work-uid-out 2>/dev/null || true
+      iptables -w -D OUTPUT -m owner --uid-owner 1000 -j personal-uid-out 2>/dev/null || true
+      iptables -w -F personal-uid-out 2>/dev/null || true
+      iptables -w -X personal-uid-out 2>/dev/null || true
+      iptables -w -D FORWARD -i k3s-tap -j work-tap-fwd 2>/dev/null || true
+      iptables -w -D FORWARD -i worker-tap -j work-tap-fwd 2>/dev/null || true
+      iptables -w -F work-tap-fwd 2>/dev/null || true
+      iptables -w -X work-tap-fwd 2>/dev/null || true
+      ip6tables -w -D OUTPUT -m owner --uid-owner 1001 -j work-uid6-out 2>/dev/null || true
+      ip6tables -w -F work-uid6-out 2>/dev/null || true
+      ip6tables -w -X work-uid6-out 2>/dev/null || true
+      ip6tables -w -D OUTPUT -m owner --uid-owner 1000 -j personal-uid6-out 2>/dev/null || true
+      ip6tables -w -F personal-uid6-out 2>/dev/null || true
+      ip6tables -w -X personal-uid6-out 2>/dev/null || true
     '';
   };
+
+  # Enforce 192.168.10.76 SNAT on enp5s0f0 for aragao-work and TAP guests before MASQUERADE.
+  networking.nat.extraCommands = lib.optionalString isDualWorkstation ''
+    iptables -w -t nat -N workstation-snat 2>/dev/null || iptables -w -t nat -F workstation-snat
+    iptables -w -t nat -D nixos-nat-post -j workstation-snat 2>/dev/null || true
+    iptables -w -t nat -I nixos-nat-post 1 -j workstation-snat
+    iptables -w -t nat -A workstation-snat -o enp5s0f0 -m owner --uid-owner 1001 -j SNAT --to-source ${workLanAddress}
+    iptables -w -t nat -A workstation-snat -o enp5s0f0 -s 172.30.75.0/30 -j SNAT --to-source ${workLanAddress}
+    iptables -w -t nat -A workstation-snat -o enp5s0f0 -s 172.30.76.0/30 -j SNAT --to-source ${workLanAddress}
+  '';
+  networking.nat.extraStopCommands = lib.optionalString isDualWorkstation ''
+    iptables -w -t nat -D nixos-nat-post -j workstation-snat 2>/dev/null || true
+    iptables -w -t nat -F workstation-snat 2>/dev/null || true
+    iptables -w -t nat -X workstation-snat 2>/dev/null || true
+  '';
 }

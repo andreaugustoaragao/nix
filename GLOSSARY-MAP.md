@@ -8,6 +8,6 @@
 
 ## Relationships
 
-- **Fleet & Host Infrastructure → Wayland Desktop & UX**: host profiles and flags (`machines.toml`, `colorScheme`, `desktopShell`, `isWorkMachine`) select which desktop shell, palette, and services a graphical host runs
-- **Fleet & Host Infrastructure ↔ Agent Harness & Workflows**: `workstation`, `prl-dev-vm`, and `workstation-worker` share a strict Agent Harness parity contract while keeping host SOPS identities and Nix signing keys isolated
+- **Fleet & Host Infrastructure → Wayland Desktop & UX**: host Profiles and Roles (`machines.toml`, `colorScheme`, `desktopShell`, `contextRole`) select which desktop shell, palette, browsers, and services a graphical session runs
+- **Fleet & Host Infrastructure ↔ Agent Harness & Workflows**: `workstation` (`aragao-work`), `prl-dev-vm`, and `workstation-worker` share a strict Agent Harness parity contract while keeping host SOPS identities, personal accounts, and Nix signing keys isolated
 - **Wayland Desktop & UX ↔ Agent Harness & Workflows**: Herdr Desktop hosts agent workspaces and preview/status mods; isolated Agent Browsers and Voxtype bridge desktop UI with agent workflows

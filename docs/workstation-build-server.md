@@ -142,36 +142,49 @@ root-only. `workstation-worker-identities` uses GUI authentication on the host t
 read only public keys through the QEMU guest channel. Pin those SSH/cache keys
 before enabling clients. Do not trust an unauthenticated SSH key scan.
 
-At enrollment, add a worker SOPS creation rule before the general rule. Encrypt
-its bundle using worker and recovery recipients. The exact allowlist in
-`secrets/workers/credential-names.json` includes the four model API credentials,
-the GitHub token, personal and work SSH/signing keys and passphrases, and the work
-Git identity. The worker is never added as a recipient of `secrets/secrets.yaml`.
-OAuth logins, Cursor login and browser profiles remain initialized inside the
-worker. No desktop authentication directory is copied or forwarded.
+At enrollment, `workstation-worker-enroll` checks that the worker SOPS creation
+rule is the first matching rule for `secrets/workers/workstation-worker.yaml`
+and resolves solely to the recovery (`*admin_key`) and worker recipients. The
+exact allowlist in `secrets/workers/credential-names.json` includes LiteLLM, the
+work GitHub token, work SSH/signing keys and passphrases, and the work Git
+identity. The worker is never added as a recipient of `secrets/personal.yaml`
+or `secrets/work.yaml`.
 
 The worker reads its GitHub token from SOPS at each `gh` invocation, including
-Git's HTTPS credential helper. Signing uses the selected personal or work key
+Git's HTTPS credential helper. Signing uses the work GPG key (`gpg_key_work`)
 and passes its SOPS passphrase on a private file descriptor. A headless SSH agent
-loads the two selected Git identities for SSH remotes. A separate early service
-prepares the private SSH directory before decryption. Secret changes refresh only
-managed agent keys, retaining unrelated identities; an atomic public-key ledger
-also retains interrupted refreshes for cleanup on retry. Git commits, tags and
-GitHub releases can therefore be signed and published directly in the worker.
+loads the work Git SSH identity (`id_rsa_work`) for SSH remotes. A separate early
+service prepares the private SSH directory before decryption. Secret changes
+refresh only the managed agent key, retaining unrelated identities; an atomic
+public-key ledger also retains interrupted refreshes for cleanup on retry. Git
+commits, tags and GitHub releases can therefore be signed and published directly
+in the worker.
 
-From the checked configuration checkout, run
-`workstation-worker-enroll --identities /path/to/authenticated-public-identities.json`.
-This pins the public host/cache keys, inserts the specific recipient rule and
-encrypts the selected values in memory. It never writes a plaintext credential
-file. Review the resulting public pins and encrypted bundle before deployment.
-Enrollment refuses a changed existing identity; key rotation requires review.
-If your account cannot decrypt the source bundle, add
-`--runtime-secrets /run/secrets --runtime-home /home/aragao
---github-token-from-gh` to read only the selected already-decrypted credentials
-and the active `github.com` token. The token and plaintext bundle stay in memory.
-An existing encrypted bundle remains unchanged unless
-`--refresh-from-runtime` is explicitly supplied with runtime sources. Refreshes
-retain the pinned worker and recovery identities.
+Because `secrets/work.yaml` does not store `github_token`, run enrollment under
+`aragao-work` from a repository checkout writable by `aragao-work` (`enroll`
+atomically replaces files in `secrets/workers/`), with `gh` authenticated on
+`github.com`:
+
+```bash
+workstation-worker-identities > /tmp/worker-ids.json
+workstation-worker-enroll \
+  --repository "$PWD" \
+  --identities /tmp/worker-ids.json \
+  --runtime-secrets /run/secrets \
+  --runtime-home /home/aragao-work \
+  --github-token-from-gh \
+  --refresh-from-runtime
+rm -f /tmp/worker-ids.json
+```
+
+This pins the public host/cache/age keys, checks or inserts the specific
+recipient rule, and encrypts only the allowlisted runtime credentials plus the
+active `github.com` token in memory without writing plaintext secret files. Omit
+`--refresh-from-runtime` during initial enrollment when `workstation-worker.yaml`
+does not exist yet; an existing encrypted bundle stays untouched unless
+`--refresh-from-runtime` is passed. Enrollment refuses a changed existing
+identity; key rotation requires explicit review. Refreshes retain the pinned
+worker and recovery identities.
 
 The worker has a private headless Sway session with software rendering, the same
 managed `accounts` and `development` browsers, browser-task tooling, GTK/Qt

@@ -2,7 +2,7 @@
   config,
   lib,
   pkgs,
-  personalOnly,
+  osConfig ? { },
   isCloudAgent ? false,
   appearance,
   ...
@@ -55,18 +55,22 @@ in
       enable = true;
 
       settings = {
-        # Personal identity as the top-level default. Per-scope
-        # `includeIf` blocks below override for projects/personal/
-        # and projects/work/. The top-level default only fires for
-        # repos outside both — better to leak personal than work.
-        user = {
-          name = "andreaugustoaragao";
-          email = "andrearag@gmail.com";
-        }
-        // lib.optionalAttrs isCloudAgent {
-          signingkey = sshSigningKey;
-        };
-
+        # Top-level Git author identity matches the user's active role context.
+        # Work-context email stays out of /nix/store and loads via workConfigPath.
+        user =
+          if config.my.role.isPersonal then
+            {
+              name = "andreaugustoaragao";
+              email = "andrearag@gmail.com";
+            }
+            // lib.optionalAttrs isCloudAgent {
+              signingkey = sshSigningKey;
+            }
+          else
+            {
+              name = "andrearagao";
+              signingkey = workSigningKey;
+            };
         init.defaultBranch = "main";
         pull.rebase = false;
         push.autoSetupRemote = true;
@@ -117,49 +121,45 @@ in
       # Conditional includes for different directories. Path is taken
       # from config.home.homeDirectory so the same module works on
       # Linux (/home/aragao) and Darwin (/Users/aragao).
-      includes = [
-        {
-          condition = "gitdir:${config.home.homeDirectory}/projects/personal/";
-          contents = {
-            user = {
-              name = "andreaugustoaragao";
-              email = "andrearag@gmail.com";
-              signingkey =
-                if isCloudAgent then
-                  sshSigningKey
-                else if personalOnly then
-                  "${config.home.homeDirectory}/.ssh/id_ed25519_personal.pub"
-                else
-                  "E42EDF7958831F08";
+      includes =
+        lib.optionals config.my.role.isPersonal [
+          {
+            condition = "gitdir:${config.home.homeDirectory}/projects/personal/";
+            contents = {
+              user = {
+                name = "andreaugustoaragao";
+                email = "andrearag@gmail.com";
+                signingkey =
+                  if isCloudAgent then
+                    sshSigningKey
+                  else if osConfig ? sops && osConfig.sops.secrets ? ssh_key_github_personal then
+                    "E42EDF7958831F08"
+                  else
+                    "${config.home.homeDirectory}/.ssh/id_ed25519_personal.pub";
+              };
             };
-          };
-        }
-        # Scope .githooks strictly to this repo's main .git dir and its linked
-        # worktrees (not a trailing `/` on nix/, which Git expands with `**`
-        # and would opt unrelated nested clones into running their own hooks).
-        {
-          condition = "gitdir:${config.home.homeDirectory}/projects/personal/nix/.git";
-          contents.core.hooksPath = ".githooks";
-        }
-        {
-          condition = "gitdir:${config.home.homeDirectory}/projects/personal/nix/.git/worktrees/";
-          contents.core.hooksPath = ".githooks";
-        }
-      ]
-      ++ lib.optionals (!personalOnly) [
-        # Work scope: point at a file written by the activation
-        # script below (NOT a `contents = { ... }` inline block).
-        # That's what keeps the work email out of /nix/store. Git
-        # silently ignores a missing path, so unprovisioned hosts
-        # just fall back to the top-level personal default for work
-        # repos — which is fine; you'll notice the wrong author on
-        # the next commit.
-        {
-          condition = "gitdir:${config.home.homeDirectory}/projects/work/";
-          path = workConfigPath;
-        }
-      ];
-
+          }
+          # Scope .githooks strictly to this repo's main .git dir and its linked
+          # worktrees (not a trailing `/` on nix/, which Git expands with `**`
+          # and would opt unrelated nested clones into running their own hooks).
+          {
+            condition = "gitdir:${config.home.homeDirectory}/projects/personal/nix/.git";
+            contents.core.hooksPath = ".githooks";
+          }
+          {
+            condition = "gitdir:${config.home.homeDirectory}/projects/personal/nix/.git/worktrees/";
+            contents.core.hooksPath = ".githooks";
+          }
+        ]
+        ++ lib.optionals config.my.role.isWork [
+          # Work scope: point at a file written by the activation
+          # script below (NOT a `contents = { ... }` inline block).
+          # That's what keeps the work email out of /nix/store.
+          {
+            condition = "gitdir:${config.home.homeDirectory}/projects/work/";
+            path = workConfigPath;
+          }
+        ];
       ignores = [
         "**/.claude/settings.local.json"
       ];
@@ -170,7 +170,7 @@ in
   # email. The signing key ID is a public hex blob (not
   # employer-revealing) so it stays inlined. The name is constant.
   # Only the email comes from sops.
-  home.activation.gitWorkInclude = lib.mkIf (!personalOnly) (
+  home.activation.gitWorkInclude = lib.mkIf config.my.role.isWork (
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       target="${workConfigPath}"
       mkdir -p "$(dirname "$target")"

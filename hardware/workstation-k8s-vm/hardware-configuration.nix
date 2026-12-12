@@ -41,12 +41,10 @@
     nameservers = [ "192.168.100.2" ];
     clientNetworks = [
       "172.30.75.1/32"
-      "192.168.10.0/24"
     ];
   };
 
   services.k3s.extraFlags = lib.mkAfter [
-    "--tls-san=192.168.10.75"
     "--tls-san=workstation"
     "--tls-san=workstation.local"
   ];

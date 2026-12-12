@@ -1,5 +1,6 @@
 {
   config,
+  lib,
   pkgs,
   unstable-pkgs,
   hostName,
@@ -31,8 +32,8 @@ let
       "kitty --single-instance";
 in
 {
-  # Notes management script with a fuzzy picker
-  home.packages = [
+  # Notes management script with a fuzzy picker (work context only)
+  home.packages = lib.optionals (config.my.role.isWork or true) [
     (pkgs.writeShellApplication {
       name = "notes";
       runtimeInputs = with pkgs; [
@@ -195,7 +196,6 @@ in
       '';
     })
   ];
-
   # NOTE: don't create a `.gitkeep` here — the notes-sync service clones the
   # notes repo into ~/projects/work/notes, and a home-manager-managed file at
   # that path would (a) conflict with the cloned repo's own files and (b) show

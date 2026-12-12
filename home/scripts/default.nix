@@ -1,9 +1,8 @@
 {
+  config,
   pkgs,
   inputs,
-  isWorkMachine,
   lib,
-  personalOnly,
   hostName,
   ...
 }:
@@ -11,8 +10,10 @@
 let
   # Shared with home/desktop/lockscreen.nix so the swayidle timeout and
   # the Mod+Ctrl+S keybinding both resolve to the same store path.
-  screensaver = import ./_screensaver.nix { inherit pkgs inputs isWorkMachine; };
-
+  screensaver = import ./_screensaver.nix {
+    inherit pkgs inputs;
+    isWorkBrand = config.my.role.isWork;
+  };
   lockscreen = pkgs.writeShellScript "lockscreen" ''
     #!/usr/bin/env bash
     pkill -f '[s]creensaver-effect' 2>/dev/null || true
@@ -41,13 +42,12 @@ in
     ./browser-default.nix
   ]
   ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation") [ ./eww.nix ]
-  ++ lib.optionals (!personalOnly && hostName != "workstation") [ ./bw-query.nix ]
-  ++ lib.optionals (!personalOnly) [
+  ++ lib.optionals (hostName != "workstation") [ ./bw-query.nix ]
+  ++ [
     ./bookmarks.nix
     ./fulcrum-logs.nix
     ./record-call.nix
   ];
-
   # Retire the legacy plaintext session cache, including on machines migrating off bw-query.
   home.activation.retireBitwardenSessionCache = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     run ${pkgs.coreutils}/bin/rm -f -- "$HOME/.cache/bw_session"

@@ -22,7 +22,7 @@ in
     default = null;
     description = "Revision-pinned Fulcrum desktop; null disables installation.";
   };
-  config = {
+  config = lib.mkIf (config.my.role.isWork or true) {
     my.fulcrum.desktop.package = lib.mkIf (hostName == "prl-dev-vm") (
       lib.mkDefault (pkgs.callPackage "${source}/desktop/package.nix" { localMode = true; })
     );

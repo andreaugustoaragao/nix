@@ -1,9 +1,15 @@
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 # macOS uses the same conflict-preserving reconciliation as Linux.
 # SSH keys load at login; signing uses the existing Keychain-backed GPG agent.
 
 let
+  isWork = config.my.role.isWork or true;
   homeDir = config.home.homeDirectory;
   reconcile = pkgs.writeShellScript "notes-sync-reconcile" (
     builtins.readFile ./notes-sync-reconcile.sh
@@ -75,9 +81,8 @@ let
     log "Sync complete"
   '';
 in
-{
+lib.mkIf isWork {
   launchd.agents.notes-sync = {
-    enable = true;
     config = {
       Label = "org.nix-home.notes-sync";
       ProgramArguments = [ "${syncScript}" ];

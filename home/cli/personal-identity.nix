@@ -1,6 +1,16 @@
-{ config, pkgs, ... }:
-
 {
+  config,
+  lib,
+  osConfig ? { },
+  pkgs,
+  ...
+}:
+
+let
+  enabled =
+    config.my.role.isPersonal && !(osConfig ? sops && osConfig.sops.secrets ? ssh_key_github_personal);
+in
+lib.mkIf enabled {
   # Fresh keys are enrolled interactively after installation. No existing
   # fleet identities, passphrases, work accounts, or agent sockets are imported.
   programs.ssh = {

@@ -5,12 +5,12 @@
   isWorkstation,
   isVm,
   isServer,
-  isWorkMachine,
+  isWorkRole,
   ...
 }:
 let
-  usePlymouth = isWorkstation || (isVm && isWorkMachine && !isServer);
-  plymouthBrand = if isWorkMachine then "avaya" else "fioragao";
+  usePlymouth = isWorkstation || (isVm && isWorkRole && !isServer);
+  plymouthBrand = if isWorkRole then "avaya" else "fioragao";
 in
 {
   # Match the VT 16-color palette to Gruvbox when that scheme is active.

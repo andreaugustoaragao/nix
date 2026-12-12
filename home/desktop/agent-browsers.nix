@@ -1,14 +1,22 @@
 {
+  config,
   inputs,
   lib,
   pkgs,
   unstable-pkgs,
+  isDualWorkstation ? false,
   ...
 }:
 
 let
-  profiles = import ../../pkgs/browser-profiles.nix;
+  profiles = import ../../pkgs/browser-profiles-role.nix {
+    inherit isDualWorkstation;
+    inherit (config.my.role) isWork;
+  };
+  defaultRole = if profiles ? accounts then "accounts" else "development";
+  validRolesPattern = builtins.concatStringsSep "|" (builtins.attrNames profiles);
   browserTask = pkgs.callPackage ../../pkgs/browser-task.nix {
+    profilesData = profiles;
     browser-task-unwrapped =
       inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
   };
@@ -167,10 +175,9 @@ let
     ];
     text = ''
       if [[ $# != 2 ]]; then
-        echo 'Usage: agent-browser-mode accounts|development visible|headless' >&2
+        echo "Usage: agent-browser-mode ${validRolesPattern} visible|headless" >&2
         exit 2
       fi
-      role=$1
       mode=$2
       case "$role:$mode" in
         ${lib.concatStringsSep "\n" (
@@ -202,9 +209,8 @@ let
               ]
           ) (builtins.attrNames profiles)
         )}
-        *) echo 'Expected accounts|development and visible|headless' >&2; exit 2 ;;
+        *) echo "Expected ${validRolesPattern} and visible|headless" >&2; exit 2 ;;
       esac
-
       : "''${XDG_RUNTIME_DIR:?A desktop user session is required}"
       umask 077
       mode_dir="$XDG_RUNTIME_DIR/agent-browser-mode/$role"
@@ -259,12 +265,11 @@ let
         want_mode="view-only"
         shift
       fi
-      role="''${1:-accounts}"
+      role="''${1:-${defaultRole}}"
       case "$role" in
-        accounts|development) ;;
-        *) echo "Usage: agent-browser-viewer [--view-only] [accounts|development]" >&2; exit 2 ;;
+        ${validRolesPattern}) ;;
+        *) echo "Usage: agent-browser-viewer [--view-only] [${validRolesPattern}]" >&2; exit 2 ;;
       esac
-      : "''${XDG_RUNTIME_DIR:?A desktop user session is required}"
       runtime_dir="$XDG_RUNTIME_DIR/agent-browsers/$role"
       vnc_sock="$runtime_dir/vnc.sock"
       pid_file="$runtime_dir/viewer.pid"
@@ -359,12 +364,11 @@ let
       pkgs.util-linux
     ];
     text = ''
-      role="''${1:-accounts}"
+      role="''${1:-${defaultRole}}"
       case "$role" in
-        accounts|development) ;;
-        *) echo "Usage: agent-browser-toggle [accounts|development]" >&2; exit 2 ;;
+        ${validRolesPattern}) ;;
+        *) echo "Usage: agent-browser-toggle [${validRolesPattern}]" >&2; exit 2 ;;
       esac
-      : "''${XDG_RUNTIME_DIR:?A desktop user session is required}"
       runtime_dir="$XDG_RUNTIME_DIR/agent-browsers/$role"
       vnc_sock="$runtime_dir/vnc.sock"
       pid_file="$runtime_dir/viewer.pid"
@@ -482,6 +486,8 @@ in
           ExecStart = "${browserTask}/bin/browser-task cleanup";
         };
       };
+    }
+    // lib.optionalAttrs config.my.role.isWork {
       gws-session-prune = {
         Unit.Description = "Unload and retire idle gws warm browser tabs";
         Service = {
@@ -492,23 +498,26 @@ in
       };
     };
 
-  systemd.user.timers.agent-browser-cleanup = {
-    Unit.Description = "Clean completed agent browser tabs every minute";
-    Timer = {
-      OnCalendar = "minutely";
-      Persistent = true;
+  systemd.user.timers = {
+    agent-browser-cleanup = {
+      Unit.Description = "Clean completed agent browser tabs every minute";
+      Timer = {
+        OnCalendar = "minutely";
+        Persistent = true;
+      };
+      Install.WantedBy = [ "timers.target" ];
     };
-    Install.WantedBy = [ "timers.target" ];
-  };
-  systemd.user.timers.gws-session-prune = {
-    Unit.Description = "Prune idle gws warm browser tabs every 5 minutes";
-    Timer = {
-      OnCalendar = "*:0/5";
-      Persistent = true;
+  }
+  // lib.optionalAttrs config.my.role.isWork {
+    gws-session-prune = {
+      Unit.Description = "Prune idle gws warm browser tabs every 5 minutes";
+      Timer = {
+        OnCalendar = "*:0/5";
+        Persistent = true;
+      };
+      Install.WantedBy = [ "timers.target" ];
     };
-    Install.WantedBy = [ "timers.target" ];
   };
-
   xdg.desktopEntries = {
     browser-assist = {
       name = "Browser assistance";

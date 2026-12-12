@@ -4,6 +4,7 @@
   hostName,
   isServer ? false,
   isCloudAgent ? false,
+  isBuildWorker ? false,
   ...
 }:
 {
@@ -38,7 +39,7 @@
     };
     omp.enable = lib.mkOption {
       type = lib.types.bool;
-      default = !isServer || isCloudAgent;
+      default = !isServer || isCloudAgent || isBuildWorker;
       description = "Install and configure OMP (Oh My Pi) and its Herdr review template.";
     };
     pstackPackage = lib.mkOption {

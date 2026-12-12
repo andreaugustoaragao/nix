@@ -1,4 +1,13 @@
 { lib, ... }:
+let
+  sshAllowedCidrs = [
+    "192.168.10.75/32"
+    "192.168.20.0/24"
+    "192.168.40.0/24"
+    "192.168.50.0/24"
+    "192.168.60.0/24"
+  ];
+in
 {
   networking.hostName = "maui"; # Define your hostname.
   networking.networkmanager.enable = true;
@@ -20,14 +29,14 @@
 
   networking.firewall.enable = true;
   networking.firewall.allowedTCPPorts = [
-    22
     80
     443
     445
   ];
   networking.firewall.allowedUDPPorts = [ ];
-
-  boot.kernelModules = [ "tcp_bbr" ];
+  networking.firewall.extraCommands = lib.concatMapStringsSep "\n" (cidr: ''
+    iptables -w -A nixos-fw -s ${cidr} -p tcp --dport 22 -j nixos-fw-accept
+  '') sshAllowedCidrs;
   boot.kernel.sysctl = {
     "net.core.default_qdisc" = "fq";
     "net.ipv4.tcp_congestion_control" = "bbr";

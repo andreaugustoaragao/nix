@@ -3,10 +3,11 @@
   lib,
   pkgs,
   inputs,
+  owner,
+  isDualWorkstation ? false,
   kubernetesVmAddress,
   ...
 }:
-
 # Cross-platform SSH client config — same shape on Linux and macOS.
 #
 # Owns just `programs.ssh.*`, no agent/askpass wiring. Those pieces are
@@ -113,33 +114,6 @@ in
         ServerAliveCountMax = 3;
       };
 
-      # GitHub over 443 rather than 22. GitHub serves the same SSH endpoint
-      # on ssh.github.com:443 precisely for networks that block or intercept
-      # port 22, and at least one network this fleet sits behind terminates
-      # every outbound :22 connection on a middlebox that presents its own
-      # host keys. HostKeyAlias pins the session to the `github.com` entries
-      # already in known_hosts, so the real GitHub keys still gate the
-      # connection — this routes around the interception without weakening
-      # verification. Harmless on clean networks; 443 is a first-class
-      # GitHub endpoint, not a fallback.
-      "github-personal" = {
-        HostName = "ssh.github.com";
-        Port = 443;
-        HostKeyAlias = "github.com";
-        User = "git";
-        IdentityFile = "~/.ssh/id_rsa_personal"; # From sops
-        IdentitiesOnly = true;
-      };
-
-      "github-work" = {
-        HostName = "ssh.github.com";
-        Port = 443;
-        HostKeyAlias = "github.com";
-        User = "git";
-        IdentityFile = "~/.ssh/id_rsa_work"; # From sops
-        IdentitiesOnly = true;
-      };
-
       # Bare `git@github.com:...` remotes (this flake's own origin, among
       # others) don't match the aliases above, so they need the same
       # treatment or they go out on :22.
@@ -149,14 +123,74 @@ in
         HostKeyAlias = "github.com";
         User = "git";
       };
+    }
+    // lib.optionalAttrs config.my.role.isPersonal {
+      "github-personal" = {
+        HostName = "ssh.github.com";
+        Port = 443;
+        HostKeyAlias = "github.com";
+        User = "git";
+        IdentityFile = "~/.ssh/id_rsa_personal"; # From sops
+        IdentitiesOnly = true;
+      };
+
+      "tala" = {
+        HostName = "192.168.40.10";
+        User = "aragao";
+        IdentityFile = "~/.ssh/id_rsa_personal";
+        IdentitiesOnly = true;
+      };
+    }
+    //
+      lib.optionalAttrs
+        (config.my.role.isPersonal && (!isDualWorkstation || config.home.username == owner.name))
+        {
+          # Home network infrastructure (faragao.net)
+          "chief-tui-opn" = {
+            HostName = "192.168.100.2";
+            Port = 5022;
+            User = "andre";
+            IdentityFile = "~/.ssh/id_ed25519_netadmin";
+            IdentitiesOnly = true;
+          };
+
+          "chief-tui" = {
+            HostName = "192.168.100.3";
+            Port = 5022;
+            User = "andre";
+            IdentityFile = "~/.ssh/id_ed25519_netadmin";
+            IdentitiesOnly = true;
+          };
+
+          "tamatoa" = {
+            HostName = "192.168.100.1";
+            User = "tehfiti";
+            KexAlgorithms = "+diffie-hellman-group1-sha1";
+            HostKeyAlgorithms = "+ssh-rsa";
+            PubkeyAuthentication = "no";
+          };
+
+          "maui" = {
+            HostName = "192.168.40.3";
+            User = "adm";
+            IdentityFile = "~/.ssh/id_ed25519_netadmin";
+            IdentitiesOnly = true;
+          };
+        }
+    // lib.optionalAttrs config.my.role.isWork {
+      "github-work" = {
+        HostName = "ssh.github.com";
+        Port = 443;
+        HostKeyAlias = "github.com";
+        User = "git";
+        IdentityFile = "~/.ssh/id_rsa_work"; # From sops
+        IdentitiesOnly = true;
+      };
 
       # Parallels dev VM (static IP matches darwin/default.nix /etc/hosts and
       # /etc/ssh/ssh_config.d/200-prl-builder.conf). Using the IP directly with
       # HostKeyAlias avoids macOS OpenSSH's >30s Bonjour mDNS stall on `.local`
       # (avahi was dropped from the VMs) that otherwise breaks Rex SSH tunnels.
-      #
-      # StrictHostKeyChecking is hard-on, with the known_hosts file
-      # written declaratively from secrets/ssh_host_keys/. No TOFU.
       "prl-dev-vm" = {
         HostName = "10.211.55.4";
         HostKeyAlias = "prl-dev-vm";
@@ -173,10 +207,7 @@ in
         HostName = kubernetesVmAddress;
         HostKeyAlias = "prl-k8s-vm";
         User = "aragao";
-        IdentityFile = [
-          "~/.ssh/id_ed25519_peers"
-          "~/.ssh/id_rsa_personal"
-        ];
+        IdentityFile = "~/.ssh/id_ed25519_peers";
         IdentitiesOnly = true;
         ForwardAgent = false;
         StrictHostKeyChecking = "yes";
@@ -211,45 +242,6 @@ in
         IdentityFile = "~/.ssh/id_ed25519_gcp_agent_wk";
         IdentitiesOnly = true;
         ProxyCommand = "gcp-agent-wake --proxy";
-      };
-
-      # Home network infrastructure (faragao.net)
-      "chief-tui-opn" = {
-        HostName = "192.168.100.2";
-        Port = 5022;
-        User = "andre";
-        IdentityFile = "~/.ssh/id_ed25519_netadmin";
-        IdentitiesOnly = true;
-      };
-
-      "chief-tui" = {
-        HostName = "192.168.100.3";
-        Port = 5022;
-        User = "andre";
-        IdentityFile = "~/.ssh/id_ed25519_netadmin";
-        IdentitiesOnly = true;
-      };
-
-      "tamatoa" = {
-        HostName = "192.168.100.1";
-        User = "tehfiti";
-        KexAlgorithms = "+diffie-hellman-group1-sha1";
-        HostKeyAlgorithms = "+ssh-rsa";
-        PubkeyAuthentication = "no";
-      };
-
-      "maui" = {
-        HostName = "192.168.40.3";
-        User = "adm";
-        IdentityFile = "~/.ssh/id_ed25519_netadmin";
-        IdentitiesOnly = true;
-      };
-
-      "tala" = {
-        HostName = "192.168.40.10";
-        User = "aragao";
-        IdentityFile = "~/.ssh/id_rsa_personal";
-        IdentitiesOnly = true;
       };
     };
   };

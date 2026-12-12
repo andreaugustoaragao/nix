@@ -1,8 +1,8 @@
 {
+  config,
   pkgs,
   unstable-pkgs,
   lib,
-  personalOnly,
   appearance,
   # wallpapers is exposed via _module.args by home/desktop/wallpapers.nix,
   # which is only loaded on graphical hosts. On tala (server) and mac-work
@@ -27,7 +27,7 @@ let
         height = 28;
       }
     ]
-    ++ lib.optionals (!personalOnly) [
+    ++ lib.optionals config.my.role.isWork [
       {
         # Avaya HQ — landscape photo (1168×880).
         path = "${wallpapers}/share/wallpapers/avaya-hq.png";

@@ -1,7 +1,7 @@
 {
+  config,
   pkgs,
   lib,
-  personalOnly,
   hostName ? "",
   useTyler ? false,
   ...
@@ -12,11 +12,12 @@
 # .app-bundle generator can consume the exact same list.
 let
   # The Linux desktop installs the native ChatGPT app separately.
+  targetProfile = if config.my.role.isWork then "Work" else "Personal";
   apps =
-    builtins.filter (app: app.key != "chatgpt" && (!personalOnly || app.profile == "Personal")) (
+    builtins.filter (app: app.key != "chatgpt" && app.profile == targetProfile) (
       import ./web-apps-data.nix
     )
-    ++ lib.optionals (hostName == "workstation") [
+    ++ lib.optionals (hostName == "workstation" && config.my.role.isPersonal) [
       {
         key = "muse";
         name = "Muse";
@@ -26,7 +27,6 @@ let
         profile = "Personal";
       }
     ];
-
   iconsRoot = ./../../assets/icons;
 
   # Icons in the catalog are either:

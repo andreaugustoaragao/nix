@@ -1,11 +1,11 @@
 {
+  config,
   pkgs,
   lib,
-  owner,
+  osConfig ? { },
   hostName,
   ...
 }:
-
 let
   # Symlink → /dev/null masks a user systemd unit (same trick as
   # `systemctl --user mask`, but declarative).
@@ -38,11 +38,17 @@ let
         ${pkgs.openssh}/bin/ssh-add "$key" </dev/null
     }
 
-    add_key "/home/${owner.name}/.ssh/id_rsa_personal" "/run/secrets/ssh_passphrase_personal"
-    add_key "/home/${owner.name}/.ssh/id_rsa_work"     "/run/secrets/ssh_passphrase_work"
+    ${lib.optionalString config.my.role.isPersonal ''
+      add_key "${config.home.homeDirectory}/.ssh/id_rsa_personal" "/run/secrets/ssh_passphrase_personal"
+    ''}
+    ${lib.optionalString config.my.role.isWork ''
+      add_key "${config.home.homeDirectory}/.ssh/id_rsa_work" "/run/secrets/ssh_passphrase_work"
+    ''}
   '';
+  enabled =
+    config.my.role.isWork || (osConfig ? sops && osConfig.sops.secrets ? ssh_key_github_personal);
 in
-{
+lib.mkIf enabled {
   # GPG configuration with secure settings
   programs.gpg = {
     enable = true;
@@ -182,23 +188,25 @@ in
               done
         }
 
-        # Work email comes from sops (kept out of /nix/store). On an
-        # unprovisioned host the file is absent or contains the
-        # "placeholder" sentinel; in that case work_email stays empty
-        # and preset_key no-ops on the early return above.
-        work_email=""
-        WORK_EMAIL_FILE="/run/secrets/git_email_work"
-        if [[ -f "$WORK_EMAIL_FILE" ]]; then
-          candidate="$(cat "$WORK_EMAIL_FILE" 2>/dev/null)"
-          if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
-            work_email="$candidate"
+        ${lib.optionalString config.my.role.isPersonal ''
+          preset_key "andrearag@gmail.com" "/run/secrets/gpg_passphrase_personal"
+        ''}
+        ${lib.optionalString config.my.role.isWork ''
+          # Work email comes from sops (kept out of /nix/store). On an
+          # unprovisioned host the file is absent or contains the
+          # "placeholder" sentinel; in that case work_email stays empty
+          # and preset_key no-ops on the early return above.
+          work_email=""
+          WORK_EMAIL_FILE="/run/secrets/git_email_work"
+          if [[ -f "$WORK_EMAIL_FILE" ]]; then
+            candidate="$(cat "$WORK_EMAIL_FILE" 2>/dev/null)"
+            if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
+              work_email="$candidate"
+            fi
           fi
-        fi
-
-        preset_key "andrearag@gmail.com" "/run/secrets/gpg_passphrase_personal"
-        preset_key "$work_email" "/run/secrets/gpg_passphrase_work"
+          preset_key "$work_email" "/run/secrets/gpg_passphrase_work"
+        ''}
       ''}";
-      RemainAfterExit = true;
     };
     Install = {
       WantedBy = [ "default.target" ];
@@ -245,43 +253,41 @@ in
     ++ lib.optional (hostName != "prl-dev-vm" && hostName != "workstation") pkgs.paperkey;
 
   # Auto-import GPG keys from sops-managed secrets (if available)
+  # Auto-import GPG keys from sops-managed secrets scoped to the active role context.
   home.activation.importGPG = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    # Import personal GPG key if it exists and is not a placeholder
-    GPG_PERSONAL="/run/secrets/gpg_key_personal"
-    if [[ -f "$GPG_PERSONAL" ]] && [[ "$(cat $GPG_PERSONAL)" != "placeholder" ]]; then
-      ${pkgs.gnupg}/bin/gpg --batch --import "$GPG_PERSONAL" 2>/dev/null || true
-      # Set ultimate trust for imported personal key
-      PERSONAL_KEYID=$(${pkgs.gnupg}/bin/gpg --list-keys --with-colons andrearag@gmail.com | ${pkgs.gawk}/bin/awk -F: '/^pub:/ {print $5}' | ${pkgs.coreutils}/bin/head -1)
-      if [[ -n "$PERSONAL_KEYID" ]]; then
-        echo "$PERSONAL_KEYID:6:" | ${pkgs.gnupg}/bin/gpg --batch --import-ownertrust 2>/dev/null || true
-      fi
-    fi
-
-    # Import work GPG key if it exists and is not a placeholder.
-    # The lookup-by-UID step requires the work email (which is
-    # employer-revealing, so it lives in sops). On a host where
-    # /run/secrets/git_email_work hasn't been deployed yet we skip
-    # the trust-setting step entirely — the key still gets imported,
-    # we just don't mark it ultimately trusted.
-    GPG_WORK="/run/secrets/gpg_key_work"
-    if [[ -f "$GPG_WORK" ]] && [[ "$(cat $GPG_WORK)" != "placeholder" ]]; then
-      ${pkgs.gnupg}/bin/gpg --batch --import "$GPG_WORK" 2>/dev/null || true
-
-      WORK_EMAIL_FILE="/run/secrets/git_email_work"
-      WORK_EMAIL=""
-      if [[ -f "$WORK_EMAIL_FILE" ]]; then
-        candidate="$(${pkgs.coreutils}/bin/cat "$WORK_EMAIL_FILE")"
-        if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
-          WORK_EMAIL="$candidate"
+    ${lib.optionalString config.my.role.isPersonal ''
+      # Import personal GPG key if it exists and is not a placeholder
+      GPG_PERSONAL="/run/secrets/gpg_key_personal"
+      if [[ -f "$GPG_PERSONAL" ]] && [[ "$(cat $GPG_PERSONAL)" != "placeholder" ]]; then
+        ${pkgs.gnupg}/bin/gpg --batch --import "$GPG_PERSONAL" 2>/dev/null || true
+        PERSONAL_KEYID=$(${pkgs.gnupg}/bin/gpg --list-keys --with-colons andrearag@gmail.com | ${pkgs.gawk}/bin/awk -F: '/^pub:/ {print $5}' | ${pkgs.coreutils}/bin/head -1)
+        if [[ -n "$PERSONAL_KEYID" ]]; then
+          echo "$PERSONAL_KEYID:6:" | ${pkgs.gnupg}/bin/gpg --batch --import-ownertrust 2>/dev/null || true
         fi
       fi
+    ''}
+    ${lib.optionalString config.my.role.isWork ''
+      # Import work GPG key if it exists and is not a placeholder.
+      GPG_WORK="/run/secrets/gpg_key_work"
+      if [[ -f "$GPG_WORK" ]] && [[ "$(cat $GPG_WORK)" != "placeholder" ]]; then
+        ${pkgs.gnupg}/bin/gpg --batch --import "$GPG_WORK" 2>/dev/null || true
 
-      if [[ -n "$WORK_EMAIL" ]]; then
-        WORK_KEYID=$(${pkgs.gnupg}/bin/gpg --list-keys --with-colons "$WORK_EMAIL" | ${pkgs.gawk}/bin/awk -F: '/^pub:/ {print $5}' | ${pkgs.coreutils}/bin/head -1)
-        if [[ -n "$WORK_KEYID" ]]; then
-          echo "$WORK_KEYID:6:" | ${pkgs.gnupg}/bin/gpg --batch --import-ownertrust 2>/dev/null || true
+        WORK_EMAIL_FILE="/run/secrets/git_email_work"
+        WORK_EMAIL=""
+        if [[ -f "$WORK_EMAIL_FILE" ]]; then
+          candidate="$(${pkgs.coreutils}/bin/cat "$WORK_EMAIL_FILE")"
+          if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
+            WORK_EMAIL="$candidate"
+          fi
+        fi
+
+        if [[ -n "$WORK_EMAIL" ]]; then
+          WORK_KEYID=$(${pkgs.gnupg}/bin/gpg --list-keys --with-colons "$WORK_EMAIL" | ${pkgs.gawk}/bin/awk -F: '/^pub:/ {print $5}' | ${pkgs.coreutils}/bin/head -1)
+          if [[ -n "$WORK_KEYID" ]]; then
+            echo "$WORK_KEYID:6:" | ${pkgs.gnupg}/bin/gpg --batch --import-ownertrust 2>/dev/null || true
+          fi
         fi
       fi
-    fi
+    ''}
   '';
 }

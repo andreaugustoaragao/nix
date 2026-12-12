@@ -12,9 +12,10 @@
   hyprland,
   sway-unwrapped,
   stdenv,
+  profilesData ? import ./browser-profiles.nix,
 }:
 let
-  profiles = writeText "browser-profiles.json" (builtins.toJSON (import ./browser-profiles.nix));
+  profiles = writeText "browser-profiles.json" (builtins.toJSON profilesData);
   desktopArgs = lib.optionals stdenv.hostPlatform.isLinux [
     "--niri"
     (lib.getExe niri)

@@ -1,8 +1,8 @@
 {
+  config,
   pkgs,
   appearance,
   inputs,
-  isWorkMachine,
   lib,
   lockScreen ? false,
   useDms ? false,
@@ -14,8 +14,10 @@ let
   # Same derivation as home/scripts/default.nix installs to
   # ~/.local/bin/screensaver — referenced here by store path so swayidle
   # doesn't depend on the user PATH inside its systemd unit.
-  screensaver = import ../scripts/_screensaver.nix { inherit pkgs inputs isWorkMachine; };
-
+  screensaver = import ../scripts/_screensaver.nix {
+    inherit pkgs inputs;
+    isWorkBrand = config.my.role.isWork;
+  };
   # Lock wrapper: the animation is a foreground TTY app, so it stays running
   # under swaylock unless killed first. (The screensaver script's EXIT
   # trap nukes it on key-press, but the timeout-driven lock can fire

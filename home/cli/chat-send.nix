@@ -1,14 +1,23 @@
 {
+  config,
   lib,
   pkgs,
   inputs,
+  isDualWorkstation ? false,
   ...
 }:
 
 let
   skill = inputs.google-ws-tools.skills.chat-send;
+  profiles = import ../../pkgs/browser-profiles-role.nix {
+    inherit isDualWorkstation;
+    inherit (config.my.role) isWork;
+  };
   browserTask = pkgs.callPackage ../../pkgs/browser-task.nix (
-    lib.optionalAttrs (inputs ? browser-task) {
+    {
+      profilesData = profiles;
+    }
+    // lib.optionalAttrs (inputs ? browser-task) {
       browser-task-unwrapped =
         inputs.browser-task.packages.${pkgs.stdenv.hostPlatform.system}.browser-task;
     }
@@ -22,7 +31,7 @@ let
     ".agents/skills"
   ];
 in
-{
+lib.mkIf config.my.role.isWork {
   home.packages = [
     chatSendPkg
   ];

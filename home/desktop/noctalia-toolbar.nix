@@ -1,8 +1,9 @@
 {
   lib,
   displays,
-  personalOnly,
+  isPersonalContext ? false,
   showTemperatures ? false,
+  showRebuild ? true,
 }:
 let
   dmsSession = builtins.fromJSON (builtins.readFile ./dms-session.json);
@@ -39,9 +40,9 @@ in
           "upload"
           "herdr"
         ]
-        ++ lib.optional (!personalOnly) "recorder"
+        ++ lib.optional (!isPersonalContext) "recorder"
+        ++ lib.optional showRebuild "nix-rebuild"
         ++ [
-          "nix-rebuild"
           "volume"
           "battery"
           "control-center"

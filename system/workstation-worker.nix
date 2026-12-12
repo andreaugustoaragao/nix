@@ -3,11 +3,15 @@
   lib,
   pkgs,
   owner,
+  workLanAddress,
+  macWorkLanAddress,
   ...
 }:
 let
   state = "/var/lib/workstation-worker";
   runtime = "/run/workstation-worker";
+  workerClientCidr =
+    if macWorkLanAddress != null then "${macWorkLanAddress}/32" else "192.168.10.0/24";
   updateRoot = pkgs.writeShellScript "workstation-worker-update-root" ''
     set -eu
     test "$(id -u)" = 0
@@ -118,11 +122,11 @@ in
         proto = "tcp";
         sourcePort = 2222;
         destination = "172.30.76.2:22";
-        loopbackIPs = [ "192.168.10.75" ];
+        loopbackIPs = [ workLanAddress ];
       }
     ];
     extraCommands = ''
-      iptables -w -I nixos-filter-forward -i enp5s0f0 -o worker-tap -s 192.168.10.0/24 -d 172.30.76.2 -p tcp --dport 22 -j ACCEPT
+      iptables -w -I nixos-filter-forward -i enp5s0f0 -o worker-tap -s ${workerClientCidr} -d 172.30.76.2 -p tcp --dport 22 -j ACCEPT
     '';
   };
   networking.firewall.extraCommands = ''

@@ -36,7 +36,10 @@ def public_identities(value):
         b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
     ):
         raise ValueError("Invalid SSH host public key")
-    if not re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", value["age"]):
+    if not re.fullmatch(
+        r"age1(?:[023456789acdefghjklmnpqrstuvwxyz]{58}|pq1[023456789acdefghjklmnpqrstuvwxyz]{1952})",
+        value["age"],
+    ):
         raise ValueError("Invalid worker age recipient")
     prefix, separator, key = value["cache"].partition(":")
     if (
@@ -85,6 +88,40 @@ def check_bundle(encrypted, recipients):
         raise ValueError("Worker bundle has unexpected recipients")
 
 
+def rule_age_recipients(entry):
+    if not isinstance(entry, dict):
+        return None
+    if "age" in entry:
+        if "key_groups" in entry or not isinstance(entry["age"], list):
+            return None
+        if not all(isinstance(item, str) for item in entry["age"]):
+            return None
+        return [item.strip() for item in entry["age"]]
+    groups = entry.get("key_groups")
+    if not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict):
+        return None
+    if set(groups[0]) != {"age"} or not isinstance(groups[0]["age"], list):
+        return None
+    age_list = groups[0]["age"]
+    if not all(isinstance(item, str) for item in age_list):
+        return None
+    return [item.strip() for item in age_list]
+
+
+def first_matching_worker_rule(creation_rules):
+    matching = []
+    worker = []
+    for index, entry in enumerate(creation_rules):
+        if not isinstance(entry, dict):
+            continue
+        pattern = entry.get("path_regex")
+        if pattern is None or (isinstance(pattern, str) and re.search(pattern, WORKER_FILE)):
+            matching.append(index)
+        if isinstance(pattern, str) and "secrets/workers/" in pattern:
+            worker.append(index)
+    return matching, worker
+
+
 def enroll(repository, identities, runtime_secrets=None, *, refresh=False,
            runtime_home=None, github_token=None):
     repository = repository.resolve()
@@ -102,20 +139,25 @@ def enroll(repository, identities, runtime_secrets=None, *, refresh=False,
     recipients = [admin[1], identities["age"]]
     if recipients[0] == recipients[1]:
         raise ValueError("Worker and recovery identities must be separate")
-    rule = (
-        "  - path_regex: secrets/workers/workstation-worker\\.yaml$\n"
-        "    key_groups:\n      - age:\n          - *admin_key\n"
-        f"          - {identities['age']}\n"
-    )
-    if rule not in rules:
-        if "path_regex: secrets/workers/" in rules:
-            raise ValueError(
-                "Worker recipient rule already exists; review key rotation explicitly"
-            )
+    parsed = yaml.safe_load(rules)
+    creation_rules = parsed.get("creation_rules") if isinstance(parsed, dict) else None
+    if not isinstance(creation_rules, list):
+        raise ValueError("Expected creation_rules list in .sops.yaml")
+    matching_indices, worker_indices = first_matching_worker_rule(creation_rules)
+    if not worker_indices:
+        rule = (
+            "  - path_regex: secrets/workers/workstation-worker\\.yaml$\n"
+            "    key_groups:\n      - age:\n          - *admin_key\n"
+            f"          - {identities['age']}\n"
+        )
         rules = rules.replace("creation_rules:\n", "creation_rules:\n" + rule)
-    elif not rules.split("creation_rules:\n", 1)[1].startswith(rule):
+        parsed = yaml.safe_load(rules)
+        matching_indices, worker_indices = first_matching_worker_rule(parsed["creation_rules"])
+    if len(worker_indices) != 1 or not matching_indices or matching_indices[0] != worker_indices[0]:
         raise ValueError("Specific worker recipient rule must precede general rules")
-    yaml.safe_load(rules)
+    resolved = rule_age_recipients(parsed["creation_rules"][worker_indices[0]])
+    if resolved is None or len(resolved) != len(recipients) or set(resolved) != set(recipients):
+        raise ValueError("Worker recipient rule already exists; review key rotation explicitly")
     public = {
         "secrets/workers/host-ed25519.pub": identities["ssh"] + "\n",
         "secrets/workers/cache.pub": identities["cache"] + "\n",
@@ -135,9 +177,7 @@ def enroll(repository, identities, runtime_secrets=None, *, refresh=False,
     else:
         if runtime_secrets is not None:
             ssh_files = {
-                "ssh_key_github_personal": "id_rsa_personal",
                 "ssh_key_github_work": "id_rsa_work",
-                "ssh_pubkey_github_personal": "id_rsa_personal.pub",
                 "ssh_pubkey_github_work": "id_rsa_work.pub",
             }
             source = {}
@@ -156,7 +196,7 @@ def enroll(repository, identities, runtime_secrets=None, *, refresh=False,
                         "--decrypt",
                         "--output-type",
                         "json",
-                        str(repository / "secrets/secrets.yaml"),
+                        str(repository / "secrets/work.yaml"),
                     ]
                 )
             )

@@ -67,30 +67,37 @@ class WorkerGitTest(unittest.TestCase):
                 unrelated = root / "unrelated"
                 unrelated_public = generate(unrelated, algorithm="ecdsa", bits=384)
                 subprocess.run([ssh_add, str(unrelated)], check=True, capture_output=True)
-                credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
-                old_personal = json.loads((state / "managed-ssh.json").read_text())["keys"]["personal"]
-                private = home / ".ssh/id_rsa_personal"
-                private.unlink(); private.with_suffix(".pub").unlink()
-                new_personal = generate(private, "fixture-passphrase")
+                legacy = root / "legacy-personal"
+                legacy_public = generate(legacy)
+                subprocess.run([ssh_add, str(legacy)], check=True, capture_output=True)
+                state.mkdir(parents=True, exist_ok=True)
+                (state / "managed-ssh.json").write_text(
+                    json.dumps({"version": 1, "keys": {"personal": legacy_public, "work": legacy_public}})
+                )
                 credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
                 loaded = credentials.loaded_keys(ssh_add, dict(os.environ))
                 self.assertIn(unrelated_public, loaded)
-                self.assertIn(new_personal, loaded)
-                self.assertNotIn(old_personal, loaded)
+                self.assertNotIn(legacy_public, loaded)
+                old_work = json.loads((state / "managed-ssh.json").read_text())["keys"]["work"]
+                work_private = home / ".ssh/id_rsa_work"
+                work_private.unlink(); work_private.with_suffix(".pub").unlink()
+                new_work = generate(work_private, "fixture-passphrase")
+                credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
+                loaded = credentials.loaded_keys(ssh_add, dict(os.environ))
+                self.assertIn(unrelated_public, loaded)
+                self.assertIn(new_work, loaded)
+                self.assertNotIn(old_work, loaded)
                 ledger = (state / "managed-ssh.json").read_bytes()
                 credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
                 self.assertEqual(credentials.loaded_keys(ssh_add, dict(os.environ)), loaded)
                 self.assertEqual((state / "managed-ssh.json").read_bytes(), ledger)
-                private.unlink()
+                work_private.unlink()
                 with self.assertRaises(RuntimeError):
                     credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
                 self.assertEqual(credentials.loaded_keys(ssh_add, dict(os.environ)), loaded)
                 self.assertEqual((state / "managed-ssh.json").read_bytes(), ledger)
-                private.with_suffix(".pub").unlink()
-                interrupted_personal = generate(private, "fixture-passphrase")
-                work_private = home / ".ssh/id_rsa_work"
-                work_private.unlink(); work_private.with_suffix(".pub").unlink()
-                new_work = generate(work_private, "fixture-passphrase")
+                work_private.with_suffix(".pub").unlink()
+                interrupted_work = generate(work_private, "fixture-passphrase")
                 native_invoke = credentials.invoke
                 def fail_work_add(arguments, environment):
                     if arguments == [ssh_add, str(work_private)]:
@@ -99,12 +106,11 @@ class WorkerGitTest(unittest.TestCase):
                 with patch.object(credentials, "invoke", side_effect=fail_work_add):
                     with self.assertRaisesRegex(RuntimeError, "Cannot load"):
                         credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
-                self.assertIn(interrupted_personal, credentials.loaded_keys(ssh_add, dict(os.environ)))
-                private.unlink(); private.with_suffix(".pub").unlink()
-                final_personal = generate(private, "fixture-passphrase")
+                work_private.unlink(); work_private.with_suffix(".pub").unlink()
+                final_work = generate(work_private, "fixture-passphrase")
                 credentials.refresh(home, state, secrets, ssh_add, ssh_keygen, str(askpass))
                 self.assertEqual(credentials.loaded_keys(ssh_add, dict(os.environ)),
-                                 {unrelated_public, final_personal, new_work})
+                                 {unrelated_public, final_work})
             finally:
                 agent.terminate(); agent.wait(timeout=10)
                 if old_socket is None: os.environ.pop("SSH_AUTH_SOCK", None)

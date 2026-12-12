@@ -4,6 +4,7 @@
   lib,
   owner,
   isServer,
+  isPersonalServer,
   hostName,
   ...
 }:
@@ -158,10 +159,10 @@ let
     fi
   '';
 in
-# Desktop system activation requires an explicit authenticated action.
-# An agent can also push to this GitHub repository, so scheduled root
-# activation of that remote would bypass the desktop's sudo boundary.
-lib.mkIf (hostName != "prl-dev-vm" && hostName != "workstation") {
+# Only headless personal-server hosts (tala/maui) run unattended root auto-upgrades
+# against pinned upstream channels. Interactive, agent, and work hosts require
+# authenticated operator activation.
+lib.mkIf isPersonalServer {
   system.autoUpgrade = {
     enable = true;
     flake = if isServer then "${flakeUrl}/main#${hostName}" else flakeUrl;

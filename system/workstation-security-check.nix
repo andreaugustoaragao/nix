@@ -35,6 +35,15 @@ assert lib.assertMsg (rejects "must use the unprivileged daemon" (
 assert lib.assertMsg (rejects "security.wrappers.pkexec" (
   { lib, ... }: { security.polkit.enablePkexecWrapper = lib.mkForce false; }
 )) "Disabling the setuid pkexec wrapper on the workstation must stay rejected.";
+assert lib.assertMsg (rejects "work user must remain unprivileged" (
+  { lib, ... }: { users.users.aragao-work.extraGroups = lib.mkAfter [ "wheel" ]; }
+)) "Granting wheel to the workstation work user must stay rejected.";
+assert lib.assertMsg (rejects "corporate MITM CAs globally" (
+  { lib, ... }: { security.pki.certificateFiles = lib.mkAfter [ ../certs/proxy-root.pem ]; }
+)) "System-wide corporate CAs on the dual workstation must stay rejected.";
+assert lib.assertMsg (rejects "allow_empty_password" (
+  { lib, ... }: { home-manager.users.aragao.my.noctalia.allowEmptyPassword = lib.mkForce true; }
+)) "Re-enabling allow_empty_password on the workstation must stay rejected.";
 pkgs.runCommand "check-workstation-security" { } ''
   touch "$out"
 ''

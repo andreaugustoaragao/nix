@@ -1,7 +1,11 @@
-{ pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
-  # Create a script to add SSH keys to the agent
   home.packages = [
     (pkgs.writeShellApplication {
       name = "ssh-add-keys";
@@ -122,13 +126,15 @@
         PERSONAL_PASSPHRASE="/run/secrets/ssh_passphrase_personal"
         WORK_PASSPHRASE="/run/secrets/ssh_passphrase_work"
 
-        # Add keys only if needed
+        # Add role-scoped keys only if needed
         echo "Checking SSH keys in agent..."
 
-        add_key_if_needed "$PERSONAL_KEY" "personal" "$PERSONAL_PASSPHRASE"
-        add_key_if_needed "$WORK_KEY" "work" "$WORK_PASSPHRASE"
-
-        # Show loaded keys
+        ${lib.optionalString config.my.role.isPersonal ''
+          add_key_if_needed "$PERSONAL_KEY" "personal" "$PERSONAL_PASSPHRASE"
+        ''}
+        ${lib.optionalString config.my.role.isWork ''
+          add_key_if_needed "$WORK_KEY" "work" "$WORK_PASSPHRASE"
+        ''}
         echo ""
         echo "Currently loaded SSH keys:"
         ssh-add -l || echo "No keys loaded"
