@@ -32,9 +32,9 @@ func inline(s string) string {
 
 func renderAnswer(p Presentation) (string, string) {
 	label := map[string]string{"Changes": "🛠️ ", "Console": "🧭 ", "Briefings": "📋 ", "Alerts": "🔔 "}[p.Role] + p.Role + " · Local AI"
-	plain := label + "\n" + p.Answer
+	plain := label + "\n\n" + strings.TrimLeft(p.Answer, "\r\n")
 	var rich strings.Builder
-	rich.WriteString("<strong>" + html.EscapeString(label) + "</strong>")
+	rich.WriteString("<strong>" + html.EscapeString(label) + "</strong><br><br>")
 	list := false
 	for _, line := range strings.Split(p.Answer, "\n") {
 		line = strings.TrimSpace(line)

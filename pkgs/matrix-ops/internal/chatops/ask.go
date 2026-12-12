@@ -147,6 +147,10 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
 		now := time.Now().UTC()
+		if input.Name == "cve_advisories" {
+			json.NewEncoder(w).Encode(b.publicAdvisories(ctx, input.Query, nil))
+			return
+		}
 		if input.Name == "web_search" {
 			if !validSearch(input.Query) {
 				fmt.Fprint(w, `{"error":"Search blocked. Use public product names and versions only, without private identifiers or URLs."}`)

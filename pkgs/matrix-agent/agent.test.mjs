@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, connect } from "node:net";
-import { Queue } from "./queue.mjs";
+import { Queue, advisoryRequest } from "./queue.mjs";
 import { investigate } from "./harness.mjs";
 
 function setup(t) {
@@ -319,4 +319,75 @@ test("typing survives a retry and stops after a failure reply or stale job", asy
   assert.deepEqual(q.typingRooms(now + 16000), ["alerts"]);
   assert.deepEqual(q.typingRooms(now + 7 * 60000), []);
   q.db.close();
+});
+
+test("natural CVE questions resolve locally before isolated public summaries", async (t) => {
+  const { job, open, now } = setup(t);
+  const q = open();
+  const request = "Find me information about the CVEs in chief-tui-opn";
+  const calls = [],
+    replies = [];
+  q.backend = async (path, data) => {
+    if (path === "/reply") {
+      replies.push(data);
+      return;
+    }
+    calls.push(data);
+    return JSON.stringify({
+      note: "Netwatch lists 1 CVE ID for chief-tui-opn.",
+      hits: [
+        {
+          Title: "CVE-2024-12345",
+          URL: "https://www.cve.org/CVERecord?id=CVE-2024-12345",
+          Excerpt: "Sample public text",
+        },
+      ],
+    });
+  };
+  q.infer = async (options) => {
+    assert.equal(options.db, ":memory:");
+    assert.equal(options.web, true);
+    assert.match(options.question, /Sample public text/);
+    assert.doesNotMatch(options.question, /chief-tui-opn/);
+    return "Public summary [1].";
+  };
+  q.admit({ ...job, role: "Console", question: request }, now);
+  await q.tick(now);
+  assert.deepEqual(calls, [{ name: "cve_advisories", query: request }]);
+  assert.match(replies[0].answer, /chief-tui-opn[\s\S]+Public summary/);
+  assert.equal(replies[0].sources[0].Title, "CVE-2024-12345");
+  q.infer = async () => {
+    throw Error("busy");
+  };
+  q.admit(
+    { ...job, kind: "changes", id: "$change", question: request },
+    now + 1,
+  );
+  await q.tick(now + 1);
+  assert.match(replies[1].answer, /couldn't summarize/);
+  assert.equal(replies[1].sources.length, 1);
+  q.admit(
+    { ...job, kind: "digest", id: "digest:$report", question: request },
+    now + 2,
+  );
+  await q.tick(now + 2, true);
+  assert.equal(calls.length, 2);
+  q.db.close();
+});
+
+test("advisory intent respects local questions and explicit public ID requests", () => {
+  for (const text of [
+    "Explain the CVEs on OPNsense",
+    "Search the web for CVEs in chief-tui-opn",
+    "What is CVE-2024-12345?",
+  ])
+    assert.equal(advisoryRequest(text), true, text);
+  for (const text of [
+    "How many CVEs are open?",
+    "Find me information about CPU usage",
+    "Explain the CVEs on maui using local only",
+    "Don't look up CVE-2024-12345",
+    "What is a CVE?",
+  ])
+    assert.equal(advisoryRequest(text), false, text);
 });

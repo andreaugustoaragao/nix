@@ -8,6 +8,16 @@ import (
 	"testing"
 )
 
+func TestAnswerHeaderSpacing(t *testing.T) {
+	for _, role := range []string{"Console", "Alerts", "Briefings", "Changes"} {
+		plain, rich := renderAnswer(Presentation{Role: role, Answer: "\n**Summary**"})
+		if !strings.Contains(plain, role+" · Local AI\n\n**Summary**") ||
+			!strings.Contains(rich, role+" · Local AI</strong><br><br><p><strong>Summary</strong>") {
+			t.Fatalf("missing answer spacing in %s", role)
+		}
+	}
+}
+
 func TestPresentation(t *testing.T) {
 	var payload map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
