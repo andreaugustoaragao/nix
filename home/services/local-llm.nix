@@ -9,14 +9,14 @@
 }:
 
 let
-  # Model identity is unified across workstation (Strata HIP gfx1100,
+  # Model identity is unified across workstation (Strata HIP gfx1201,
   # Qwen4-35B-A3B-UD-IQ4_XS + PLE-Q8_0 + Q8_0 MTP + elastic GPU vision)
   # and mac-work / dev VMs (Strata Metal in darwin/services/local-llm.nix).
   model = {
     id = "qwen4-35b-a3b-local";
     name =
       if isWorkstation then
-        "Qwen4 35B A3B Local (Strata UD-IQ4_XS + PLE-Q8_0 + MTP)"
+        "Qwen4 35B A3B Local (Vulkan UD-Q4_K_XL)"
       else
         "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
     input = [
@@ -46,130 +46,58 @@ let
     else
       "http://${remoteLlm}/v1";
 
-  # ===== Workstation-only: Strata HIP gfx1100 engine + systemd service =====
+  # ===== Workstation-only: llama-cpp-vulkan (R9700 + RX 7900 GRE) + systemd service =====
 
-  strata = pkgs.callPackage ../../pkgs/strata.nix { };
+  llamaCpp = pkgs.stdenv.mkDerivation {
+    pname = "llama-cpp-vulkan";
+    version = "b13171";
+    src = pkgs.fetchurl {
+      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-ubuntu-vulkan-x64.tar.gz";
+      hash = "sha256-QCM+RZYkZUwtBcxOQ99Rwwcr5KwlXj2D5pOA/honCLA=";
+    };
+    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+    buildInputs = [
+      pkgs.stdenv.cc.cc.lib
+      pkgs.vulkan-loader
+      pkgs.curl
+      pkgs.openssl
+      pkgs.zlib
+    ];
+    dontConfigure = true;
+    dontBuild = true;
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/bin" "$out/lib"
+      if [ -d llama-b13171 ]; then
+        cp -a llama-b13171/* "$out/bin/"
+      else
+        cp -a ./* "$out/bin/"
+      fi
+      runHook postInstall
+    '';
+    meta.mainProgram = "llama-server";
+  };
 
   modelRoot = "${config.home.homeDirectory}/.local/share/llm/models";
-  modelDir = "${modelRoot}/Qwen4-35B-A3B-UD-IQ4_XS";
-  pleDir = "${modelRoot}/Qwen4-35B-A3B-Strata";
-  stateDir = "${config.xdg.stateHome}/strata-qwen4";
-  cacheDir = "${config.xdg.cacheHome}/strata-qwen4";
+  modelDir = "${modelRoot}/Qwen4-35B-A3B-UD-Q4_K_XL";
+  stateDir = "${config.xdg.stateHome}/llama-cpp-qwen4";
 
-  trunkPath = "${modelDir}/trunk40-UD-IQ4_XS.gguf";
-  packDir = "${modelDir}/pack-UD-IQ4_XS";
-  tokenizerDir = "${packDir}/tokenizer";
-  profilePath = "${modelDir}/expert-profile-40x256.bin";
-  mtpDir = "${modelDir}/mtp-rt";
-  mmprojPath = "${modelDir}/mmproj-Qwen4-35B-A3B-Vision.gguf";
-  plePath = "${pleDir}/Qwen4-35B-A3B-PLE-Q8_0.gguf";
-  visionStrataPath = "${pleDir}/Qwen4-35B-A3B-Vision.strata";
+  q4Shard1File = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
+  q4Shard2File = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf";
+  mmprojFile = "mmproj-BF16.gguf";
+  q4Shard1Path = "${modelDir}/${q4Shard1File}";
+  q4Shard2Path = "${modelDir}/${q4Shard2File}";
+  mmprojPath = "${modelDir}/${mmprojFile}";
 
-  # Pinned Hugging Face artifacts verified by SHA-256 before promotion.
+  # Pinned Hugging Face artifacts matching darwin/services/local-llm.nix.
   udRepo = "unsloth/Qwen4-35B-A3B-GGUF";
   udRev = "85a51187d937d87d799be9a10fa30732ee31432c";
-  udShard1File = "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf";
-  udShard1Sha256 = "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c";
-  udShard1Url = "https://huggingface.co/${udRepo}/resolve/${udRev}/UD-IQ4_XS/${udShard1File}?download=true";
-
-  strataRepo = "strata-engine/Qwen4-35B-A3B-Strata";
-  pleSha256 = "d40e5a44c5859d1a9c215c219feb1108d212898f8f3b74565703e3147d7bbf56";
-  pleUrl = "https://huggingface.co/${strataRepo}/resolve/main/Qwen4-35B-A3B-PLE-Q8_0.gguf?download=true";
-  visionStrataSha256 = "950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0";
-  visionStrataUrl = "https://huggingface.co/${strataRepo}/resolve/main/Qwen4-35B-A3B-Vision.strata?download=true";
-  mtpHfRepoUrl = "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/";
-
-  # Workstation Strata config (RX 7900 GRE 16 GiB gfx1100 + Ryzen 9 9950X + 186 GiB RAM).
-  # Tuned across 5 benchmark rounds against llama.cpp ROCm baseline:
-  #   - Full `strata` (qwen4exp) engine pairs GPU VRAM LRU expert caching (~4,890 slots,
-  #     95%+ hit rate) with the 15-core Zen 5 AVX-512 CPU pool (~38 GB/s on misses).
-  #   - `--kv int8 --kv-resident 32768` keeps the fused QSA attention-gate epilogue active
-  #     (~1,944 tok/s fresh 6K/25K prefill, vs ~998 tok/s under k8v4).
-  #   - `--vram-reserve-mib 2560` keeps total VRAM safely under 16 GiB alongside Wayland/Niri.
-  #   - `--spec 4 --spec-min-p 0.45` + Q8_0 MTP + `STRATA_ADAPT_OVERLAP=1` + `STRATA_POOL_SPIN_US=1000`
-  #     delivers ~77 tok/s avg decode (+95% vs baseline) and ~1,931 tok/s fresh prefill (+144%).
-  #   - Elastic GPU vision (`strata-vision-hip`) uses 0 MiB VRAM until an image is sent.
-  strataConfig = pkgs.writeText "strata-qwen4-workstation.json" (
-    builtins.toJSON {
-      exe = "${strata}/libexec/strata/engine/strata";
-      cwd = "${strata}/libexec/strata/engine";
-      lib_dirs = [ "${strata}/libexec/strata/engine" ];
-      arch = "qwen4exp_q4_lite";
-      backend = "hip";
-      tokenizer = tokenizerDir;
-      model_name = "qwen4-35b-a3b-ud-iq4-xs";
-      aliases = [
-        model.id
-        "qwen4-35b-a3b"
-      ];
-      drafting = "mtp";
-      effort = "high";
-      parallel = 1;
-      host = "127.0.0.1";
-      port = 8080;
-      open_browser = false;
-      api_key = "none";
-      vision = {
-        exe = "${strata}/libexec/strata/engine/strata-vision-hip";
-        mmproj = mmprojPath;
-        model = trunkPath;
-        gpu = true;
-        elastic = true;
-        max_tokens = 1024;
-      };
-      args = [
-        "--pack"
-        packDir
-        "--native"
-        trunkPath
-        "--native-dense-gguf"
-        trunkPath
-        "--ple-gguf"
-        plePath
-        "--expert-profile"
-        profilePath
-        "--expert-cache"
-        "auto"
-        "--max-context"
-        (toString model.contextWindow)
-        "--kv"
-        "int8"
-        "--kv-resident"
-        "32768"
-        "--vram-reserve-mib"
-        "2560"
-        "--prefill"
-        "8192"
-        "--ple-io"
-        "ram"
-        "--vision"
-        "--mtp"
-        mtpDir
-        "--spec"
-        "4"
-        "--spec-min-p"
-        "0.45"
-        "--prompt-cache"
-        "6"
-        "--conversation-cache-mib"
-        "16384"
-        "--conversation-cache-slots"
-        "4"
-      ];
-      env = {
-        HIP_VISIBLE_DEVICES = "0";
-        ROCR_VISIBLE_DEVICES = "0";
-        GPU_DEVICE_ORDINAL = "0";
-        HSA_OVERRIDE_GFX_VERSION = "11.0.0";
-        STRATA_ENGINE_NICE = "0";
-        STRATA_POOL_SPIN_US = "1000";
-        STRATA_ADAPT_OVERLAP = "1";
-        STRATA_PF_FUSED = "1";
-        STRATA_PREFILL_RING = "96";
-        STRATA_GDN_CHUNKED = "1";
-      };
-    }
-  );
+  q4Shard1Sha256 = "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8";
+  q4Shard2Sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4";
+  mmprojSha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e";
+  q4Shard1Url = "https://huggingface.co/${udRepo}/resolve/${udRev}/UD-Q4_K_XL/${q4Shard1File}?download=true";
+  q4Shard2Url = "https://huggingface.co/${udRepo}/resolve/${udRev}/UD-Q4_K_XL/${q4Shard2File}?download=true";
+  mmprojUrl = "https://huggingface.co/${udRepo}/resolve/${udRev}/${mmprojFile}?download=true";
 
   commonPath = lib.makeBinPath [
     pkgs.coreutils
@@ -178,7 +106,7 @@ let
     pkgs.openssl
     pkgs.procps
     pkgs.systemd
-    strata
+    llamaCpp
   ];
 
   # Probe / start helper used by `local-pi`.
@@ -190,11 +118,7 @@ let
       ''
         set -euo pipefail
 
-        if [ ! -s ${lib.escapeShellArg trunkPath} ] || [ ! -s ${lib.escapeShellArg plePath} ] || [ ! -s ${lib.escapeShellArg "${tokenizerDir}/vocab.json"} ]; then
-          local-llm-download
-        fi
-
-        ${pkgs.systemd}/bin/systemctl --user start local-llm.service
+        local-llm-start
 
         ready=0
         for _ in $(seq 1 120); do
@@ -242,14 +166,11 @@ in
       # On VM hosts these are no-ops at best and misleading at worst
       # (`local-llm-logs` would tail a non-existent journal unit).
       lib.optionals isWorkstation [
-        strata
+        llamaCpp
         (pkgs.writeShellScriptBin "local-llm-download" ''
           set -euo pipefail
 
-          py="${strata}/libexec/strata/control/python/bin/python3.12"
-          tools="${strata}/libexec/strata/control/tools"
-          ctl="${strata}/libexec/strata/control"
-          mkdir -p ${lib.escapeShellArg modelDir} ${lib.escapeShellArg pleDir}
+          mkdir -p ${lib.escapeShellArg modelDir}
 
           verify_sha256() {
             local path="$1" expected="$2" label="$3"
@@ -288,45 +209,16 @@ in
             mv "$dest.tmp" "$dest"
           }
 
-          fetch_verified ${lib.escapeShellArg plePath} ${lib.escapeShellArg pleUrl} ${lib.escapeShellArg pleSha256} "Qwen4 PLE-Q8_0"
+          fetch_verified ${lib.escapeShellArg q4Shard1Path} ${lib.escapeShellArg q4Shard1Url} ${lib.escapeShellArg q4Shard1Sha256} "Qwen4 UD-Q4_K_XL shard 1"
+          fetch_verified ${lib.escapeShellArg q4Shard2Path} ${lib.escapeShellArg q4Shard2Url} ${lib.escapeShellArg q4Shard2Sha256} "Qwen4 UD-Q4_K_XL shard 2"
+          fetch_verified ${lib.escapeShellArg mmprojPath} ${lib.escapeShellArg mmprojUrl} ${lib.escapeShellArg mmprojSha256} "Qwen4 vision projector"
 
-          if [ ! -s ${lib.escapeShellArg trunkPath} ] || [ ! -s ${lib.escapeShellArg "${tokenizerDir}/vocab.json"} ]; then
-            shard1="${modelDir}/${udShard1File}"
-            fetch_verified "$shard1" ${lib.escapeShellArg udShard1Url} ${lib.escapeShellArg udShard1Sha256} "Qwen4 UD-IQ4_XS shard 1"
-            if [ ! -s ${lib.escapeShellArg trunkPath} ]; then
-              "$py" "$tools/qwen4_split_gguf.py" --gguf "$shard1" --out ${lib.escapeShellArg trunkPath}
-            fi
-            if [ ! -s ${lib.escapeShellArg "${tokenizerDir}/vocab.json"} ]; then
-              "$py" "$tools/iq_pack.py" --gguf ${lib.escapeShellArg trunkPath} --out ${lib.escapeShellArg packDir} --compat-bf16
-            fi
-            rm -f "$shard1"
-          fi
-
-          if [ ! -s ${lib.escapeShellArg profilePath} ]; then
-            PYTHONPATH="$ctl" "$py" -c "from pathlib import Path; from strata_control import qwen4_family; qwen4_family.write_uniform_profile(Path(${lib.escapeShellArg profilePath}))"
-          fi
-
-          if [ ! -s ${lib.escapeShellArg "${mtpDir}/dense.bin"} ]; then
-            work="${modelDir}/mtp-bf16"
-            mkdir -p "$work"
-            "$py" "$tools/mtp_fetch.py" fetch --out "$work" --repo ${lib.escapeShellArg mtpHfRepoUrl}
-            "$py" "$tools/mtp_pack.py" --src "$work" --experts q8_0 --out "$work/mtp-q8_0.gguf"
-            "$py" "$tools/mtp_rt.py" --gguf "$work/mtp-q8_0.gguf" --out ${lib.escapeShellArg mtpDir}
-            rm -rf "$work"
-          fi
-
-          if [ ! -s ${lib.escapeShellArg mmprojPath} ]; then
-            fetch_verified ${lib.escapeShellArg visionStrataPath} ${lib.escapeShellArg visionStrataUrl} ${lib.escapeShellArg visionStrataSha256} "Qwen4 Vision.strata"
-            "$py" "$tools/qwen4_vision_strata_to_gguf.py" --strata ${lib.escapeShellArg visionStrataPath} --out ${lib.escapeShellArg mmprojPath}
-            rm -f ${lib.escapeShellArg visionStrataPath}
-          fi
-
-          echo "Qwen4-35B-A3B Strata assets ready in ${modelDir}"
+          echo "Qwen4-35B-A3B UD-Q4_K_XL ready in ${modelDir}"
         '')
         (pkgs.writeShellScriptBin "local-llm-start" ''
           set -euo pipefail
 
-          if [ ! -s ${lib.escapeShellArg trunkPath} ] || [ ! -s ${lib.escapeShellArg plePath} ] || [ ! -s ${lib.escapeShellArg "${tokenizerDir}/vocab.json"} ]; then
+          if [ ! -s ${lib.escapeShellArg q4Shard1Path} ] || [ ! -s ${lib.escapeShellArg q4Shard2Path} ] || [ ! -s ${lib.escapeShellArg mmprojPath} ]; then
             local-llm-download
           fi
 
@@ -336,8 +228,6 @@ in
           exec ${pkgs.systemd}/bin/journalctl --user -u local-llm.service -f
         '')
       ]
-      # Client wrappers ship everywhere — same name, same UX, just a
-      # different baseUrl baked in. Keeps muscle memory portable between
       # workstation, mac-work, and dev VMs.
       ++ [
         # Health-check the local Strata / llama.cpp server (or mac-work LaunchAgent),
@@ -352,10 +242,8 @@ in
       ];
 
     sessionVariables = lib.optionalAttrs isWorkstation {
-      LOCAL_STRATA = "${strata}";
+      LOCAL_LLAMA_CPP = "${llamaCpp}";
     };
-
-    # Workstation also owns the model-store directory; client hosts
     # don't need it. The models.json contribution is unconditional
     # (every host with this module gets a llama-cpp entry pointing
     # either at 127.0.0.1 or mac-work.local).
@@ -417,10 +305,9 @@ in
 
   # Server-side systemd unit — only on workstation. On VM hosts the
   # equivalent role is filled by mac-work's launchd LaunchAgent (see
-  # darwin/services/local-llm.nix).
   systemd.user.services.local-llm = lib.mkIf isWorkstation {
     Unit = {
-      Description = "Local Strata coding model server (Qwen4-35B-A3B HIP gfx1100)";
+      Description = "Local llama-cpp-vulkan coding model server (Qwen4-35B-A3B UD-Q4_K_XL on R9700 + 7900 GRE)";
       After = [ "network-online.target" ];
       Wants = [ "network-online.target" ];
     };
@@ -429,31 +316,31 @@ in
       Type = "exec";
       Environment = [
         "PATH=${commonPath}"
-        "STRATA_DATA_DIR=${stateDir}"
-        "STRATA_COMPONENTS_DIR=${strata}/libexec/strata/components"
-        "XDG_CACHE_HOME=${cacheDir}"
-        "HIP_VISIBLE_DEVICES=0"
-        "ROCR_VISIBLE_DEVICES=0"
-        "GPU_DEVICE_ORDINAL=0"
-        "HSA_OVERRIDE_GFX_VERSION=11.0.0"
+        "AMD_VULKAN_ICD=RADV"
       ];
       ExecStartPre = [
-        "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg stateDir} ${lib.escapeShellArg cacheDir}"
-        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg trunkPath}"
-        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg plePath}"
-        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg "${tokenizerDir}/vocab.json"}"
+        "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg stateDir}"
+        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg q4Shard1Path}"
+        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg q4Shard2Path}"
+        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg mmprojPath}"
       ];
       ExecStart = ''
-        ${strata}/bin/strata-server \
-          --engine strata \
-          --config ${strataConfig} \
+        ${llamaCpp}/bin/llama-server \
+          --model ${lib.escapeShellArg q4Shard1Path} \
+          --mmproj ${lib.escapeShellArg mmprojPath} \
+          --alias ${lib.escapeShellArg model.id} \
           --host 127.0.0.1 \
           --port 8080 \
-          --no-api-key \
-          --offline
+          --device Vulkan1,Vulkan2 \
+          --tensor-split 2,1 \
+          --n-gpu-layers 99 \
+          --ctx-size ${toString model.contextWindow} \
+          -fa on \
+          -ctk q8_0 \
+          -ctv q8_0 \
+          --jinja
       '';
-      LimitMEMLOCK = "infinity";
-      TimeoutStopSec = "60s";
+      TimeoutStopSec = "30s";
       KillSignal = "SIGTERM";
       Restart = "on-failure";
       RestartSec = "5s";

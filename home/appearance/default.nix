@@ -123,12 +123,19 @@ let
       }
     )
   );
+  portraitOriginal = {
+    dark = ../../assets/wallpapers/atake-sudden-shower.jpg;
+    light = ../../assets/wallpapers/kameido-plum-park.jpg;
+  };
   wallpaperModes = lib.genAttrs [ "dark" "light" ] (mode: {
     default = landscapeWallpaper;
     monitors = {
       Virtual-1 = landscapeWallpaper;
       Virtual-2 = "${wallpapers}/portrait-${mode}.jpg";
       Virtual-3 = "${wallpapers}/portrait-${mode}.jpg";
+      DP-4 = landscapeWallpaper;
+      DP-5 = "${portraitOriginal.${mode}}";
+      HDMI-A-1 = "${portraitOriginal.${mode}}";
     };
   });
   settings = pkgs.writeText "gruvbox-policy.json" (

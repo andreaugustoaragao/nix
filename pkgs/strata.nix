@@ -19,21 +19,21 @@
 
 let
   releaseTag = "v0.2.28";
-  controlVersion = "0.1.75.2";
-  engineVersion = "0.1.75.1";
+  controlVersion = "0.1.76";
+  engineVersion = "0.1.76";
 
   controlSrc = fetchurl {
     url = "https://github.com/Niko1221/Strata/releases/download/${releaseTag}/strata-control-${controlVersion}-linux-x86_64.tar.gz";
-    sha256 = "f642c09664d6fc4fb8cfea597d933537c5cfc0626ac410881b36f1399ae4998b";
+    sha256 = "789524bf1d9b140260c519648bc4afe3df63810b258838b98e1872dae9bb5274";
   };
 
   engineSrc = fetchurl {
-    url = "https://github.com/Niko1221/Strata/releases/download/${releaseTag}/strata-q4-lite-${engineVersion}-linux-x86_64-hip-rx7900.tar.gz";
-    sha256 = "2e592fd534ccb19210fc41e7b5be964de907ceef26fad7308448347947edb807";
+    url = "https://github.com/Niko1221/Strata/releases/download/${releaseTag}/strata-q4-lite-${engineVersion}-linux-x86_64-hip-rx9070.tar.gz";
+    sha256 = "463d8be00ac14ee0d17555056a0d8e3f8f990d99d084aafc7458fbaf4b2d8cda";
   };
 in
 stdenv.mkDerivation {
-  pname = "strata-q4-lite-hip-rx7900";
+  pname = "strata-q4-lite-hip-rx9070";
   version = "${releaseTag}-${engineVersion}";
 
   dontUnpack = true;
@@ -126,7 +126,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Strata Qwen4-35B-A3B inference engine (AMD HIP gfx1100/RX 7900) and OpenAI/Anthropic server";
+    description = "Strata Qwen4-35B-A3B inference engine (AMD HIP gfx1201/R9700) and OpenAI/Anthropic server";
     homepage = "https://github.com/Niko1221/Strata";
     license = lib.licenses.mit;
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];

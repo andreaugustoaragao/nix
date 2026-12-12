@@ -1,4 +1,4 @@
-# AMD RX 7900 GRE GPU Configuration for Workstation
+# AMD Radeon AI PRO R9700 (gfx1201) GPU Configuration for Workstation
 {
   pkgs,
   lib,
@@ -11,7 +11,7 @@
     # No early graphics driver is needed for disk unlock on this host.
     kernelModules = [ "amdgpu" ];
     kernelParams = [
-      # Enable all AMD GPU power features for RDNA3
+      # Enable all AMD GPU power features for RDNA4
       "amdgpu.ppfeaturemask=0xffffffff"
     ];
   };
@@ -19,7 +19,7 @@
   # Graphics drivers
   services.xserver.videoDrivers = [ "amdgpu" ];
 
-  # Enhanced hardware acceleration for RX 7900 GRE
+  # Enhanced hardware acceleration for Radeon AI PRO R9700
   hardware.graphics = {
     enable = lib.mkForce true;
     enable32Bit = lib.mkForce true;
@@ -44,13 +44,11 @@
     "L+ /opt/rocm/hip - - - - ${pkgs.rocmPackages.clr}"
   ];
 
-  # Environment variables for RDNA3 optimization
+  # Environment variables for RDNA4 / ROCm optimization
   environment = {
     variables = {
       # ROCm support
       ROC_ENABLE_PRE_VEGA = "1";
-      # RDNA3 compatibility for AI/ML workloads
-      HSA_OVERRIDE_GFX_VERSION = "11.0.0";
       # Prefer Mesa RADV Vulkan driver (better performance than AMDVLK)
       AMD_VULKAN_ICD = "RADV";
     };

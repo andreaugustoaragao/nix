@@ -12,6 +12,7 @@
   useTyler ? false,
   lockScreen ? false,
   isVm ? false,
+  displays,
   ...
 }:
 
@@ -382,12 +383,16 @@ let
 
   workstationWorkspaceRules =
     (genPinnedWorkspaceRules {
-      monitor = "DP-1";
+      monitor = displays.dp1;
       startId = 1;
     })
     ++ (genPinnedWorkspaceRules {
-      monitor = "DP-2";
+      monitor = displays.dp2;
       startId = 11;
+    })
+    ++ (genPinnedWorkspaceRules {
+      monitor = "HDMI-A-1";
+      startId = 21;
     });
 
   dropdownWorkspaceCommands =
@@ -436,8 +441,9 @@ let
 
     base=0
     case "$monitor" in
-      DP-1) base=0 ;;
-      DP-2) base=10 ;;
+      "${displays.dp1}") base=0 ;;
+      "${displays.dp2}") base=10 ;;
+      HDMI-A-1) base=20 ;;
     esac
 
     ws=$((base + slot))
@@ -548,23 +554,31 @@ in
       };
 
       # Monitor configuration (mirrors home/desktop/niri.nix output blocks).
-      # DP-2 is the Dell S2725QS in portrait (left of DP-1); DP-1 is the
-      # 32M2V landscape. transform=3 == niri's transform "270" (counter-
-      # clockwise 90°). Logical sizes: DP-2 1440×2560, DP-1 3072×1728.
+      # DP-5 is the Dell S2725QS in portrait (left of DP-4); DP-4 is the
+      # 32M2V landscape; HDMI-A-1 is the Dell S2725QC in portrait (right of DP-4).
+      # transform=3 == niri's transform "270" (counter-clockwise 90°).
+      # Logical sizes: DP-5 1440×2560, DP-4 3072×1728, HDMI-A-1 1440×2560.
       # Wildcard preserves auto-detection for any other attached outputs.
       monitor = [
         {
-          output = "DP-2";
+          output = "DP-5";
           mode = "3840x2160@120";
           position = "0x0";
           scale = 1.5;
           transform = 3;
         }
         {
-          output = "DP-1";
+          output = "DP-4";
           mode = "3840x2160@144";
           position = "1440x0";
           scale = 1.25;
+        }
+        {
+          output = "HDMI-A-1";
+          mode = "3840x2160@120";
+          position = "4512x0";
+          scale = 1.5;
+          transform = 1;
         }
         {
           output = "Virtual-1";

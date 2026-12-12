@@ -28,7 +28,7 @@ in
       enable = true;
       networks = {
         "10-ethernet" = {
-          matchConfig.Name = "en*";
+          matchConfig.Name = if hostName == "workstation" then "lan0" else "en*";
           networkConfig =
             if hostName == "prl-dev-vm" then
               {
@@ -167,13 +167,11 @@ in
   # DNS resolver — global config on systemd-resolved
   # ============================================================================
   # The per-link DNS configured on the "10-ethernet" network only kicks
-  # in when that link is marked DefaultRoute=yes. With multiple en*
-  # interfaces (enp11s0 down, enp5s0f0 carrying the actual route),
-  # resolved sometimes lists the DNS on the wrong link, falls through
-  # to the global fallback list (Quad9/Cloudflare/Google), and queries
-  # never hit 192.168.100.2. Setting Global DNS on resolved sidesteps
-  # link-routing entirely — every lookup goes through 192.168.100.2
-  # first regardless of which link won the network match.
+  # in when that link is marked DefaultRoute=yes. On multi-NIC hosts (or
+  # when wireless is also active), resolved sometimes lists DNS on the
+  # wrong link and falls back to public resolvers instead of 192.168.100.2.
+  # Setting Global DNS on resolved sidesteps link-routing entirely — every
+  # lookup goes through 192.168.100.2 first regardless of which link won.
   services.resolved = {
     enable = true;
     settings.Resolve = lib.mkMerge [
