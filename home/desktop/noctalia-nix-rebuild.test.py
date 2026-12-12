@@ -286,27 +286,46 @@ class RebuildTests(unittest.TestCase):
 
     def test_widget_visibility_and_duplicate_clicks(self):
         host = r'''
-local visible, text, color, tooltip
+local values, watchers = {}, {}
+local nowMs = 100000
 local data = {dirty = false, busy = false}
 local failPoll, rejectLaunch = false, false
-local starts, logs, errors = 0, 0, 0
+local statusPolls, starts, logs, errors = 0, 0, 0, 0
 local startCallback
-barWidget = {
-    setVisible = function(value) visible = value end,
-    setGlyph = function(value) assert(value == "snowflake") end,
-    setText = function(value) text = value end,
-    setColor = function(value) color = value end,
-    setGlyphColor = function(_) end,
-    setTooltip = function(value) tooltip = value end,
+local deferStatus, pendingStatusCallbacks = false, {}
+local serviceUpdateFn, serviceIpcFn
+local widgets = {
+    { visible = nil, text = nil, color = nil, tooltip = nil },
+    { visible = nil, text = nil, color = nil, tooltip = nil },
 }
+local currentRegister = "service"
 noctalia = {
-    setUpdateInterval = function(ms) assert(ms == 5000) end,
+    nowMs = function() return nowMs end,
+    setUpdateInterval = function(ms)
+        if currentRegister == "service" then assert(ms == 2000) end
+    end,
+    state = {
+        get = function(key) return values[key] end,
+        set = function(key, value)
+            values[key] = value
+            for _, cb in ipairs(watchers[key] or {}) do cb(value) end
+        end,
+        watch = function(key, cb)
+            watchers[key] = watchers[key] or {}
+            table.insert(watchers[key], cb)
+        end,
+    },
     json = { decode = function(_) if failPoll then error("malformed") end; return data end },
     notifyError = function(_, _) errors = errors + 1 end,
     runAsync = function(argv, callback)
         assert(argv[1] == "noctalia-nix-rebuild" and #argv == 2)
         if argv[2] == "status" then
-            callback({exitCode = 0, stdout = "fixture"})
+            statusPolls = statusPolls + 1
+            if deferStatus then
+                table.insert(pendingStatusCallbacks, callback)
+            else
+                callback({exitCode = 0, stdout = "fixture"})
+            end
         elseif argv[2] == "start" then
             starts = starts + 1
             if rejectLaunch then return false end
@@ -319,34 +338,101 @@ noctalia = {
     end,
 }
 '''
+        service_src = (ROOT / "noctalia-plugins/nix-rebuild/rebuild-service.luau").read_text()
+        widget_src = (ROOT / "noctalia-plugins/nix-rebuild/rebuild.luau").read_text()
+        script_body = host + "\ndo\n" + service_src + "\nserviceUpdateFn = update; serviceIpcFn = onIpc\nend\n"
+        for idx in (1, 2):
+            script_body += (
+                f"\ncurrentRegister = 'widget{idx}'\n"
+                f"local w{idx} = {{}}\n"
+                "do\n"
+                "local barWidget = {\n"
+                f"    setVisible = function(value) widgets[{idx}].visible = value end,\n"
+                "    setGlyph = function(value) assert(value == \"snowflake\") end,\n"
+                f"    setText = function(value) widgets[{idx}].text = value end,\n"
+                f"    setColor = function(value) widgets[{idx}].color = value end,\n"
+                "    setGlyphColor = function(_) end,\n"
+                f"    setTooltip = function(value) widgets[{idx}].tooltip = value end,\n"
+                "}\n"
+                + widget_src
+                + f"\nw{idx}.onClick = onClick; w{idx}.onRightClick = onRightClick; w{idx}.onIpc = onIpc\nend\n"
+            )
         assertions = r'''
-assert(not visible, "clean checkout hides the entire capsule")
-onClick(); assert(starts == 0)
-data = {dirty = true, busy = false}; update()
-assert(visible and text == "Rebuild")
-assert(string.find(tooltip, "does not stage or commit", 1, true))
-onClick(); onClick(); assert(starts == 1, "rapid clicks must not duplicate the job")
+assert(statusPolls == 1, "two widgets must share one initial status poll")
+assert(not widgets[1].visible and not widgets[2].visible, "clean checkout hides both capsules")
+w1.onClick(); assert(starts == 0)
+
+-- Idle polling stays at 15s (does not poll at +5s, polls at +15s).
+nowMs = nowMs + 5000
+serviceUpdateFn()
+assert(statusPolls == 1, "idle poll must wait 15s")
+data = {dirty = true, busy = false}
+nowMs = nowMs + 10000
+serviceUpdateFn()
+assert(statusPolls == 2)
+assert(widgets[1].visible and widgets[1].text == "Rebuild" and widgets[2].visible and widgets[2].text == "Rebuild")
+assert(string.find(widgets[1].tooltip, "does not stage or commit", 1, true))
+
+w1.onClick(); w1.onClick(); assert(starts == 1, "rapid clicks must not duplicate the job")
 data = {dirty = true, busy = true, phase = "building"}; startCallback({exitCode = 0})
-assert(visible and text == "Building")
-onClick(); assert(starts == 1, "a running job cannot be started again")
-data.phase = "applying"; update(); assert(text == "Applying")
-data = {dirty = true, busy = false, phase = "done"}; update()
-assert(visible, "successful rebuild does not clean Git")
-onRightClick(); assert(logs == 1)
-data = {dirty = false, busy = true}; update()
-assert(not visible, "visibility follows Git even if a job is running")
-failPoll = true; update(); assert(not visible)
-failPoll = false; data = {dirty = true, busy = true, error = "unavailable"}; update()
-onClick(); assert(starts == 1)
-data = {dirty = true, busy = false}; update(); rejectLaunch = true
-onClick(); assert(starts == 2 and errors == 1 and color == "error")
-print("Rebuild widget passed: dirty visibility, lifecycle, errors, logs and duplicate clicks.")
+assert(statusPolls == 3)
+assert(widgets[1].visible and widgets[1].text == "Building" and widgets[2].text == "Building")
+w2.onClick(); assert(starts == 1, "a running job cannot be started again from another bar")
+
+-- Active busy polling runs at 2s.
+data.phase = "applying"
+nowMs = nowMs + 2000
+serviceUpdateFn()
+assert(statusPolls == 4 and widgets[1].text == "Applying" and widgets[2].text == "Applying")
+
+data = {dirty = true, busy = false, phase = "done"}
+nowMs = nowMs + 15000
+serviceUpdateFn()
+assert(widgets[1].visible, "successful rebuild does not clean Git")
+w1.onRightClick(); assert(logs == 1)
+
+data = {dirty = false, busy = true}
+nowMs = nowMs + 15000
+serviceUpdateFn()
+assert(not widgets[1].visible and not widgets[2].visible, "visibility follows Git even if a job is running")
+
+failPoll = true
+nowMs = nowMs + 15000
+serviceUpdateFn()
+assert(not widgets[1].visible)
+
+failPoll = false; data = {dirty = true, busy = true, error = "unavailable"}
+w1.onIpc("refresh")
+w1.onClick(); assert(starts == 1)
+data = {dirty = true, busy = false}; w1.onIpc("refresh")
+rejectLaunch = true
+w1.onClick(); assert(starts == 2 and errors == 1 and widgets[1].color == "error")
+print("Rebuild shared service + widgets passed: single poller, 15s/2s cadence, visibility, lifecycle, errors, logs, and duplicate clicks.")
+
+-- Periodic poll in flight must not swallow an explicit post-click refresh (nor queue periodic ticks).
+local basePolls = statusPolls
+deferStatus = true
+data = {dirty = true, busy = false}
+nowMs = nowMs + 15000
+serviceUpdateFn()
+assert(statusPolls == basePolls + 1 and #pendingStatusCallbacks == 1)
+nowMs = nowMs + 15000
+serviceUpdateFn()
+assert(statusPolls == basePolls + 1, "periodic tick must not queue while polling")
+rejectLaunch = false
+w1.onClick()
+assert(starts == 3)
+data = {dirty = true, busy = true, phase = "building"}
+startCallback({exitCode = 0})
+assert(statusPolls == basePolls + 1, "queued refresh waits until in-flight poll finishes")
+table.remove(pendingStatusCallbacks, 1)({exitCode = 0, stdout = "fixture"})
+assert(statusPolls == basePolls + 2 and #pendingStatusCallbacks == 1, "stale poll must trigger coalesced trailing refresh")
+table.remove(pendingStatusCallbacks, 1)({exitCode = 0, stdout = "fixture"})
+assert(widgets[1].text == "Building" and widgets[2].text == "Building")
 '''
         script = self.base / "widget.test.luau"
-        plugin = ROOT / "noctalia-plugins/nix-rebuild/rebuild.luau"
-        script.write_text(host + plugin.read_text() + assertions)
+        script.write_text(script_body + assertions)
         subprocess.run([LUAU, str(script)], check=True)
-
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

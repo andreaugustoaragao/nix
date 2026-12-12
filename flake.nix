@@ -1289,6 +1289,19 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-herdr.test.py
                 touch "$out"
               '';
+          noctalia-toolbar =
+            pkgs.runCommand "check-noctalia-toolbar"
+              {
+                nativeBuildInputs = [
+                  pkgs.python3
+                  pkgs.luau
+                ];
+              }
+              ''
+                export NOCTALIA_TOOLBAR_LUAU_ONLY=1
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-toolbar.test.py
+                touch "$out"
+              '';
           gruvbox-trial = pkgs.runCommand "check-gruvbox-trial" { } ''
             PYTHONDONTWRITEBYTECODE=1 ${pkgs.python3}/bin/python3 ${self.outPath}/home/desktop/gruvbox-trial.test.py
             touch "$out"
@@ -1606,8 +1619,8 @@
           };
           vaultctl = self.packages.${system}.vaultctl;
           niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
-          # Recorder regression suite for the default Python record-call
-          # session state machine (opt-in Rust call-recorder v2 also exists).
+          # Recorder regression suite for the legacy Python record-call-v1
+          # session state machine (Rust call-recorder v2 is the default).
           # Hermetic: synthetic files/processes only. record-call-contract
           # is deliberately excluded: it requires the Fulcrum TS backend.
           record-call =

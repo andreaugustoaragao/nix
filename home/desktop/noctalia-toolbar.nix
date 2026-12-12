@@ -61,6 +61,9 @@ in
       portrait = console // {
         match = displays.dp2;
       };
+      right = console // {
+        match = "HDMI-A-1";
+      };
       third = console // {
         match = "Virtual-3";
       };

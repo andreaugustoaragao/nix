@@ -24,12 +24,13 @@ let
   };
   recorder = pkgs.writeShellApplication {
     name = "noctalia-record-call";
+    runtimeInputs = [ pkgs.coreutils ];
     text = ''
       engine_file="''${XDG_STATE_HOME:-$HOME/.local/state}/record-call/engine"
-      if [ -f "$engine_file" ] && [ "$(tr -d '[:space:]' < "$engine_file")" = "v2" ] && command -v record-call-v2 >/dev/null 2>&1; then
-        exec record-call-v2 "$@"
+      if [ -f "$engine_file" ] && [ "$(tr -d '[:space:]' < "$engine_file")" = "v1" ] && command -v record-call-v1 >/dev/null 2>&1; then
+        exec record-call-v1 "$@"
       fi
-      exec record-call "$@"
+      exec record-call-v2 "$@"
     '';
   };
   settings = import ./noctalia-settings.nix {
