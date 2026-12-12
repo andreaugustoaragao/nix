@@ -277,3 +277,46 @@ test("older upgrade does not become an ongoing outage", async (t) => {
   assert.match(sent[0].answer, /running again/);
   queue.db.close();
 });
+
+test("typing follows direct questions across overlap, delivery and restart", async (t) => {
+  const { open, job, now } = setup(t);
+  let q = open();
+  for (const kind of ["digest", "card", "watch", "stop"]) {
+    q.admit({ ...job, kind, id: "$" + kind, room: "silent" }, now + 1000);
+  }
+  assert.deepEqual(q.typingRooms(now), []);
+  q.admit(job, now);
+  q.admit(job, now);
+  q.admit({ ...job, id: "$second", thread: true }, now + 1);
+  q.admit({ ...job, id: "$change", room: "changes", kind: "changes" }, now + 2);
+  assert.deepEqual(q.typingRooms(now + 2), ["alerts", "changes"]);
+  await q.tick(now);
+  assert.deepEqual(q.typingRooms(now + 2), ["alerts", "changes"]);
+  q.db.close();
+  q = open();
+  assert.deepEqual(q.typingRooms(now + 2), ["alerts", "changes"]);
+  await q.tick(now + 1);
+  assert.deepEqual(q.typingRooms(now + 2), ["changes"]);
+  q.backend = async (path) => (path === "/tool" ? "update" : "");
+  await q.tick(now + 2);
+  assert.deepEqual(q.typingRooms(now + 2), []);
+  q.db.close();
+});
+
+test("typing survives a retry and stops after a failure reply or stale job", async (t) => {
+  const { open, job, now, sent } = setup(t);
+  const q = open();
+  q.admit(job, now);
+  q.infer = async () => {
+    throw Error("offline");
+  };
+  await q.tick(now);
+  assert.deepEqual(q.typingRooms(now + 5000), ["alerts"]);
+  await q.tick(now + 15000);
+  assert.match(sent[0].answer, /unavailable/);
+  assert.deepEqual(q.typingRooms(now + 15000), []);
+  q.admit({ ...job, kind: "packages", id: "$new" }, now + 16000);
+  assert.deepEqual(q.typingRooms(now + 16000), ["alerts"]);
+  assert.deepEqual(q.typingRooms(now + 7 * 60000), []);
+  q.db.close();
+});

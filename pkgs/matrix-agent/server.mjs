@@ -40,6 +40,11 @@ const queue = new Queue(
 );
 const server = createServer(async (req, res) => {
   try {
+    if (req.url === "/typing" && req.method === "GET") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(queue.typingRooms()));
+      return;
+    }
     if (req.url !== "/event" || req.method !== "POST") throw Error();
     let data = "";
     req.setEncoding("utf8");

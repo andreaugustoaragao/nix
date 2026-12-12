@@ -22,6 +22,7 @@ import (
 )
 
 type Assistant struct {
+	typing            typingState
 	ctx               context.Context
 	rooms             map[string]bool
 	client            *http.Client
@@ -34,6 +35,8 @@ func NewAssistant(ctx context.Context, rooms []string) *Assistant {
 			return (&net.Dialer{}).DialContext(ctx, "unix", "/run/matrix-agent/agent.sock")
 		},
 	}}}
+	a.typing.wake = make(chan struct{}, 1)
+	a.typing.figures = make(map[string]int)
 	for _, r := range rooms {
 		if r != "" {
 			a.rooms[r] = true
@@ -87,6 +90,9 @@ func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 	if err == nil {
 		res.Body.Close()
 		if res.StatusCode == 202 {
+			if kind == "ask" || kind == "changes" || kind == "packages" {
+				a.typing.changed()
+			}
 			return
 		}
 	}

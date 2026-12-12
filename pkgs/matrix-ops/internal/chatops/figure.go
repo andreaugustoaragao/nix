@@ -43,6 +43,8 @@ func (b *Bot) dispatchFigure(ev matrix.RoomEvent, q string) bool {
 		return false
 	}
 	go func() {
+		b.Ask.typing.figure(ev.RoomID, 1)
+		defer b.Ask.typing.figure(ev.RoomID, -1)
 		ctx, cancel := context.WithTimeout(b.Ask.ctx, 25*time.Second)
 		defer cancel()
 		txn := fmt.Sprintf("figure-%x", sha256.Sum256([]byte(ev.EventID)))

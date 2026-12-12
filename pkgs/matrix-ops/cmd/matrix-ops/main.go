@@ -159,6 +159,7 @@ func runServe() error {
 	if os.Getenv("MATRIX_OPS_ASK") == "1" {
 		rooms = append(rooms, cfg.AlertsRoomID, cfg.BriefingsRoomID, cfg.ChangesRoomID)
 		bot.Ask = chatops.NewAssistant(ctx, rooms)
+		go bot.Ask.RunTyping(mx, botMXID)
 		go bot.Ask.Serve(bot, mx)
 	}
 	go runSyncLoop(ctx, mx, bot, wh, st, reg, rooms)

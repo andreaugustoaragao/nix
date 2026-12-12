@@ -122,6 +122,16 @@ export class Queue {
         JSON.stringify({ role, thread }),
       );
   }
+  // Only operator questions count. Keep retries and pending delivery visible,
+  // but never renew typing indefinitely for a stuck or abandoned job.
+  typingRooms(now = Date.now()) {
+    return this.db
+      .prepare(
+        "SELECT DISTINCT room FROM jobs WHERE done=0 AND kind IN ('ask','changes','packages') AND due>=? ORDER BY room",
+      )
+      .all(now - 6 * minute)
+      .map((job) => job.room);
+  }
   async lookup(job, name, query) {
     if (name === "get_network_topology") return docs.split("# Runbooks")[0];
     if (name === "search_network_docs")
