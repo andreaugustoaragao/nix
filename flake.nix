@@ -583,6 +583,9 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          llama-cpp-rocm = pkgs.callPackage ./pkgs/llama-cpp-rocm.nix { };
+          llama-token-alpha = pkgs.callPackage ./pkgs/llama-token-alpha.nix { };
+          llm-stability = pkgs.callPackage ./pkgs/llm-stability { };
           strata = pkgs.callPackage ./pkgs/strata.nix { };
           workstation-rootful-docker-retire =
             pkgs.callPackage ./pkgs/workstation-rootful-docker-retire.nix

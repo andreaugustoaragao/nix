@@ -1,0 +1,38 @@
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1649,2 +1649,18 @@
+     ml.get_key_or_arr(LLM_KV_EXPERT_USED_COUNT, hparams.n_expert_used_arr, hparams.n_layer_all, false);
++    if (arch == LLM_ARCH_QWEN4EXP && getenv("LLAMA_QWEN4_K")) {
++        const int k = std::stoi(getenv("LLAMA_QWEN4_K"));
++        if (hparams.n_expert != 256 || (k != 6 && k != 8 && k != 10 && k != 12 && k != 16)) {
++            throw std::runtime_error("unsupported Qwen4 routing trial");
++        }
++        for (auto & used : hparams.n_expert_used_arr) {
++            if (used == 0) {
++                continue;
++            }
++            if (used != 8) {
++                throw std::runtime_error("Qwen4 trial requires eight trained experts per token");
++            }
++            used = k;
++        }
++        LLAMA_LOG_WARN("Qwen4 trial: K=%d, token_alpha=%d\n", k, getenv("LLAMA_QWEN4_ALPHA") != nullptr);
++    }
+     ml.get_key(LLM_KV_EXPERT_GROUP_COUNT,      hparams.n_expert_groups, false);
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2553 +2553,13 @@
+-        ggml_tensor * weights_sum = ggml_sum_rows(ctx0, weights); // [1, n_tokens]
++        ggml_tensor * denom = weights;
++        if (arch == LLM_ARCH_QWEN4EXP && n_expert_used != 8 &&
++                getenv("LLAMA_QWEN4_K") && getenv("LLAMA_QWEN4_ALPHA")) {
++            // Eq. 4: (p_i / S_k) * (S_k / S_8) = p_i / S_8.
++            // argsort_top_k is a view of the full descending permutation.
++            // Gather eight even when fewer than eight experts are evaluated.
++            GGML_ASSERT(selected_experts_in == nullptr && selected_experts->op == GGML_OP_VIEW);
++            ggml_tensor * sorted = selected_experts->src[0];
++            GGML_ASSERT(sorted->op == GGML_OP_ARGSORT && sorted->ne[0] == 256);
++            ggml_tensor * top8 = ggml_view_2d(ctx0, sorted, 8, n_tokens, sorted->nb[1], 0);
++            denom = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, probs, top8), 8, n_tokens);
++        }
++        ggml_tensor * weights_sum = ggml_sum_rows(ctx0, denom); // [1, n_tokens]
