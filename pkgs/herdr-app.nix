@@ -15,7 +15,7 @@
   wayland,
   xdg-utils,
   herdrCore ? callPackage ./herdr-core.nix { },
-  compatibilityRenderer ? stdenv.hostPlatform.isAarch64,
+  compatibilityRenderer ? stdenv.hostPlatform.isLinux,
 }:
 
 let
