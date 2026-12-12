@@ -13,7 +13,8 @@
 let
   isWork = config.my.role.isWork or true;
   sourceRoot = "${config.home.homeDirectory}/projects/work/fulcrum";
-  rootlessChroma = hostName == "workstation" && !vaultV2.enable;
+  useUserChroma = hostName == "workstation" || hostName == "vmw-dev-vm";
+  rootlessChroma = useUserChroma && !vaultV2.enable;
   vaultV2 = config.my.vaultV2 or { enable = false; };
   vaultV2Fulcrum = vaultV2.fulcrumRelease or null;
   packagedRelease = if vaultV2.enable && vaultV2Fulcrum != null then vaultV2Fulcrum else null;
@@ -187,7 +188,7 @@ in
   imports = [
     ./fulcrum-local-tls-options.nix
   ]
-  ++ lib.optional (hostName == "workstation") ./chroma.nix;
+  ++ lib.optional useUserChroma ./chroma.nix;
   config = lib.mkIf isWork {
     assertions = [
       {

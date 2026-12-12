@@ -98,8 +98,9 @@ assert builtins.any (lib.hasPrefix "FULCRUM_TYLER_BIN=") workstationV2.Service.E
 assert builtins.any (lib.hasPrefix "FULCRUM_TYLER_MCP_BIN=") workstationV2.Service.Environment;
 assert
   !(builtins.elem "FULCRUM_DATA_DIR=${fixtureHome}/projects/work/notes/.fulcrum" packagedV2.Service.Environment);
-assert !(builtins.elem "CHROMA_BASE_URL=http://localhost:8000" packagedV2.Service.Environment);
-assert builtins.elem "CHROMA_BASE_URL=http://localhost:8000" source.Service.Environment;
+assert !(builtins.any (lib.hasPrefix "CHROMA_BASE_URL=") packagedV2.Service.Environment);
+assert builtins.elem "CHROMA_BASE_URL=http://127.0.0.1:8000" source.Service.Environment;
+assert builtins.elem "chroma.service" source.Unit.Requires;
 assert
   !(builtins.elem "FULCRUM_VAULT_V2_SOCKET=%t/shared-vault-v2/api.sock" source.Service.Environment);
 assert builtins.elem "file://${runtimeRoot}/docs/README.md" packagedV2.Unit.Documentation;

@@ -77,9 +77,12 @@
       [
         ./caddy.nix
       ]
-  ++ lib.optionals (!isPersonalRole && !isServer && hostName != "workstation") [
-    ./chroma.nix
-  ]
+  ++
+    lib.optionals
+      (!isPersonalRole && !isServer && hostName != "workstation" && hostName != "vmw-dev-vm")
+      [
+        ./chroma.nix
+      ]
   ++ lib.optionals isServer [
     ./server
   ];
