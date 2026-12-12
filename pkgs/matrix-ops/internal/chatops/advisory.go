@@ -59,7 +59,10 @@ func advisoryIDs(input string, findings []clients.NetwatchFinding) ([]string, st
 	}
 	if host != "" {
 		for _, f := range findings {
-			if strings.EqualFold(host, f.Device) && !strings.EqualFold(f.Status, "resolved") {
+			// Netwatch reports both short names and local DNS names. Never
+			// collapse a different domain to its first label.
+			device := strings.TrimSuffix(strings.ToLower(f.Device), ".")
+			if (device == host || device == host+".faragao.net") && !strings.EqualFold(f.Status, "resolved") {
 				// Netwatch's status API places all package audit IDs in the full
 				// title. The ordinary alert summary truncates that field for chat.
 				add(f.ID + " " + f.Title)
@@ -105,6 +108,7 @@ func fetchAdvisory(ctx context.Context, client *http.Client, id string) (searchH
 
 func (b *Bot) publicAdvisories(ctx context.Context, q string, transport http.RoundTripper) advisories {
 	ids, host := advisoryIDs(q, nil)
+	var result advisories
 	if host != "" {
 		status, err := b.Backend.GetNetwatchStatus(ctx)
 		if err != nil {
@@ -114,6 +118,11 @@ func (b *Bot) publicAdvisories(ctx context.Context, q string, transport http.Rou
 		if len(ids) == 0 {
 			return advisories{Error: "I found no CVE IDs in the open Netwatch findings for " + host + "."}
 		}
+		when := ""
+		if snapshot, err := time.Parse(time.RFC3339, status.LastSnapshot); err == nil {
+			when = " at " + snapshot.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		result.Note = fmt.Sprintf("Netwatch reported %d CVE IDs for %s%s. Changes since then may affect which still apply.", len(ids), host, when)
 	}
 	if len(ids) == 0 {
 		return advisories{Error: "Which device or CVE ID should I look up?"}
@@ -132,7 +141,6 @@ func (b *Bot) publicAdvisories(ctx context.Context, q string, transport http.Rou
 		})
 	}
 	wg.Wait()
-	var result advisories
 	var missing []string
 	for i, h := range hits {
 		if h.Title != "" {
@@ -140,9 +148,6 @@ func (b *Bot) publicAdvisories(ctx context.Context, q string, transport http.Rou
 		} else {
 			missing = append(missing, ids[i])
 		}
-	}
-	if host != "" {
-		result.Note = fmt.Sprintf("Netwatch lists %d CVE IDs for %s.", len(ids), host)
 	}
 	if len(ids) > len(hits) {
 		result.Note += fmt.Sprintf(" Checked the first %d.", len(hits))
