@@ -415,7 +415,13 @@ in
     '';
   };
 
-  assertions = lib.optionals (isWorkMachine && isVm) [
+  assertions = [
+    {
+      assertion = hostName == "workstation" || !(config.networking.wireless.networks ? faragao_mgmt);
+      message = "${hostName}: faragao_mgmt (VLAN 50) wireless config is restricted strictly to workstation.";
+    }
+  ]
+  ++ lib.optionals (isWorkMachine && isVm) [
     {
       assertion =
         (enConfig ? Gateway)
