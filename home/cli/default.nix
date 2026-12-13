@@ -141,6 +141,8 @@ in
     # Rex client wiring: declares `prl-dev-vm` (`ssh://prl-dev-vm`) in
     # `~/.config/rex/init.lua` and defaults bare `rex` commands to the dev VM.
     ./rex-darwin.nix
+    # Herdr client wiring: registers `prl-dev-vm` in `herdr-core` (`hc`).
+    ./herdr-darwin.nix
     # Native macOS Gridshot menu-bar screenshot & annotation app (`⌥⇧S` / `⌃⌥S`).
     ./gridshot-macos.nix
   ];
