@@ -92,6 +92,8 @@ in
       new_user_displayname_suffix = "";
       max_request_size = 20000000;
       well_known.client = "https://matrix.faragao.net";
+      # Delegate federation to 443; Cloudflare never proxies the default 8448.
+      well_known.server = "matrix.faragao.net:443";
       oauth.oidc = {
         discovery_url = "https://auth.faragao.net/application/o/matrix/";
         client_id = "faragao-matrix";
