@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +18,9 @@ type completion struct {
 		PromptTokens int     `json:"prompt_n"`
 		PromptMS     float64 `json:"prompt_ms"`
 		Speed        float64 `json:"predicted_per_second"`
+		Draft        int     `json:"draft_n"`
+		Accepted     int     `json:"draft_n_accepted"`
+		Millis       float64 `json:"predicted_ms"`
 	}
 }
 
@@ -45,13 +49,17 @@ func probe(ctx context.Context, c *http.Client) error {
 	return nil
 }
 
-func benchmark(ctx context.Context, c *http.Client, rounds int) error {
+func (o options) benchmark(ctx context.Context, c *http.Client) error {
+	rounds := o.rounds
 	prompts := []string{"Write a Go implementation of binary search with tests. Return code only.", "Explain the relationship between the tides and the moon to a child.", "Write Go table-driven tests for a function IsPrime(n int) bool covering 10 cases."}
 	if err := probe(ctx, c); err != nil {
 		return err
 	}
+	var drafts, accepted, tokens int
+	var millis float64
 	rates := make([][]float64, len(prompts))
 	for i := range rounds {
+		digest := sha256.New()
 		for j, p := range prompts {
 			r, err := sample(ctx, c, p, 192)
 			if err != nil {
@@ -60,12 +68,26 @@ func benchmark(ctx context.Context, c *http.Client, rounds int) error {
 			if r.Timings.Tokens != 192 {
 				return fmt.Errorf("short sample: %d tokens", r.Timings.Tokens)
 			}
+			drafts += r.Timings.Draft
+			accepted += r.Timings.Accepted
+			millis += r.Timings.Millis
+			tokens += r.Timings.Tokens
+			fmt.Fprintf(digest, "%q", r.Content)
 			rates[j] = append(rates[j], r.Timings.Speed)
 		}
+		fmt.Printf("output sha256=%x\n", digest.Sum(nil))
 		fmt.Printf("round %d code %.1f prose %.1f tests %.1f tokens/s\n", i+1, rates[0][i], rates[1][i], rates[2][i])
 	}
 	if err := probe(ctx, c); err != nil {
 		return err
+	}
+	if o.mtpTrial {
+		if err := verifyDraftStats(o.draft, drafts, accepted, millis); err != nil {
+			return err
+		}
+	}
+	if millis > 0 {
+		fmt.Printf("decode=%.2f tokens/s draft=%d accepted=%d\n", 1000*float64(tokens)/millis, drafts, accepted)
 	}
 	for i, a := range rates {
 		slices.Sort(a)

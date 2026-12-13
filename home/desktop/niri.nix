@@ -170,11 +170,11 @@ let
         Mod+Shift+${toString n} { move-column-to-workspace ${toString n}; }
       '') (lib.range 1 9);
 
-  # Per-output workspaces. Only the workstation has a fixed dual-monitor
-  # layout (landscape dp1 + portrait dp2) worth pinning workspaces to, so it
-  # gets an explicit set: Mod+1..9 land on "1".."9" while dp1 is focused and
-  # on "p1".."p9" while the portrait dp2 is focused (focus-workspace is
-  # per-output and index-based).
+  # Per-output workspaces. Only the workstation has a fixed three-monitor
+  # layout (landscape dp1 + portrait dp2 + portrait HDMI-A-1) worth pinning
+  # workspaces to, so it gets explicit per-output sets: Mod+1..9 land on
+  # "1".."9" on dp1, "p1".."p9" on dp2, and "r1".."r9" on HDMI-A-1
+  # (focus-workspace is per-output and index-based).
   #
   # The laptop (single eDP-1) emits NO workspace block and uses niri's
   # built-in dynamic workspaces — the on-screen set follows the live output
@@ -194,6 +194,7 @@ let
       ''
         ${mkPinnedWorkspaces displays.dp1 "" 9}
         ${mkPinnedWorkspaces displays.dp2 "p" 9}
+        ${mkPinnedWorkspaces "HDMI-A-1" "r" 9}
       ''
     else if isVm then
       ''
@@ -312,6 +313,14 @@ in
         transform "90"
         position x=4512 y=0
     }
+
+    ${lib.optionalString isWorkstation ''
+      // Pin niri rendering to the RX 7900 GRE (07:00.0) instead of the
+      // 2-CU Radeon 610M iGPU (boot_vga=1). by-path avoids renderD* drift.
+      debug {
+          render-drm-device "/dev/dri/by-path/pci-0000:07:00.0-render"
+      }
+    ''}
 
     // Spawn programs on startup (others managed by systemd user services).
     // The polkit auth agent must be spawned by niri itself (not via

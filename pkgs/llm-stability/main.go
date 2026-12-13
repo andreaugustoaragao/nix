@@ -100,24 +100,124 @@ func command(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+func isVulkanToken(s string) bool {
+	rest, ok := strings.CutPrefix(s, "Vulkan")
+	if !ok || rest == "" {
+		return false
+	}
+	for i := range len(rest) {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseVulkanPairArg(args []string) (string, string, error) {
+	i := slices.Index(args, "--device")
+	if i < 0 || i+1 >= len(args) || slices.Contains(args[i+1:], "--device") {
+		return "", "", errors.New("expected single workstation --device setting")
+	}
+	parts := strings.Split(args[i+1], ",")
+	if len(parts) != 2 || !isVulkanToken(parts[0]) || !isVulkanToken(parts[1]) || parts[0] == parts[1] {
+		return "", "", fmt.Errorf("expected two distinct Vulkan devices, got %q", args[i+1])
+	}
+	return parts[0], parts[1], nil
+}
+
+func parseVulkanDeviceList(out string) (string, string, error) {
+	var r9700, gre string
+	for line := range strings.SplitSeq(out, "\n") {
+		dev, desc, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		dev = strings.TrimSpace(dev)
+		if !isVulkanToken(dev) {
+			continue
+		}
+		if strings.Contains(desc, "AMD Radeon AI PRO R9700") && r9700 == "" {
+			r9700 = dev
+		} else if strings.Contains(desc, "AMD Radeon RX 7900 GRE") && gre == "" {
+			gre = dev
+		}
+	}
+	if r9700 == "" || gre == "" || r9700 == gre {
+		return "", "", fmt.Errorf("failed to resolve R9700 (%q) and 7900 GRE (%q) from --list-devices", r9700, gre)
+	}
+	return r9700, gre, nil
+}
+
+func resolveVulkanDevices(server, driver string) (string, string, error) {
+	cmd := exec.Command(server, "--list-devices")
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "AMD_VULKAN_ICD=") || strings.HasPrefix(kv, "VK_DRIVER_FILES=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "AMD_VULKAN_ICD=RADV")
+	if driver != "" {
+		env = append(env, "VK_DRIVER_FILES="+driver)
+	}
+	cmd.Env = env
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", "", fmt.Errorf("%s --list-devices: %w: %s", server, err, b)
+	}
+	return parseVulkanDeviceList(string(b))
+}
+
 func arguments(orig []string, socket string, single bool) ([]string, error) {
 	if len(orig) == 0 || filepath.Base(orig[0]) != "llama-server" || !filepath.IsAbs(orig[0]) {
 		return nil, errors.New("unexpected server executable")
 	}
 	a := slices.Clone(orig)
-	for key, want := range map[string]string{"--host": "127.0.0.1", "--port": "8080", "--ctx-size": "262144", "--device": "Vulkan1,Vulkan2", "--tensor-split": "92,8", "--spec-type": "draft-mtp", "--spec-draft-n-max": "2"} {
+	for key, want := range map[string]string{"--host": "127.0.0.1", "--port": "8080", "--ctx-size": "262144", "--tensor-split": "92,8", "--spec-type": "draft-mtp", "--spec-draft-n-max": "2"} {
 		i := slices.Index(a, key)
 		if i < 0 || i+1 >= len(a) || a[i+1] != want || slices.Contains(a[i+1:], key) {
 			return nil, fmt.Errorf("expected stable workstation setting %s %s", key, want)
 		}
 	}
+	r9700, _, err := parseVulkanPairArg(a)
+	if err != nil {
+		return nil, err
+	}
 	a[slices.Index(a, "--host")+1] = socket
 	if single {
-		a[slices.Index(a, "--device")+1] = "Vulkan1"
+		a[slices.Index(a, "--device")+1] = r9700
 		i := slices.Index(a, "--tensor-split")
 		a = append(slices.Delete(a, i, i+2), "--batch-size", "1024", "--ubatch-size", "256")
 	}
 	return a, nil
+}
+
+func launchArgs(argv []string, resolve func(server, driver string) (string, string, error)) (string, []string, error) {
+	if len(argv) < 2 || filepath.Base(argv[1]) != "llama-server" || !filepath.IsAbs(argv[1]) {
+		return "", nil, errors.New("expected absolute llama-server path")
+	}
+	server := argv[1]
+	extra := argv[2:]
+	if slices.Contains(extra, "--device") || slices.Contains(extra, "-dev") {
+		return "", nil, errors.New("unexpected --device in launcher arguments")
+	}
+	r9700, gre, err := resolve(server, "")
+	if err != nil {
+		return "", nil, err
+	}
+	execArgv := make([]string, 0, len(extra)+3)
+	execArgv = append(execArgv, server, "--device", r9700+","+gre)
+	execArgv = append(execArgv, extra...)
+	return server, execArgv, nil
+}
+
+func runLaunch(argv []string) error {
+	server, execArgv, err := launchArgs(argv, resolveVulkanDevices)
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(server, execArgv, os.Environ())
 }
 
 func mainPID(unit string) (string, error) {
@@ -137,6 +237,10 @@ func activeArgs() ([]string, error) {
 }
 
 type options struct {
+	profile, feedback          string
+	sweep                      bool
+	mtpTrial                   bool
+	draft                      int
 	pairs                      int
 	direct                     bool
 	scores                     *[]score
@@ -150,7 +254,18 @@ type options struct {
 }
 
 func main() {
+	if filepath.Base(os.Args[0]) == "local-llm-launch" {
+		if err := runLaunch(os.Args); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	var o options
+	flag.StringVar(&o.profile, "tune", "", "Swift test profile (control, balanced, primary, small, micro, large, wide, combined, feedback)")
+	flag.StringVar(&o.feedback, "feedback-lib", "", "b13171 feedback package for matched control or adaptive Swift trials")
+	flag.BoolVar(&o.sweep, "mtp-sweep", false, "compare MTP depths on installed calibrated Swift")
+	flag.IntVar(&o.draft, "mtp-depth", -1, "test one depth on installed calibrated Swift (0 disables drafting, 1..8 enables it)")
 	flag.IntVar(&o.pairs, "compare", 0, "number of alternating paired 200-task comparisons against stock")
 	flag.BoolVar(&o.direct, "direct", false, "disable thinking on candidate holdout requests")
 	flag.BoolVar(&o.all, "holdout", false, "run the 200 new high-effort tasks")
@@ -170,7 +285,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	run := o.run
-	if o.pairs != 0 {
+	if o.sweep || o.draft != -1 {
+		run = o.mtpTrials
+	} else if o.pairs != 0 {
 		run = o.compare
 	}
 	if err := run(ctx); err != nil {
@@ -207,10 +324,21 @@ func (o options) run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if o.mtpTrial {
+		if err := setDraft(args, o.draft); err != nil {
+			return err
+		}
+	}
+	args, err = o.tune(args)
+	if err != nil {
+		return err
+	}
 	if o.swift != "" {
 		if err = swiftModel(args, o.swift); err != nil {
 			return err
 		}
+	} else if err = stockModel(args); err != nil {
+		return err
 	}
 	ctl, err := exec.LookPath("systemctl")
 	if err != nil {
@@ -230,6 +358,13 @@ func (o options) run(ctx context.Context) (err error) {
 	env, err := o.routerEnv(args[0])
 	if err != nil {
 		return err
+	}
+	if o.feedback != "" {
+		if o.profile == "feedback" {
+			env = append(env, "--setenv=LLAMA_MTP_FEEDBACK=1")
+		} else {
+			env = append(env, "-p", "UnsetEnvironment=LLAMA_MTP_FEEDBACK")
+		}
 	}
 	opts = append(opts, env...)
 	if o.hip != "" {
@@ -256,19 +391,41 @@ func (o options) run(ctx context.Context) (err error) {
 		opts = append(opts, "-p", "UnsetEnvironment=HSA_OVERRIDE_GFX_VERSION", "--setenv=ROCR_VISIBLE_DEVICES=0")
 	} else {
 		opts = append(opts, "--setenv=AMD_VULKAN_ICD=RADV")
-	}
-	if o.syncVK {
-		opts = append(opts, "--setenv=GGML_VK_DISABLE_ASYNC=1")
-	}
-	if o.driver != "" {
-		o.driver, err = filepath.EvalSymlinks(o.driver)
+		if o.driver != "" {
+			o.driver, err = filepath.EvalSymlinks(o.driver)
+			if err != nil {
+				return err
+			}
+			if !strings.HasPrefix(o.driver, "/nix/store/") || filepath.Base(o.driver) != "radeon_icd.x86_64.json" {
+				return errors.New("expected Nix store RADV manifest")
+			}
+			opts = append(opts, "--setenv=VK_DRIVER_FILES="+o.driver)
+		}
+		origR9700, origGRE, err := parseVulkanPairArg(original)
 		if err != nil {
 			return err
 		}
-		if !strings.HasPrefix(o.driver, "/nix/store/") || filepath.Base(o.driver) != "radeon_icd.x86_64.json" {
-			return errors.New("expected Nix store RADV manifest")
+		liveR9700, liveGRE, err := resolveVulkanDevices(args[0], "")
+		if err != nil {
+			return err
 		}
-		opts = append(opts, "--setenv=VK_DRIVER_FILES="+o.driver)
+		if origR9700 != liveR9700 || origGRE != liveGRE {
+			return fmt.Errorf("installed local-llm.service uses --device %s,%s, expected R9700 (%s) and 7900 GRE (%s)", origR9700, origGRE, liveR9700, liveGRE)
+		}
+		if o.driver != "" {
+			trialR9700, trialGRE, err := resolveVulkanDevices(args[0], o.driver)
+			if err != nil {
+				return err
+			}
+			if o.single {
+				args[slices.Index(args, "--device")+1] = trialR9700
+			} else {
+				args[slices.Index(args, "--device")+1] = trialR9700 + "," + trialGRE
+			}
+		}
+	}
+	if o.syncVK {
+		opts = append(opts, "--setenv=GGML_VK_DISABLE_ASYNC=1")
 	}
 	live := &http.Client{Timeout: 5 * time.Second}
 	if err = check(ctx, live, true); err != nil {
@@ -322,7 +479,13 @@ func (o options) run(ctx context.Context) (err error) {
 	if o.driver != "" && !strings.HasPrefix(path, strings.Split(o.driver, "/share/vulkan/")[0]+"/lib/") {
 		return errors.New("selected ICD did not load the requested driver")
 	}
-	err = benchmark(ctx, c, o.rounds)
+	if o.feedback != "" && !strings.Contains(string(maps), o.feedback+"/lib/libllama-common.so.1\n") {
+		return errors.New("feedback library not mapped")
+	}
+	err = o.benchmark(ctx, c)
+	if err == nil && o.profile != "" {
+		err = prefillChecks(ctx, c)
+	}
 	if err == nil && o.all {
 		if o.scores == nil {
 			o.scores = new([]score)
@@ -372,12 +535,35 @@ func loadedDriver(maps string) (string, error) {
 	return "", errors.New("trial has no mapped RADV driver")
 }
 
+const swiftVariant = "Swift-Qwen4-35B-A3B-Q4_K_XL"
+const stockVariant = "Qwen4-35B-A3B-UD-Q4_K_XL"
+
+// Trials start in a separate systemd unit without the installed router's
+// environment. Select the corresponding stock weights even on a Swift host.
+func stockModel(args []string) error {
+	i := slices.Index(args, "--model")
+	if i < 0 || i+1 >= len(args) {
+		return errors.New("missing --model")
+	}
+	dir := filepath.Dir(args[i+1])
+	switch filepath.Base(dir) {
+	case swiftVariant, stockVariant:
+		return selectModel(args, filepath.Join(filepath.Dir(dir), stockVariant), stockVariant)
+	default:
+		return fmt.Errorf("unrecognized workstation model directory %s", dir)
+	}
+}
+
 func swiftModel(args []string, dir string) error {
+	return selectModel(args, dir, swiftVariant)
+}
+
+func selectModel(args []string, dir, variant string) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
-	const stem = "Swift-Qwen4-35B-A3B-Q4_K_XL-0000"
+	stem := variant + "-0000"
 	for _, name := range []string{stem + "1-of-00002.gguf", stem + "2-of-00002.gguf", "mmproj-BF16.gguf"} {
 		p := filepath.Join(dir, name)
 		st, err := os.Stat(p)
@@ -398,6 +584,6 @@ func swiftModel(args []string, dir string) error {
 		}
 		args[i+1] = filepath.Join(dir, v)
 	}
-	fmt.Println("Swift Q4_K_XL", dir)
+	fmt.Println("trial model", dir)
 	return nil
 }

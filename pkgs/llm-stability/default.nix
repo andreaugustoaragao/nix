@@ -6,6 +6,9 @@ buildGoModule {
   src = ./.;
   vendorHash = null;
   doCheck = true;
+  postInstall = ''
+    ln -s llm-stability "$out/bin/local-llm-launch"
+  '';
   meta = {
     description = "Run isolated workstation llama-server stability trials with automatic restoration";
     mainProgram = "llm-stability";

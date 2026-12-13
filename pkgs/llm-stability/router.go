@@ -33,7 +33,11 @@ func (o *options) routerEnv(server string) ([]string, error) {
 		return nil, err
 	}
 	o.router = root
-	env := []string{"--setenv=LD_LIBRARY_PATH=" + root + "/lib:" + filepath.Dir(server), fmt.Sprintf("--setenv=LLAMA_QWEN4_K=%d", o.experts)}
+	path := root + "/lib:" + filepath.Dir(server)
+	if o.feedback != "" {
+		path = o.feedback + "/lib:" + path
+	}
+	env := []string{"--setenv=LD_LIBRARY_PATH=" + path, fmt.Sprintf("--setenv=LLAMA_QWEN4_K=%d", o.experts)}
 	if o.alpha {
 		env = append(env, "--setenv=LLAMA_QWEN4_ALPHA=1")
 	} else {

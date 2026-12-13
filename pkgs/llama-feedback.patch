@@ -1,0 +1,29 @@
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1956,0 +1957,7 @@
++    struct feedback {
++        float rate = 0.72f;
++        int limit = 2;
++        int counts[4] = {};
++    };
++    std::vector<feedback> history;
++    bool adaptive = std::getenv("LLAMA_MTP_FEEDBACK") != nullptr;
+@@ -2003,0 +2011 @@
++        history.resize(n_seq);
+@@ -2107,0 +2116,5 @@
++        if (adaptive) {
++            const auto & c = history[seq_id].counts;
++            LOG_INF("MTP feedback previous request: slot=%d limits=%d,%d,%d\n", seq_id, c[1], c[2], c[3]);
++        }
++        history[seq_id] = {};
+@@ -2388 +2401 @@
+-                if (params.n_max <= (int) result.size()) {
++                if ((adaptive ? std::min(params.n_max, history[seq_id].limit) : params.n_max) <= (int) result.size()) {
+@@ -2450,0 +2464,7 @@
++        if (adaptive && n_rows > 1) {
++            auto & h = history[seq_id];
++            ++h.counts[h.limit];
++            const float fraction = float(n_accepted) / float(n_rows - 1);
++            h.rate = 0.8f * h.rate + 0.2f * fraction;
++            h.limit = h.rate < 0.55f ? 1 : h.rate > 0.84f ? 3 : 2;
++        }

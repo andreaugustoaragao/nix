@@ -49,6 +49,19 @@ class NiriWorkspaceTests(unittest.TestCase):
             [{"Action": {"FocusWorkspace": {"reference": {"Id": 10}}}}],
         )
 
+    def test_focuses_right_named_workspace_id_on_hdmi_a_1(self):
+        workspaces = [
+            {"id": 1, "idx": 1, "name": "1", "output": "DP-4", "is_active": True, "is_focused": False},
+            {"id": 10, "idx": 1, "name": "p1", "output": "DP-5", "is_active": True, "is_focused": False},
+            {"id": 20, "idx": 1, "name": "r1", "output": "HDMI-A-1", "is_active": False, "is_focused": False},
+            {"id": 21, "idx": 2, "name": "r2", "output": "HDMI-A-1", "is_active": True, "is_focused": True},
+        ]
+        actions = MOD.plan_actions(workspaces=workspaces, mode="focus", slot=1)
+        self.assertEqual(
+            actions,
+            [{"Action": {"FocusWorkspace": {"reference": {"Id": 20}}}}],
+        )
+
     def test_move_column_targets_named_workspace_id(self):
         workspaces = [
             {"id": 21, "idx": 1, "name": "scratch", "output": "DP-1", "is_active": True, "is_focused": True},

@@ -585,6 +585,9 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           llama-cpp-rocm = pkgs.callPackage ./pkgs/llama-cpp-rocm.nix { };
           llama-token-alpha = pkgs.callPackage ./pkgs/llama-token-alpha.nix { };
+          llama-feedback = import ./pkgs/llama-feedback.nix {
+            router = self.packages.${system}.llama-token-alpha;
+          };
           llm-stability = pkgs.callPackage ./pkgs/llm-stability { };
           strata = pkgs.callPackage ./pkgs/strata.nix { };
           workstation-rootful-docker-retire =
@@ -1581,6 +1584,7 @@
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.server-no-private-ssh
               self.checks.${system}.local-llm-model-parity
+              self.checks.${system}.workstation-display-gpu
               self.checks.${system}.tyler-agent-config-parity
             ];
           } ''touch "$out"'';
@@ -1975,6 +1979,76 @@
               grep -Eq "^export FULCRUM_LOCAL_LLM_MAX_TOKENS=['\"]?${toString wsLocal.maxTokens}['\"]?$" ${wsFulcrumStart}
               touch "$out"
             '';
+          workstation-display-gpu =
+            let
+              wsHome = self.nixosConfigurations.workstation.config.home-manager.users.${metadata.user.name};
+              prlHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name};
+              wsEnvText = wsHome.xdg.configFile."uwsm/env-hyprland".text;
+              prlEnvText = prlHome.xdg.configFile."uwsm/env-hyprland".text;
+              wsEnvFile = pkgs.writeText "workstation-env-hyprland.sh" wsEnvText;
+              wsNiriText = wsHome.xdg.configFile."niri/config.kdl".text;
+              prlNiriText = prlHome.xdg.configFile."niri/config.kdl".text;
+              wsNiriFile = pkgs.writeText "workstation-niri.kdl" wsNiriText;
+              rawLlmStart = wsHome.systemd.user.services.local-llm.Service.ExecStart;
+              wsLlmStart = if builtins.isList rawLlmStart then builtins.head rawLlmStart else rawLlmStart;
+              niriPkg = unstablePkgsBySystem.${system}.niri;
+            in
+            assert !(nixpkgs.lib.hasInfix "AQ_DRM_DEVICES" prlEnvText);
+            assert !(nixpkgs.lib.hasInfix "render-drm-device" prlNiriText);
+            assert !(nixpkgs.lib.hasInfix "open-on-output \"HDMI-A-1\"" prlNiriText);
+            pkgs.runCommand "check-workstation-display-gpu"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.python3
+                  niriPkg
+                ];
+              }
+              ''
+                sh -n ${wsEnvFile}
+                if grep -Eq 'AQ_DRM_DEVICES=.*(by-path|0000:)' ${wsEnvFile}; then
+                  echo "raw PCI by-path colon found in AQ_DRM_DEVICES" >&2
+                  exit 1
+                fi
+                grep -Fq 'readlink -f /dev/dri/by-path/pci-0000:07:00.0-card' ${wsEnvFile}
+                grep -Fq 'readlink -f /dev/dri/by-path/pci-0000:03:00.0-card' ${wsEnvFile}
+
+                mkdir -p "$TMPDIR/dri"
+                touch "$TMPDIR/dri/card2" "$TMPDIR/dri/card1"
+                printf '%s\n' \
+                  '#!${pkgs.bash}/bin/bash' \
+                  'case "''${*: -1}" in' \
+                  '  */pci-0000:07:00.0-card) [ "''${MOCK_PRIMARY:-1}" = 1 ] && printf "%s\n" "$TMPDIR/dri/card2" ;;' \
+                  '  */pci-0000:03:00.0-card) [ "''${MOCK_SECONDARY:-1}" = 1 ] && printf "%s\n" "$TMPDIR/dri/card1" ;;' \
+                  'esac' > "$TMPDIR/mock-readlink"
+                chmod +x "$TMPDIR/mock-readlink"
+                sed -e "s|/nix/store/[^[:space:]]*/bin/readlink|$TMPDIR/mock-readlink|g" \
+                    -e 's/\[ -c /[ -e /g' ${wsEnvFile} > "$TMPDIR/test-env.sh"
+                got_both="$(MOCK_PRIMARY=1 MOCK_SECONDARY=1 sh -c ". \"$TMPDIR/test-env.sh\" && printf '%s' \"\$AQ_DRM_DEVICES\"")"
+                test "$got_both" = "$TMPDIR/dri/card2:$TMPDIR/dri/card1"
+                got_primary="$(MOCK_PRIMARY=1 MOCK_SECONDARY=0 sh -c ". \"$TMPDIR/test-env.sh\" && printf '%s' \"\$AQ_DRM_DEVICES\"")"
+                test "$got_primary" = "$TMPDIR/dri/card2"
+                got_secondary="$(MOCK_PRIMARY=0 MOCK_SECONDARY=1 sh -c ". \"$TMPDIR/test-env.sh\" && printf '%s' \"\$AQ_DRM_DEVICES\"")"
+                test "$got_secondary" = "$TMPDIR/dri/card1"
+                got_none="$(MOCK_PRIMARY=0 MOCK_SECONDARY=0 sh -c ". \"$TMPDIR/test-env.sh\" && printf '%s' \"\''${AQ_DRM_DEVICES:-}\"")"
+                test -z "$got_none"
+
+                niri validate -c ${wsNiriFile}
+                grep -Fq 'render-drm-device "/dev/dri/by-path/pci-0000:07:00.0-render"' ${wsNiriFile}
+                grep -Fq 'open-on-output "DP-4"' ${wsNiriFile}
+                grep -Fq 'open-on-output "DP-5"' ${wsNiriFile}
+                grep -Fq 'open-on-output "HDMI-A-1"' ${wsNiriFile}
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/niri-workspace.test.py
+
+                printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/local-llm-launch'
+                printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/llama-server'
+                if printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Eq -- '--device[[:space:]]+Vulkan'; then
+                  echo "hardcoded --device Vulkan index found in local-llm ExecStart" >&2
+                  exit 1
+                fi
+
+                touch "$out"
+              '';
           tyler-agent-config-parity =
             let
               wsEval = self.nixosConfigurations.workstation.extendModules {

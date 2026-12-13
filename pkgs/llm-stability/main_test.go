@@ -14,24 +14,93 @@ import (
 )
 
 func TestArguments(t *testing.T) {
-	a := strings.Fields("/bin/llama-server --host 127.0.0.1 --port 8080 --device Vulkan1,Vulkan2 --tensor-split 92,8 --ctx-size 262144 --spec-type draft-mtp --spec-draft-n-max 2 -ctk q8_0 -ctv q8_0")
-	saved := slices.Clone(a)
-	for _, single := range []bool{false, true} {
-		b, err := arguments(a, "/tmp/trial.sock", single)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(a, saved) || !slices.Contains(b, "/tmp/trial.sock") || slices.Contains(b, "127.0.0.1") || slices.Contains(b, "--tensor-split") == single || slices.Contains(b, "Vulkan1") != single {
-			t.Fatal(b)
-		}
-		for _, want := range []string{"--ctx-size 262144", "-ctk q8_0 -ctv q8_0", "--spec-type draft-mtp --spec-draft-n-max 2"} {
-			if !strings.Contains(strings.Join(b, " "), want) {
+	for _, tc := range []struct {
+		pair, wantSingle string
+	}{
+		{"Vulkan0,Vulkan1", "Vulkan0"},
+		{"Vulkan1,Vulkan2", "Vulkan1"},
+	} {
+		a := strings.Fields("/bin/llama-server --host 127.0.0.1 --port 8080 --device " + tc.pair + " --tensor-split 92,8 --ctx-size 262144 --spec-type draft-mtp --spec-draft-n-max 2 -ctk q8_0 -ctv q8_0")
+		saved := slices.Clone(a)
+		for _, single := range []bool{false, true} {
+			b, err := arguments(a, "/tmp/trial.sock", single)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDev := tc.pair
+			if single {
+				wantDev = tc.wantSingle
+			}
+			if !slices.Equal(a, saved) || !slices.Contains(b, "/tmp/trial.sock") || slices.Contains(b, "127.0.0.1") || slices.Contains(b, "--tensor-split") == single || b[slices.Index(b, "--device")+1] != wantDev {
 				t.Fatal(b)
 			}
+			for _, want := range []string{"--ctx-size 262144", "-ctk q8_0 -ctv q8_0", "--spec-type draft-mtp --spec-draft-n-max 2"} {
+				if !strings.Contains(strings.Join(b, " "), want) {
+					t.Fatal(b)
+				}
+			}
+		}
+		if _, err := arguments(append(slices.Clone(a), "--host", "0.0.0.0"), "test.sock", false); err == nil {
+			t.Fatal("accepted duplicate host")
 		}
 	}
-	if _, err := arguments(append(a, "--host", "0.0.0.0"), "test.sock", false); err == nil {
-		t.Fatal("accepted duplicate host")
+	for _, bad := range []string{"Vulkan0", "Vulkan0,Vulkan0", "ROCm0,Vulkan1", "Vulkan0,foo", "Vulkan,Vulkan1"} {
+		a := strings.Fields("/bin/llama-server --host 127.0.0.1 --port 8080 --device " + bad + " --tensor-split 92,8 --ctx-size 262144 --spec-type draft-mtp --spec-draft-n-max 2")
+		if _, err := arguments(a, "test.sock", false); err == nil {
+			t.Fatalf("accepted bad --device %q", bad)
+		}
+	}
+}
+
+func TestParseVulkanDeviceList(t *testing.T) {
+	r9700, gre, err := parseVulkanDeviceList("Available devices:\n  Vulkan0: AMD Radeon AI PRO R9700 (RADV GFX1201) (32624 MiB, 30859 MiB free)\n  Vulkan1: AMD Radeon RX 7900 GRE (RADV NAVI31) (16368 MiB, 1109 MiB free)\n  Vulkan2: AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO)\n")
+	if err != nil || r9700 != "Vulkan0" || gre != "Vulkan1" {
+		t.Fatalf("got (%q, %q, %v)", r9700, gre, err)
+	}
+	r9700, gre, err = parseVulkanDeviceList("Available devices:\n  Vulkan0: AMD Ryzen 9 9950X 16-Core Processor (RADV RAPHAEL_MENDOCINO)\n  Vulkan1: AMD Radeon AI PRO R9700 (RADV GFX1201)\n  Vulkan2: AMD Radeon RX 7900 GRE (RADV NAVI31)\n")
+	if err != nil || r9700 != "Vulkan1" || gre != "Vulkan2" {
+		t.Fatalf("got (%q, %q, %v)", r9700, gre, err)
+	}
+	if _, _, err := parseVulkanDeviceList("Available devices:\n  Vulkan0: AMD Radeon AI PRO R9700 (RADV GFX1201)\n"); err == nil {
+		t.Fatal("accepted missing 7900 GRE")
+	}
+}
+
+func TestLaunchArgs(t *testing.T) {
+	resolve := func(server, driver string) (string, string, error) {
+		if server != "/nix/store/example/bin/llama-server" || driver != "" {
+			t.Fatalf("unexpected resolve(%q, %q)", server, driver)
+		}
+		return "Vulkan0", "Vulkan1", nil
+	}
+	orig := []string{"/bin/local-llm-launch", "/nix/store/example/bin/llama-server", "--host", "127.0.0.1", "--port", "8080"}
+	saved := slices.Clone(orig)
+	server, execArgv, err := launchArgs(orig, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(orig, saved) || server != "/nix/store/example/bin/llama-server" {
+		t.Fatal(server, orig)
+	}
+	want := []string{"/nix/store/example/bin/llama-server", "--device", "Vulkan0,Vulkan1", "--host", "127.0.0.1", "--port", "8080"}
+	if !slices.Equal(execArgv, want) {
+		t.Fatalf("got %v, want %v", execArgv, want)
+	}
+	for _, bad := range [][]string{
+		{"/bin/local-llm-launch"},
+		{"/bin/local-llm-launch", "llama-server"},
+		{"/bin/local-llm-launch", "/bin/other"},
+		{"/bin/local-llm-launch", "/nix/store/example/bin/llama-server", "--device", "Vulkan0,Vulkan1"},
+		{"/bin/local-llm-launch", "/nix/store/example/bin/llama-server", "-dev", "Vulkan0,Vulkan1"},
+	} {
+		if _, _, err := launchArgs(bad, resolve); err == nil {
+			t.Fatalf("accepted bad argv %v", bad)
+		}
+	}
+	if _, _, err := launchArgs(orig, func(string, string) (string, string, error) {
+		return "", "", fmt.Errorf("missing gpu")
+	}); err == nil {
+		t.Fatal("accepted resolver error")
 	}
 }
 
@@ -258,5 +327,28 @@ func TestExtraTasks(t *testing.T) {
 		if q.name == "bits" && q.answer != fmt.Sprint(valid) {
 			t.Fatal(valid)
 		}
+	}
+}
+
+func TestStockAfterSwiftActivation(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, stockVariant)
+	args := []string{"--model", filepath.Join(root, swiftVariant, "model.gguf"), "--mmproj", "swift-projector"}
+	if stockModel(args) == nil {
+		t.Fatal("silently reused Swift for stock trial")
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{stockVariant + "-00001-of-00002.gguf", stockVariant + "-00002-of-00002.gguf", "mmproj-BF16.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("mock"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stockModel(args); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(args[1]) != dir || filepath.Dir(args[3]) != dir {
+		t.Fatal(args)
 	}
 }

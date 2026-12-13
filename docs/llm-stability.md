@@ -1,11 +1,19 @@
 # Workstation LLM stability trials
 
+The workstation default is Swift Q4_K_XL with calibrated K=10. The service
+loads the patched b13171 library privately. Clients keep the existing
+`qwen4-35b-a3b-local` alias. Set `useSwift = false;` in
+`home/services/local-llm.nix` and rebuild to restore the original model,
+projector and router together. Keep the original weights on disk. The
+Swift second shard links to the identical stock shard on this machine.
+
 Run `nix run .#llm-stability` on the workstation when the normal server is idle.
 Port 8080 is unavailable during the trial, and restarting clears the prompt cache.
 The tool checks all four slots before switching. A request arriving between
 that check and shutdown can still be interrupted.
 
-The default trial uses the installed server's arguments, two GPUs, a 92/8 layer
+The default trial explicitly selects the original UD-Q4_K_XL weights and
+unmodified router. It uses the installed server's two GPUs, a 92/8 layer
 split, two-token MTP drafting and a shared 262,144-token context. It checks three
 known answers before and after ten rounds. Each round uses greedy decoding with
 a fixed seed, prompt caching disabled, and 192 generated tokens each for binary
@@ -242,7 +250,7 @@ Swift at K=10 without calibration scored 24/24 twice, taking 47.96 and
 and the same 249,995-token retrieval probe in 152.81 s. The mean short suite
 time was 14.4% below stock Qwen4. The two runs repeated the same questions.
 They demonstrate repeatability on these prompts, not broader accuracy.
-Keep the installed default pending independent validation on real workloads.
+The 200-task comparison below informed the subsequent choice of calibration.
 
 ```sh
 "$bench" -rounds 1 -reasoning high -suite -router "$router" -experts 10 -swift "$swift" -extended
@@ -303,3 +311,180 @@ startup, scoring, fixed-length speed probes and the extended checks.
 Repeats measure timing and reproducibility on the same questions. Related
 tasks share patterns. A single long retrieval checks capacity and basic
 recall. These probes cannot establish general model equivalence.
+
+### December 12 workstation measurements
+
+The two paired runs used the original Qwen4 model and Swift K=10 without
+calibration. Both used high effort. Each model repeated the same per-task
+scores and generated token counts in the reverse order. Times below are
+means over the two passes.
+
+| Group | Stock correct | Swift correct | Stock seconds | Swift seconds |
+|---|---:|---:|---:|---:|
+| Go expressions | 46 | 44 | 205.8 | 135.6 |
+| Reasoning | 50 | 49 | 39.8 | 33.1 |
+| Portuguese | 46 | 47 | 70.8 | 61.5 |
+| Function calls | 45 | 45 | 186.1 | 123.5 |
+| Total | 187/200 | 185/200 | 502.5 | 353.7 |
+
+Stock generated 43,555 tokens and Swift generated 29,655 per run.
+Throughput rose from 22.33 to 31.38 correct answers per minute (+40.56%).
+Both passed vision, concurrency and retrieval. Processing 249,995 tokens
+took 153.21 seconds on stock and 149.85 seconds on Swift.
+
+The gate rejected Swift on both coding and reasoning. It lost code-21,
+code-31, code-48, math-01, tool-18 and tool-19 while gaining code-37,
+pt-14, tool-05 and tool-14. Equal tool scores concealed different failures.
+For example, Swift returned no native call for two dispatch and receipt
+requests that stock handled correctly.
+
+Two further screens used the same questions and scoring against the paired
+stock measurements. Disabling thinking on stock scored 145/200 in 99.03 s
+on one run. Scores fell in all four groups (32, 32, 38, 43).
+
+Calibrated Swift K=10 repeated 190/200 in 367.47 and 359.19 seconds, with
+29,348 generated tokens each time. These two runs were consecutive, outside
+the alternating pair. The earlier extended test of this configuration
+passed retrieval, concurrency and vision.
+
+| Group | Stock correct | Calibrated Swift correct | Calibrated Swift seconds |
+|---|---:|---:|---:|
+| Go expressions | 46 | 47 | 124.5 |
+| Reasoning | 50 | 50 | 33.5 |
+| Portuguese | 46 | 46 | 72.1 |
+| Function calls | 45 | 47 | 133.3 |
+| Total | 187/200 | 190/200 | 363.3 |
+
+Calibrated Swift completed 31.38 correct answers per minute (+40.5%).
+The 50% target required 33.49. Its speedup came from shorter generations.
+It fixed code-30, code-37, pt-14, tool-05 and tool-14, but lost code-31
+(bit toggle) and pt-17 (spelling of ideia). Those two regressions fail the
+per-question rule even though every group matched or exceeded stock.
+The workstation owner accepted those tradeoffs and selected calibrated Swift.
+The automated gate still rejects individual regressions. These results alone
+cannot establish a general accuracy advantage.
+
+## Swift speculative decoding test
+
+Run when the service can be interrupted. The sweep reads the active Swift
+directory and routing library from the running server, verifies calibrated
+K=10, and uses a private trial server for each depth. It restores port 8080
+between trials. It expects the installed two-token configuration.
+
+```sh
+bench=$(nix build --no-link --print-out-paths .#llm-stability)/bin/llm-stability
+"$bench" -mtp-sweep -rounds 4
+"$bench" -mtp-depth 2 -rounds 1 -suite -reasoning high
+```
+
+The sweep starts and ends at depth 2. Use `-mtp-depth 0` to disable
+speculation or select a single depth from 1 through 8. A single-depth
+trial accepts `-holdout` and `-extended` for more extensive validation.
+Each round hashes the three length-delimited generated strings together.
+The decode rate divides the total number of generated tokens by the sum
+of server prediction times. It excludes prompt processing and startup.
+The draft acceptance fraction uses all proposed tokens in the timed probes.
+
+### December 12, 2026 measurements
+
+Four rounds of three 192-token requests per setting, 2,304 output tokens
+per trial. Prompt columns are median tokens per second. Overall rates use
+pooled prediction time. All drafting depths produced the same text in all
+rounds. Disabling speculation produced different text.
+
+| Draft limit | Binary search | Prose | Unit tests | Overall | Accepted |
+|---|---:|---:|---:|---:|---:|
+| 2 (first) | 96.7 | 83.6 | 104.9 | 94.80 | 1,352/1,872 |
+| Off | 87.8 | 87.4 | 88.5 | 88.18 | — |
+| 1 | 90.9 | 83.4 | 95.4 | 90.21 | 1,028/1,260 |
+| 3 | 95.7 | 72.9 | 105.1 | 89.36 | 1,463/2,475 |
+| 4 | 88.1 | 67.0 | 108.2 | 84.87 | 1,552/2,930 |
+| 6 | 74.7 | 54.8 | 101.4 | 72.55 | 1,596/4,144 |
+| 2 (repeat) | 101.4 | 87.7 | 109.4 | 99.17 | 1,352/1,872 |
+
+The 24 high-effort questions were run at depths 1, 2, 3, 3 and 2 in that
+order. Each run scored 23/24 and generated 3,992 tokens. The sole miss
+was additional whitespace in otherwise correct JSON. Depth 1 took 48.20 s.
+Depth 2 took 43.44 and 42.49 s. Depth 3 took 42.77 and 42.66 s. Their
+relative order reversed and the means differed by only 0.25 s. Keep depth
+2 for mixed workloads. It led the fixed-length sweep at both ends and
+matched the other depths on the scored tasks. These trials did not retest
+long-context retrieval or the 200-question suite.
+
+## Final Swift tuning trials
+
+The workstation tests use two GPUs, calibrated K=10, four slots, Q8 KV,
+vision and a shared 262,144-token context. Each profile adds two uncached
+8,195-token prompts with different verification codes. Both must be
+retrieved exactly. Split ratios are llama.cpp layer-placement weights.
+The logical batch limits a call and the physical batch limits each chunk.
+
+```sh
+bench=$(nix build --no-link --print-out-paths .#llm-stability)/bin/llm-stability
+feedback=$(nix build --no-link --print-out-paths .#llama-feedback)
+"$bench" -mtp-depth 2 -rounds 3 -tune primary
+"$bench" -mtp-depth 2 -rounds 3 -tune control -feedback-lib "$feedback" -suite -reasoning high
+"$bench" -mtp-depth 2 -rounds 3 -tune feedback -feedback-lib "$feedback" -suite -reasoning high
+```
+
+Only the last two commands load the trial libllama-common. The first of
+these fixes the depth at two. The second starts at two and uses a cap of
+three. At each verification it weights the latest accepted fraction by
+20% and the previous estimate by 80%. Estimates below 55% select one
+draft token, above 84% select three, and the rest select two. Each slot
+resets its estimate to 72% on request start. The trial logs the previous
+request's depth counts on the next start for that slot.
+
+### GPU and batch measurements
+
+The first control overlapped the end of a build during round one. For
+all rows the generation rate pools equal-length requests from rounds two
+and three, using the reported prompt-specific rates rounded to 0.1.
+Prompt ingestion uses the total input tokens divided by total prompt time.
+All retrieval probes passed. Only the 84/16 split changed the generated
+text across the three short probes relative to the control.
+
+| Profile | Split | Batch | Physical | Generation tok/s | Ingestion tok/s |
+|---|---|---:|---:|---:|---:|
+| control | 92/8 | 2048 | 512 | 103.1 | 2666 |
+| balanced | 84/16 | 2048 | 512 | 102.1 | 2529 |
+| primary | 95/5 | 2048 | 512 | 105.6 | 2723 |
+| small | 92/8 | 1024 | 512 | 104.0 | 2661 |
+| micro | 92/8 | 2048 | 256 | 103.7 | 2061 |
+| large | 92/8 | 4096 | 512 | 103.8 | 2662 |
+| wide | 92/8 | 2048 | 1024 | 102.2 | 2819 |
+| control repeat | 92/8 | 2048 | 512 | 101.6 | 2662 |
+
+### Matched acceptance-feedback test
+
+Both runs loaded the same experimental library. A separate system
+activation interrupted the first control, which was discarded and rerun.
+The fixed control generated 100.74 tokens/s and completed the 24 scored
+questions in 41.24 s. The adaptive run generated 96.09 tokens/s and took
+42.01 s. Both scored 23/24 and generated 3,992 tokens on the questions.
+The sole failure was whitespace in the compact JSON answer. The counters
+logged 212, 1,007 and 791 verification steps at limits one, two and three
+respectively, excluding each slot's final request. The acceptance feedback
+was active, with no observed speed advantage.
+
+### Combined hardware settings
+
+The combined profile uses 95/5 with a 2,048 logical batch and 1,024 physical
+batch. It and the normal 92/8, 2,048/512 control used the original common
+library. They ran in both orders. Sampling the primary GPU showed about
+1.2 GiB free with the combined settings and 4.0 GiB free with the control.
+These are snapshots, not peak memory measurements.
+
+| Configuration | First pass | Reverse order | Mean | Correct per pass |
+|---|---:|---:|---:|---:|
+| Normal | 44.87 s | 41.39 s | 43.13 s | 23/24 |
+| Combined | 44.43 s | 42.10 s | 43.27 s | 23/24 |
+
+The combined configuration read the 8,195-token prompts about 16.5% faster
+(2,930 versus 2,515 tokens/s pooled across four prompts). It generated
+4,054 tokens on the scored suite against 3,992 on the normal settings.
+Both missed the same compact JSON formatting requirement. Neither won both
+orders on completed answers. Retain fixed depth 2, 92/8 and 2,048/512 for
+the general workstation service. The tuning runs verified the configured
+context and 8,195-token retrieval. They did not repeat the 200-task suite
+or the 249,995-token check.

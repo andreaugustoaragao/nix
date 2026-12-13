@@ -9,13 +9,18 @@
 }:
 
 let
-  # Model identity is unified across workstation (Strata HIP gfx1201,
-  # Qwen4-35B-A3B-UD-IQ4_XS + PLE-Q8_0 + Q8_0 MTP + elastic GPU vision)
-  # and mac-work / dev VMs (Strata Metal in darwin/services/local-llm.nix).
+  # Set to false to restore the workstation's original weights and router together.
+  useSwift = true;
+  router = pkgs.callPackage ../../pkgs/llama-token-alpha.nix { };
+  llmStability = pkgs.callPackage ../../pkgs/llm-stability { };
+  variant = if useSwift then "Swift-Qwen4-35B-A3B-Q4_K_XL" else "Qwen4-35B-A3B-UD-Q4_K_XL";
+  # Keep one API alias across the workstation, mac-work and dev VMs.
   model = {
     id = "qwen4-35b-a3b-local";
     name =
-      if isWorkstation then
+      if isWorkstation && useSwift then
+        "Swift Qwen4 35B A3B Local (Vulkan Q4_K_XL, calibrated K=10)"
+      else if isWorkstation then
         "Qwen4 35B A3B Local (Vulkan UD-Q4_K_XL)"
       else
         "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
@@ -79,25 +84,37 @@ let
   };
 
   modelRoot = "${config.home.homeDirectory}/.local/share/llm/models";
-  modelDir = "${modelRoot}/Qwen4-35B-A3B-UD-Q4_K_XL";
+  modelDir = "${modelRoot}/${variant}";
   stateDir = "${config.xdg.stateHome}/llama-cpp-qwen4";
 
-  q4Shard1File = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
-  q4Shard2File = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf";
+  q4Shard1File = "${variant}-00001-of-00002.gguf";
+  q4Shard2File = "${variant}-00002-of-00002.gguf";
   mmprojFile = "mmproj-BF16.gguf";
   q4Shard1Path = "${modelDir}/${q4Shard1File}";
   q4Shard2Path = "${modelDir}/${q4Shard2File}";
   mmprojPath = "${modelDir}/${mmprojFile}";
 
-  # Pinned Hugging Face artifacts matching darwin/services/local-llm.nix.
-  udRepo = "unsloth/Qwen4-35B-A3B-GGUF";
-  udRev = "85a51187d937d87d799be9a10fa30732ee31432c";
-  q4Shard1Sha256 = "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8";
+  # Both releases share the same second shard.
+  release =
+    if useSwift then
+      "ukisai/Swift-Qwen4-35B-A3B-GGUF/resolve/660ec6cb76afef682697c24d03c331ee2d9c0d05"
+    else
+      "unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c";
+  quant = if useSwift then "Q4_K_XL" else "UD-Q4_K_XL";
+  q4Shard1Sha256 =
+    if useSwift then
+      "c0b1a1570b8bb9bc44d91f6b7782e509ca9dedd73da0858c1530a78b507df712"
+    else
+      "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8";
   q4Shard2Sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4";
-  mmprojSha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e";
-  q4Shard1Url = "https://huggingface.co/${udRepo}/resolve/${udRev}/UD-Q4_K_XL/${q4Shard1File}?download=true";
-  q4Shard2Url = "https://huggingface.co/${udRepo}/resolve/${udRev}/UD-Q4_K_XL/${q4Shard2File}?download=true";
-  mmprojUrl = "https://huggingface.co/${udRepo}/resolve/${udRev}/${mmprojFile}?download=true";
+  mmprojSha256 =
+    if useSwift then
+      "1cc9c43b7d4eaa61d72849cd96ea6c9d3728ddaf4b021ef5cb5a0afe010e013c"
+    else
+      "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e";
+  q4Shard1Url = "https://huggingface.co/${release}/${quant}/${q4Shard1File}?download=true";
+  q4Shard2Url = "https://huggingface.co/${release}/${quant}/${q4Shard2File}?download=true";
+  mmprojUrl = "https://huggingface.co/${release}/${mmprojFile}?download=true";
 
   commonPath = lib.makeBinPath [
     pkgs.coreutils
@@ -209,11 +226,11 @@ in
             mv "$dest.tmp" "$dest"
           }
 
-          fetch_verified ${lib.escapeShellArg q4Shard1Path} ${lib.escapeShellArg q4Shard1Url} ${lib.escapeShellArg q4Shard1Sha256} "Qwen4 UD-Q4_K_XL shard 1"
-          fetch_verified ${lib.escapeShellArg q4Shard2Path} ${lib.escapeShellArg q4Shard2Url} ${lib.escapeShellArg q4Shard2Sha256} "Qwen4 UD-Q4_K_XL shard 2"
+          fetch_verified ${lib.escapeShellArg q4Shard1Path} ${lib.escapeShellArg q4Shard1Url} ${lib.escapeShellArg q4Shard1Sha256} "${variant} shard 1"
+          fetch_verified ${lib.escapeShellArg q4Shard2Path} ${lib.escapeShellArg q4Shard2Url} ${lib.escapeShellArg q4Shard2Sha256} "${variant} shard 2"
           fetch_verified ${lib.escapeShellArg mmprojPath} ${lib.escapeShellArg mmprojUrl} ${lib.escapeShellArg mmprojSha256} "Qwen4 vision projector"
 
-          echo "Qwen4-35B-A3B UD-Q4_K_XL ready in ${modelDir}"
+          echo "${variant} ready in ${modelDir}"
         '')
         (pkgs.writeShellScriptBin "local-llm-start" ''
           set -euo pipefail
@@ -330,7 +347,7 @@ in
   # equivalent role is filled by mac-work's launchd LaunchAgent (see
   systemd.user.services.local-llm = lib.mkIf isWorkstation {
     Unit = {
-      Description = "Local llama-cpp-vulkan coding model server (Qwen4-35B-A3B UD-Q4_K_XL on R9700 + 7900 GRE)";
+      Description = "Local ${model.name} on R9700 + 7900 GRE";
       After = [ "network-online.target" ];
       Wants = [ "network-online.target" ];
     };
@@ -340,6 +357,11 @@ in
       Environment = [
         "PATH=${commonPath}"
         "AMD_VULKAN_ICD=RADV"
+      ]
+      ++ lib.optionals useSwift [
+        "LD_LIBRARY_PATH=${router}/lib:${llamaCpp}/bin"
+        "LLAMA_QWEN4_K=10"
+        "LLAMA_QWEN4_ALPHA=1"
       ];
       ExecStartPre = [
         "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg stateDir}"
@@ -350,24 +372,37 @@ in
       # Favor the R9700 while leaving room for the full context and vision.
       # Single-GPU decoding timed out on both RADV compute and graphics queues.
       # The GGUF includes an MTP head. The main model verifies its drafts.
-      ExecStart = ''
-        ${llamaCpp}/bin/llama-server \
-          --model ${lib.escapeShellArg q4Shard1Path} \
-          --mmproj ${lib.escapeShellArg mmprojPath} \
-          --alias ${lib.escapeShellArg model.id} \
-          --host 127.0.0.1 \
-          --port 8080 \
-          --device Vulkan1,Vulkan2 \
-          --tensor-split 92,8 \
-          --spec-type draft-mtp \
-          --spec-draft-n-max 2 \
-          --n-gpu-layers 99 \
-          --ctx-size ${toString model.contextWindow} \
-          -fa on \
-          -ctk q8_0 \
-          -ctv q8_0 \
-          --jinja
-      '';
+      ExecStart = lib.escapeShellArgs [
+        "${llmStability}/bin/local-llm-launch"
+        "${llamaCpp}/bin/llama-server"
+        "--model"
+        q4Shard1Path
+        "--mmproj"
+        mmprojPath
+        "--alias"
+        model.id
+        "--host"
+        "127.0.0.1"
+        "--port"
+        "8080"
+        "--tensor-split"
+        "92,8"
+        "--spec-type"
+        "draft-mtp"
+        "--spec-draft-n-max"
+        "2"
+        "--n-gpu-layers"
+        "99"
+        "--ctx-size"
+        (toString model.contextWindow)
+        "-fa"
+        "on"
+        "-ctk"
+        "q8_0"
+        "-ctv"
+        "q8_0"
+        "--jinja"
+      ];
       TimeoutStopSec = "30s";
       KillSignal = "SIGTERM";
       Restart = "on-failure";

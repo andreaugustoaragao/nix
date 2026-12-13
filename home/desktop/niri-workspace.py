@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 
-_NUMBERED_WS_RE = re.compile(r"^([pv]?)([1-9][0-9]*)$")
+_NUMBERED_WS_RE = re.compile(r"^([prv]?)([1-9][0-9]*)$")
 
 
 def resolve_socket() -> str:
@@ -75,7 +75,7 @@ def resolve_slot_workspace(workspaces: list[dict], output: str | None, slot: int
     if not output:
         return None
     same_output = [w for w in workspaces if w.get("output") == output]
-    candidates = {str(slot), f"p{slot}", f"v{slot}"}
+    candidates = {str(slot), f"p{slot}", f"r{slot}", f"v{slot}"}
     for w in same_output:
         if w.get("name") in candidates:
             return w
