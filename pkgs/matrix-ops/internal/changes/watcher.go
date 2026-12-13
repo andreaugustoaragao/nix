@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"faragao.net/matrix-ops/internal/cards"
 	"faragao.net/matrix-ops/internal/clients"
 	"faragao.net/matrix-ops/internal/matrix"
 	"faragao.net/matrix-ops/internal/metrics"
@@ -178,7 +179,7 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 
 	plainLines := []string{fmt.Sprintf("[Changes] Detected %d configuration/upgrade event(s):", len(collected))}
 	var h strings.Builder
-	fmt.Fprintf(&h, "<strong>[Changes]</strong> Detected %d configuration/upgrade event(s):<ul>", len(collected))
+	fmt.Fprintf(&h, "%s %d configuration/upgrade event(s)<details><summary>Event log</summary><ul>", cards.Badge(cards.Neutral, "Changes"), len(collected))
 
 	for _, e := range collected {
 		dev := e.Stream["device"]
@@ -198,7 +199,7 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 		fmt.Fprintf(&h, "<li><code>%s</code> <b>%s/%s</b>: <code>%s</code></li>",
 			html.EscapeString(ts), html.EscapeString(dev), html.EscapeString(svc), html.EscapeString(line))
 	}
-	h.WriteString("</ul>")
+	h.WriteString("</ul></details>")
 
 	if _, err := w.Sender.SendMessage(ctx, w.ChangesRoomID, "m.notice", strings.Join(plainLines, "\n"), h.String(), ""); err != nil {
 		return fmt.Errorf("send changes room: %w", err)
@@ -245,4 +246,21 @@ func (w *Watcher) markSeen(entries []clients.LogEntry, now time.Time) {
 	for _, e := range entries {
 		w.recent[dedupeKey(e)] = exp
 	}
+}
+
+// RecentSummary uses the watcher filters without exposing raw log lines.
+func RecentSummary(ctx context.Context, be *clients.Backend, now time.Time) string {
+	var out strings.Builder
+	for _, q := range changeQueries {
+		entries, err := be.QueryLokiRange(ctx, q.LogQL, now.Add(-time.Hour).UnixNano(), now.UnixNano(), 1, "backward")
+		switch {
+		case err != nil:
+			fmt.Fprintf(&out, "%s unavailable\n", q.Name)
+		case len(entries) == 0:
+			fmt.Fprintf(&out, "%s no match\n", q.Name)
+		default:
+			fmt.Fprintf(&out, "%s latest match %s\n", q.Name, entries[0].Timestamp.UTC().Format(time.RFC3339))
+		}
+	}
+	return out.String()
 }

@@ -25,6 +25,11 @@ creation_rules:
       - age:
           - *admin_key
           - *workstation_key
+  - path_regex: secrets/prl-dev-vm\.yaml$
+    key_groups:
+      - age:
+          - *admin_key
+          - *prl_dev_vm_key
   - path_regex: secrets/gcp/gcp-aragao-agent-wk\.yaml$
     key_groups:
       - age:

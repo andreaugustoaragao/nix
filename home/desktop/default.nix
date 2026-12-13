@@ -166,4 +166,38 @@ in
         '';
       })
     ];
+
+  programs.element-desktop = lib.mkIf (hostName == "workstation") {
+    enable = true;
+    package = pkgs.symlinkJoin {
+      name = "element-desktop-${unstable-pkgs.element-desktop.version}";
+      paths = [ unstable-pkgs.element-desktop ];
+      nativeBuildInputs = [ pkgs.makeWrapper ];
+      postBuild = ''
+        rm "$out/bin/element-desktop"
+        makeWrapper "${unstable-pkgs.element-desktop}/bin/element-desktop" "$out/bin/element-desktop" \
+          --add-flags "--password-store=gnome-libsecret"
+      '';
+    };
+    settings = {
+      default_server_config = {
+        "m.homeserver" = {
+          base_url = "https://matrix.faragao.net";
+          server_name = "matrix.faragao.net";
+        };
+      };
+      disable_custom_urls = false;
+      disable_guests = true;
+      disable_login_language_selector = false;
+      disable_3pid_login = true;
+      force_verification = true;
+      brand = "Element";
+      default_theme = "dark";
+      show_labs_settings = false;
+      default_federate = false;
+      room_directory.servers = [ "matrix.faragao.net" ];
+      enable_presence_by_hs_url."https://matrix.faragao.net" = false;
+      setting_defaults.breadcrumbs = true;
+    };
+  };
 }

@@ -35,6 +35,12 @@ assert lib.assertMsg (rejects "must use the unprivileged daemon" (
 assert lib.assertMsg (rejects "security.wrappers.pkexec" (
   { lib, ... }: { security.polkit.enablePkexecWrapper = lib.mkForce false; }
 )) "Disabling the setuid pkexec wrapper on the workstation must stay rejected.";
+assert lib.assertMsg (rejects "wifi_env_workstation backed by secrets/netadmin.yaml" (
+  { lib, ... }:
+  {
+    networking.wireless.secretsFile = lib.mkForce "/run/secrets/wifi_env";
+  }
+)) "Pointing workstation faragao_mgmt back at shared wifi_env must stay rejected.";
 pkgs.runCommand "check-workstation-security" { } ''
   touch "$out"
 ''

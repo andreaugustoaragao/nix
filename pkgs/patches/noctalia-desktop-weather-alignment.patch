@@ -33,7 +33,7 @@ diff --git a/src/shell/desktop/desktop_widget.h b/src/shell/desktop/desktop_widg
 index 19a8417..37fbd57 100644
 --- a/src/shell/desktop/desktop_widget.h
 +++ b/src/shell/desktop/desktop_widget.h
-@@ -134,9 +134,8 @@ protected:
+@@ -134,8 +134,7 @@ protected:
      (void)family;
      (void)renderer;
    }
@@ -42,9 +42,8 @@ index 19a8417..37fbd57 100644
 -  virtual bool contentAlignsToStart() const noexcept { return false; }
 +  enum class ContentAlignment { Start, Center, End };
 +  virtual ContentAlignment contentAlignment() const noexcept { return ContentAlignment::Center; }
-
-   // Outer node released to the host: background wrapper when enabled, otherwise content.
-   Node* presentationRoot() const noexcept;
+   // Stabilize dynamic text sizing; widgets with asynchronously resolved geometry can opt out.
+   virtual bool stabilizeNaturalSize() const noexcept { return true; }
 diff --git a/src/shell/desktop/desktop_widget_factory.cpp b/src/shell/desktop/desktop_widget_factory.cpp
 index fc8231f..aaa6e04 100644
 --- a/src/shell/desktop/desktop_widget_factory.cpp

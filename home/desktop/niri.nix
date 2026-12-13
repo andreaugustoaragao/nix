@@ -286,22 +286,31 @@ in
         scale ${virtualOutputScale}
     }
 
-    // DP-2: Dell S2725QS, 27" 4K, mounted in portrait to the left of DP-1.
+    // DP-5: Dell S2725QS, 27" 4K, mounted in portrait to the left of DP-4.
     // Logical size after scale=1.5 + 90° rotation = 1440 wide x 2560 tall.
     // Flip transform to "90" if the image lands upside-down.
-    output "DP-2" {
+    output "DP-5" {
         mode "3840x2160@120.000"
         scale 1.5
         transform "270"
         position x=0 y=0
     }
 
-    // DP-1: Guangxi 32M2V, 32" 4K, landscape, right of DP-2.
-    // Logical 3072x1728 at scale=1.25; placed flush right of DP-2.
-    output "DP-1" {
+    // DP-4: Guangxi 32M2V, 32" 4K, landscape, right of DP-5.
+    // Logical 3072x1728 at scale=1.25; placed flush right of DP-5.
+    output "DP-4" {
         mode "3840x2160@144.000"
         scale 1.25
         position x=1440 y=0
+    }
+
+    // HDMI-A-1: Dell S2725QC, 27" 4K, portrait, right of DP-4 (x=1440+3072=4512).
+    // Cabled to the R9700's HDMI-A-1 (was the iGPU's HDMI-A-4, limited to 60 Hz).
+    output "HDMI-A-1" {
+        mode "3840x2160@120.000"
+        scale 1.5
+        transform "90"
+        position x=4512 y=0
     }
 
     // Spawn programs on startup (others managed by systemd user services).

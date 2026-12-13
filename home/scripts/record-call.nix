@@ -579,7 +579,18 @@ in
 {
   home.packages = [
     callRecorderV2
-    (pkgs.writeShellScriptBin "record-call" ''
+    (pkgs.writeShellApplication {
+      name = "record-call";
+      runtimeInputs = [ pkgs.coreutils ];
+      text = ''
+        engine_file="''${XDG_STATE_HOME:-$HOME/.local/state}/record-call/engine"
+        if [ -f "$engine_file" ] && [ "$(tr -d '[:space:]' < "$engine_file")" = "v1" ] && command -v record-call-v1 >/dev/null 2>&1; then
+          exec record-call-v1 "$@"
+        fi
+        exec record-call-v2 "$@"
+      '';
+    })
+    (pkgs.writeShellScriptBin "record-call-v1" ''
             set -euo pipefail
             export PATH="${binPath}:$PATH"
 
@@ -920,9 +931,15 @@ in
 
     (pkgs.writeShellScriptBin "record-call-v2" ''
       set -euo pipefail
+      export PATH="${binPath}:$PATH"
       export WHISPER_SERVER_URL="''${WHISPER_SERVER_URL-${defaultWhisperServerUrl}}"
       export DIARIZATION_SERVER_URL="''${DIARIZATION_SERVER_URL-${defaultDiarizationServerUrl}}"
       export DIARIZATION_MODEL="''${DIARIZATION_MODEL-nemotron-speech-streaming-en-0.6b}"
+      ${pkgs.lib.optionalString isWorkstation ''
+        export RECORD_CALL_SHERPA_BIN="''${RECORD_CALL_SHERPA_BIN-${pkgs.lib.getExe' pkgs.sherpa-onnx "sherpa-onnx-offline-speaker-diarization"}}"
+        export RECORD_CALL_SHERPA_SEGMENTATION="''${RECORD_CALL_SHERPA_SEGMENTATION-${speakerSegmentation}/model.onnx}"
+        export RECORD_CALL_SHERPA_EMBEDDING="''${RECORD_CALL_SHERPA_EMBEDDING-${speakerEmbedding}}"
+      ''}
       export FULCRUM_VAULT_DIR="''${FULCRUM_VAULT_DIR:-''${WORK_INTAKE_VAULT_DIR:-${config.home.homeDirectory}/projects/work/notes}}"
       export WORK_INTAKE_VAULT_DIR="''${WORK_INTAKE_VAULT_DIR:-$FULCRUM_VAULT_DIR}"
       export FULCRUM_WORK_INTAKE_STATE_DIR="''${FULCRUM_WORK_INTAKE_STATE_DIR:-''${WORK_INTAKE_STATE_DIR:-${config.xdg.dataHome}/fulcrum-v2/work-intake}}"
@@ -951,7 +968,7 @@ in
             return
           fi
         fi
-        echo "v1"
+        echo "v2"
       }
 
       cmd="''${1:-status}"
@@ -961,12 +978,12 @@ in
           eng="$(current_engine)"
           v2_ver="$("$V2_BIN" --version 2>/dev/null || echo installed) ($V2_BIN)"
           echo "Active engine (Noctalia bar): $eng"
-          echo "V1 binary: $(command -v record-call || echo missing)"
+          echo "V1 binary: $(command -v record-call-v1 || echo missing)"
           echo "V2 binary: $v2_ver"
           if [ "$eng" = "v2" ]; then
             echo "Current status: $(record-call-v2 status --json | jq -c '{status, outputDir, canStartRecording}')"
           else
-            echo "Current status: $(record-call status --json | jq -c '{status, outputDir, canStartRecording}')"
+            echo "Current status: $(record-call-v1 status --json | jq -c '{status, outputDir, canStartRecording}')"
           fi
           ;;
         stream)
@@ -1004,7 +1021,7 @@ in
             exit 1
           fi
           echo "=== status --json parity ($dir) ==="
-          v1_json="$(record-call status "$dir" --json | jq -S .)"
+          v1_json="$(record-call-v1 status "$dir" --json | jq -S .)"
           v2_json="$(record-call-v2 status "$dir" --json | jq -S .)"
           if [ "$v1_json" = "$v2_json" ]; then
             echo "status --json: EXACT MATCH ($(printf '%s\n' "$v1_json" | jq 'length') keys)"

@@ -9,11 +9,11 @@ let
   upstream = pkgs.fetchFromGitHub {
     owner = "felipebasurto";
     repo = "unslop-ui";
-    rev = "bf709166f91cf46f254b8acbe8dc75d4c83efa66";
-    hash = "sha256-q9xdqYnVq9GTSWrHB5dfnz21N771QdGOwmeBTn+c7Jg=";
+    rev = "78cf65d311da128c7f0a9ea25f62731056834251";
+    hash = "sha256-Pe32ZvpzDOWJ7QNjqHrjDSCrsIbxGk3HGFnNGDXpc5Y=";
   };
 
-  unslopUiSkill = pkgs.runCommand "unslop-ui-skill-1.0.1" { } ''
+  unslopUiSkill = pkgs.runCommand "unslop-ui-skill-1.0.2" { } ''
     cp -r ${upstream}/skills/unslop-ui "$out"
     chmod -R u+w "$out"
     cp ${upstream}/LICENSE "$out/LICENSE"

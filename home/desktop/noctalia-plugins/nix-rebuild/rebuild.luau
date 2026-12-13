@@ -1,5 +1,5 @@
-local state = nil
-local polling = false
+local snapshot = noctalia.state.get("rebuildState")
+local state = type(snapshot) == "table" and snapshot.state or nil
 local launching = false
 local commandError = nil
 
@@ -26,16 +26,13 @@ local function render()
     barWidget.setTooltip(tooltip .. "\nLeft-click rebuilds; right-click opens the log.\nRebuilding does not stage or commit Git changes. Untracked files are excluded until staged.")
 end
 
-local function poll()
-    if polling then return end
-    polling = true
-    local accepted = noctalia.runAsync({ "noctalia-nix-rebuild", "status" }, function(result)
-        polling = false
-        local ok, value = pcall(noctalia.json.decode, result.stdout or "")
-        state = result.exitCode == 0 and ok and type(value) == "table" and value or nil
-        render()
-    end)
-    if not accepted then polling = false; state = nil; render() end
+local function requestRefresh()
+    noctalia.state.set("rebuildRefresh", (noctalia.state.get("rebuildRefresh") or 0) + 1)
+end
+
+local function applySnapshot(nextSnapshot)
+    state = type(nextSnapshot) == "table" and nextSnapshot.state or nil
+    render()
 end
 
 function onClick()
@@ -49,7 +46,7 @@ function onClick()
             commandError = "Could not start the rebuild: " .. string.sub(result.stderr or "", 1, 250)
             noctalia.notifyError("NixOS rebuild", commandError)
         end
-        poll()
+        requestRefresh()
         render()
     end)
     if not accepted then
@@ -65,8 +62,6 @@ function onRightClick()
     if not accepted then noctalia.notifyError("NixOS rebuild", "Could not open the rebuild log.") end
 end
 
-function update() poll() end
-function onIpc(event) if event == "refresh" then poll() end end
-noctalia.setUpdateInterval(5000)
+function onIpc(event) if event == "refresh" then requestRefresh() end end
+noctalia.state.watch("rebuildState", applySnapshot)
 render()
-poll()

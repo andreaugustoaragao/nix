@@ -1,11 +1,14 @@
 id = "aragao/dms-toolbar"
 name = "DMS toolbar controls"
 version = "1.0.0"
-plugin_api = 32
+plugin_api = 42
 author = "aragao"
 description = "Inline volume, RAM/disk usage and call-recorder controls."
 dependencies = ["wpctl", "noctalia-record-call"]
 
+[[service]]
+id = "recorder-status"
+entry = "recorder-service.luau"
 [[widget]]
 id = "volume"
 entry = "volume.luau"

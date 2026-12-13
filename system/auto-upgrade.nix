@@ -9,6 +9,7 @@
 }:
 
 let
+  matrixOps = pkgs.callPackage ../pkgs/matrix-ops.nix { };
   flakeUrl = "github:andreaugustoaragao/nix";
 
   # Record the currently active system profile symlink before nixos-upgrade runs so
@@ -75,29 +76,12 @@ let
     fi
 
     host=$(${pkgs.nettools}/bin/hostname)
-    plain_msg="nixos-upgrade complete on $host:"$'\n\n'"$diff_text"
 
     token=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/matrix-token")
     txn=$(${pkgs.coreutils}/bin/date +%s%N)
 
-    # HTML-escape inside jq via gsub so jq fully owns string encoding.
-    body=$(${pkgs.jq}/bin/jq -n \
-      --arg plain "$plain_msg" \
-      --arg host "$host" \
-      --arg diff "$diff_text" \
-      '{
-        msgtype: "m.notice",
-        body: $plain,
-        format: "org.matrix.custom.html",
-        formatted_body: (
-          "nixos-upgrade complete on " + $host + ":<br><br><pre>"
-          + ($diff
-             | gsub("&"; "&amp;")
-             | gsub("<"; "&lt;")
-             | gsub(">"; "&gt;"))
-          + "</pre>"
-        )
-      }')
+    # Keep the full bounded comparison in the event for threaded explanations.
+    body=$(printf "%s" "$diff_text" | ${matrixOps}/bin/matrix-ops upgrade-report "$host")
 
     exec ${pkgs.curl}/bin/curl -fsS --retry 3 --max-time 30 -X PUT \
       "https://matrix.faragao.net/_matrix/client/v3/rooms/$room/send/m.room.message/$txn" \

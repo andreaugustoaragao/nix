@@ -32,7 +32,7 @@ if not 35 <= args.baseline_seconds <= 1800:
     parser.error('--baseline-seconds must be between 35 and 1800')
 if not 1 <= args.fragment_seconds <= 300:
     parser.error('--fragment-seconds must be between 1 and 300')
-executable = Path(shutil.which('record-call')).resolve()
+executable = Path(shutil.which('record-call-v1') or shutil.which('record-call')).resolve()
 launcher = executable.read_text()
 source_path = re.search(r'/nix/store/[a-z0-9]+-record-call-session\.py', launcher).group()
 config_path = re.search(r'/nix/store/[a-z0-9]+-record-call-session-config\.json', launcher).group()

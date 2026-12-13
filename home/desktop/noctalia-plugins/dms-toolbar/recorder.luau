@@ -1,8 +1,7 @@
 local recording = require("./recording.luau")
-local state = nil
-local polling = false
+local snapshot = noctalia.state.get("recorderState")
+local state = type(snapshot) == "table" and snapshot.state or nil
 local busy = false
-local lastPoll = 0
 local commandError = nil
 local commandErrorAction = nil
 local commandErrorRecordingId = nil
@@ -17,24 +16,21 @@ local function render()
     barWidget.setTooltip(commandError or view.tooltip)
 end
 
-local function poll()
-    if polling then return end
-    polling = true
-    lastPoll = noctalia.nowMs()
-    local accepted = noctalia.runAsync({ "noctalia-record-call", "status", "--json" }, function(result)
-        polling = false
-        state = result.exitCode == 0 and noctalia.json.decode(result.stdout) or nil
-        if commandErrorAction == "stop" and type(state) == "table"
-            and (state.status == "ready" or state.status == "incomplete")
-            and (commandErrorRecordingId == nil or state.recordingId == commandErrorRecordingId)
-        then
-            commandError = nil
-            commandErrorAction = nil
-            commandErrorRecordingId = nil
-        end
-        render()
-    end)
-    if not accepted then polling = false; state = nil; render() end
+local function requestRefresh()
+    noctalia.state.set("recorderRefresh", (noctalia.state.get("recorderRefresh") or 0) + 1)
+end
+
+local function applySnapshot(nextSnapshot)
+    state = type(nextSnapshot) == "table" and nextSnapshot.state or nil
+    if commandErrorAction == "stop" and type(state) == "table"
+        and (state.status == "ready" or state.status == "incomplete")
+        and (commandErrorRecordingId == nil or state.recordingId == commandErrorRecordingId)
+    then
+        commandError = nil
+        commandErrorAction = nil
+        commandErrorRecordingId = nil
+    end
+    render()
 end
 
 local function execute(action)
@@ -55,7 +51,7 @@ local function execute(action)
             commandErrorAction = actionName
             commandErrorRecordingId = actionRecordingId
         end
-        poll()
+        requestRefresh()
         render()
     end)
     if not accepted then busy = false; commandError = "Could not run recorder command"; render() end
@@ -63,12 +59,14 @@ end
 
 function onClick() execute(view.left) end
 function onRightClick() execute(view.right) end
-function onIpc(event) if event == "refresh" then poll() end end
+function onIpc(event) if event == "refresh" then requestRefresh() end end
 function update()
-    if noctalia.nowMs() - lastPoll >= 2000 then poll() end
-    render()
+    if type(state) == "table" and state.status == "recording" then
+        render()
+    end
 end
 
 noctalia.setUpdateInterval(1000)
+noctalia.state.watch("recorderState", applySnapshot)
+noctalia.state.set("recorderSubscribed", true)
 render()
-poll()

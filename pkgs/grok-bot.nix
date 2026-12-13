@@ -59,8 +59,8 @@ let
   # Prefetch both hashes with:
   #   nix store prefetch-file --hash-type sha256 "$url"
   downloadBase = "https://downloads.cursor.com/grokbot/stable";
-  buildId = "bfb372966cec77c6ec2750957965f2a2268da17d";
-  version = "1.3.0";
+  buildId = "67ecf8bbbfe86f0920c3e9f52850c082312efed2";
+  version = "1.11.1";
 
   archTag = {
     x86_64-linux = "x64";
@@ -71,8 +71,8 @@ let
     aarch64-linux = "arm64";
   };
   hashes = {
-    x86_64-linux = "sha256-h7BGtuQSbD60Zt9ZE1tZyO+7X58Q4N5Ujw1l7IrFVSg=";
-    aarch64-linux = "sha256-+RaKSmGCIBokl3wY9CdRzZZPja8wAokzPDfE8Lr0DtM=";
+    x86_64-linux = "sha256-AGyd4pda+t1o/v7Gp6EIqTBMUFZnhtMnUm9gY5yKr4M=";
+    aarch64-linux = "sha256-EqR0JCuz/1bOw4RqmPQdfIA+ArfTY8/FP9IEoiShM+E=";
   };
 
   # Chromium dlopen()s these at runtime, so autoPatchelfHook cannot see them.

@@ -1,5 +1,6 @@
 {
   lib,
+  stdenv,
   callPackage,
   cacert,
   fetchFromGitHub,
@@ -24,6 +25,7 @@
   xdg-utils,
   zstd,
   herdr-core,
+  compatibilityRenderer ? stdenv.hostPlatform.isAarch64,
 }:
 let
   version = "0.1.21";
@@ -85,10 +87,14 @@ let
   unwrapped = rustPlatform.buildRustPackage {
     pname = "herdr-app-unwrapped";
     inherit version src;
-    patches = [
-      ./patches/herdr-app-virgl.patch
-      ./patches/herdr-app-markdown-links.patch
-    ];
+    patches =
+      lib.optionals compatibilityRenderer [
+        ./patches/herdr-app-virgl.patch
+      ]
+      ++ [
+        ./patches/herdr-app-markdown-links.patch
+        ./patches/herdr-app-local-paste-image.patch
+      ];
     postPatch = ''
       cmp -s Cargo.lock ${./herdr-app-source-Cargo.lock} || {
         echo "pkgs/herdr-app-source-Cargo.lock does not match upstream herdr-app source Cargo.lock" >&2
@@ -147,7 +153,10 @@ let
       description = "Herdr desktop with OpenGL 4.0 / ES 3.0 compatibility rendering";
       homepage = "https://github.com/herdrdev/herdr-app";
       license = lib.licenses.asl20;
-      platforms = [ "aarch64-linux" ];
+      platforms = [
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
       mainProgram = "herdr-app";
     };
   };
@@ -161,10 +170,11 @@ symlinkJoin {
     makeWrapper "${unwrapped}/bin/herdr-app" "$out/bin/herdr-app" \
       --prefix PATH : ${lib.makeBinPath [ herdr-core ]} \
       --suffix PATH : ${lib.makeBinPath [ xdg-utils ]} \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
-      --set WGPU_BACKEND gl \
-      --set VK_DRIVER_FILES /dev/null \
-      --unset LIBGL_ALWAYS_SOFTWARE
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs}${lib.optionalString compatibilityRenderer ''
+        \
+             --set WGPU_BACKEND gl \
+             --set VK_DRIVER_FILES /dev/null \
+             --unset LIBGL_ALWAYS_SOFTWARE''}
     "$out/bin/herdr-app" --version
   '';
   passthru = {

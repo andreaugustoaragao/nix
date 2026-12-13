@@ -1,0 +1,73 @@
+--- a/src/terminal.rs
++++ b/src/terminal.rs
+@@ -1026,10 +1026,13 @@ impl Terminal {
+     /// one's image goes there as a file, and its path is pasted. A local
+     /// program reads the clipboard itself: nothing to do.
+     fn send_image(&self, cx: &mut Context<Self>) -> bool {
++        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else {
++            return false;
++        };
+         if !self.address.contains('/') {
+-            return false;
++            self.paste_paths(vec![path.to_string_lossy().into_owned()]);
++            return true;
+         }
+-        let Some(path) = cx.read_from_clipboard().and_then(|item| image_file(&item)) else { return false };
+         self.put_there(vec![path], true, cx);
+         true
+     }
+@@ -1834,8 +1837,52 @@ fn image_file(item: &ClipboardItem) -> Option<std::path::PathBuf> {
+         ImageFormat::Svg => "svg",
+         _ => "png",
+     };
++    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)?;
++    let dir = runtime_dir.join("herdr-paste");
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
++        match std::fs::symlink_metadata(&dir) {
++            Ok(m) => {
++                if !m.file_type().is_dir() || (m.permissions().mode() & 0o077) != 0 {
++                    return None;
++                }
++            }
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
++                std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
++            }
++            Err(_) => return None,
++        }
++    }
++    #[cfg(not(unix))]
++    std::fs::create_dir_all(&dir).ok()?;
++    if let Ok(entries) = std::fs::read_dir(&dir) {
++        let cutoff = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(3600));
++        for entry in entries.flatten() {
++            let name = entry.file_name();
++            let name = name.to_string_lossy();
++            let owned = name.starts_with("herdr-paste-")
++                && (name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".gif") || name.ends_with(".webp") || name.ends_with(".svg"));
++            if !owned {
++                continue;
++            }
++            if let (Ok(ft), Ok(meta), Some(c)) = (entry.file_type(), entry.metadata(), cutoff) {
++                if ft.is_file() && meta.modified().map(|m| m < c).unwrap_or(false) {
++                    let _ = std::fs::remove_file(entry.path());
++                }
++            }
++        }
++    }
+     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+-    let path = std::env::temp_dir().join(format!("herdr-paste-{stamp}.{ext}"));
+-    std::fs::write(&path, bytes).ok()?;
++    let path = dir.join(format!("herdr-paste-{stamp}.{ext}"));
++    #[cfg(unix)]
++    {
++        use std::io::Write;
++        use std::os::unix::fs::OpenOptionsExt;
++        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).ok()?;
++        f.write_all(&bytes).ok()?;
++    }
++    #[cfg(not(unix))]
++    std::fs::write(&path, &bytes).ok()?;
+     Some(path)
+ }

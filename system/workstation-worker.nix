@@ -110,7 +110,7 @@ in
   };
   networking.nat = {
     enable = true;
-    externalInterface = "enp5s0f0";
+    externalInterface = "lan0";
     internalInterfaces = [ "worker-tap" ];
     internalIPs = [ "172.30.76.0/30" ];
     forwardPorts = [
@@ -122,7 +122,7 @@ in
       }
     ];
     extraCommands = ''
-      iptables -w -I nixos-filter-forward -i enp5s0f0 -o worker-tap -s 192.168.10.0/24 -d 172.30.76.2 -p tcp --dport 22 -j ACCEPT
+      iptables -w -I nixos-filter-forward -i lan0 -o worker-tap -s 192.168.10.0/24 -d 172.30.76.2 -p tcp --dport 22 -j ACCEPT
     '';
   };
   networking.firewall.extraCommands = ''

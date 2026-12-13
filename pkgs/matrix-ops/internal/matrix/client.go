@@ -24,6 +24,8 @@ type Sender interface {
 
 // RoomEvent represents an inbound m.room.message timeline event returned by /sync.
 type RoomEvent struct {
+	ThreadRoot     string
+	ReplyTo        string
 	RoomID         string
 	EventID        string
 	Sender         string
@@ -88,6 +90,11 @@ func (c *Client) WhoAmI(ctx context.Context) (string, error) {
 
 // SendMessage delivers plain + HTML formatted message content to roomID and returns its event_id.
 func (c *Client) SendMessage(ctx context.Context, roomID, msgType, plain, htmlBody, threadRootEventID string) (string, error) {
+	return c.SendTransaction(ctx, roomID, msgType, plain, htmlBody, threadRootEventID, c.nextTxnID())
+}
+
+// SendTransaction lets a durable outbox retry the same Matrix transaction.
+func (c *Client) SendTransaction(ctx context.Context, roomID, msgType, plain, htmlBody, threadRootEventID, txnID string) (string, error) {
 	if strings.TrimSpace(roomID) == "" {
 		return "", fmt.Errorf("empty target roomID")
 	}
@@ -113,11 +120,13 @@ func (c *Client) SendMessage(ctx context.Context, roomID, msgType, plain, htmlBo
 		}
 	}
 
+	return c.sendContent(ctx, roomID, txnID, payload)
+}
+func (c *Client) sendContent(ctx context.Context, roomID, txnID string, payload map[string]any) (string, error) {
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
 	}
-	txnID := c.nextTxnID()
 	endpoint := fmt.Sprintf("%s/_matrix/client/v3/rooms/%s/send/m.room.message/%s",
 		c.baseURL, url.PathEscape(roomID), url.PathEscape(txnID))
 
@@ -147,13 +156,13 @@ func (c *Client) SendMessage(ctx context.Context, roomID, msgType, plain, htmlBo
 	return out.EventID, nil
 }
 
-// SyncOnce long-polls /_matrix/client/v3/sync filtered strictly to consoleRoomID messages.
-func (c *Client) SyncOnce(ctx context.Context, since, consoleRoomID string, timeoutMS int) (string, []RoomEvent, error) {
+// SyncOnce long-polls /_matrix/client/v3/sync filtered to configured Ops rooms.
+func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, timeoutMS int) (string, []RoomEvent, error) {
 	filterObj := map[string]any{
 		"presence":     map[string]any{"types": []string{}},
 		"account_data": map[string]any{"types": []string{}},
 		"room": map[string]any{
-			"rooms":        []string{consoleRoomID},
+			"rooms":        rooms,
 			"account_data": map[string]any{"types": []string{}},
 			"ephemeral":    map[string]any{"types": []string{}},
 			"state":        map[string]any{"types": []string{}},
@@ -207,8 +216,15 @@ func (c *Client) SyncOnce(ctx context.Context, since, consoleRoomID string, time
 						Sender         string `json:"sender"`
 						OriginServerTS int64  `json:"origin_server_ts"`
 						Content        struct {
-							MsgType string `json:"msgtype"`
-							Body    string `json:"body"`
+							MsgType  string `json:"msgtype"`
+							Body     string `json:"body"`
+							Relation struct {
+								Type  string `json:"rel_type"`
+								Reply struct {
+									ID string `json:"event_id"`
+								} `json:"m.in_reply_to"`
+								ID string `json:"event_id"`
+							} `json:"m.relates_to"`
 						} `json:"content"`
 					} `json:"events"`
 				} `json:"timeline"`
@@ -222,10 +238,16 @@ func (c *Client) SyncOnce(ctx context.Context, since, consoleRoomID string, time
 	var events []RoomEvent
 	for rID, rm := range decoded.Rooms.Join {
 		for _, ev := range rm.Timeline.Events {
-			if ev.Type != "m.room.message" {
+			if ev.Type != "m.room.message" || ev.Content.Relation.Type == "m.replace" {
 				continue
 			}
+			root := ""
+			if ev.Content.Relation.Type == "m.thread" {
+				root = ev.Content.Relation.ID
+			}
 			events = append(events, RoomEvent{
+				ThreadRoot:     root,
+				ReplyTo:        ev.Content.Relation.Reply.ID,
 				RoomID:         rID,
 				EventID:        ev.EventID,
 				Sender:         ev.Sender,

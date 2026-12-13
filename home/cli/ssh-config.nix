@@ -251,6 +251,31 @@ in
         IdentityFile = "~/.ssh/id_rsa_personal";
         IdentitiesOnly = true;
       };
+
+      "workstation-mgmt" = {
+        HostName = "192.168.50.75";
+        User = "aragao";
+        IdentityFile = "~/.ssh/id_rsa_personal";
+        IdentitiesOnly = true;
+      };
+
+      "mac-work-lan" = {
+        HostName = "192.168.10.76";
+        User = "aragao";
+        IdentityFile = [
+          "~/.ssh/id_ed25519_peers"
+          "~/.ssh/id_rsa_personal"
+        ];
+      };
+
+      "mac-work-wifi" = {
+        HostName = "192.168.10.77";
+        User = "aragao";
+        IdentityFile = [
+          "~/.ssh/id_ed25519_peers"
+          "~/.ssh/id_rsa_personal"
+        ];
+      };
     };
   };
 

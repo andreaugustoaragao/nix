@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"faragao.net/matrix-ops/internal/cards"
 	"faragao.net/matrix-ops/internal/clients"
 )
 
@@ -72,7 +73,9 @@ func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzN
 				down = append(down, "maui")
 			}
 		}
-		if len(down) == 0 {
+		if total == 0 {
+			infraStr = "n/a"
+		} else if len(down) == 0 {
 			infraStr = fmt.Sprintf("%d/%d UP", up, total)
 		} else {
 			markUnhealthy(fmt.Sprintf("infra hosts down: %s", strings.Join(down, ", ")))
@@ -84,7 +87,7 @@ func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzN
 	targetsStr := "n/a"
 	tUp, okUp, e1 := be.ScalarValue(ctx, `sum(up == 1)`)
 	tAll, okAll, e2 := be.ScalarValue(ctx, `count(up)`)
-	if e1 == nil && e2 == nil && okUp && okAll {
+	if e1 == nil && e2 == nil && okUp && okAll && tAll > 0 {
 		targetsStr = fmt.Sprintf("%.0f/%.0f UP", tUp, tAll)
 		if tUp < tAll {
 			markUnhealthy(fmt.Sprintf("prometheus targets degraded: %.0f/%.0f", tUp, tAll))
@@ -271,6 +274,9 @@ func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzN
 	}
 
 	badge := "HEALTHY"
+	if len(icmpSamples) != 7 || !mauiFound || infraStr == "n/a" || targetsStr == "n/a" || alertsStr == "n/a" || unitsStr == "n/a" || tlsStr == "n/a" || wanStr == "n/a" {
+		badge = "INCOMPLETE"
+	}
 	if !infraOK {
 		badge = "ATTENTION"
 	}
@@ -291,23 +297,21 @@ func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzN
 	}
 	plain := strings.Join(plainLines, "\n")
 
-	color := "#198754"
-	if !infraOK {
-		color = "#d9534f"
-	}
 	var h strings.Builder
-	fmt.Fprintf(&h, `<strong><font color="%s">[%s]</font> faragao.net Fleet Scorecard</strong> — <code>%s</code><br/>`,
-		color, html.EscapeString(badge), html.EscapeString(tsLabel))
-	h.WriteString("<ul>")
-	fmt.Fprintf(&h, "<li><b>Infra:</b> %s (Prom: %s)</li>", html.EscapeString(infraStr), html.EscapeString(targetsStr))
-	fmt.Fprintf(&h, "<li><b>Alerts:</b> %s · <b>Units:</b> %s</li>", html.EscapeString(alertsStr), html.EscapeString(unitsStr))
-	fmt.Fprintf(&h, "<li><b>WAN Link:</b> %s</li>", html.EscapeString(wanStr))
-	fmt.Fprintf(&h, "<li><b>Storage:</b> %s</li>", html.EscapeString(storageStr))
-	fmt.Fprintf(&h, "<li><b>TLS Certs:</b> %s</li>", html.EscapeString(tlsStr))
-	fmt.Fprintf(&h, "<li><b>Loki Logs:</b> %s</li>", html.EscapeString(lokiStr))
-	fmt.Fprintf(&h, "<li><b>netwatch:</b> %s</li>", html.EscapeString(nwStr))
-	fmt.Fprintf(&h, `<li><b>Grafana:</b> <a href="%s">01 · Home &amp; Fleet Overview</a></li>`, html.EscapeString(fleetDash))
-	h.WriteString("</ul>")
+	fmt.Fprintf(&h, "%s <strong>Fleet briefing</strong><br><em>%s</em>", cards.Badge(cards.Alert(badge), badge), html.EscapeString(tsLabel))
+	if len(reasons) > 0 {
+		h.WriteString("<p>" + html.EscapeString(strings.Join(reasons, " · ")) + "</p>")
+	}
+	h.WriteString(cards.Table(
+		cards.Row{Name: "Infrastructure", Value: infraStr, State: cards.Check(strings.HasPrefix(infraStr, "8/8 UP"))},
+		cards.Row{Name: "Prometheus", Value: targetsStr, State: cards.Check(tAll > 0 && tUp == tAll)},
+		cards.Row{Name: "Alerts", Value: alertsStr, State: cards.Check(len(amAlerts) == 0)},
+		cards.Row{Name: "Services", Value: unitsStr, State: cards.Check(len(failedSamples) == 0)},
+		cards.Row{Name: "WAN", Value: wanStr, State: cards.Neutral},
+		cards.Row{Name: "TLS", Value: tlsStr, State: cards.Check(minDays >= 14)},
+	))
+	h.WriteString(cards.Details("Storage, logs and netwatch", "Storage · "+storageStr+"\nLoki · "+lokiStr+"\nNetwatch · "+nwStr))
+	fmt.Fprintf(&h, `<p><a href="%s">Open fleet dashboard →</a></p>`, html.EscapeString(fleetDash))
 	return Result{
 		Plain:            plain,
 		HTML:             h.String(),

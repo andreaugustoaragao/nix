@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"faragao.net/matrix-ops/internal/matrix"
 	"faragao.net/matrix-ops/internal/metrics"
 	"faragao.net/matrix-ops/internal/state"
+	"faragao.net/matrix-ops/internal/upgrade"
 	"faragao.net/matrix-ops/internal/webhooks"
 )
 
@@ -29,7 +32,26 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "-h", "--help", "help":
-			fmt.Fprintln(os.Stderr, "Usage: matrix-ops [serve]")
+			fmt.Fprintln(os.Stderr, "Usage: matrix-ops [serve] or matrix-ops preview ROOM --send")
+			return
+		case "preview":
+			id, err := preview(os.Args[2:])
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(id)
+			return
+		case "upgrade-report":
+			if len(os.Args) != 3 {
+				log.Fatal("usage: matrix-ops upgrade-report HOST")
+			}
+			raw, err := io.ReadAll(io.LimitReader(os.Stdin, 32768))
+			if err != nil {
+				log.Fatal(err)
+			}
+			if err := json.NewEncoder(os.Stdout).Encode(upgrade.Render(os.Args[2], string(raw))); err != nil {
+				log.Fatal(err)
+			}
 			return
 		case "serve":
 		default:
@@ -83,6 +105,7 @@ func runServe() error {
 		WebhookToken:    cfg.WebhookToken,
 		AlertsRoomID:    cfg.AlertsRoomID,
 		BriefingsRoomID: cfg.BriefingsRoomID,
+		ConsoleRoomID:   cfg.ConsoleRoomID,
 		ChangesRoomID:   cfg.ChangesRoomID,
 		GrafanaBaseURL:  cfg.GrafanaBaseURL,
 		Timezone:        cfg.Timezone,
@@ -132,7 +155,14 @@ func runServe() error {
 	}()
 
 	go watcher.Run(ctx)
-	go runSyncLoop(ctx, mx, bot, wh, st, reg, cfg.ConsoleRoomID)
+	rooms := []string{cfg.ConsoleRoomID}
+	if os.Getenv("MATRIX_OPS_ASK") == "1" {
+		rooms = append(rooms, cfg.AlertsRoomID, cfg.BriefingsRoomID, cfg.ChangesRoomID)
+		bot.Ask = chatops.NewAssistant(ctx, rooms)
+		go bot.Ask.RunTyping(mx, botMXID)
+		go bot.Ask.Serve(bot, mx)
+	}
+	go runSyncLoop(ctx, mx, bot, wh, st, reg, rooms)
 
 	select {
 	case <-ctx.Done():
@@ -144,7 +174,7 @@ func runServe() error {
 	}
 }
 
-func runSyncLoop(ctx context.Context, mx *matrix.Client, bot *chatops.Bot, wh *webhooks.Server, st *state.Store, reg *metrics.Registry, consoleRoomID string) {
+func runSyncLoop(ctx context.Context, mx *matrix.Client, bot *chatops.Bot, wh *webhooks.Server, st *state.Store, reg *metrics.Registry, rooms []string) {
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -165,7 +195,7 @@ func runSyncLoop(ctx context.Context, mx *matrix.Client, bot *chatops.Bot, wh *w
 			timeoutMS = 0
 		}
 
-		nextBatch, events, err := mx.SyncOnce(ctx, since, consoleRoomID, timeoutMS)
+		nextBatch, events, err := mx.SyncOnce(ctx, since, rooms, timeoutMS)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

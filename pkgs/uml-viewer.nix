@@ -14,8 +14,8 @@ let
   src = fetchFromGitHub {
     owner = "unclebob";
     repo = "uml-viewer";
-    rev = "f65dafe93b3cb1b4e6bb02dbe41503ed05bd9ebf";
-    hash = "sha256-Fb/i3neXytrgOJGe7HD7UwENHIzB/d2ZadapxMglx2Q=";
+    rev = "ad6c36d964ef4dab07623ab98122d72010ecb5a6";
+    hash = "sha256-TIKwAuQpM6T77I/Ua+Zgg+HkoPC/FN1tJAVn8RXJZMw=";
   };
   jars =
     runCommand "uml-viewer-jars"
@@ -39,7 +39,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "uml-viewer";
-  version = "0-unstable-f65dafe";
+  version = "0-unstable-ad6c36d";
   inherit src;
   nativeBuildInputs = [ makeWrapper ];
   dontBuild = true;

@@ -93,7 +93,7 @@ in
 
     networking.nat = {
       enable = true;
-      externalInterface = "enp5s0f0";
+      externalInterface = "lan0";
       internalInterfaces = [ "k3s-tap" ];
       internalIPs = [ "172.30.75.0/30" ];
       forwardPorts =

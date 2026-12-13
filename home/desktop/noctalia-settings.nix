@@ -87,6 +87,7 @@ lib.recursiveUpdate
       scale = barScale;
       monitor = {
         portrait.scale = portraitBarScale;
+        right.scale = portraitBarScale;
         third.scale = portraitBarScale;
       };
       font_scale = 1.0;

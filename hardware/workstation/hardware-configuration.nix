@@ -38,7 +38,7 @@
     extraModulePackages = [ config.boot.kernelPackages.nct6687d ];
     # Use the modern AMD P-State driver in active mode (EPP-based) for the 9950X
     # instead of acpi-cpufreq — gives finer-grained boost behavior on Zen 5.
-    # iommu=pt bypasses DMA translation for host devices (RX 7900 GRE pinned
+    # iommu=pt bypasses DMA translation for host devices (Radeon AI PRO R9700 pinned
     # transfers for Strata) while keeping IOMMU active for KVM/VFIO guests.
     kernelParams = [
       "amd_pstate=active"
@@ -108,6 +108,19 @@
   networking.useDHCP = lib.mkDefault true;
   # networking.interfaces.enp108s0f0.useDHCP = lib.mkDefault true;
   # networking.interfaces.enp108s0f1.useDHCP = lib.mkDefault true;
+
+  # Pin workstation's embedded Realtek 5GbE and MT7925 Wi-Fi by permanent MAC so
+  # downstream PCIe bus shifts during GPU/NIC swaps cannot rename interfaces.
+  systemd.network.links = {
+    "10-lan0" = {
+      matchConfig.PermanentMACAddress = "9c:6b:00:84:d9:8d";
+      linkConfig.Name = "lan0";
+    };
+    "20-wlan" = {
+      matchConfig.PermanentMACAddress = "3c:0a:f3:2d:87:ad";
+      linkConfig.Name = "wlp12s0";
+    };
+  };
 
   hardware = {
     enableRedistributableFirmware = true;

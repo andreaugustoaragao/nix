@@ -583,6 +583,9 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          llama-cpp-rocm = pkgs.callPackage ./pkgs/llama-cpp-rocm.nix { };
+          llama-token-alpha = pkgs.callPackage ./pkgs/llama-token-alpha.nix { };
+          llm-stability = pkgs.callPackage ./pkgs/llm-stability { };
           strata = pkgs.callPackage ./pkgs/strata.nix { };
           workstation-rootful-docker-retire =
             pkgs.callPackage ./pkgs/workstation-rootful-docker-retire.nix
@@ -1289,6 +1292,19 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-herdr.test.py
                 touch "$out"
               '';
+          noctalia-toolbar =
+            pkgs.runCommand "check-noctalia-toolbar"
+              {
+                nativeBuildInputs = [
+                  pkgs.python3
+                  pkgs.luau
+                ];
+              }
+              ''
+                export NOCTALIA_TOOLBAR_LUAU_ONLY=1
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-toolbar.test.py
+                touch "$out"
+              '';
           gruvbox-trial = pkgs.runCommand "check-gruvbox-trial" { } ''
             PYTHONDONTWRITEBYTECODE=1 ${pkgs.python3}/bin/python3 ${self.outPath}/home/desktop/gruvbox-trial.test.py
             touch "$out"
@@ -1435,6 +1451,12 @@
           workstation-security = import ./system/workstation-security-check.nix {
             inherit pkgs;
             workstation = self.nixosConfigurations.workstation;
+          };
+          ssh-hardening = import ./system/ssh-hardening-check.nix {
+            inherit pkgs;
+            prlDevVm = self.nixosConfigurations.prl-dev-vm;
+            workstation = self.nixosConfigurations.workstation;
+            tala = self.nixosConfigurations.tala;
           };
           ssh-config =
             let
@@ -1606,8 +1628,8 @@
           };
           vaultctl = self.packages.${system}.vaultctl;
           niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
-          # Recorder regression suite for the default Python record-call
-          # session state machine (opt-in Rust call-recorder v2 also exists).
+          # Recorder regression suite for the legacy Python record-call-v1
+          # session state machine (Rust call-recorder v2 is the default).
           # Hermetic: synthetic files/processes only. record-call-contract
           # is deliberately excluded: it requires the Fulcrum TS backend.
           record-call =

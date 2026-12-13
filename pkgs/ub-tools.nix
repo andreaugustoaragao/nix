@@ -88,8 +88,8 @@ let
     };
   crapper = makeTool {
     pname = "crapper";
-    rev = "6fd92c4c9bcc56efb64a2f8743d5a2993bcfd42d";
-    hash = "sha256-/iogUpO3Se+fuzvmH9Nqmc/Wf+mj3dF2WU6Ij6eVycg=";
+    rev = "fdd0c01387e4211c74b23c2cdd11c06d90883838";
+    hash = "sha256-RFink996lOjPiUdQ4Ix/H2IJ201mkDh0q5TdTZSCS0I=";
     description = "Complexity and coverage analysis using the CRAP metric";
   };
 in

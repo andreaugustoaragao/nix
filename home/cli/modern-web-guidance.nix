@@ -1,17 +1,18 @@
 {
   lib,
   pkgs,
+  unstable-pkgs,
   ...
 }:
 
 let
-  version = "1.0.2";
+  version = "1.0.4";
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
-  bun = pkgs.callPackage ../../pkgs/bun-ahead.nix { };
+  inherit (unstable-pkgs) bun;
 
   tarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/modern-web-guidance/-/modern-web-guidance-${version}.tgz";
-    hash = "sha256-jDRt8XjJYoSmUWkg4YL3B4nUZB8PuKyyITZCWVNsUA0=";
+    hash = "sha256-D3KNLsgfz22c8r1t9g8fO+nwDpcshfIj7F61RU6HcuY=";
   };
 
   modernWebGuidance = pkgs.stdenvNoCC.mkDerivation {

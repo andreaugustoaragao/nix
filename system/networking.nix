@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   wirelessInterface,
@@ -6,10 +7,16 @@
   kubernetesVmAddress,
   isVm,
   isServer,
+  isWorkMachine,
   personalOnly,
   ...
 }:
 
+let
+  enNetwork = config.systemd.network.networks."10-ethernet";
+  enConfig = enNetwork.networkConfig;
+  resolveSettings = config.services.resolved.settings.Resolve;
+in
 {
   # Install wpa_gui when wireless is enabled
   environment.systemPackages = lib.mkIf (wirelessInterface != null) [
@@ -21,7 +28,7 @@
       enable = true;
       networks = {
         "10-ethernet" = {
-          matchConfig.Name = "en*";
+          matchConfig.Name = if hostName == "workstation" then "lan0" else "en*";
           networkConfig =
             if hostName == "prl-dev-vm" then
               {
@@ -109,18 +116,30 @@
         # Home network - using SOPS secret
         "FARAGAO" = {
           pskRaw = "ext:wifi_password_home";
-          priority = 10;
+          priority = if hostName == "workstation" then 1 else 10;
         };
 
         # Work network - using SOPS secret
         "FARAGAO_WORK" = {
           pskRaw = "ext:wifi_password_work";
-          priority = 1;
+          priority = if hostName == "workstation" then 5 else 1;
+        };
+      }
+      // lib.optionalAttrs (hostName == "workstation") {
+        # Hidden management network (VLAN 50, pinned 192.168.50.75) - workstation-only SOPS secret
+        "faragao_mgmt" = {
+          pskRaw = "ext:wifi_password_mgmt";
+          priority = 20;
+          hidden = true;
         };
       };
 
       # Secrets file containing SOPS secrets for wpa_supplicant
-      secretsFile = "/run/secrets/wifi_env";
+      secretsFile =
+        if hostName == "workstation" then
+          config.sops.templates."wifi_env_workstation".path
+        else
+          "/run/secrets/wifi_env";
     };
   };
 
@@ -131,19 +150,57 @@
       DHCP = "yes";
       IPv6AcceptRA = true;
     };
-    # On workstation only: don't accept DHCP/RA-supplied DNS on wifi.
-    # resolved's Global DNS (192.168.100.2) plus the ethernet per-link list
-    # already covers DNS, and adding the wifi router's resolver pushes the
-    # unioned nameserver count past 3, triggering kubelet's
-    # DNSConfigForming warning on every K3s pod sync (resolv.conf hard
-    # cap is 3 nameservers).
+    # On workstation only: don't accept DHCP/RA-supplied DNS on wifi, and
+    # skip DHCPv4 NTP host routes so 192.168.100.2/32 doesn't hijack OPNsense
+    # SSH/DNS/NTP traffic onto wlp12s0 while lan0 is up (while keeping UseNTP
+    # and the metric-2048 default route as automatic wired fallback).
     dhcpV4Config = {
       RouteMetric = 2048; # Higher metric than ethernet (prefers ethernet when both available)
       UseDNS = lib.mkIf (hostName == "workstation") false;
+      RoutesToNTP = lib.mkIf (hostName == "workstation") false;
     };
     ipv6AcceptRAConfig = {
       RouteMetric = 2048;
       UseDNS = lib.mkIf (hostName == "workstation") false;
+    };
+    # On workstation, source-based routing (table 50) keeps replies to
+    # 192.168.50.75 returning via wlp12s0 -> VLAN 50 gateway even while lan0
+    # owns the lower-metric main default route.
+    routes = lib.mkIf (hostName == "workstation") [
+      {
+        Destination = "0.0.0.0/0";
+        Gateway = "_dhcp4";
+        Table = 50;
+      }
+    ];
+    routingPolicyRules = lib.mkIf (hostName == "workstation") [
+      {
+        From = "192.168.50.75/32";
+        Table = 50;
+        Priority = 100;
+      }
+    ];
+  };
+
+  # Outbound WireGuard tunnel on prl-dev-vm to OPNsense wg0 so phone Herdr/Rex
+  # reach prl-dev-vm (192.168.60.3:22) without modifying mac-work. Scoped strictly
+  # to 192.168.60.0/24 so work routing and Parallels DNS stay untouched.
+  networking.wireguard.interfaces = lib.mkIf (hostName == "prl-dev-vm") {
+    wg0 = {
+      ips = [ "192.168.60.3/32" ];
+      mtu = 1380;
+      dynamicEndpointRefreshSeconds = 60;
+      privateKeyFile = config.sops.secrets.wg_private_key.path;
+      peers = [
+        {
+          name = "chief-tui-opn";
+          publicKey = "rDfGyCM4w2oKg7e0ZOs8Msd2V7TmmjMnE2ii0FMJ9FU=";
+          presharedKeyFile = config.sops.secrets.wg_psk.path;
+          allowedIPs = [ "192.168.60.0/24" ];
+          endpoint = "wg.faragao.net:51820";
+          persistentKeepalive = 25;
+        }
+      ];
     };
   };
 
@@ -160,13 +217,11 @@
   # DNS resolver — global config on systemd-resolved
   # ============================================================================
   # The per-link DNS configured on the "10-ethernet" network only kicks
-  # in when that link is marked DefaultRoute=yes. With multiple en*
-  # interfaces (enp11s0 down, enp5s0f0 carrying the actual route),
-  # resolved sometimes lists the DNS on the wrong link, falls through
-  # to the global fallback list (Quad9/Cloudflare/Google), and queries
-  # never hit 192.168.100.2. Setting Global DNS on resolved sidesteps
-  # link-routing entirely — every lookup goes through 192.168.100.2
-  # first regardless of which link won the network match.
+  # in when that link is marked DefaultRoute=yes. On multi-NIC hosts (or
+  # when wireless is also active), resolved sometimes lists DNS on the
+  # wrong link and falls back to public resolvers instead of 192.168.100.2.
+  # Setting Global DNS on resolved sidesteps link-routing entirely — every
+  # lookup goes through 192.168.100.2 first regardless of which link won.
   services.resolved = {
     enable = true;
     settings.Resolve = lib.mkMerge [
@@ -178,6 +233,20 @@
         FallbackDNS = "9.9.9.9 1.1.1.1";
         Domains = "faragao.net";
         MulticastDNS = "no";
+      })
+      (lib.mkIf (hostName == "prl-dev-vm") {
+        # Keep positive caching but never cache negative (NODATA/NXDOMAIN)
+        # answers across host sleep/wake or VPN reconnect windows, and disable
+        # compiled-in public FallbackDNS so carrier flaps never bypass the
+        # Parallels host DNS proxy.
+        DNS = "10.211.55.1";
+        FallbackDNS = "";
+        Cache = "no-negative";
+      })
+      (lib.mkIf (hostName == "vmw-dev-vm") {
+        DNS = "192.168.150.2";
+        FallbackDNS = "";
+        Cache = "no-negative";
       })
     ];
   };
@@ -294,6 +363,9 @@
         3100
       ];
 
+    # Restrict SSH on prl-dev-vm to WireGuard wg0 only (phone peer 192.168.60.2).
+    interfaces.wg0.allowedTCPPorts = lib.optionals (hostName == "prl-dev-vm") [ 22 ];
+
     # Allowed UDP ports
     allowedUDPPorts = lib.optionals (hostName == "workstation") [
       # cursor-bridge. The VM dials out through the Mac's LAN address, which
@@ -342,4 +414,34 @@
       iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 22 -j nixos-fw-accept
     '';
   };
+
+  assertions = [
+    {
+      assertion = hostName == "workstation" || !(config.networking.wireless.networks ? faragao_mgmt);
+      message = "${hostName}: faragao_mgmt (VLAN 50) wireless config is restricted strictly to workstation.";
+    }
+  ]
+  ++ lib.optionals (isWorkMachine && isVm) [
+    {
+      assertion =
+        (enConfig ? Gateway)
+        && builtins.isString enConfig.Gateway
+        && enConfig.Gateway != ""
+        && (enConfig.DNS or [ ]) == [ enConfig.Gateway ]
+        && (enNetwork.dns or [ ]) == [ ];
+      message = "${hostName}: work VM 10-ethernet DNS must list only its hypervisor gateway so split-horizon corporate/VPN DNS never rotates onto public resolvers.";
+    }
+    {
+      assertion = (resolveSettings.DNS or null) == (enConfig.Gateway or null);
+      message = "${hostName}: services.resolved.settings.Resolve.DNS must match the hypervisor gateway (${enConfig.Gateway or "unset"}).";
+    }
+    {
+      assertion = (resolveSettings.FallbackDNS or null) == "";
+      message = "${hostName}: services.resolved.settings.Resolve.FallbackDNS must be empty to disable compiled-in public fallback resolvers.";
+    }
+    {
+      assertion = (resolveSettings.Cache or null) == "no-negative";
+      message = "${hostName}: services.resolved.settings.Resolve.Cache must be \"no-negative\" to avoid stale NODATA caching across host sleep/wake or VPN reconnects.";
+    }
+  ];
 }

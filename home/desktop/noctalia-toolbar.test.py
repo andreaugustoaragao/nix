@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import os
 import unittest
 
 
@@ -15,6 +16,133 @@ PLUGINS = pathlib.Path(__file__).with_name("noctalia-plugins") / "dms-toolbar"
 class ToolbarTests(unittest.TestCase):
     def test_recorder_states(self):
         subprocess.run([LUAU, str(PLUGINS / "recording.test.luau")], check=True)
+
+
+    def test_recorder_shared_polling_and_adaptive_interval(self):
+        host = r'''
+local values, watchers, pending, execs = {}, {}, {}, {}
+local nowMs = 100000
+local serviceUpdateInterval, serviceUpdateFn, serviceIpcFn
+local widgets = {}
+barWidget = {
+    setGlyph = function(v) widgets[#widgets].glyph = v end,
+    setText = function(v) widgets[#widgets].text = v end,
+    setColor = function(v) widgets[#widgets].color = v end,
+    setGlyphColor = function(v) widgets[#widgets].glyphColor = v end,
+    setTooltip = function(v) widgets[#widgets].tooltip = v end,
+}
+local currentRegister = "service"
+noctalia = {
+    nowMs = function() return nowMs end,
+    state = {
+        get = function(key) return values[key] end,
+        set = function(key, value)
+            values[key] = value
+            for _, cb in ipairs(watchers[key] or {}) do cb(value) end
+        end,
+        watch = function(key, cb)
+            watchers[key] = watchers[key] or {}
+            table.insert(watchers[key], cb)
+        end,
+    },
+    runAsync = function(argv, cb)
+        table.insert(execs, argv)
+        table.insert(pending, { argv = argv, cb = cb })
+        return true
+    end,
+    setUpdateInterval = function(ms)
+        if currentRegister == "service" then serviceUpdateInterval = ms end
+    end,
+    json = {
+        decode = function(raw)
+            if raw == "idle" then
+                return { status = "ready", canStartRecording = true, recordingId = "r1" }
+            elseif raw == "recording" then
+                return { status = "recording", canStartRecording = false, recordingId = "r2", startedAt = "2026-11-09T02:00:00.000Z" }
+            end
+            error("unexpected json")
+        end,
+    },
+}
+'''
+        service_src = (PLUGINS / "recorder-service.luau").read_text()
+        widget_src = (PLUGINS / "recorder.luau").read_text().replace("./recording.luau", "./recording")
+        script_body = host + "\ndo\n" + service_src + "\nserviceUpdateFn = update; serviceIpcFn = onIpc\nend\n"
+        for idx in (1, 2):
+            script_body += (
+                f"\ncurrentRegister = 'widget{idx}'\n"
+                f"table.insert(widgets, {{}})\n"
+                f"local w{idx} = {{}}\n"
+                "do\n"
+                "local barWidget = {\n"
+                f"    setGlyph = function(v) widgets[{idx}].glyph = v end,\n"
+                f"    setText = function(v) widgets[{idx}].text = v end,\n"
+                f"    setColor = function(v) widgets[{idx}].color = v end,\n"
+                f"    setGlyphColor = function(v) widgets[{idx}].glyphColor = v end,\n"
+                f"    setTooltip = function(v) widgets[{idx}].tooltip = v end,\n"
+                "}\n"
+                + widget_src
+                + f"\nw{idx}.onClick = onClick; w{idx}.update = update; w{idx}.onIpc = onIpc\nend\n"
+            )
+        assertions = r'''
+-- Before widgets subscribe, service should not poll; once subscribed, only ONE poll is launched for two bars.
+assert(serviceUpdateInterval == 2000)
+assert(#execs == 1, "expected 1 shared poll across 2 bar widgets, got " .. #execs)
+assert(execs[1][1] == "noctalia-record-call" and execs[1][2] == "status" and execs[1][3] == "--json")
+table.remove(pending, 1).cb({ exitCode = 0, stdout = "idle" })
+assert(widgets[1].text == "Rec" and widgets[2].text == "Rec")
+
+-- Idle polling slows to 10s (no poll at +2s or +8s, polls at +10s).
+nowMs = nowMs + 2000
+serviceUpdateFn()
+assert(#execs == 1, "must not poll idle after 2s")
+nowMs = nowMs + 6000
+serviceUpdateFn()
+assert(#execs == 1, "must not poll idle after 8s")
+nowMs = nowMs + 2000
+serviceUpdateFn()
+assert(#execs == 2, "must poll idle after 10s")
+
+-- Active recording speeds polling back up to 2s.
+table.remove(pending, 1).cb({ exitCode = 0, stdout = "recording" })
+assert(widgets[1].color == "error" and widgets[2].color == "error")
+nowMs = nowMs + 2000
+serviceUpdateFn()
+assert(#execs == 3, "must poll active recording after 2s")
+table.remove(pending, 1).cb({ exitCode = 0, stdout = "recording" })
+
+-- Clicking widget 1 triggers command + single shared refresh updating both widgets.
+w1.onClick()
+assert(#execs == 4 and execs[4][2] == "stop")
+assert(widgets[1].text == "Updating")
+table.remove(pending, 1).cb({ exitCode = 0 })
+assert(#execs == 5 and execs[5][2] == "status")
+table.remove(pending, 1).cb({ exitCode = 0, stdout = "idle" })
+assert(widgets[1].text == "Rec" and widgets[2].text == "Rec")
+print("Shared recorder service passed: single poller, 10s idle / 2s active, and shared click refresh.")
+
+-- Periodic poll in flight must not swallow an explicit post-click refresh (nor queue periodic ticks).
+nowMs = nowMs + 10000
+serviceUpdateFn()
+assert(#execs == 6 and execs[6][2] == "status")
+nowMs = nowMs + 10000
+serviceUpdateFn()
+assert(#execs == 6, "periodic tick must not queue while polling")
+w1.onClick()
+assert(#execs == 7 and execs[7][2] == "start")
+table.remove(pending, 2).cb({ exitCode = 0 })
+assert(#execs == 7, "queued refresh waits until in-flight poll finishes")
+table.remove(pending, 1).cb({ exitCode = 0, stdout = "idle" })
+assert(#execs == 8 and execs[8][2] == "status", "stale pre-click poll must trigger coalesced trailing refresh")
+table.remove(pending, 1).cb({ exitCode = 0, stdout = "recording" })
+assert(widgets[1].color == "error" and widgets[2].color == "error")
+'''
+        with tempfile.TemporaryDirectory(prefix="noctalia-toolbar-recorder-") as directory:
+            tmp = pathlib.Path(directory)
+            (tmp / "recording.luau").write_text((PLUGINS / "recording.luau").read_text())
+            script = tmp / "recorder_service.test.luau"
+            script.write_text(script_body + assertions)
+            subprocess.run([LUAU, str(script)], check=True)
 
     def test_volume_controls_and_queued_drag_updates(self):
         host = r'''
@@ -186,6 +314,7 @@ end
             script.write_text(host + prelude + (PLUGINS / "resources.luau").read_text() + shared + assertions)
             subprocess.run([LUAU, str(script)], check=True)
 
+    @unittest.skipIf(os.environ.get("NOCTALIA_TOOLBAR_LUAU_ONLY") == "1", "Luau-only sandbox check")
     def test_centered_console_keeps_essential_controls(self):
         toolbar = pathlib.Path(__file__).with_name("noctalia-toolbar.nix")
         expression = r'''
@@ -206,6 +335,7 @@ let
     end = cfg.bar.main.end;
     groups = cfg.bar.main.capsule_group;
     portrait = cfg.bar.main.monitor.portrait;
+    right = cfg.bar.main.monitor.right;
     third = cfg.bar.main.monitor.third;
     bands = builtins.mapAttrs (_: widget: widget.capsule_band or null) cfg.widget;
     cpu = cfg.widget.cpu;
@@ -289,12 +419,13 @@ in {
             self.assertEqual(output["end"], [])
             self.assertEqual(output["center"], ["group:console"])
             self.assertNotIn("network", output["end"])
-            for monitor in ("portrait", "third"):
+            for monitor in ("portrait", "right", "third"):
                 self.assertEqual(output[monitor]["end"], [])
                 self.assertNotIn("network", output[monitor]["end"])
                 self.assertEqual(output[monitor]["start"], [])
                 self.assertEqual(output[monitor]["center"], ["group:console"])
             self.assertEqual(output["portrait"]["match"], "DP-2")
+            self.assertEqual(output["right"]["match"], "HDMI-A-1")
             self.assertEqual(output["third"]["match"], "Virtual-3")
             self.assertEqual(
                 output["cpu"],
@@ -349,6 +480,7 @@ in {
             self.assertTrue(output["panel"]["open_near_click_control_center"])
             self.assertEqual(output["notification"], "top_center")
 
+    @unittest.skipIf(os.environ.get("NOCTALIA_TOOLBAR_LUAU_ONLY") == "1", "Luau-only sandbox check")
     def test_bar_font_is_noto_sans_medium(self):
         settings = pathlib.Path(__file__).with_name("noctalia-settings.nix")
         lock = json.loads(settings.parents[2].joinpath("flake.lock").read_text())
@@ -413,6 +545,13 @@ in {
     center = (monitor "portrait").center;
     end = (monitor "portrait").end;
     overridesPlane = builtins.any (name: builtins.hasAttr name (monitor "portrait")) planeKeys;
+  };
+  right = {
+    match = (monitor "right").match;
+    start = (monitor "right").start;
+    center = (monitor "right").center;
+    end = (monitor "right").end;
+    overridesPlane = builtins.any (name: builtins.hasAttr name (monitor "right")) planeKeys;
   };
   third = {
     match = (monitor "third").match;
@@ -534,13 +673,14 @@ in {
         self.assertEqual(rendered["end"], [])
         self.assertEqual(rendered["members"], primary)
         self.assertNotIn("network", rendered["end"])
-        for output in (rendered["portrait"], rendered["third"]):
+        for output in (rendered["portrait"], rendered["right"], rendered["third"]):
             self.assertFalse(output["overridesPlane"])
             self.assertEqual(output["start"], [])
             self.assertEqual(output["center"], ["group:console"])
             self.assertEqual(output["end"], [])
             self.assertNotIn("network", output["end"])
         self.assertEqual(rendered["portrait"]["match"], "DP-2")
+        self.assertEqual(rendered["right"]["match"], "HDMI-A-1")
         self.assertEqual(rendered["third"]["match"], "Virtual-3")
         self.assertEqual(
             rendered["cpu"],
