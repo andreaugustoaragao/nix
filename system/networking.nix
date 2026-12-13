@@ -116,18 +116,30 @@ in
         # Home network - using SOPS secret
         "FARAGAO" = {
           pskRaw = "ext:wifi_password_home";
-          priority = 10;
+          priority = if hostName == "workstation" then 1 else 10;
         };
 
         # Work network - using SOPS secret
         "FARAGAO_WORK" = {
           pskRaw = "ext:wifi_password_work";
-          priority = 1;
+          priority = if hostName == "workstation" then 5 else 1;
+        };
+      }
+      // lib.optionalAttrs (hostName == "workstation") {
+        # Hidden management network (VLAN 50, pinned 192.168.50.75) - workstation-only SOPS secret
+        "faragao_mgmt" = {
+          pskRaw = "ext:wifi_password_mgmt";
+          priority = 20;
+          hidden = true;
         };
       };
 
       # Secrets file containing SOPS secrets for wpa_supplicant
-      secretsFile = "/run/secrets/wifi_env";
+      secretsFile =
+        if hostName == "workstation" then
+          config.sops.templates."wifi_env_workstation".path
+        else
+          "/run/secrets/wifi_env";
     };
   };
 
@@ -150,6 +162,45 @@ in
     ipv6AcceptRAConfig = {
       RouteMetric = 2048;
       UseDNS = lib.mkIf (hostName == "workstation") false;
+    };
+    # On workstation, source-based routing (table 50) keeps replies to
+    # 192.168.50.75 returning via wlp12s0 -> VLAN 50 gateway even while lan0
+    # owns the lower-metric main default route.
+    routes = lib.mkIf (hostName == "workstation") [
+      {
+        Destination = "0.0.0.0/0";
+        Gateway = "_dhcp4";
+        Table = 50;
+      }
+    ];
+    routingPolicyRules = lib.mkIf (hostName == "workstation") [
+      {
+        From = "192.168.50.75/32";
+        Table = 50;
+        Priority = 100;
+      }
+    ];
+  };
+
+  # Outbound WireGuard tunnel on prl-dev-vm to OPNsense wg0 so phone Herdr/Rex
+  # reach prl-dev-vm (192.168.60.3:22) without modifying mac-work. Scoped strictly
+  # to 192.168.60.0/24 so work routing and Parallels DNS stay untouched.
+  networking.wireguard.interfaces = lib.mkIf (hostName == "prl-dev-vm") {
+    wg0 = {
+      ips = [ "192.168.60.3/32" ];
+      mtu = 1380;
+      dynamicEndpointRefreshSeconds = 60;
+      privateKeyFile = config.sops.secrets.wg_private_key.path;
+      peers = [
+        {
+          name = "chief-tui-opn";
+          publicKey = "rDfGyCM4w2oKg7e0ZOs8Msd2V7TmmjMnE2ii0FMJ9FU=";
+          presharedKeyFile = config.sops.secrets.wg_psk.path;
+          allowedIPs = [ "192.168.60.0/24" ];
+          endpoint = "wg.faragao.net:51820";
+          persistentKeepalive = 25;
+        }
+      ];
     };
   };
 
@@ -311,6 +362,9 @@ in
         # https://<hostname>.local:3100.
         3100
       ];
+
+    # Restrict SSH on prl-dev-vm to WireGuard wg0 only (phone peer 192.168.60.2).
+    interfaces.wg0.allowedTCPPorts = lib.optionals (hostName == "prl-dev-vm") [ 22 ];
 
     # Allowed UDP ports
     allowedUDPPorts = lib.optionals (hostName == "workstation") [

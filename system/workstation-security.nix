@@ -52,5 +52,15 @@ in
       assertion = !(builtins.elem "docker" config.users.users.${owner.name}.extraGroups);
       message = "Workstation development uses rootless Docker; the desktop user must not control the rootful socket.";
     }
+    {
+      assertion =
+        !(config.networking.wireless.networks ? faragao_mgmt)
+        || (
+          config.networking.wireless.secretsFile == "/run/secrets/wifi_env_workstation"
+          && (config.sops.secrets ? wifi_mgmt_env)
+          && lib.hasSuffix "/secrets/netadmin.yaml" (toString config.sops.secrets.wifi_mgmt_env.sopsFile)
+        );
+      message = "Workstation faragao_mgmt Wi-Fi must use wifi_env_workstation backed by secrets/netadmin.yaml, not shared secrets/secrets.yaml.";
+    }
   ];
 }

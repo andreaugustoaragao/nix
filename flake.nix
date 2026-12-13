@@ -1452,6 +1452,12 @@
             inherit pkgs;
             workstation = self.nixosConfigurations.workstation;
           };
+          ssh-hardening = import ./system/ssh-hardening-check.nix {
+            inherit pkgs;
+            prlDevVm = self.nixosConfigurations.prl-dev-vm;
+            workstation = self.nixosConfigurations.workstation;
+            tala = self.nixosConfigurations.tala;
+          };
           ssh-config =
             let
               wsCfg =

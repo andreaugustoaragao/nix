@@ -4,6 +4,7 @@
   lib,
   owner,
   isServer,
+  wirelessInterface ? null,
   hostName,
   ...
 }:
@@ -234,6 +235,22 @@
             mode = "0400";
           };
         }
+    // lib.optionalAttrs (hostName == "prl-dev-vm") {
+      # WireGuard mobile tunnel credentials for prl-dev-vm (encrypted strictly
+      # to *admin_key and *prl_dev_vm_key in secrets/prl-dev-vm.yaml).
+      "wg_private_key" = {
+        sopsFile = ../secrets/prl-dev-vm.yaml;
+        owner = "root";
+        group = "root";
+        mode = "0400";
+      };
+      "wg_psk" = {
+        sopsFile = ../secrets/prl-dev-vm.yaml;
+        owner = "root";
+        group = "root";
+        mode = "0400";
+      };
+    }
     // lib.optionalAttrs (isServer && hostName != "tala") {
       # ACME — Cloudflare API token for DNS-01 challenge.
       # File contents: CLOUDFLARE_DNS_API_TOKEN=<token>
@@ -309,6 +326,25 @@
         group = "users";
         mode = "0444";
         path = "/home/${owner.name}/.ssh/id_ed25519_netadmin.pub";
+      };
+      "wifi_mgmt_env" = {
+        sopsFile = ../secrets/netadmin.yaml;
+        owner = "root";
+        group = "root";
+        mode = "0400";
+      };
+    };
+    templates = lib.mkIf (hostName == "workstation" && wirelessInterface != null) {
+      "wifi_env_workstation" = {
+        owner = "wpa_supplicant";
+        group = "wpa_supplicant";
+        mode = "0400";
+        path = "/run/secrets/wifi_env_workstation";
+        restartUnits = [ "wpa_supplicant-${wirelessInterface}.service" ];
+        content = ''
+          ${config.sops.placeholder."wifi_env"}
+          ${config.sops.placeholder."wifi_mgmt_env"}
+        '';
       };
     };
   };
