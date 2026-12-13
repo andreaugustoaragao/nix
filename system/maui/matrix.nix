@@ -84,7 +84,9 @@ in
       server_name = "matrix.faragao.net";
       address = [ "127.0.0.1" ];
       port = [ 6167 ];
-      allow_federation = false;
+      # Federation is allowlisted to a single trusted peer (lab.how).
+      allow_federation = true;
+      allowed_remote_server_names = [ "^lab\\.how$" ];
       allow_encryption = true;
       allow_registration = false;
       new_user_displayname_suffix = "";
