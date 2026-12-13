@@ -1,4 +1,9 @@
-{ lib, hostName, ... }:
+{
+  lib,
+  hostName,
+  pkgs,
+  ...
+}:
 
 {
   # Auth stack temporarily skipped — sops secrets in secrets.yaml are
@@ -6,6 +11,7 @@
   # jwt_private_key and ACME can't issue without a real Cloudflare
   # token. Re-enable each module once its secret values are real.
   imports = [
+    ./pua.nix
     ./netwatch.nix
     ./backup.nix
     ./authentik.nix
@@ -21,6 +27,11 @@
   ];
 
   services.faragao-netwatch.enable = lib.mkIf (hostName == "tala") true;
+  services.faragao-pua = lib.mkIf (hostName == "tala") {
+    enable = true;
+    package = pkgs.callPackage ../../pkgs/pua/package.nix { };
+    secretsFile = ../../secrets/pua.yaml;
+  };
   services.faragao-authentik.enable = lib.mkIf (hostName == "tala") true;
   services.faragao-logging.enable = lib.mkIf (hostName == "tala") true;
 }

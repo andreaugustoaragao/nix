@@ -1,0 +1,216 @@
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{io::BufRead, path::Path, time::Duration};
+
+pub fn digest(data: impl AsRef<[u8]>) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+pub fn open(path: &Path, key: &str) -> Result<Connection> {
+    ensure!(
+        key.len() == 64 && hex::decode(key).is_ok(),
+        "expected 32-byte hex secret"
+    );
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.pragma_update(None, "key", format!("x'{key}'"))?;
+    let version: String = db.query_row("pragma cipher_version", [], |r| r.get(0))?;
+    ensure!(!version.is_empty());
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS objects(id INTEGER PRIMARY KEY,hash TEXT UNIQUE NOT NULL,body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS embeddings(obj INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,model TEXT,vector BLOB);
+ CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body,content='objects',content_rowid='id',tokenize='unicode61 remove_diacritics 2');
+ CREATE TRIGGER IF NOT EXISTS ai AFTER INSERT ON objects BEGIN INSERT INTO docs(rowid,body) VALUES(new.id,new.body); END;
+ CREATE TRIGGER IF NOT EXISTS ad AFTER DELETE ON objects BEGIN INSERT INTO docs(docs,rowid,body) VALUES('delete',old.id,old.body); END;
+ CREATE TABLE IF NOT EXISTS paths(path TEXT PRIMARY KEY,kind TEXT,source TEXT,original TEXT,obj INTEGER REFERENCES objects(id));
+ CREATE INDEX IF NOT EXISTS ref ON paths(obj);
+ CREATE TABLE IF NOT EXISTS revision(id INTEGER PRIMARY KEY CHECK(id=1),indexed INTEGER,count INTEGER);
+ CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,thread TEXT NOT NULL,asked INTEGER NOT NULL,question TEXT NOT NULL,answer TEXT,done INTEGER DEFAULT 0,due INTEGER DEFAULT 0,device TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS pending ON jobs(done,due,asked);
+ CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,thread TEXT,device TEXT,due INTEGER,kind TEXT,text TEXT);
+ CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,phrases TEXT);
+ CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY,fact TEXT UNIQUE,created INTEGER);
+ CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY,value TEXT);")?;
+    Ok(db)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    path: String,
+    kind: String,
+    source: String,
+    original: String,
+    hash: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Row(Record),
+    End { complete: usize },
+}
+
+pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<(usize, usize)> {
+    // A snapshot is published only after the exporter's completion record.
+    let tx = db.transaction()?;
+    tx.execute_batch("CREATE TEMP TABLE seen(path TEXT PRIMARY KEY) WITHOUT ROWID;")?;
+    let (mut count, mut added, mut sealed) = (0, 0, false);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if std::io::Read::take(&mut input, 16 << 20).read_line(&mut line)? == 0 {
+            break;
+        }
+        ensure!(!sealed && line.ends_with('\n'), "incomplete snapshot");
+        let record = match serde_json::from_str::<Line>(&line)? {
+            Line::End { complete } => {
+                ensure!(complete > 0 && complete == count);
+                sealed = true;
+                continue;
+            }
+            Line::Row(r) => r,
+        };
+        let r = record;
+        ensure!(
+            r.text.len() <= 2 << 20
+                && digest(&r.text) == r.hash
+                && r.original.len() == 64
+                && hex::decode(&r.original).is_ok()
+        );
+        tx.prepare_cached("INSERT INTO seen VALUES(?)")?
+            .execute([&r.path])?;
+        added += tx
+            .prepare_cached("INSERT OR IGNORE INTO objects(hash,body) VALUES(?,?)")?
+            .execute(params![r.hash, r.text])?;
+        tx.prepare_cached("INSERT INTO paths SELECT ?1,?2,?3,?4,id FROM objects WHERE hash=?5
+ ON CONFLICT(path) DO UPDATE SET kind=excluded.kind,source=excluded.source,original=excluded.original,obj=excluded.obj
+ WHERE (kind,source,original,obj) IS NOT (excluded.kind,excluded.source,excluded.original,excluded.obj)")?
+ .execute(params![r.path,r.kind,r.source,r.original,r.hash])?;
+        count += 1;
+    }
+    ensure!(sealed, "no complete snapshot");
+    tx.execute_batch(
+        "DELETE FROM paths WHERE path NOT IN (SELECT path FROM seen);
+ DELETE FROM objects WHERE NOT EXISTS(SELECT 1 FROM paths WHERE obj=objects.id);
+ DROP TABLE seen;",
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO revision VALUES(1,unixepoch(),?)",
+        [count],
+    )?;
+    tx.commit()?;
+    Ok((count, added))
+}
+#[derive(Debug, Serialize, Clone)]
+pub struct Hit {
+    pub source: String,
+    pub original: String,
+    pub kind: String,
+    pub excerpt: String,
+}
+
+pub fn search(db: &Connection, q: &str) -> Result<Vec<Hit>> {
+    let mut terms: Vec<_> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.chars().count() > 1 && s.len() < 96)
+        .map(str::to_lowercase)
+        .filter(|s| {
+            !matches!(
+                s.as_str(),
+                "the"
+                    | "find"
+                    | "my"
+                    | "for"
+                    | "and"
+                    | "what"
+                    | "was"
+                    | "from"
+                    | "this"
+                    | "that"
+                    | "where"
+                    | "me"
+                    | "de"
+                    | "da"
+                    | "do"
+                    | "para"
+                    | "por"
+                    | "uma"
+                    | "meu"
+                    | "minha"
+            )
+        })
+        .take(16)
+        .collect();
+    for group in [
+        &["geladeira", "refrigerador", "refrigerator", "fridge"][..],
+        &["fatura", "invoice"],
+        &["receipt", "recibo"],
+        &["warranty", "garantia"],
+        &["insurance", "seguro"],
+        &["flight", "voo"],
+        &["viagem", "trip"],
+    ] {
+        if terms.iter().any(|s| group.contains(&s.as_str())) {
+            terms.extend(group.iter().map(|s| s.to_string()))
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    if terms.is_empty() {
+        return Ok(vec![]);
+    }
+    let expr = terms
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let mut stmt=db.prepare_cached("WITH matches AS MATERIALIZED (SELECT rowid,snippet(docs,0,'[',']',' … ',32) AS excerpt,rank FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT 24)
+ SELECT source,original,kind,excerpt FROM matches JOIN paths ON paths.rowid=(SELECT min(rowid) FROM paths WHERE obj=matches.rowid) ORDER BY matches.rank")?;
+    let mut hits = vec![];
+    for item in stmt.query_map([expr], |r| {
+        Ok(Hit {
+            source: r.get(0)?,
+            original: r.get(1)?,
+            kind: r.get(2)?,
+            excerpt: r.get(3)?,
+        })
+    })? {
+        let mut h = item?;
+        if hits.iter().any(|v: &Hit| v.original == h.original) {
+            continue;
+        }
+        h.excerpt = h.excerpt.chars().take(600).collect();
+        hits.push(h);
+        if hits.len() == 8 {
+            break;
+        }
+    }
+    Ok(hits)
+}
+
+pub fn benchmark(db: &Connection, query: &str) -> Result<String> {
+    let hits = search(db, query)?.len();
+    let mut times = Vec::new();
+    for _ in 0..40 {
+        let start = std::time::Instant::now();
+        search(db, query)?;
+        times.push(start.elapsed().as_micros());
+    }
+    times.sort();
+    Ok(format!("hits={hits} warm_p95_us={} samples=40", times[37]))
+}
+
+pub fn check(db: &Connection) -> Result<()> {
+    let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    ensure!(integrity == "ok");
+    db.execute(
+        "INSERT INTO docs(docs,rank) VALUES('integrity-check',1)",
+        [],
+    )
+    .context("FTS integrity")?;
+    Ok(())
+}

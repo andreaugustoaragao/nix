@@ -343,6 +343,26 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
+  # Tala disables SSH forwarding. Only typed inference requests travel here.
+  systemd.user.services.pua-inference = lib.mkIf isWorkstation {
+    Unit = {
+      Description = "Local Qwen inference for Pua";
+      After = [
+        "network-online.target"
+        "local-llm.service"
+      ];
+    };
+    Service = {
+      Environment = "PATH=${lib.makeBinPath [ pkgs.openssh ]}";
+      ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference work";
+      Restart = "on-failure";
+      RestartSec = "30s";
+      NoNewPrivileges = true;
+      LimitCORE = 0;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
   # Server-side systemd unit — only on workstation. On VM hosts the
   # equivalent role is filled by mac-work's launchd LaunchAgent (see
   systemd.user.services.local-llm = lib.mkIf isWorkstation {
