@@ -1040,10 +1040,12 @@
                 hookNames = [
                   "tylerBrowserMcpPrepare"
                   "vaultV2ClientsPrepare"
+                  "cursorAtlassianMcpPrepare"
                   "codexConfig"
                   "ompConfig"
                   "vaultV2Clients"
                   "tylerBrowserMcp"
+                  "cursorAtlassianMcp"
                 ];
                 sorted = home-manager.lib.hm.dag.topoSort wsHome.home.activation;
                 orderedHooks = builtins.filter (item: builtins.elem item.name hookNames) (sorted.result or [ ]);
@@ -1085,14 +1087,15 @@
                     find "$HOME" \( -type f -o -type l \) | sort | xargs -r stat -c '%n|%i|%Y:%y|%s'
                   }
 
-                  # Boot 1: cold bootstrap runs all 6 MCP prepare/apply commands.
+                  # Boot 1: cold bootstrap runs all 8 MCP prepare/apply commands.
                   boot1="$(${activationSlice})"
-                  [ "$(printf '%s\n' "$boot1" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -eq 6 ]
+                  [ "$(printf '%s\n' "$boot1" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -eq 8 ]
 
                   # Boot 2: converges cross-client timestamps after first apply.
                   ${activationSlice} >/dev/null
                   ${vaultClientConfig}/bin/vault-v2-client-config check >/dev/null
                   jq -e '.phase == "settled"' "$XDG_STATE_HOME/tyler-browser/registrations/activation.json" >/dev/null
+                  jq -e '.phase == "settled"' "$XDG_STATE_HOME/cursor-atlassian/registrations/activation.json" >/dev/null
 
                   # Boot 3 & Boot 4: settled repeat boots must run 0 MCP commands and rewrite nothing.
                   snapshot_state > "$TMPDIR/state.before"
@@ -1116,7 +1119,8 @@
                   [ "$(printf '%s\n' "$boot5" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -gt 0 ]
                   ${vaultClientConfig}/bin/vault-v2-client-config check >/dev/null
                   jq -e '.phase == "settled"' "$XDG_STATE_HOME/tyler-browser/registrations/activation.json" >/dev/null
-                  jq -e '.mcpServers.custom.command == "echo" and .mcpServers."shared-vault" and .mcpServers."ai-task-scheduler" and .mcpServers.tyler' \
+                  jq -e '.phase == "settled"' "$XDG_STATE_HOME/cursor-atlassian/registrations/activation.json" >/dev/null
+                  jq -e '.mcpServers.custom.command == "echo" and .mcpServers."shared-vault" and .mcpServers."ai-task-scheduler" and .mcpServers.tyler and .mcpServers.atlassian.url == "https://mcp.atlassian.com/v2/mcp"' \
                     "$HOME/.cursor/mcp.json" >/dev/null
 
                   snapshot_state > "$TMPDIR/state.resettled"

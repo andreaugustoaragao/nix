@@ -512,6 +512,31 @@ class RegistrationTests(unittest.TestCase):
                 target.symlink_to(clients[2]["generated"])
                 self.assertEqual(execute(clients[2], "apply"), 0)
 
+    def test_atlassian_cursor_http_manifest_reconciles_and_preserves_other_servers(self):
+        target = self.root / "cursor-mcp.json"
+        target.write_text(json.dumps({"mcpServers": {"tyler": {"command": "tyler", "args": []}}}))
+        state = self.root / "atlassian-state"
+        manifest_path = self.root / "atlassian-manifest.json"
+        desired = {"type": "http", "url": "https://mcp.atlassian.com/v2/mcp"}
+        manifest_path.write_text(json.dumps({
+            "version": 1,
+            "name": "atlassian",
+            "clients": [{"kind": "cursor", "target": str(target), "desired": desired}],
+        }))
+        for step in ("prepare", "apply"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = configure.run(argparse.Namespace(
+                    manifest=manifest_path,
+                    state_directory=state,
+                    apply=step == "apply",
+                    prepare=step == "prepare",
+                ))
+            self.assertEqual(rc, 0)
+        written = json.loads(target.read_text())
+        self.assertEqual(written["mcpServers"]["atlassian"], desired)
+        self.assertEqual(written["mcpServers"]["tyler"], {"command": "tyler", "args": []})
+        self.assertEqual(json.loads((state / "activation.json").read_text())["phase"], "settled")
+
 
 if __name__ == "__main__":
     unittest.main()

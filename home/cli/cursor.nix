@@ -3,6 +3,7 @@
   lib,
   pkgs,
   unstable-pkgs,
+  personalOnly ? false,
   ...
 }:
 
@@ -127,6 +128,46 @@ let
   };
   hooks = pkgs.writeText "cursor-hooks.json" (builtins.toJSON hooksData);
   hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
+  pythonMcp = pkgs.python3.withPackages (ps: [
+    ps.tomlkit
+    ps.json5
+  ]);
+  atlassianMcpManifest = pkgs.writeText "cursor-atlassian-mcp-registrations.json" (
+    builtins.toJSON {
+      version = 1;
+      name = "atlassian";
+      clients = [
+        {
+          kind = "cursor";
+          target = "${config.home.homeDirectory}/.cursor/mcp.json";
+          desired =
+            if !personalOnly then
+              {
+                type = "http";
+                url = "https://mcp.atlassian.com/v2/mcp";
+              }
+            else
+              null;
+        }
+      ];
+    }
+  );
+  atlassianStateDir = "${config.xdg.stateHome}/cursor-atlassian/registrations";
+  atlassianConfigureCmd = "${lib.getExe pythonMcp} ${./shared-vault-configure.py} --manifest ${atlassianMcpManifest} --state-directory ${lib.escapeShellArg atlassianStateDir}";
+  atlassianStampFlags = tag: ''
+    ${hmStamp} \
+      --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/cursor-atlassian-mcp-settled.sha256"} \
+      --id ${lib.escapeShellArg atlassianConfigureCmd} ${
+        lib.optionalString (tag == "prepare") "--prepare-only"
+      } \
+      --store ${atlassianMcpManifest} \
+      --file ${lib.escapeShellArg atlassianStateDir} \
+      --file ${lib.escapeShellArg "${atlassianStateDir}/lock"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.cursor/mcp.json"} \
+      --file ${lib.escapeShellArg "${atlassianStateDir}/cursor.json"} \
+      --file ${lib.escapeShellArg "${atlassianStateDir}/activation.json"} \
+      -- ${atlassianConfigureCmd} --${tag}
+  '';
   configureHooks = tag: arguments: ''
     run ${hmStamp} \
       --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/cursor-hooks-${tag}.sha256"} \
@@ -166,6 +207,16 @@ in
   home.activation.cursorHooks = lib.hm.dag.entryAfter [ "linkGeneration" ] (
     configureHooks "apply" ""
   );
+  home.activation.cursorAtlassianMcpPrepare =
+    lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ]
+      ''
+        run ${atlassianStampFlags "prepare"}
+      '';
+  home.activation.cursorAtlassianMcp =
+    lib.hm.dag.entryAfter [ "linkGeneration" "vaultV2Clients" "tylerBrowserMcp" ]
+      ''
+        run ${atlassianStampFlags "apply"}
+      '';
 
   # cursor-agent stores runtime state (model picker, auth) in
   # ~/.cursor/cli-config.json. Merge requested defaults on activation so we do not
