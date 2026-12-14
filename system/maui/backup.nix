@@ -49,6 +49,11 @@ let
     text = ''
       export VW_VERSION=${lib.escapeShellArg pkgs.vaultwarden.version}
       export PALPO_LIVE=${lib.boolToString config.services.faragao-palpo.publish}
+      export MATRIX_OAUTH=${
+        lib.boolToString (
+          config.services.faragao-palpo.publish && config.services.faragao-palpo.matrixOAuth
+        )
+      }
       export MATRIX_VERSION=${
         lib.escapeShellArg (
           if config.services.faragao-palpo.publish then

@@ -11,6 +11,7 @@ let
   secret = name: config.sops.placeholder.${name};
   issuer = "https://auth.faragao.net/application/o/palpo/";
   live = config.services.faragao-palpo.publish;
+  oauth = live && config.services.faragao-palpo.matrixOAuth;
   networkRoom = live || config.services.faragao-palpo.networkRoom;
   operatorOnly = ''
     allow 127.0.0.1;
@@ -112,30 +113,52 @@ in
         [federation]
         enable = ${lib.boolToString live}
         allowed_servers = ["lab.how"]
-        [oidc]
-        enable = true
-        # Only pre-bound (issuer, subject) pairs can sign in. Authentik
-        # supplies the account UUID via openid. Email is neither requested
-        # nor used to identify, link or create a Matrix account.
-        allow_registration = false
-        require_email_verified = false
-        default_provider = "authentik"
-        sso_allowed_redirect_origins = ["https://app.element.io", "https://faragao.net"]
-        [oidc.providers.authentik]
-        display_name = "faragao.net"
-        issuer = "${issuer}"
-        client_id = "faragao-palpo"
-        client_secret = "${secret "palpo_oidc_client_secret"}"
-        redirect_uri = "https://matrix.faragao.net/_matrix/client/oidc/callback"
-        scopes = ["openid"]
+        ${
+          if oauth then
+            ''
+              [admin]
+              mas_secret = "${secret "mas_bridge"}"
+              [delegated_auth]
+              enable = true
+              issuer = "https://matrix.faragao.net/"
+              introspection_endpoint = "http://127.0.0.1:6170/oauth2/introspect"
+              introspection_cache_ttl = 10
+            ''
+          else
+            ''
+              [oidc]
+              enable = true
+              # Only pre-bound (issuer, subject) pairs can sign in. Authentik
+              # supplies the account UUID via openid. Email is neither requested
+              # nor used to identify, link or create a Matrix account.
+              allow_registration = false
+              require_email_verified = false
+              default_provider = "authentik"
+              sso_allowed_redirect_origins = ["https://app.element.io", "https://faragao.net"]
+              [oidc.providers.authentik]
+              display_name = "faragao.net"
+              issuer = "${issuer}"
+              client_id = "faragao-palpo"
+              client_secret = "${secret "palpo_oidc_client_secret"}"
+              redirect_uri = "https://matrix.faragao.net/_matrix/client/oidc/callback"
+              scopes = ["openid"]
+            ''
+        }
       '';
     };
     # Keep initiation and callback on the same host and path prefix. Palpo
     # sets a host-only session cookie scoped to /_matrix/client/oidc.
     services.nginx.virtualHosts = {
-      "faragao.net".locations."= /.well-known/matrix/client" = lib.mkIf live (wellKnown {
-        "m.homeserver".base_url = "https://matrix.faragao.net";
-      });
+      "faragao.net".locations."= /.well-known/matrix/client" = lib.mkIf live (
+        wellKnown (
+          {
+            "m.homeserver".base_url = "https://matrix.faragao.net";
+          }
+          // lib.optionalAttrs oauth {
+            "org.matrix.msc2965.authentication".issuer = "https://matrix.faragao.net/";
+          }
+        )
+      );
       "faragao.net".locations."= /.well-known/matrix/server" = lib.mkIf live (wellKnown {
         "m.server" = "matrix.faragao.net:443";
       });
@@ -171,7 +194,7 @@ in
         proxyPass = "http://127.0.0.1:6168";
         extraConfig = operatorOnly;
       };
-      "matrix.faragao.net".locations."= /_matrix/client/oidc/callback" = {
+      "matrix.faragao.net".locations."= /_matrix/client/oidc/callback" = lib.mkIf (!oauth) {
         proxyPass = if live then "http://127.0.0.1:6167" else "http://127.0.0.1:6168";
         extraConfig = "access_log off;";
       };

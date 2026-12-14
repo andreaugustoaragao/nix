@@ -156,6 +156,16 @@ in
         ${cloudflare.nginxAllowBlock}
         deny all;
       '';
+      oauth = config.services.faragao-palpo.publish && config.services.faragao-palpo.matrixOAuth;
+      authProxy = {
+        proxyPass = "http://127.0.0.1:6170";
+        recommendedProxySettings = true;
+        extraConfig = ''
+          access_log off;
+          proxy_set_header X-Forwarded-For $remote_addr;
+          ${ingress}
+        '';
+      };
       familySite = builtins.path {
         name = "faragao-family-site";
         path = ../../assets/family-chat;
@@ -173,7 +183,35 @@ in
         root = familySite;
         extraConfig = ingress;
       };
-      locations."/" = {
+      # Keep MAS administration and Palpo's internal device API off the edge.
+      # MAS owns web OAuth and the legacy login routes. Palpo still owns sync,
+      # federation, media and the family site's Matrix discovery.
+      locations."/" = lib.mkIf oauth authProxy;
+      # Palpo itself fetches this public document through the LAN address.
+      locations."= /.well-known/openid-configuration" = lib.mkIf oauth (
+        authProxy
+        // {
+          extraConfig = "allow 192.168.40.3;\n" + authProxy.extraConfig;
+        }
+      );
+      locations."~ ^/_matrix/client/(v3|r0|unstable)/(login(/sso/redirect(/[^/]*)?)?|logout|refresh)$" =
+        lib.mkIf oauth authProxy;
+      locations."~ ^/_matrix/client/(v1|unstable/org\\.matrix\\.msc2965)/auth_metadata$" =
+        lib.mkIf oauth
+          (
+            authProxy
+            // {
+              extraConfig = authProxy.extraConfig + ''
+                rewrite ^ /.well-known/openid-configuration break;
+              '';
+            }
+          );
+      locations."^~ /.well-known/matrix/" = lib.mkIf oauth {
+        proxyPass = "http://127.0.0.1:6167";
+        extraConfig = ingress;
+      };
+      locations."= /health" = lib.mkIf oauth { return = "404"; };
+      locations.${if oauth then "/_matrix/" else "/"} = {
         proxyPass = "http://127.0.0.1:6167";
         recommendedProxySettings = true;
         proxyWebsockets = true;

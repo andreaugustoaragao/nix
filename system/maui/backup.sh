@@ -30,6 +30,7 @@ fi
 run_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 overall_rc=0
 matrix_stopped=0
+oauth_stopped=0
 matrix_unit=continuwuity.service
 if [[ "${PALPO_LIVE:-false}" == true ]]; then
   matrix_unit=palpo.service
@@ -39,6 +40,10 @@ ensure_matrix_up() {
   if [[ "$matrix_stopped" == "1" ]]; then
     systemctl start "$matrix_unit" || true
     matrix_stopped=0
+  fi
+  if [[ "$oauth_stopped" == "1" ]]; then
+    systemctl start matrix-authentication-service.service || true
+    oauth_stopped=0
   fi
 }
 trap ensure_matrix_up EXIT
@@ -203,6 +208,10 @@ stage_data() {
     capture="$curr/palpo"
   fi
   rm -rf "$capture.new"
+  if [[ "${MATRIX_OAUTH:-false}" == true ]]; then
+    oauth_stopped=1
+    systemctl stop matrix-authentication-service.service || return 1
+  fi
   matrix_stopped=1
   if ! systemctl stop "$matrix_unit"; then
     stage_err="could not quiesce $matrix_unit"
@@ -217,6 +226,14 @@ stage_data() {
       ensure_matrix_up
       return 1
     fi
+    if [[ "$oauth_stopped" == "1" ]] && {
+      ! runuser -u matrixauth -- pg_dump --format=custom --no-owner --no-acl matrixauth > "$capture.new/matrixauth.dump" ||
+      ! pg_restore --list "$capture.new/matrixauth.dump" >/dev/null
+    }; then
+      stage_err="Matrix OAuth capture failed"
+      ensure_matrix_up
+      return 1
+    fi
   elif ! cp -a --reflink=always /data/services/matrix "$capture.new"; then
     stage_err="cp -a --reflink=always /data/services/matrix failed"
     ensure_matrix_up
@@ -224,10 +241,15 @@ stage_data() {
   fi
   systemctl start "$matrix_unit" || return 1
   matrix_stopped=0
+  if [[ "$oauth_stopped" == "1" ]]; then
+    systemctl start matrix-authentication-service.service || return 1
+    oauth_stopped=0
+  fi
 
   local ready=0
   for _ in $(seq 1 20); do
-    if curl -fsS --max-time 5 http://127.0.0.1:6167/_matrix/client/versions >/dev/null 2>&1; then
+    if curl -fsS --max-time 5 http://127.0.0.1:6167/_matrix/client/versions >/dev/null 2>&1 &&
+       { [[ "${MATRIX_OAUTH:-false}" != true ]] || curl -fsS --max-time 5 http://127.0.0.1:6170/.well-known/openid-configuration >/dev/null; }; then
       ready=1
       break
     fi

@@ -39,6 +39,12 @@ let
 
       services=(
         ${if config.services.faragao-palpo.publish then "palpo" else "continuwuity"}
+        ${
+          if config.services.faragao-palpo.publish && config.services.faragao-palpo.matrixOAuth then
+            "matrix-authentication-service"
+          else
+            ""
+        }
         faragao-matrix-ops
         vaultwarden
         grafana

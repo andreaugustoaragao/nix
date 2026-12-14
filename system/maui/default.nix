@@ -21,13 +21,17 @@
     ./vaultwarden.nix
     ./matrix.nix
     ./palpo.nix
+    ./matrix-auth.nix
     ./matrix-ops.nix
     ./upgrade.nix
     ./tmux.nix
     ./verify.nix
   ];
 
-  services.faragao-palpo.publish = true;
+  services.faragao-palpo = {
+    publish = true;
+    matrixOAuth = true;
+  };
 
   nix = {
     package = pkgs.nixVersions.stable;
