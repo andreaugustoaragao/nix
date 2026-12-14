@@ -13,7 +13,7 @@ let
   mobileKeyMatched =
     cfg:
     builtins.filter (
-      k: builtins.match ".*(rex@iPhone|herdr-mobile).*" k != null
+      k: builtins.match ".*(rex@iPhone|rex@iPad|herdr-mobile).*" k != null
     ) cfg.users.users.aragao.openssh.authorizedKeys.keys;
   prlMobileKeys = mobileKeyMatched prlCfg;
   renderedPrlSshdSettings = pkgs.writeText "prl-dev-vm-sshd-settings" (
@@ -45,14 +45,17 @@ assert lib.assertMsg (
   && !(builtins.elem 22 prlCfg.networking.firewall.allowedTCPPorts)
 ) "prl-dev-vm must expose SSH port 22 on wg0 without opening the default firewall port list.";
 assert lib.assertMsg (
-  builtins.length prlMobileKeys == 2 && lib.all (lib.hasPrefix ''from="192.168.60.2" '') prlMobileKeys
-) "prl-dev-vm must authorize both mobile keys strictly with from=\"192.168.60.2\".";
+  builtins.length prlMobileKeys == 4
+  && builtins.length (builtins.filter (lib.hasPrefix ''from="192.168.60.2" '') prlMobileKeys) == 2
+  && builtins.length (builtins.filter (lib.hasPrefix ''from="192.168.60.4" '') prlMobileKeys) == 2
+) "prl-dev-vm must authorize 2 mobile keys for 192.168.60.2 and 2 for 192.168.60.4.";
 assert lib.assertMsg (
   wsCfg.services.openssh.settings.AllowTcpForwarding == "no"
   && wsCfg.services.openssh.settings.AllowStreamLocalForwarding == "no"
-  && mobileKeyMatched wsCfg == [ ]
+  && builtins.length (mobileKeyMatched wsCfg) == 2
+  && lib.all (lib.hasPrefix ''from="192.168.60.4" '') (mobileKeyMatched wsCfg)
   && (wsCfg.networking.firewall.interfaces.wg0.allowedTCPPorts or [ ]) == [ ]
-) "workstation must not inherit prl-dev-vm mobile keys, forwarding rules, or wg0 SSH port.";
+) "workstation must only authorize the 2 iPad keys scoped to from=\"192.168.60.4\".";
 assert lib.assertMsg (
   talaCfg.services.openssh.settings.AllowTcpForwarding == "no"
   && talaCfg.services.openssh.settings.AllowStreamLocalForwarding == "no"
@@ -89,6 +92,8 @@ pkgs.runCommand "check-ssh-hardening"
     }
 
     check_match "user=aragao,addr=192.168.60.2,laddr=192.168.60.3,lport=22" "local" "local"
+    check_match "user=aragao,addr=192.168.60.4,laddr=192.168.60.3,lport=22" "local" "local"
+    check_match "user=aragao,addr=192.168.60.5,laddr=192.168.60.3,lport=22" "no" "no"
     check_match "user=nix-ssh,addr=10.211.55.2,laddr=10.211.55.4,lport=22" "no" "no"
     check_match "user=aragao,addr=10.211.55.2,laddr=10.211.55.4,lport=22" "no" "no"
 

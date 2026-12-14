@@ -52,7 +52,12 @@ in
       AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u /home/${owner.name}/.ssh/authorized_keys /home/${owner.name}/.ssh/id_rsa_personal.pub
     ''
     + lib.optionalString (hostName == "prl-dev-vm") ''
-      Match User ${owner.name} Address 192.168.60.2
+      Match User ${owner.name} Address 192.168.60.2,192.168.60.4
+        AllowTcpForwarding local
+        AllowStreamLocalForwarding local
+    ''
+    + lib.optionalString (hostName == "workstation") ''
+      Match User ${owner.name} Address 192.168.60.4
         AllowTcpForwarding local
         AllowStreamLocalForwarding local
     '';
@@ -64,8 +69,15 @@ in
   ]
   ++ peersPubkeys
   ++ lib.optionals (hostName == "prl-dev-vm") [
-    # Scoped strictly to prl-dev-vm from WireGuard mobile peer (192.168.60.2).
+    # Scoped strictly to prl-dev-vm from WireGuard mobile peers (192.168.60.2, 192.168.60.4).
     ''from="192.168.60.2" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBLezibaL4et8FvlvCtewe9zNsyPjzJt56eII4g1z2xS5EWKE1OOB2cGMKYehBrsSqFYsBxzvqnmebP5ffVMCfHk= rex@iPhone''
     ''from="192.168.60.2" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB3S8Cx8suwdA9YKKCMbkPeg04tobe3gbAUCEbQk+d+6 herdr-mobile''
+    ''from="192.168.60.4" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBI23XPq2VD14Lhh4THiewXfPkOkHfVyQB5Yqf7z786hqE70fLZtgh4DL2Hlr2KGXZz9q6gpXwhlvAILpuMGCfRg= rex@iPad''
+    ''from="192.168.60.4" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHP8mBFjqvz2OGdbCG1T95Y3prZ4ctlibsIrVyGWafor herdr-mobile''
+  ]
+  ++ lib.optionals (hostName == "workstation") [
+    # Scoped strictly to workstation from WireGuard iPad peer (192.168.60.4).
+    ''from="192.168.60.4" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBI23XPq2VD14Lhh4THiewXfPkOkHfVyQB5Yqf7z786hqE70fLZtgh4DL2Hlr2KGXZz9q6gpXwhlvAILpuMGCfRg= rex@iPad''
+    ''from="192.168.60.4" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHP8mBFjqvz2OGdbCG1T95Y3prZ4ctlibsIrVyGWafor herdr-mobile''
   ];
 }
