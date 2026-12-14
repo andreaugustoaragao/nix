@@ -63,6 +63,15 @@ in
     };
   };
 
+  # Pin herdr-app's Ghostty zigDeps FOD on desktop/VM hosts so weekly 7d GC
+  # does not evict it (re-fetching hits Codeberg 403 behind corporate proxies)
+  # without turning on global keep-outputs across servers and k8s guests.
+  system.extraDependencies =
+    lib.optionals (!isServer && pkgs.stdenv.hostPlatform.isLinux && herdrApp ? zigDeps)
+      [
+        herdrApp.zigDeps
+      ];
+
   # Bubble GC failures (lock contention, ENOSPC, /nix store inconsistency)
   # into the alert room. Without this you only learn the weekly GC bailed
   # by reading journalctl after disks fill.
