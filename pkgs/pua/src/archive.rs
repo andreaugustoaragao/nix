@@ -26,7 +26,11 @@ pub fn open(path: &Path, key: &str) -> Result<Connection> {
  CREATE TRIGGER IF NOT EXISTS ad AFTER DELETE ON objects BEGIN INSERT INTO docs(docs,rowid,body) VALUES('delete',old.id,old.body); END;
  CREATE TABLE IF NOT EXISTS paths(path TEXT PRIMARY KEY,kind TEXT,source TEXT,original TEXT,obj INTEGER REFERENCES objects(id));
  CREATE INDEX IF NOT EXISTS ref ON paths(obj);
+ CREATE INDEX IF NOT EXISTS original_ref ON paths(original);
+ CREATE TABLE IF NOT EXISTS originals(hash TEXT PRIMARY KEY, body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS revision(id INTEGER PRIMARY KEY CHECK(id=1),indexed INTEGER,count INTEGER);
+ CREATE TABLE IF NOT EXISTS observations(year INTEGER,kind TEXT,data TEXT);
+ CREATE INDEX IF NOT EXISTS observation_year ON observations(year,kind);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,thread TEXT NOT NULL,asked INTEGER NOT NULL,question TEXT NOT NULL,answer TEXT,done INTEGER DEFAULT 0,due INTEGER DEFAULT 0,device TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON jobs(done,due,asked);
  CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,thread TEXT,device TEXT,due INTEGER,kind TEXT,text TEXT);
@@ -45,6 +49,8 @@ struct Record {
     original: String,
     hash: String,
     text: String,
+    #[serde(default)]
+    published: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +87,16 @@ pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<(usize, us
                 && r.original.len() == 64
                 && hex::decode(&r.original).is_ok()
         );
+        if let Some(raw) = &r.published {
+            ensure!(
+                r.source == r.path
+                    && r.kind == "note"
+                    && raw.len() <= 2 << 20
+                    && digest(raw) == r.original
+            );
+            tx.prepare_cached("INSERT OR IGNORE INTO originals VALUES(?,?)")?
+                .execute(params![r.original, raw.as_bytes()])?;
+        }
         tx.prepare_cached("INSERT INTO seen VALUES(?)")?
             .execute([&r.path])?;
         added += tx
@@ -96,6 +112,7 @@ pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<(usize, us
     tx.execute_batch(
         "DELETE FROM paths WHERE path NOT IN (SELECT path FROM seen);
  DELETE FROM objects WHERE NOT EXISTS(SELECT 1 FROM paths WHERE obj=objects.id);
+ DELETE FROM originals WHERE NOT EXISTS(SELECT 1 FROM paths WHERE original=originals.hash);
  DROP TABLE seen;",
     )?;
     tx.execute(
@@ -168,6 +185,25 @@ pub fn search(db: &Connection, q: &str) -> Result<Vec<Hit>> {
         .map(|t| format!("\"{t}\""))
         .collect::<Vec<_>>()
         .join(" OR ");
+    matches(db, &expr)
+}
+
+// Tool searches use the words supplied by the model. Requiring all terms
+// avoids attributing unrelated notes to someone who shares a single name.
+pub fn lookup(db: &Connection, query: &str) -> Result<Vec<Hit>> {
+    let words = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .take(24)
+        .map(|s| format!("\"{s}\""))
+        .collect::<Vec<_>>();
+    if words.is_empty() {
+        return Ok(vec![]);
+    }
+    matches(db, &words.join(" AND "))
+}
+
+fn matches(db: &Connection, expr: &str) -> Result<Vec<Hit>> {
     let mut stmt=db.prepare_cached("WITH matches AS MATERIALIZED (SELECT rowid,snippet(docs,0,'[',']',' … ',32) AS excerpt,rank FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT 24)
  SELECT source,original,kind,excerpt FROM matches JOIN paths ON paths.rowid=(SELECT min(rowid) FROM paths WHERE obj=matches.rowid) ORDER BY matches.rank")?;
     let mut hits = vec![];
@@ -213,4 +249,45 @@ pub fn check(db: &Connection) -> Result<()> {
     )
     .context("FTS integrity")?;
     Ok(())
+}
+
+/// One-time enrollment. Copy only catalog tables from a sealed, locally
+/// approved pilot. Matrix state, schedules, memory and jobs stay independent.
+pub fn activate(db: &mut Connection, dir: &Path, key: &str) -> Result<bool> {
+    let staged = dir.join("pilot/archive.db");
+    if !staged.is_file()
+        || db.query_row("SELECT EXISTS(SELECT 1 FROM revision)", [], |r| {
+            r.get::<_, bool>(0)
+        })?
+    {
+        return Ok(false);
+    }
+    db.execute(
+        "ATTACH DATABASE ?1 AS pilot KEY ?2",
+        params![staged.to_str().context("path")?, format!("x'{key}'")],
+    )?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let allowed: bool = tx.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM main.revision)
+        AND NOT EXISTS(SELECT 1 FROM main.paths)
+        AND NOT EXISTS(SELECT 1 FROM main.objects)
+        AND EXISTS(SELECT 1 FROM pilot.revision WHERE id=1 AND count>0
+            AND count=(SELECT count(*) FROM pilot.paths))
+        AND NOT EXISTS(SELECT 1 FROM pilot.paths p LEFT JOIN pilot.originals f ON f.hash=p.original
+                       WHERE p.kind!='note' OR f.hash IS NULL OR p.source!=p.path)",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(allowed, "invalid staged catalog");
+    tx.execute_batch(
+        "INSERT INTO main.objects(id,hash,body) SELECT id,hash,body FROM pilot.objects;
+        INSERT INTO main.paths SELECT * FROM pilot.paths;
+        INSERT INTO main.originals SELECT * FROM pilot.originals;
+        INSERT INTO main.embeddings SELECT * FROM pilot.embeddings;
+        INSERT INTO main.revision SELECT * FROM pilot.revision;",
+    )?;
+    check(&tx)?;
+    tx.commit()?;
+    db.execute_batch("DETACH DATABASE pilot")?;
+    Ok(true)
 }

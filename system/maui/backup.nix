@@ -40,6 +40,7 @@ let
       pkgs.jq
       pkgs.rclone
       pkgs.restic
+      config.services.postgresql.package
       pkgs.rsync
       pkgs.sqlite
       pkgs.systemd
@@ -47,7 +48,15 @@ let
     ];
     text = ''
       export VW_VERSION=${lib.escapeShellArg pkgs.vaultwarden.version}
-      export MATRIX_VERSION=${lib.escapeShellArg pkgs.matrix-continuwuity.version}
+      export PALPO_LIVE=${lib.boolToString config.services.faragao-palpo.publish}
+      export MATRIX_VERSION=${
+        lib.escapeShellArg (
+          if config.services.faragao-palpo.publish then
+            (pkgs.callPackage ../../pkgs/palpo.nix { }).version
+          else
+            pkgs.matrix-continuwuity.version
+        )
+      }
       export GRAFANA_VERSION=${lib.escapeShellArg pkgs.grafana.version}
       ${builtins.readFile ./backup.sh}
     '';
@@ -136,7 +145,7 @@ in
       "network-online.target"
       "data.mount"
       "vaultwarden.service"
-      "continuwuity.service"
+      (if config.services.faragao-palpo.publish then "palpo.service" else "continuwuity.service")
       "grafana.service"
     ];
     wants = [ "network-online.target" ];

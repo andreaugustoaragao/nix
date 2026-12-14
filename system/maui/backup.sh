@@ -30,10 +30,14 @@ fi
 run_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 overall_rc=0
 matrix_stopped=0
+matrix_unit=continuwuity.service
+if [[ "${PALPO_LIVE:-false}" == true ]]; then
+  matrix_unit=palpo.service
+fi
 
 ensure_matrix_up() {
   if [[ "$matrix_stopped" == "1" ]]; then
-    systemctl start continuwuity.service || true
+    systemctl start "$matrix_unit" || true
     matrix_stopped=0
   fi
 }
@@ -193,16 +197,32 @@ stage_data() {
   rm -rf "$curr/matrix-ops"
   mv "$curr/matrix-ops.new" "$curr/matrix-ops"
 
-  # Matrix Continuwuity RocksDB consistent CoW Btrfs reflink (~1-2s stop -> reflink -> start)
-  rm -rf "$curr/matrix.new"
+  # Keep the previous capture until the new backend has restarted and passed readiness.
+  local capture="$curr/matrix"
+  if [[ "$matrix_unit" == palpo.service ]]; then
+    capture="$curr/palpo"
+  fi
+  rm -rf "$capture.new"
   matrix_stopped=1
-  systemctl stop continuwuity.service
-  if ! cp -a --reflink=always /data/services/matrix "$curr/matrix.new"; then
+  if ! systemctl stop "$matrix_unit"; then
+    stage_err="could not quiesce $matrix_unit"
+    return 1
+  fi
+  if [[ "$matrix_unit" == palpo.service ]]; then
+    if ! install -d -m 0700 "$capture.new" ||
+       ! runuser -u palpo -- pg_dump --format=custom --no-owner --no-acl palpo > "$capture.new/palpo.dump" ||
+       ! pg_restore --list "$capture.new/palpo.dump" >/dev/null ||
+       ! cp -a --reflink=always /data/services/palpo "$capture.new/files"; then
+      stage_err="Palpo SQL or media capture failed"
+      ensure_matrix_up
+      return 1
+    fi
+  elif ! cp -a --reflink=always /data/services/matrix "$capture.new"; then
     stage_err="cp -a --reflink=always /data/services/matrix failed"
     ensure_matrix_up
     return 1
   fi
-  systemctl start continuwuity.service
+  systemctl start "$matrix_unit" || return 1
   matrix_stopped=0
 
   local ready=0
@@ -214,11 +234,11 @@ stage_data() {
     sleep 1
   done
   if [[ "$ready" != "1" ]]; then
-    stage_err="continuwuity did not become healthy within 20s after Btrfs CoW capture"
+    stage_err="$matrix_unit did not become healthy within 20s after Btrfs CoW capture"
     return 1
   fi
-  rm -rf "$curr/matrix"
-  mv "$curr/matrix.new" "$curr/matrix"
+  rm -rf "$capture"
+  mv "$capture.new" "$capture" || return 1
 
   local nix_build
   nix_build="$(awk -F= '/^BUILD_ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release || echo unknown)"
@@ -226,14 +246,15 @@ stage_data() {
     --arg ts "$run_ts" \
     --arg nixos "$nix_build" \
     --arg vw "${VW_VERSION:-pinned}" \
+    --arg backend "$matrix_unit" \
     --arg matrix "${MATRIX_VERSION:-pinned}" \
     --arg grafana "${GRAFANA_VERSION:-pinned}" \
-    '{host:"maui", created_at:$ts, nixos_build:$nixos, vaultwarden_version:$vw, continuwuity_version:$matrix, grafana_version:$grafana, sqlite_integrity_ok:true}' > "$curr/manifest.json"
+    '{host:"maui", created_at:$ts, nixos_build:$nixos, vaultwarden_version:$vw, grafana_version:$grafana, sqlite_integrity_ok:true} + (if $backend == "palpo.service" then {palpo_version:$matrix} else {continuwuity_version:$matrix} end)' > "$curr/manifest.json"
   chmod 0600 "$curr/manifest.json"
 }
 
 if ! stage_data; then
-  rm -rf "$curr/vaultwarden.new" "$curr/grafana.new" "$curr/matrix-ops.new" "$curr/matrix.new" 2>/dev/null || true
+  rm -rf "$curr/vaultwarden.new" "$curr/grafana.new" "$curr/matrix-ops.new" "$curr/matrix.new" "$curr/palpo.new" 2>/dev/null || true
   update_job_status "teka" "teka" false "${stage_err:-staging failed}" "" 0 0 0
   update_job_status "r2" "r2" false "${stage_err:-staging failed}" "" 0 0 0
   write_prom

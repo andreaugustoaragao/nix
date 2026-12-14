@@ -256,7 +256,7 @@ func (b *Bot) incCmd(cmd, res string) {
 }
 
 func (b *Bot) cmdHelp() (string, string) {
-	plain := strings.TrimSpace(`faragao.net ChatOps Commands (#ops-console)
+	plain := strings.TrimSpace(`Network commands
 
 Read-only (Phase B):
   !help
@@ -280,7 +280,7 @@ Out of scope (SSH + ./bin/netctl only): OPNsense, tamatoa switch, NixOS switches
 	if b.Ask != nil {
 		plain += "\n\nAsk naturally in any Ops room. Say “Search the web for …” for public sources. Use !watch 1h <question>, !stop, or !packages in Changes."
 	}
-	h := `<strong>faragao.net ChatOps Commands</strong> (<code>#ops-console</code>)<br/>` +
+	h := `<strong>Network commands</strong><br/>` +
 		`<pre><code>` + html.EscapeString(plain) + `</code></pre>`
 	return plain, h
 }

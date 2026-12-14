@@ -9,24 +9,38 @@ use matrix_sdk::{
     config::SyncSettings,
     deserialized_responses::{EncryptionInfo, VerificationState},
     ruma::{
-        OwnedRoomId,
+        OwnedRoomId, UserId,
         api::client::membership::joined_members,
         events::{
             relation::Thread,
-            room::message::{
-                MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
-            },
+            room::message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
         },
         user_id,
     },
 };
 use matrix_sdk_crypto::CollectStrategy;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{env, fs, path::PathBuf, sync::Arc, time::Duration};
-const BOT: &str = "@pua-archive:matrix.faragao.net";
-const OWNER: &str = "@andre:matrix.faragao.net";
+
+// The encrypted session selects one exact pair. Never accept the owner
+// from one homeserver in a room on the other during migration.
+fn identities(bot: &str) -> Result<(&'static UserId, &'static UserId)> {
+    match bot {
+        "@pua-archive:faragao.net" => Ok((
+            user_id!("@pua-archive:faragao.net"),
+            user_id!("@andre:faragao.net"),
+        )),
+        "@pua-archive:matrix.faragao.net" => Ok((
+            user_id!("@pua-archive:matrix.faragao.net"),
+            user_id!("@andre:matrix.faragao.net"),
+        )),
+        _ => anyhow::bail!("unexpected archive account"),
+    }
+}
 
 struct Policy {
+    bot: &'static UserId,
+    owner: &'static UserId,
     room: OwnedRoomId,
     pin: String,
     dir: PathBuf,
@@ -42,7 +56,7 @@ impl Policy {
             room.state() == RoomState::Joined
                 && room.latest_encryption_state().await?.is_encrypted()
         );
-        let owner = user_id!("@andre:matrix.faragao.net");
+        let owner = self.owner;
         let identity = client
             .encryption()
             .get_user_identity(owner)
@@ -73,11 +87,7 @@ impl Policy {
             .send(joined_members::v3::Request::new(self.room.clone()))
             .await?
             .joined;
-        ensure!(
-            joined.len() == 2
-                && joined.contains_key(owner)
-                && joined.contains_key(user_id!("@pua-archive:matrix.faragao.net"))
-        );
+        ensure!(joined.len() == 2 && joined.contains_key(owner) && joined.contains_key(self.bot));
         Ok(room)
     }
 }
@@ -88,7 +98,7 @@ async fn receive(
     info: Option<EncryptionInfo>,
     p: Arc<Policy>,
 ) -> Result<()> {
-    if room.room_id() != p.room || ev.sender.as_str() != OWNER {
+    if room.room_id() != p.room || ev.sender.as_str() != p.owner.as_str() {
         return Ok(());
     }
     let Some(info) = info else { return Ok(()) };
@@ -117,16 +127,34 @@ async fn receive(
         device,
         answer: None,
     };
-    if agent::admit(&p.db()?, &job)? {
+    let mut db = p.db()?;
+    if job.question.trim() == "!status" {
+        archive::activate(&mut db, &p.dir, &p.key)?;
+    }
+    if agent::admit(&db, &job)? {
         let _ = r.typing_notice(true).await;
     }
     Ok(())
 }
-async fn original(db: &Connection, prefix: &str) -> Result<(String, Vec<u8>)> {
+pub(crate) async fn original(db: &Connection, prefix: &str) -> Result<(String, Vec<u8>)> {
     ensure!(prefix.len() == 16 && hex::decode(prefix).is_ok());
     let (hash,source):(String,String)=db.query_row(
         "SELECT original,source FROM paths WHERE substr(original,1,16)=? GROUP BY substr(original,1,16) HAVING count(distinct original)=1",
         [prefix],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let name = std::path::Path::new(&source)
+        .file_name()
+        .context("file")?
+        .to_string_lossy()
+        .to_string();
+    if let Some(data) = db
+        .query_row("SELECT body FROM originals WHERE hash=?", [&hash], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .optional()?
+    {
+        ensure!(data.len() <= 2 << 20 && archive::digest(&data) == hash);
+        return Ok((name, data));
+    }
     let http = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -145,11 +173,6 @@ async fn original(db: &Connection, prefix: &str) -> Result<(String, Vec<u8>)> {
         data.extend_from_slice(&bytes);
     }
     ensure!(archive::digest(&data) == hash);
-    let name = std::path::Path::new(&source)
-        .file_name()
-        .context("file")?
-        .to_string_lossy()
-        .to_string();
     Ok((name, data))
 }
 async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Result<()> {
@@ -198,8 +221,7 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
     if !pending {
         return Ok(());
     }
-    let mut content =
-        RoomMessageEventContent::text_plain(answer.chars().take(11500).collect::<String>());
+    let mut content = crate::rich::message(&answer);
     content.relates_to = Some(Relation::Thread(Thread::reply(
         job.thread.parse()?,
         job.id.strip_prefix("notice:").unwrap_or(&job.id).parse()?,
@@ -211,15 +233,17 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
     Ok(())
 }
 pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
+    let session: MatrixSession = serde_json::from_slice(&fs::read(env::var("PUA_SESSION_FILE")?)?)?;
+    let (bot, owner) = identities(session.meta.user_id.as_str())?;
     let policy = Arc::new(Policy {
+        bot,
+        owner,
         room: env::var("PUA_ROOM")?.parse()?,
         pin: env::var("PUA_OWNER_MASTER")?,
         dir,
         key,
     });
     ensure!(policy.pin.len() == 43);
-    let session: MatrixSession = serde_json::from_slice(&fs::read(env::var("PUA_SESSION_FILE")?)?)?;
-    ensure!(session.meta.user_id.as_str() == BOT);
     let client = Client::builder()
         .homeserver_url("https://matrix.faragao.net")
         .with_room_key_recipient_strategy(CollectStrategy::OnlyTrustedDevices)
@@ -233,7 +257,7 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
             .await?;
         let identity = client
             .encryption()
-            .get_user_identity(user_id!("@andre:matrix.faragao.net"))
+            .get_user_identity(policy.owner)
             .await?
             .context("identity")?;
         ensure!(
@@ -282,4 +306,16 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
         Ok::<(), anyhow::Error>(())
     };
     tokio::select! {r=sync=>Ok(r?),r=work=>r}
+}
+
+#[test]
+fn exact_server_pairs() {
+    for domain in ["matrix.faragao.net", "faragao.net"] {
+        let id = format!("@pua-archive:{domain}");
+        let (bot, owner) = identities(&id).unwrap();
+        assert_eq!(bot.as_str(), id);
+        assert_eq!(owner.as_str(), format!("@andre:{domain}"));
+    }
+    assert!(identities("@pua-archive:other.invalid").is_err());
+    assert!(identities("@other:faragao.net").is_err());
 }

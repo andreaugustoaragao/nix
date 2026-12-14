@@ -43,7 +43,7 @@ let
     body=$(${pkgs.jq}/bin/jq -n --arg body "$msg" '{msgtype:"m.text",body:$body}')
 
     exec ${pkgs.curl}/bin/curl -fsS --retry 3 --max-time 15 -X PUT \
-      "http://127.0.0.1:6167/_matrix/client/v3/rooms/$room/send/m.room.message/$txn" \
+      "${config.systemd.services.faragao-matrix-ops.environment.MATRIX_HOMESERVER_URL}/_matrix/client/v3/rooms/$room/send/m.room.message/$txn" \
       -H "Authorization: Bearer $token" \
       -H "Content-Type: application/json" \
       -d "$body"
@@ -79,7 +79,7 @@ in
   ];
 
   services.matrix-continuwuity = {
-    enable = true;
+    enable = !config.services.faragao-palpo.publish;
     settings.global = {
       server_name = "matrix.faragao.net";
       address = [ "127.0.0.1" ];
@@ -109,7 +109,7 @@ in
   };
 
   systemd.services = {
-    continuwuity = {
+    continuwuity = lib.mkIf (!config.services.faragao-palpo.publish) {
       after = [
         "data.mount"
         "nginx.service"

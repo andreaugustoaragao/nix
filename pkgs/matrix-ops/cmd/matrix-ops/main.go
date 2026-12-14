@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -157,7 +158,11 @@ func runServe() error {
 	go watcher.Run(ctx)
 	rooms := []string{cfg.ConsoleRoomID}
 	if os.Getenv("MATRIX_OPS_ASK") == "1" {
-		rooms = append(rooms, cfg.AlertsRoomID, cfg.BriefingsRoomID, cfg.ChangesRoomID)
+		for _, id := range []string{cfg.AlertsRoomID, cfg.BriefingsRoomID, cfg.ChangesRoomID} {
+			if !slices.Contains(rooms, id) {
+				rooms = append(rooms, id)
+			}
+		}
 		bot.Ask = chatops.NewAssistant(ctx, rooms)
 		go bot.Ask.RunTyping(mx, botMXID)
 		go bot.Ask.Serve(bot, mx)

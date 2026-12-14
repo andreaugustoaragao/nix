@@ -113,3 +113,45 @@ func (c *Client) VerifyPreview(ctx context.Context, key, room, bot string) bool 
 	match := chartSrc.FindStringSubmatch(p.HTML)
 	return len(match) == 2 && strings.Contains(p.HTML, "<details>") && c.verifyPNG(ctx, html.UnescapeString(match[1]), 1200, 810, 0)
 }
+
+// VerifyNetwork tests one dedicated room without depending on event IDs
+// from a previous homeserver or sending a synthetic alert.
+func (c *Client) VerifyNetwork(ctx context.Context, room, bot, operator string) bool {
+	if room == "" || bot == "" || operator == "" || bot == operator {
+		return false
+	}
+	var events []struct {
+		Type    string `json:"type"`
+		Key     string `json:"state_key"`
+		Content struct {
+			Federate   *bool  `json:"m.federate"`
+			Rule       string `json:"join_rule"`
+			Membership string `json:"membership"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(c.readCheck(ctx, "/_matrix/client/v3/rooms/"+url.PathEscape(room)+"/state", 1<<20), &events) != nil {
+		return false
+	}
+	var isolated, private, agent, owner bool
+	for _, e := range events {
+		switch e.Type {
+		case "m.room.create":
+			isolated = e.Content.Federate != nil && !*e.Content.Federate
+		case "m.room.join_rules":
+			private = e.Content.Rule == "invite"
+		case "m.room.encryption":
+			return false // The Ops client cannot process ciphertext.
+		case "m.room.member":
+			if e.Content.Membership == "join" || e.Content.Membership == "invite" {
+				if e.Key == bot {
+					agent = e.Content.Membership == "join"
+				} else if e.Key == operator {
+					owner = e.Content.Membership == "join"
+				} else {
+					return false
+				}
+			}
+		}
+	}
+	return isolated && private && agent && owner
+}

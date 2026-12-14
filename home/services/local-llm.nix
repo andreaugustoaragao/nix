@@ -343,6 +343,34 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
+  # Optional, bounded CPU search. Missing weights leave keyword search intact.
+  systemd.user.services.pua-embedding = lib.mkIf isWorkstation {
+    Unit = {
+      Description = "Pua multilingual archive embeddings on CPU";
+      ConditionPathExists = "%h/.cache/pua/qwen3-q8.gguf";
+    };
+    Service = {
+      ExecStart = lib.concatStringsSep " " [
+        "${llamaCpp}/bin/llama-server"
+        "--model %h/.cache/pua/qwen3-q8.gguf"
+        "--embedding --pooling last --device none --gpu-layers 0"
+        "--threads 3 --ctx-size 1024 --parallel 1"
+        "--sleep-idle-seconds 120 --host 127.0.0.1 --port 18972"
+        "--no-webui --log-disable"
+      ];
+      Nice = 15;
+      CPUQuota = "300%";
+      MemoryMax = "1400M";
+      NoNewPrivileges = true;
+      StandardOutput = "null";
+      StandardError = "null";
+      LimitCORE = 0;
+      Restart = "on-failure";
+      RestartSec = "30s";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
   # Tala disables SSH forwarding. Only typed inference requests travel here.
   systemd.user.services.pua-inference = lib.mkIf isWorkstation {
     Unit = {

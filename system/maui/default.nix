@@ -20,11 +20,14 @@
     ./snmp.nix
     ./vaultwarden.nix
     ./matrix.nix
+    ./palpo.nix
     ./matrix-ops.nix
     ./upgrade.nix
     ./tmux.nix
     ./verify.nix
   ];
+
+  services.faragao-palpo.publish = true;
 
   nix = {
     package = pkgs.nixVersions.stable;

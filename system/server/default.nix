@@ -29,6 +29,7 @@
   services.faragao-netwatch.enable = lib.mkIf (hostName == "tala") true;
   services.faragao-pua = lib.mkIf (hostName == "tala") {
     enable = true;
+    palpo = true;
     package = pkgs.callPackage ../../pkgs/pua/package.nix { };
     secretsFile = ../../secrets/pua.yaml;
   };

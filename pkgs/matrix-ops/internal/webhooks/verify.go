@@ -40,8 +40,12 @@ func (s *Server) verifyUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	checks := map[string]bool{}
-	for k, room := range map[string]string{"alerts": s.AlertsRoomID, "briefings": s.BriefingsRoomID, "console": s.ConsoleRoomID, "changes": s.ChangesRoomID} {
-		checks[k] = mx.VerifyPreview(ctx, k, room, bot)
+	if s.ConsoleRoomID == s.AlertsRoomID && s.ConsoleRoomID == s.ChangesRoomID && s.ConsoleRoomID == s.BriefingsRoomID {
+		checks["network-room"] = mx.VerifyNetwork(ctx, s.ConsoleRoomID, bot, s.AllowedUser)
+	} else {
+		for k, room := range map[string]string{"alerts": s.AlertsRoomID, "briefings": s.BriefingsRoomID, "console": s.ConsoleRoomID, "changes": s.ChangesRoomID} {
+			checks[k] = mx.VerifyPreview(ctx, k, room, bot)
+		}
 	}
 	sample := cards.Table(cards.Row{Name: "<test>", Value: "OK", State: cards.Good})
 	checks["cards"] = strings.Contains(sample, "<table>") && strings.Contains(sample, "&lt;test&gt;") && strings.Contains(sample, "data-mx-color") && strings.Contains(cards.Upgrade("maui", "test", "<diff>"), "<details><summary>Package changes</summary><pre>&lt;diff&gt;")

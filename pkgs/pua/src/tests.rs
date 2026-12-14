@@ -76,8 +76,19 @@ fn durable_queue() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires workstation llama.cpp; synthetic data only"]
 fn local_inference() -> anyhow::Result<()> {
-    let text=tokio::runtime::Runtime::new()?.block_on(agent::inference("Answer the question from the supplied record using only a number.",json!({"question":"When was this synthetic invoice issued?","evidence":"Fatura emitida em 2019."})))?;
-    assert!(text.contains("2019"));
+    let reply = tokio::runtime::Runtime::new()?.block_on(agent::chat(
+        &[
+            json!({"role":"system","content":"Answer with the year only."}),
+            json!({"role":"user","content":"Fatura emitida em 2019. When was it issued?"}),
+        ],
+        &[],
+    ))?;
+    assert!(
+        reply["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("2019")
+    );
     Ok(())
 }
 
@@ -173,5 +184,234 @@ fn semantic_bilingual() -> anyhow::Result<()> {
     let results = rt.block_on(crate::semantic::nearest(&db, q))?;
     println!("four-document pilot query {:?}", start.elapsed());
     assert_eq!(results[0].source, "0");
+    Ok(())
+}
+
+#[test]
+fn original_permissions() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut db = open(&temp.path().join("test"), &"ab".repeat(32))?;
+    let record = |raw: &str, hash: &str| {
+        format!(
+            "{}\n{{\"complete\":1}}\n",
+            json!({"path":"n.md","source":"n.md","kind":"note","hash":digest("sample"),"text":"sample","original":hash,"published":raw})
+        )
+    };
+    let raw = "---\nid: example\n---\nsample";
+    let hash = digest(raw);
+    import(&mut db, record(raw, &hash).as_bytes())?;
+    assert!(import(&mut db, record("wrong", &hash).as_bytes()).is_err());
+    let rt = tokio::runtime::Runtime::new()?;
+    assert_eq!(
+        rt.block_on(crate::matrix::original(&db, &hash[..16]))?.1,
+        raw.as_bytes()
+    );
+    import(&mut db, record("other", &digest("other")).as_bytes())?;
+    assert!(
+        rt.block_on(crate::matrix::original(&db, &hash[..16]))
+            .is_err()
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM originals", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn staged_enrollment_is_atomic_and_once_only() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let key = "cd".repeat(32);
+    let mut live = open(&dir.path().join("archive.db"), &key)?;
+    agent::admit(&live, &job("existing", "!memory"))?;
+    assert!(!activate(&mut live, dir.path(), &key)?);
+    std::fs::create_dir(dir.path().join("pilot"))?;
+    let path = dir.path().join("pilot/archive.db");
+    let mut staged = open(&path, &key)?;
+    let data = format!(
+        "{}\n{{\"complete\":1}}\n",
+        json!({"path":"file","source":"file","kind":"note","text":"geladeira","hash":digest("geladeira"),"original":digest("example"),"published":"example"})
+    );
+    import(&mut staged, data.as_bytes())?;
+    agent::admit(&staged, &job("foreign", "!memory"))?;
+    staged.execute(
+        "INSERT INTO embeddings SELECT id,'test',x'00' FROM objects",
+        [],
+    )?;
+    drop(staged);
+    assert!(activate(&mut live, dir.path(), &key)?);
+    assert_eq!(search(&live, "refrigerator")?.len(), 1);
+    assert_eq!(
+        live.query_row("SELECT count(*) FROM embeddings", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(
+        live.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(agent::next(&live)?.unwrap().id, "existing");
+    assert!(!activate(&mut live, dir.path(), &key)?);
+    Ok(())
+}
+
+#[test]
+fn help_and_conversation_are_not_result_lists() -> anyhow::Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    for q in ["!help", "!ajuda"] {
+        let reply = agent::local_command(&db, &job("id", q))?.unwrap();
+        assert!(reply.contains("!search") && reply.chars().count() < 450);
+    }
+    for q in [
+        "What can you do for me?",
+        "Hey Pua, what can you do with my notes?",
+        "O que você pode fazer por mim?",
+        "What do you know about a person?",
+    ] {
+        assert!(agent::local_command(&db, &job("id", q))?.is_none());
+    }
+    let hit = Hit {
+        source: "private/path".into(),
+        original: digest("sample"),
+        kind: "note".into(),
+        excerpt: "sensitive excerpt".into(),
+    };
+    let hits = vec![hit];
+    assert_eq!(agent::compose("Hi!", &hits, false), "Hi!");
+    let reply = agent::compose("A relevant answer [1].", &hits, false);
+    assert!(
+        reply.contains("!file ")
+            && !reply.contains("private/path")
+            && !reply.contains("sensitive excerpt")
+    );
+    assert!(agent::references(&hits).contains("sensitive excerpt"));
+    assert!(
+        agent::compose(&"é ".repeat(1500), &hits, false)
+            .chars()
+            .count()
+            <= 1050
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "synthetic local Qwen and sandbox integration"]
+async fn local_code() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = open(&tmp.path().join("code"), &"ac".repeat(32))?;
+    let mut input = String::new();
+    for (id, dir, kind) in [
+        (1, "outgoing", "call"),
+        (1, "outgoing", "message"),
+        (2, "outgoing", "message"),
+        (3, "incoming", "message"),
+    ] {
+        input.push_str(&format!(
+            "{}\n",
+            json!({"kind":kind,"peer":format!("{id:024x}"),"direction":dir,"date":"2018-05-03"})
+        ));
+    }
+    input.push_str(
+        "{\"kind\":\"calendar\",\"date\":\"2018\",\"city\":\"Lisbon\"}\n{\"complete\":5}\n",
+    );
+    crate::activity::import(&mut db, input.as_bytes())?;
+    let j = job("probe", "How many people did I contact in 2018?");
+    agent::admit(&db, &j)?;
+    let result = agent::answer(&db, &j).await?.unwrap();
+    println!("Synthetic contact test: {result}");
+    let saved: String = db.query_row("SELECT phrases FROM plans WHERE id='probe'", [], |r| {
+        r.get(0)
+    })?;
+    assert!(saved.contains("outgoing") && saved.contains("peer"));
+    assert!(
+        result
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|s| s == "2" || s == "two")
+    );
+    let j = job(
+        "probe2",
+        "Which cities show up in my 2018 calendar? Compare that to my travel notes.",
+    );
+    agent::admit(&db, &j)?;
+    let result = agent::answer(&db, &j).await?.unwrap();
+    println!("Synthetic multi-tool test: {result}");
+    assert!(result.contains("Lisbon"));
+    Ok(())
+}
+
+#[test]
+fn sealed_activity() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = open(&tmp.path().join("activity"), &"ab".repeat(32))?;
+    let input = "{\"kind\":\"calendar\",\"date\":\"2018\",\"city\":\"Lisbon\"}\n";
+    assert_eq!(
+        crate::activity::import(&mut db, format!("{input}{{\"complete\":1}}\n").as_bytes())?,
+        1
+    );
+    assert!(crate::activity::import(&mut db, input.as_bytes()).is_err());
+    assert!(crate::activity::import(&mut db, input.replace("city", "email").as_bytes()).is_err());
+    assert_eq!(crate::activity::read(&db, &[2018])?.len(), 1);
+    assert!(crate::activity::read(&db, &[2019])?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "synthetic workstation chat and lookup"]
+async fn local_conversation() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = open(&tmp.path().join("chat"), &"23".repeat(32))?;
+    let mut data = String::new();
+    for (i, text) in [
+        "Hugo Estrela led the violet canoe project.",
+        "Hugo Green built a railway.",
+        "Rita Estrela painted landscapes.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        data.push_str(&format!("{}\n",json!({"path":format!("f{i}"),"source":"test","kind":"note","text":text,"hash":digest(text),"original":digest(text)})));
+    }
+    data.push_str("{\"complete\":3}\n");
+    import(&mut db, data.as_bytes())?;
+    assert_eq!(lookup(&db, "Hugo Estrela")?.len(), 1);
+    for (id, q) in [
+        ("who", "What information do you have about Hugo Estrela?"),
+        (
+            "unknown",
+            "What information do you have about Linnea Ulund?",
+        ),
+        ("chat", "What can you do for me?"),
+        (
+            "general",
+            "Can you rewrite 'The dog ran fast' in the present tense?",
+        ),
+    ] {
+        let j = job(id, q);
+        agent::admit(&db, &j)?;
+        let reply = agent::answer(&db, &j).await?.unwrap();
+        println!("Synthetic {id}: {reply}");
+        let called: bool =
+            db.query_row("SELECT EXISTS(SELECT 1 FROM plans WHERE id=?)", [id], |r| {
+                r.get(0)
+            })?;
+        let lower = reply.to_lowercase();
+        assert!(
+            !lower.contains("date range")
+                && !lower.contains("smaller comparison")
+                && !lower.contains("couldn’t finish")
+                && !lower.contains("couldn’t complete")
+        );
+        match id {
+            "who" => assert!(
+                called
+                    && lower.contains("canoe")
+                    && !lower.contains("railway")
+                    && !lower.contains("landscape")
+            ),
+            "unknown" => assert!(called && !lower.contains("canoe")),
+            "general" => assert!(!called && lower.contains("runs")),
+            _ => assert!(!called && reply.len() < 1200),
+        }
+    }
     Ok(())
 }

@@ -38,7 +38,7 @@ let
       set -euo pipefail
 
       services=(
-        continuwuity
+        ${if config.services.faragao-palpo.publish then "palpo" else "continuwuity"}
         faragao-matrix-ops
         vaultwarden
         grafana

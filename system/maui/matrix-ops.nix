@@ -6,6 +6,9 @@
 }:
 
 let
+  cfg = config.services.faragao-palpo;
+  networkRoom = cfg.publish || cfg.networkRoom;
+  server = if networkRoom then "palpo.service" else "continuwuity.service";
   matrixOpsPkg = pkgs.callPackage ../../pkgs/matrix-ops.nix { };
   allowedWebhookCIDRs = [ "192.168.40.10/32" ]; # tala netwatch only
 in
@@ -50,13 +53,13 @@ in
     faragao-matrix-ops = {
       description = "faragao.net Matrix Ops Webhook, Briefing, Change Watcher & ChatOps Daemon";
       after = [
-        "continuwuity.service"
+        server
         "prometheus.service"
         "alertmanager.service"
         "network-online.target"
       ];
       wants = [
-        "continuwuity.service"
+        server
         "prometheus.service"
         "alertmanager.service"
         "network-online.target"
@@ -69,8 +72,11 @@ in
         MATRIX_RESVG = "${pkgs.resvg}/bin/resvg";
         MATRIX_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts/truetype";
         MATRIX_OPS_ASK = "1";
+        MATRIX_HOMESERVER_URL =
+          if networkRoom && !cfg.publish then "http://127.0.0.1:6168" else "http://127.0.0.1:6167";
         MATRIX_OPS_LISTEN_ADDR = "0.0.0.0:9099";
-        MATRIX_OPS_STATE_FILE = "/var/lib/matrix-ops/state.json";
+        MATRIX_OPS_STATE_FILE =
+          if networkRoom then "/var/lib/matrix-ops/palpo.json" else "/var/lib/matrix-ops/state.json";
       };
 
       serviceConfig = {
@@ -110,7 +116,7 @@ in
     };
 
     maui-matrix-briefing = {
-      description = "Run daily 08:00 exception-only fleet health check for Matrix #ops-briefings (skips posting when healthy)";
+      description = "Run daily 08:00 exception-only fleet health check for Matrix (skips posting when healthy)";
       after = [ "faragao-matrix-ops.service" ];
       wants = [ "faragao-matrix-ops.service" ];
       serviceConfig = {
@@ -121,7 +127,7 @@ in
   };
 
   systemd.timers.maui-matrix-briefing = {
-    description = "Daily 08:00 exception-only fleet health check for Matrix #ops-briefings (skips posting when healthy)";
+    description = "Daily 08:00 exception-only fleet health check for Matrix (skips posting when healthy)";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* 08:00:00";

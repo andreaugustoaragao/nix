@@ -148,6 +148,32 @@ func TestSearchBoundary(t *testing.T) {
 		t.Fatal(hits)
 	}
 }
+func TestSingleNetworkRoom(t *testing.T) {
+	a := NewAssistant(t.Context(), []string{"network"})
+	b := Bot{Ask: a, AllowedUser: "andre", BotMXID: "bot", ConsoleRoomID: "network", ChangesRoomID: "network"}
+	now := time.Now()
+	var kinds []string
+	a.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		var job struct{ Kind, Role string }
+		if json.NewDecoder(r.Body).Decode(&job) != nil || job.Role != "Console" {
+			t.Errorf("unexpected admission: %+v", job)
+		}
+		kinds = append(kinds, job.Kind)
+		return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+	})
+	ev := matrix.RoomEvent{RoomID: "network", Sender: "andre", OriginServerTS: now.UnixMilli(), MsgType: "m.text", EventID: "$q", Body: "testing"}
+	b.HandleEvent(t.Context(), ev, now)
+	ev.Body = "!packages"
+	b.HandleEvent(t.Context(), ev, now)
+	ev.Sender, ev.MsgType, ev.Body = "bot", "m.notice", "[FIRING:1] host"
+	b.HandleEvent(t.Context(), ev, now)
+	ev.Body = "Ordinary assistant reply"
+	b.HandleEvent(t.Context(), ev, now)
+	if strings.Join(kinds, ",") != "ask,packages,card,digest" {
+		t.Fatal(kinds)
+	}
+}
+
 func TestPlainRooms(t *testing.T) {
 	rooms := []string{"console", "alerts", "briefings", "changes"}
 	a := NewAssistant(t.Context(), rooms)

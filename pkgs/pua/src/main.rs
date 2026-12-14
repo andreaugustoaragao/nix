@@ -1,6 +1,11 @@
+mod activity;
 mod agent;
 mod archive;
 mod matrix;
+mod probe;
+mod research;
+mod rich;
+mod sandbox;
 mod schedule;
 mod semantic;
 use anyhow::{Result, ensure};
@@ -29,9 +34,36 @@ fn main() {
     }
 }
 fn run() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("sandbox") {
+        return sandbox::worker();
+    }
+    if env::args().nth(1).as_deref() == Some("check-chat") {
+        return tokio::runtime::Runtime::new()?.block_on(probe::check_chat());
+    }
     let (dir, key) = state()?;
     let mut db = archive::open(&dir.join("archive.db"), &key)?;
     match env::args().nth(1).as_deref() {
+        Some("import-activity") => {
+            println!(
+                "observations={}",
+                activity::import(&mut db, io::stdin().lock())?
+            )
+        }
+        Some("stats") => {
+            for (name, sql) in [
+                ("paths", "SELECT count(*) FROM paths"),
+                ("objects", "SELECT count(*) FROM objects"),
+                ("originals", "SELECT count(*) FROM originals"),
+                ("observations", "SELECT count(*) FROM observations"),
+                ("embedded", "SELECT count(*) FROM embeddings"),
+                ("waiting", "SELECT count(*) FROM jobs WHERE done=0"),
+                ("delivered", "SELECT count(*) FROM jobs WHERE done=1"),
+                ("indexed", "SELECT coalesce(max(indexed),0) FROM revision"),
+            ] {
+                let value: i64 = db.query_row(sql, [], |r| r.get(0))?;
+                println!("pua_{name} {value}");
+            }
+        }
         Some("embed") => {
             let n = tokio::runtime::Runtime::new()?.block_on(semantic::build(&db))?;
             println!("embedded={n}");
@@ -60,7 +92,9 @@ fn run() -> Result<()> {
                 println!("{}", serde_json::to_string(&archive::search(&db, &q)?)?)
             }
         }
-        _ => anyhow::bail!("expected import, check, search or bench"),
+        _ => {
+            anyhow::bail!("expected import, check, stats, embed, search, bench, bootstrap or serve")
+        }
     }
     Ok(())
 }

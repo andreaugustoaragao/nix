@@ -23,15 +23,87 @@ type request struct {
 	Embedding bool
 	Payload   json.RawMessage
 }
+
+// Preserve function calls separately from prose. Only the Rust broker on Tala
+// runs tools. The workstation only posts typed messages to the fixed model.
+type functionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+type call struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function functionCall `json:"function"`
+}
+type tool struct {
+	Type     string `json:"type"`
+	Function struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Parameters  json.RawMessage `json:"parameters"`
+	} `json:"function"`
+}
 type message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	Calls   []call `json:"tool_calls,omitempty"`
+	CallID  string `json:"tool_call_id,omitempty"`
 }
 type completion struct {
 	Model       string    `json:"model"`
 	Messages    []message `json:"messages"`
+	Tools       []tool    `json:"tools,omitempty"`
 	Temperature float64   `json:"temperature"`
 	Tokens      int       `json:"max_tokens"`
+}
+
+func validChat(p completion) bool {
+	if p.Model != "qwen4-35b-a3b-local" || p.Tokens < 1 || p.Tokens > 1024 ||
+		len(p.Messages) < 2 || len(p.Messages) > 32 || len(p.Tools) > 8 ||
+		p.Messages[0].Role != "system" || p.Messages[1].Role != "user" {
+		return false
+	}
+	for _, t := range p.Tools {
+		if t.Type != "function" || t.Function.Name == "" || !bytes.HasPrefix(t.Function.Parameters, []byte("{")) {
+			return false
+		}
+	}
+	pending := map[string]bool{}
+	previous := ""
+	for i, m := range p.Messages {
+		if len(pending) > 0 && m.Role != "tool" || len(m.Calls) > 0 && m.Role != "assistant" || m.CallID != "" && m.Role != "tool" {
+			return false
+		}
+		switch m.Role {
+		case "system":
+			if i != 0 {
+				return false
+			}
+		case "user":
+			if previous != "system" && previous != "assistant" {
+				return false
+			}
+		case "assistant":
+			if previous != "user" && previous != "tool" || len(m.Calls) > 6 {
+				return false
+			}
+			for _, c := range m.Calls {
+				if c.Type != "function" || c.ID == "" || pending[c.ID] || c.Function.Name == "" {
+					return false
+				}
+				pending[c.ID] = true
+			}
+		case "tool":
+			if !pending[m.CallID] {
+				return false
+			}
+			delete(pending, m.CallID)
+		default:
+			return false
+		}
+		previous = m.Role
+	}
+	return len(pending) == 0 && (previous == "user" || previous == "tool")
 }
 
 func validate(q request) (string, any, error) {
@@ -44,7 +116,7 @@ func validate(q request) (string, any, error) {
 		}
 	} else {
 		var p completion
-		if json.Unmarshal(q.Payload, &p) == nil && p.Model == "qwen4-35b-a3b-local" && len(p.Messages) == 2 && p.Messages[0].Role == "system" && p.Messages[1].Role == "user" && p.Tokens > 0 && p.Tokens <= 1024 {
+		if json.Unmarshal(q.Payload, &p) == nil && validChat(p) {
 			return "http://127.0.0.1:8080/v1/chat/completions", p, nil
 		}
 	}

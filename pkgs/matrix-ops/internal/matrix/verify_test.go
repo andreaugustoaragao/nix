@@ -70,3 +70,23 @@ func TestVerifyPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyNetwork(t *testing.T) {
+	state := `[{"type":"m.room.create","content":{"m.federate":false}},
+	{"type":"m.room.join_rules","content":{"join_rule":"invite"}},
+	{"type":"m.room.member","state_key":"owner","content":{"membership":"join"}},
+	{"type":"m.room.member","state_key":"bot","content":{"membership":"join"}}]`
+	for _, body := range []string{state, strings.Replace(state, "false", "true", 1), strings.Replace(state, "owner", "stranger", 1), strings.Replace(state, "invite", "public", 1), strings.Replace(state, `"join"`, `"invite"`, 1), strings.TrimSuffix(state, "]") + `,{"type":"m.room.encryption"}]`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/_matrix/client/v3/rooms/!network/state" || r.Header.Get("Authorization") != "Bearer fake" {
+				t.Error("unexpected request")
+			}
+			w.Write([]byte(body))
+		}))
+		ok := NewClient(srv.URL, "fake").VerifyNetwork(t.Context(), "!network", "bot", "owner")
+		srv.Close()
+		if ok != (body == state) {
+			t.Fatal("incorrect Network room verification")
+		}
+	}
+}

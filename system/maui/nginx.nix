@@ -16,11 +16,18 @@ in
       ssl_certificate_key ${config.sops.secrets.nginx_origin_key.path};
     '';
     virtualHosts = {
-      "faragao.net" = {
-        serverAliases = [ "*.faragao.net" ];
+      "*.faragao.net" = {
         locations."/" = {
           return = "301 https://$host$request_uri";
         };
+      };
+      "faragao.net" = {
+        forceSSL = true;
+        useACMEHost = "faragao.net";
+        # The public apex previously reached the default Authentik TLS site.
+        locations."/" = config.services.nginx.virtualHosts."auth.faragao.net".locations."/";
+        locations."^~ /brand/" =
+          config.services.nginx.virtualHosts."auth.faragao.net".locations."^~ /brand/";
       };
       "auth.faragao.net" =
         let

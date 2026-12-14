@@ -50,6 +50,9 @@ func NewAssistant(ctx context.Context, rooms []string) *Assistant {
 }
 
 func (a *Assistant) role(b *Bot, room string) string {
+	if room == b.ConsoleRoomID {
+		return "Console"
+	}
 	switch room {
 	case a.alerts:
 		return "Alerts"
@@ -76,7 +79,7 @@ func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 			q = q[:400]
 		}
 	}
-	if ev.RoomID == b.ChangesRoomID && kind == "ask" && q != "" {
+	if ev.RoomID == b.ChangesRoomID && ev.RoomID != b.ConsoleRoomID && kind == "ask" && q != "" {
 		kind = "changes"
 	}
 	id := ev.EventID
@@ -110,10 +113,11 @@ func (a *Assistant) observe(b *Bot, ev matrix.RoomEvent, now time.Time) {
 	if ev.EventID == "" || ev.OriginServerTS <= 0 || now.UnixMilli()-ev.OriginServerTS > maxCommandAge.Milliseconds() {
 		return
 	}
-	if ev.RoomID == a.alerts && (strings.HasPrefix(ev.Body, "[FIRING:") || strings.HasPrefix(ev.Body, "[RESOLVED") || strings.HasPrefix(ev.Body, "[UNIT FAILED]") || strings.HasPrefix(ev.Body, "[URGENT]")) {
+	network := len(a.rooms) == 1 && ev.RoomID == b.ConsoleRoomID && ev.RoomID == b.ChangesRoomID
+	if (network || ev.RoomID == a.alerts) && (strings.HasPrefix(ev.Body, "[FIRING:") || strings.HasPrefix(ev.Body, "[RESOLVED") || strings.HasPrefix(ev.Body, "[UNIT FAILED]") || strings.HasPrefix(ev.Body, "[URGENT]")) {
 		a.submit(b, ev, "card", ev.Body)
 	}
-	if ev.RoomID != b.ConsoleRoomID && matrix.Automated(ev.Body) {
+	if (network || ev.RoomID != b.ConsoleRoomID) && matrix.Automated(ev.Body) {
 		source := ev.Body
 		if strings.HasPrefix(source, "[UNIT FAILED]") || strings.HasPrefix(source, "[Changes]") {
 			source, _, _ = strings.Cut(source, "\n")
