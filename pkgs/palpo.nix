@@ -35,6 +35,15 @@ rustPlatform.buildRustPackage rec {
     zstd
     sqlite
   ];
+  # Some peers redirect requests with no User-Agent away from Matrix.
+  # Identify both discovery and signed requests, leaving push gateways alone.
+  postPatch = ''
+    substituteInPlace crates/server/src/sending.rs \
+      --replace-fail 'restricted_client_builder(crate::config::get(), 10)' \
+        'restricted_client_builder(crate::config::get(), 10).map(|b| b.user_agent("Palpo/${version}"))' \
+      --replace-fail 'restricted_client_builder(conf, 10)' \
+        'restricted_client_builder(conf, 10).map(|b| b.user_agent("Palpo/${version}"))'
+  '';
   preBuild = ''
     unset AWS_LC_SYS_USE_SYSTEM
   '';
