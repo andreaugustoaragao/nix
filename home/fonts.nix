@@ -23,6 +23,7 @@ in
       cascadia-code
       caskaydia-cove
       caskaydia-mono
+      fira-code
       jetbrains-mono
       symbols-only
     ]);

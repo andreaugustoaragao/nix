@@ -1,11 +1,15 @@
 {
   owner,
   hostName,
+  isServer ? false,
   lib,
+  pkgs,
   personalOnly,
   ...
 }:
-
+let
+  herdrApp = pkgs.callPackage ../pkgs/herdr-app.nix { };
+in
 {
   nix = {
     settings = {

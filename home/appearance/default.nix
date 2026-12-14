@@ -90,7 +90,7 @@ let
         (json {
           zoom = 1.1;
           sounds.enabled = true;
-          font = "CaskaydiaCove Nerd Font";
+          font = "FiraCode Nerd Font";
           font_size = 14.5;
           font_ligatures = true;
           ui_font = "Geist";
