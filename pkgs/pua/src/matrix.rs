@@ -10,9 +10,9 @@ use matrix_sdk::{
     deserialized_responses::{EncryptionInfo, VerificationState},
     ruma::{
         OwnedRoomId, UserId,
-        api::client::membership::joined_members,
+        api::client::{membership::joined_members, room::get_room_event},
         events::{
-            relation::Thread,
+            relation::{Reply, Thread},
             room::message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
         },
         user_id,
@@ -109,7 +109,7 @@ async fn receive(
     let thread = match ev.content.relates_to {
         Some(Relation::Thread(t)) => t.event_id.to_string(),
         Some(Relation::Replacement(_)) => return Ok(()),
-        _ => ev.event_id.to_string(),
+        _ => p.room.to_string(),
     };
     let MessageType::Text(msg) = ev.content.msgtype else {
         return Ok(());
@@ -222,16 +222,70 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
         return Ok(());
     }
     let mut content = crate::rich::message(&answer);
-    content.relates_to = Some(Relation::Thread(Thread::reply(
-        job.thread.parse()?,
-        job.id.strip_prefix("notice:").unwrap_or(&job.id).parse()?,
-    )));
+    let parent = job.id.strip_prefix("notice:").unwrap_or(&job.id).parse()?;
+    content.relates_to = Some(if job.thread == p.room.as_str() {
+        Relation::Reply(Reply::with_event_id(parent))
+    } else {
+        Relation::Thread(Thread::reply(job.thread.parse()?, parent))
+    });
     let txn = archive::digest(&job.id);
-    room.send(content).with_transaction_id(txn.into()).await?;
-    db.execute("UPDATE jobs SET done=1 WHERE id=?", [&job.id])?;
+    let sent = room.send(content).with_transaction_id(txn.into()).await?;
+    let tx = db.unchecked_transaction()?;
+    tx.execute("UPDATE jobs SET done=1 WHERE id=?", [&job.id])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO replies(event,job) VALUES(?,?)",
+        params![sent.response.event_id.as_str(), job.id],
+    )?;
+    tx.commit()?;
     let _ = room.typing_notice(false).await;
     Ok(())
 }
+// Older versions used each top-level event ID as its own thread. Only carry
+// over roots the homeserver confirms belong to this owner and encrypted room.
+async fn adopt_roots(client: &Client, p: &Policy, db: &Connection) -> Result<()> {
+    let room = p.room.as_str();
+    let migrated: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE name='room-history' AND value=?)",
+        [room],
+        |r| r.get(0),
+    )?;
+    if migrated {
+        return Ok(());
+    }
+    let ids=db.prepare("SELECT id FROM jobs WHERE id=thread AND done=1 AND answer IS NOT NULL AND question NOT LIKE '!%' ORDER BY rowid DESC LIMIT 24")?
+        .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut confirmed = Vec::new();
+    for id in ids {
+        let Ok(event_id) = id.parse() else { continue };
+        let request = get_room_event::v3::Request::new(p.room.clone(), event_id);
+        let Ok(response) = client.send(request).await else {
+            continue;
+        };
+        let event: serde_json::Value = serde_json::from_str(response.event.json().get())?;
+        if event["room_id"] == room
+            && event["event_id"] == id
+            && event["sender"] == p.owner.as_str()
+            && event["type"] == "m.room.encrypted"
+            && event["content"]["ciphertext"].is_string()
+        {
+            confirmed.push(id);
+        }
+    }
+    let tx = db.unchecked_transaction()?;
+    for id in confirmed {
+        tx.execute(
+            "UPDATE jobs SET thread=? WHERE id=? AND id=thread AND done=1",
+            params![room, id],
+        )?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO meta VALUES('room-history',?)",
+        [room],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
     let session: MatrixSession = serde_json::from_slice(&fs::read(env::var("PUA_SESSION_FILE")?)?)?;
     let (bot, owner) = identities(session.meta.user_id.as_str())?;
@@ -285,6 +339,12 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
         }
     });
     let db = policy.db()?;
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(8), adopt_roots(&client, &policy, &db)).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("Pua deferred legacy conversation import");
+    }
     let sync = client.sync(SyncSettings::default());
     let work = async {
         let mut schedule_due = 0;

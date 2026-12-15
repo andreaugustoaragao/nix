@@ -1,6 +1,7 @@
 mod activity;
 mod agent;
 mod archive;
+mod conversation;
 mod matrix;
 mod probe;
 mod research;

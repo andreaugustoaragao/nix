@@ -66,24 +66,6 @@ pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
 pub fn next(db: &Connection) -> Result<Option<Job>> {
     Ok(db.query_row("SELECT id,thread,question,asked,device,answer FROM jobs WHERE done=0 AND due<=unixepoch() ORDER BY rowid LIMIT 1",[],|r|Ok(Job{id:r.get(0)?,thread:r.get(1)?,question:r.get(2)?,asked:r.get(3)?,device:r.get(4)?,answer:r.get(5)?})).optional()?)
 }
-fn history(db: &Connection, j: &Job) -> Result<Vec<Value>> {
-    let mut stmt=db.prepare("SELECT substr(question,1,500),substr(answer,1,1400) FROM jobs WHERE thread=? AND done=1 AND answer IS NOT NULL AND (question NOT LIKE '!%' OR question LIKE '!deep %' OR question LIKE '!public %') ORDER BY rowid DESC LIMIT 4")?;
-    let rows = stmt
-        .query_map([&j.thread], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .rev()
-        .flat_map(|(q, a)| {
-            [
-                json!({"role":"user","content":q}),
-                json!({"role":"assistant","content":a}),
-            ]
-        })
-        .collect())
-}
 fn memory(db: &Connection) -> Result<Vec<String>> {
     let mut query=db.prepare("SELECT id||' · '||date(created,'unixepoch')||' · '||fact FROM memory ORDER BY id DESC LIMIT 40")?;
     Ok(query
@@ -94,10 +76,10 @@ fn memory(db: &Connection) -> Result<Vec<String>> {
 fn introduction(input: &str) -> Option<&'static str> {
     match input.trim() {
         "!help" => Some(
-            "I can **find and summarize notes**, send originals, analyze activity and compare findings with public sources. Ask me a question or use `!search words` for excerpts, `!status` for coverage and `!public terms | question` for web research.",
+            "I can **find and summarize notes**, send originals, analyze activity and compare findings with public sources. Continue here or use `!new` to start fresh. Use `!search words` for excerpts, `!status` for coverage and `!public terms | question` for web research.",
         ),
         "!ajuda" => Some(
-            "Posso **pesquisar e resumir notas**, enviar os originais, analisar registros e comparar resultados com fontes públicas. Use `!search palavras` para ver trechos, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
+            "Posso **pesquisar e resumir notas**, enviar os originais, analisar registros e comparar resultados com fontes públicas. Continue aqui ou use `!new` para recomeçar. Use `!search palavras` para ver trechos, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
         ),
         _ => None,
     }
@@ -112,19 +94,24 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
     let q = j.question.trim();
     let reply = match q {
         "!restricted" => "I cannot process credentials or recovery material.".into(),
-        "!cancel" => "Stopped pending research in this thread.".into(),
+        "!cancel" => "Stopped pending research in this conversation.".into(),
+        "!new" => {
+            db.execute("DELETE FROM summaries WHERE thread=?", [&j.thread])?;
+            "Started a fresh conversation. Saved memories and schedules are unchanged.".into()
+        }
         "!memory" => memory(db)?.join("\n"),
         "!forget-thread" => {
+            db.execute("DELETE FROM summaries WHERE thread=?", [&j.thread])?;
             db.execute(
-                "DELETE FROM plans WHERE id IN (SELECT id FROM jobs WHERE thread=?)",
-                [&j.thread],
+                "DELETE FROM plans WHERE id IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",
+                params![j.thread, j.id],
             )?;
             db.execute(
-                "UPDATE jobs SET question='',answer=NULL,done=2 WHERE thread=? AND id<>?",
+                "UPDATE jobs SET question='',answer=NULL,done=2 WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?)",
                 params![j.thread, j.id],
             )?;
             db.execute("DELETE FROM schedule WHERE thread=?", [&j.thread])?;
-            "Cleared Pua's thread history and schedules. Matrix history and backups are separate."
+            "Cleared this conversation’s local history and schedules. Matrix history and backups are separate."
                 .into()
         }
         "!status" => {
@@ -352,7 +339,7 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
     } else {
         vec![]
     };
-    let mut messages = history(db, j)?;
+    let mut messages = crate::conversation::history(db, j).await?;
     let facts = memory(db)?;
     let mut input = query.to_owned();
     if !facts.is_empty() {

@@ -33,6 +33,9 @@ pub fn open(path: &Path, key: &str) -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS observation_year ON observations(year,kind);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,thread TEXT NOT NULL,asked INTEGER NOT NULL,question TEXT NOT NULL,answer TEXT,done INTEGER DEFAULT 0,due INTEGER DEFAULT 0,device TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON jobs(done,due,asked);
+ CREATE INDEX IF NOT EXISTS by_conversation ON jobs(thread);
+ CREATE TABLE IF NOT EXISTS replies(event TEXT PRIMARY KEY,job TEXT UNIQUE NOT NULL REFERENCES jobs(id));
+ CREATE TABLE IF NOT EXISTS summaries(thread TEXT PRIMARY KEY, boundary INTEGER NOT NULL, through_id TEXT NOT NULL, body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,thread TEXT,device TEXT,due INTEGER,kind TEXT,text TEXT);
  CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,phrases TEXT);
  CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY,fact TEXT UNIQUE,created INTEGER);

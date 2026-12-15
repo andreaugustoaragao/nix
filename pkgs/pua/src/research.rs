@@ -24,6 +24,12 @@ fn tools() -> Vec<Value> {
     };
     vec![
         function(
+            "recall",
+            "Find earlier exchanges in this conversation, including details missing from a summary. Use a short literal phrase, or an empty query for recent exchanges. Previous answers may be outdated.",
+            json!({"query":{"type":"string"}}),
+            "query",
+        ),
+        function(
             "search_notes",
             "Find passages in indexed personal notes. Keyword search matches all supplied words. Semantic search returns possible related passages.",
             json!({"query":{"type":"string"},"semantic":{"type":"boolean","default":false}}),
@@ -324,11 +330,17 @@ pub async fn research(
             if !pending(db, j)? {
                 return Ok(None);
             }
-            let result = match execute(db, &call, &mut evidence, web).await {
+            let response = if call.function.name == "recall" {
+                crate::conversation::recall(db, j, &call.function.arguments)
+            } else {
+                execute(db, &call, &mut evidence, web).await
+            };
+            let result = match response {
                 Ok(v) => v,
                 Err(_) => {
                     failed = true;
                     let error = match call.function.name.as_str() {
+                        "recall" => "Conversation lookup failed. Use a short literal query.",
                         "search_notes" => "Search unavailable or invalid query.",
                         "read_note" => "Could not open that note. Use a returned note number.",
                         "analyze" => {

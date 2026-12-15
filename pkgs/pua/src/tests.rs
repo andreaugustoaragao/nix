@@ -415,3 +415,158 @@ async fn local_conversation() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+fn delivered(db: &rusqlite::Connection, j: &Job, answer: &str) -> anyhow::Result<()> {
+    assert!(agent::admit(db, j)?);
+    db.execute(
+        "UPDATE jobs SET done=1,answer=? WHERE id=?",
+        rusqlite::params![answer, j.id],
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn conversation_scopes_resets_and_retries() -> anyhow::Result<()> {
+    use crate::conversation::{history, recall};
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("archive.db");
+    let key = "b1".repeat(32);
+    let db = open(&file, &key)?;
+    let main = |id, q| Job {
+        thread: "!main".into(),
+        ..job(id, q)
+    };
+    delivered(
+        &db,
+        &main("$first", "Which design?"),
+        "Turquoise. Want the dimensions?",
+    )?;
+    db.execute("INSERT INTO replies VALUES('$reply','$first')", [])?;
+    delivered(&db, &job("other", "never cross over"), "private")?;
+    delivered(
+        &db,
+        &main("$later", "Use the long version"),
+        "The long version is 24 cm.",
+    )?;
+    let follow = main("$follow", "Yes, please");
+    agent::admit(&db, &follow)?;
+    delivered(&db, &main("$future", "Future turn"), "invisible to retries")?;
+    drop(db);
+    let db = open(&file, &key)?;
+    let h = history(&db, &follow).await?;
+    assert_eq!(h.len(), 4);
+    assert_eq!(h[1]["content"], "Turquoise. Want the dimensions?");
+    for thread in ["$first", "$reply"] {
+        let branch = Job {
+            thread: thread.into(),
+            ..job(&format!("test{thread}"), "go on")
+        };
+        agent::admit(&db, &branch)?;
+        assert_eq!(history(&db, &branch).await?, h[..2]);
+    }
+    let reset = main("$reset", "!new");
+    agent::admit(&db, &reset)?;
+    agent::answer(&db, &reset).await?;
+    db.execute("UPDATE jobs SET done=1 WHERE id='$reset'", [])?;
+    let fresh = main("$fresh", "continue");
+    agent::admit(&db, &fresh)?;
+    assert!(history(&db, &fresh).await?.is_empty());
+    assert_eq!(
+        recall(&db, &fresh, r#"{"query":"turquoise"}"#)?["exchanges"],
+        json!([])
+    );
+    delivered(&db, &main("$story", "New topic"), "Autumn")?;
+    db.execute(
+        "INSERT INTO summaries VALUES('!main',0,'$story','test summary')",
+        [],
+    )?;
+    let forget = main("$forget", "!forget-thread");
+    agent::admit(&db, &forget)?;
+    delivered(&db, &main("$queued", "Queued after forget"), "retained")?;
+    agent::answer(&db, &forget).await?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM summaries", [], |r| r
+            .get::<_, usize>(0))?,
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM jobs WHERE thread='!main' AND done=1",
+            [],
+            |r| r.get::<_, usize>(0)
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recall_beyond_summary_is_scoped() -> anyhow::Result<()> {
+    let db = open(std::path::Path::new(":memory:"), &"aa".repeat(32))?;
+    for i in 0..300 {
+        delivered(
+            &db,
+            &job(&format!("turn{i}"), &format!("Choice {i}")),
+            &format!("item-{i:04}"),
+        )?;
+    }
+    db.execute(
+        "INSERT INTO summaries VALUES('thread',0,'turn296','Selected various items')",
+        [],
+    )?;
+    let j = job("now", "What was the first choice?");
+    agent::admit(&db, &j)?;
+    let history = crate::conversation::history(&db, &j).await?;
+    assert_eq!(history.len(), 8);
+    assert!(!json!(history).to_string().contains("item-0000"));
+    let matches = crate::conversation::recall(&db, &j, r#"{"query":"item-0000"}"#)?;
+    assert_eq!(matches["exchanges"][0]["question"], "Choice 0");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "uses the workstation model with synthetic data"]
+async fn local_durable_chat() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("archive.db");
+    let key = "be".repeat(32);
+    let db = open(&file, &key)?;
+    delivered(
+        &db,
+        &job(
+            "origin",
+            "Our project is called Cedar. Its chosen color is indigo.",
+        ),
+        "Agreed on indigo for Cedar.",
+    )?;
+    for i in 1..=22 {
+        let j = job(&format!("review{i}"), &format!("Confirm revision {i}."));
+        agent::admit(&db, &j)?;
+        let history = crate::conversation::history(&db, &j).await?;
+        assert!(history.len() <= 20);
+        assert_eq!(history[0]["role"], "user");
+        assert_eq!(history.last().unwrap()["role"], "assistant");
+        db.execute(
+            "UPDATE jobs SET done=1,answer='Confirmed.' WHERE id=?",
+            [&j.id],
+        )?;
+    }
+    let summary: String = db.query_row(
+        "SELECT body FROM summaries WHERE thread='thread'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(summary.to_lowercase().contains("indigo"));
+    delivered(
+        &db,
+        &job("offer", "I need a quick reminder."),
+        "Would you like me to repeat the chosen project color?",
+    )?;
+    drop(db);
+    let db = open(&file, &key)?;
+    let j = job("go", "Go ahead.");
+    agent::admit(&db, &j)?;
+    let answer = agent::answer(&db, &j).await?.unwrap();
+    assert!(answer.to_lowercase().contains("indigo"), "{answer}");
+    Ok(())
+}
