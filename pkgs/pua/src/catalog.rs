@@ -172,6 +172,7 @@ pub fn coverage(db: &Connection) -> Result<String> {
 #[serde(default, deny_unknown_fields)]
 pub struct Query {
     pub query: String,
+    path: String,
     kind: String,
     format: String,
     offset: usize,
@@ -180,6 +181,7 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     ensure!(
         available(db)
             && args.query.len() <= 400
+            && args.path.len() <= 240
             && args.offset <= 10000
             && args.format.len() <= 24
             && args.kind.len() <= 32
@@ -205,6 +207,10 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     if !format.is_empty() {
         filters.push("format=?3")
     }
+    let path = args.path.trim();
+    if !path.is_empty() {
+        filters.push("instr(lower(path),lower(?4))>0");
+    }
     let base = if expr.is_empty() {
         "catalog.records"
     } else {
@@ -220,9 +226,9 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     } else {
         ("snippet(files,1,'[',']',' … ',36)", "rank")
     };
-    let mut stmt=db.prepare_cached(&format!("SELECT path,hash,kind,format,method,size,{snippet},records.name FROM {base}{clause} ORDER BY {sort} LIMIT 12 OFFSET ?4"))?;
+    let mut stmt=db.prepare_cached(&format!("SELECT path,hash,kind,format,method,size,{snippet},records.name FROM {base}{clause} ORDER BY {sort} LIMIT 12 OFFSET ?5"))?;
     let mut hits = Vec::new();
-    let mut rows = stmt.query(params![expr, kind, format, args.offset])?;
+    let mut rows = stmt.query(params![expr, kind, format, path, args.offset])?;
     while let Some(row) = rows.next()? {
         let hash: String = row.get(1)?;
         if hits.iter().any(|h: &Hit| h.original == hash) {
@@ -257,13 +263,13 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     }
     let mut counts = serde_json::Map::new();
     let mut total = 0i64;
-    let summary = if expr.is_empty() {
+    let summary = if expr.is_empty() && path.is_empty() {
         format!("SELECT kind,sum(n) FROM catalog.totals{clause} GROUP BY kind")
     } else {
         format!("SELECT kind,count(*) FROM {base}{clause} GROUP BY kind")
     };
     let mut group = db.prepare_cached(&summary)?;
-    let bindings = [&expr, &kind, &format];
+    let bindings = [expr.as_str(), kind.as_str(), format.as_str(), path];
     let n = group.parameter_count();
     let mut rows = group.query(rusqlite::params_from_iter(&bindings[..n]))?;
     while let Some(row) = rows.next()? {
@@ -379,6 +385,19 @@ mod tests {
             },
         )?;
         ensure!(hits.len() == 2 && groups["by_category"]["email"] == 1);
+        for query in ["cosmosviolet", ""] {
+            let (filtered, counts) = find(
+                &db,
+                Query {
+                    query: query.into(),
+                    path: "AGENDA".into(),
+                    ..Default::default()
+                },
+            )?;
+            ensure!(
+                filtered.len() == 1 && filtered[0].source == "Agenda.md" && counts["files"] == 1
+            );
+        }
         let (hits, _) = find(
             &db,
             Query {

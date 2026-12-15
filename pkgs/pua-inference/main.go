@@ -22,6 +22,8 @@ const limit = 256 << 10
 type request struct {
 	Embedding bool
 	Payload   json.RawMessage
+	Image     []byte `json:",omitempty"`
+	Focus     string `json:",omitempty"`
 }
 
 // Preserve function calls separately from prose. Only the Rust broker on Tala
@@ -107,6 +109,12 @@ func validChat(p completion) bool {
 }
 
 func validate(q request) (string, any, error) {
+	if len(q.Image) > 0 || q.Focus != "" {
+		return vision(q)
+	}
+	if len(q.Payload) > limit {
+		return "", nil, errors.New("oversized request")
+	}
 	if q.Embedding {
 		var payload struct {
 			Input string `json:"input"`
@@ -160,7 +168,7 @@ func worker() error {
 	}
 	defer func() { out.Close(); cmd.Process.Kill(); cmd.Wait() }()
 	scan := bufio.NewScanner(in)
-	scan.Buffer(make([]byte, 8192), 2*limit)
+	scan.Buffer(make([]byte, 8192), 3<<20)
 	c := &http.Client{Transport: &http.Transport{}, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for scan.Scan() {
 		var q request
@@ -209,13 +217,8 @@ func receive() error {
 	server := http.Server{ReadTimeout: 5 * time.Second, WriteTimeout: 70 * time.Second, MaxHeaderBytes: 4096}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if r.Method != "POST" || (path != "/v1/chat/completions" && path != "/v1/embeddings") {
+		if r.Method != "POST" || (path != "/v1/chat/completions" && path != "/v1/embeddings" && path != "/v1/vision") {
 			w.WriteHeader(404)
-			return
-		}
-		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-		if e != nil || !json.Valid(b) {
-			w.WriteHeader(400)
 			return
 		}
 		if !mu.TryLock() {
@@ -223,7 +226,12 @@ func receive() error {
 			return
 		}
 		defer mu.Unlock()
-		if json.NewEncoder(os.Stdout).Encode(request{path == "/v1/embeddings", b}) != nil {
+		q, err := readRequest(w, r)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if json.NewEncoder(os.Stdout).Encode(q) != nil {
 			w.WriteHeader(503)
 			listener.Close()
 			return

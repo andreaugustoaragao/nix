@@ -46,9 +46,15 @@ fn tools() -> Vec<Value> {
         ),
         function(
             "search_files",
-            "Search the backup by filename and contents including Markdown, mail, attachments, PDF text and OCR. All keywords must match. Use an empty query to browse. Returns category totals and numbered files.",
-            json!({"query":{"type":"string"},"kind":{"type":"string","description":"Optional category from a previous result"},"format":{"type":"string","description":"Optional extension such as pdf or md"},"offset":{"type":"integer","description":"Skip this many matches"}}),
+            "Search by filename and indexed contents. All query words must match. Use an empty query to browse and path for folders or years. Numbers are local to this turn.",
+            json!({"query":{"type":"string"},"path":{"type":"string","description":"Optional substring of the full archive path, such as a year"},"kind":{"type":"string","description":"Optional category such as image"},"format":{"type":"string","description":"Optional extension such as pdf or md"},"offset":{"type":"integer","description":"Skip this many matches"}}),
             "query",
+        ),
+        function(
+            "inspect_image",
+            "View the actual picture with local vision, including photos without OCR. Supply a current result number or a 16-character file_id from an earlier !file link. Can follow photo library records to the original.",
+            json!({"number":{"type":"integer"},"file_id":{"type":"string"},"focus":{"type":"string","description":"Optional visual question or text to look for"}}),
+            "",
         ),
         function(
             "read_file",
@@ -90,7 +96,7 @@ fn notes(db: &Connection) -> Result<Vec<String>> {
 }
 
 fn excerpt(i: usize, h: &Hit) -> Value {
-    json!({"number":i+1,"kind":h.kind,"file":h.source.chars().take(230).collect::<String>(),"text":h.excerpt})
+    json!({"number":i+1,"file_id":h.original.get(..16),"kind":h.kind,"file":h.source.chars().take(230).collect::<String>(),"text":h.excerpt})
 }
 
 // Scripts can return addresses as keys or values. Reattach available labels
@@ -207,6 +213,7 @@ async fn analyze(db: &Connection, plan: Analysis, hits: &[Hit], web: &[Value]) -
 #[derive(Default)]
 struct Evidence {
     hits: Vec<Hit>,
+    inspected: Vec<usize>,
     queries: Vec<(std::collections::BTreeSet<String>, Vec<Value>)>,
     samples: Vec<String>,
     deep: bool,
@@ -214,6 +221,12 @@ struct Evidence {
 impl Evidence {
     fn reply(&self, text: &str, web: &[Value]) -> String {
         let mut answer = finish(text, &self.hits, web, self.deep);
+        for &i in &self.inspected {
+            let link = format!("!file {}", &self.hits[i].original[..16]);
+            if !answer.contains(&link) {
+                answer.push_str(&format!("\n\n[{}] `{}`", i + 1, link));
+            }
+        }
         for note in &self.samples {
             answer.push_str("\n\n> ");
             answer.push_str(note);
@@ -318,8 +331,46 @@ async fn execute(
             }
             Ok(json!({"matches":results}))
         }
+        "inspect_image" => {
+            let id = match (args["number"].as_u64(), args["file_id"].as_str()) {
+                (Some(n), None) if n > 0 && n <= hits.len() as u64 => {
+                    &hits[n as usize - 1].original[..16]
+                }
+                (None, Some(id)) => id,
+                _ => {
+                    return Ok(
+                        json!({"error":"Use a current result number or one file_id. Search again if the number came from a previous turn."}),
+                    );
+                }
+            };
+            let Ok(hit) = crate::vision::resolve(db, id) else {
+                return Ok(
+                    json!({"error":"No unique JPEG, PNG or GIF original within 18 MiB at that reference. Search files by name, with kind image and a path filter if needed."}),
+                );
+            };
+            let i = match hits.iter().position(|h| h.original == hit.original) {
+                Some(i) => i,
+                None => {
+                    hits.push(hit);
+                    hits.len() - 1
+                }
+            };
+            let description =
+                crate::vision::inspect(db, &hits[i], args["focus"].as_str().unwrap_or("")).await?;
+            if !evidence.inspected.contains(&i) {
+                evidence.inspected.push(i)
+            }
+            let mut result = excerpt(i, &hits[i]);
+            result["visual_description"] = json!(description);
+            Ok(result)
+        }
         "read_note" | "read_file" => {
             let number = args["number"].as_u64().unwrap_or(0);
+            if !(1..=hits.len() as u64).contains(&number) && call.function.name == "read_file" {
+                return Ok(
+                    json!({"error":"That number is not in this turn. Search again, or use inspect_image with the earlier file_id for a picture."}),
+                );
+            }
             ensure!((1..=hits.len() as u64).contains(&number));
             let offset = args["offset"].as_u64().unwrap_or(0);
             ensure!(offset <= 6 << 20);
@@ -367,7 +418,9 @@ pub async fn research(
     messages.insert(0, json!({"role":"system","content":SYSTEM}));
     let mut tools = tools();
     if !crate::catalog::available(db) {
-        tools.retain(|v| v["function"]["name"] != "search_files");
+        tools.retain(|v| {
+            v["function"]["name"] != "search_files" && v["function"]["name"] != "inspect_image"
+        });
     }
     if !crate::messages::available(db) {
         tools.retain(|v| v["function"]["name"] != "search_messages");
@@ -393,6 +446,7 @@ pub async fn research(
         "recall"=>"Conversation lookup failed. Use a short literal query.",
         "search_notes"|"search_files"|"search_messages"=>"Search unavailable or invalid query.",
         "read_note"|"read_file"=>"Could not open the file. Use a returned result number.",
+        "inspect_image"=>"Image retrieval or local vision failed. No visual evidence was obtained.",
         "analyze"=>"Analysis failed. Check the data selection and return a JSON result within the sandbox limits.",
         _=>"Unsupported tool.",
     }).await?;

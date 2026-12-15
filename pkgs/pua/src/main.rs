@@ -11,6 +11,7 @@ mod rich;
 mod sandbox;
 mod schedule;
 mod semantic;
+mod vision;
 use anyhow::{Result, ensure};
 use std::{env, fs, io, path::PathBuf};
 

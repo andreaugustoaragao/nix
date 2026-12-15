@@ -76,10 +76,10 @@ fn memory(db: &Connection) -> Result<Vec<String>> {
 fn introduction(input: &str) -> Option<&'static str> {
     match input.trim() {
         "!help" => Some(
-            "I can **find, group and read backup files**, send originals with `!file ID`, analyze activity and compare findings with public sources. Continue here or use `!new` to start fresh. Use `!search words` for excerpts, `!status` for coverage and `!public terms | question` for web research.",
+            "I can **find, group and read backup files**, inspect pictures, send originals with `!file ID`, analyze activity and compare findings with public sources. Continue here or use `!new` to start fresh. Use `!search words` for excerpts, `!vision ID` to view a picture, `!status` for coverage and `!public terms | question` for web research.",
         ),
         "!ajuda" => Some(
-            "Posso **pesquisar e agrupar arquivos do backup**, enviar os originais, analisar registros e comparar resultados com fontes públicas. Continue aqui ou use `!new` para recomeçar. Use `!search palavras` para ver trechos, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
+            "Posso **pesquisar e agrupar arquivos do backup**, examinar fotos, enviar os originais, analisar registros e comparar resultados com fontes públicas. Continue aqui ou use `!new` para recomeçar. Use `!search palavras` para ver trechos, `!vision ID` para examinar uma imagem, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
         ),
         _ => None,
     }
@@ -177,17 +177,8 @@ pub fn references(hits: &[Hit]) -> String {
 
 // Use short references only for evidence actually cited in the reply.
 // Full excerpts and original paths belong to explicit !search results.
-pub(crate) fn compose(text: &str, hits: &[Hit], deep: bool) -> String {
+pub(crate) fn compose(text: &str, hits: &[Hit], _deep: bool) -> String {
     let mut reply = text.trim().to_owned();
-    if !deep && reply.chars().count() > 1050 {
-        let start = reply.chars().take(1049).collect::<String>();
-        reply = format!(
-            "{}…",
-            start
-                .rsplit_once(char::is_whitespace)
-                .map_or(start.as_str(), |(s, _)| s)
-        );
-    }
     let mut refs = vec![];
     for (i, h) in hits.iter().enumerate() {
         let marker = format!("[{}]", i + 1);
@@ -289,6 +280,22 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
     }
     tx.commit()?;
     let q = j.question.trim();
+    if let Some(request) = q.strip_prefix("!vision ") {
+        let (id, focus) = request
+            .trim()
+            .split_once(char::is_whitespace)
+            .unwrap_or((request.trim(), ""));
+        let Ok(hit) = crate::vision::resolve(db, id) else {
+            return Ok(Some(
+                "I couldn’t resolve that ID to a unique JPEG, PNG or GIF under the 18 MiB limit."
+                    .into(),
+            ));
+        };
+        return Ok(Some(match crate::vision::inspect(db, &hit, focus).await {
+            Ok(text) => format!("{text}\n\n`!file {}`", &hit.original[..16]),
+            Err(_) => "I couldn’t retrieve or inspect this picture with local vision.".into(),
+        }));
+    }
     let deep = q.starts_with("!deep ");
     let (public, private) = public_request(q).unzip();
     let query = private.unwrap_or_else(|| {

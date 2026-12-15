@@ -285,12 +285,8 @@ fn help_and_conversation_are_not_result_lists() -> anyhow::Result<()> {
             && !reply.contains("sensitive excerpt")
     );
     assert!(agent::references(&hits).contains("sensitive excerpt"));
-    assert!(
-        agent::compose(&"é ".repeat(1500), &hits, false)
-            .chars()
-            .count()
-            <= 1050
-    );
+    let long = format!("{}Full sentence at the end [1].", "é ".repeat(700));
+    assert!(agent::compose(&long, &hits, false).starts_with(&long));
     Ok(())
 }
 
