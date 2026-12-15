@@ -6,7 +6,7 @@ VLANs 10 work, 20 home, 30 iot_guest, 40 servers, 50 management, 70 guest and 10
 # Runbooks and service inventory (documented configuration, verify live)
 docs/02-dns-and-dhcp.md — For DNS or DHCP trouble check the affected client's lease, gateway and resolver before assuming WAN loss. OPNsense Dnsmasq serves DHCP. EdgeRouter DHCP is disabled. Servers use static addresses.
 docs/05-opnsense-chief-tui-opn.md — For WAN reachability check the default route, transit and WAN interface counters. A WAN traffic rate is not proof of end-to-end connectivity.
-docs/06-maui-dns-and-services.md — maui hosts Matrix Continuwuity, Grafana, Prometheus, Alertmanager, Samba and Vaultwarden. An unavailable exporter alone does not prove its host failed.
+docs/06-maui-dns-and-services.md — maui hosts Matrix Palpo, Grafana, Prometheus, Alertmanager, Samba and Vaultwarden. An unavailable exporter alone does not prove its host failed.
 docs/08-ruckus-unleashed-wifi.md — Compare the basement and second-floor APs with wired reachability and tamatoa link events before attributing wireless loss to the ISP.
 docs/11-fleet-observability.md — tala hosts Loki and netwatch. Compare timestamps from Prometheus, Alertmanager and Loki. Missing log ingestion limits conclusions from empty searches.
 docs/14-grafana-dashboards-and-matrix-ops.md — Console commands !status, !alerts, !check, !logs, !switch, !storage, !certs and !versions are read-only. Email alerts are independent of Matrix. Changes matches include tamatoa, OPNsense, teka and NixOS upgrades.

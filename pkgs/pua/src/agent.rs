@@ -202,38 +202,14 @@ pub(crate) fn compose(text: &str, hits: &[Hit], deep: bool) -> String {
     reply
 }
 
-fn http() -> Result<reqwest::Client> {
-    let mut b = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(65));
-    if let Ok(socket) = env::var("PUA_MODEL_SOCKET") {
-        b = b.unix_socket(socket)
-    }
-    Ok(b.build()?)
+pub fn model() -> Result<agent_runtime::model::Model> {
+    let path = env::var_os("PUA_MODEL_SOCKET").map(std::path::PathBuf::from);
+    agent_runtime::model::Model::new(path.as_deref(), 1024, false)
 }
+
+#[cfg(test)]
 pub async fn chat(messages: &[Value], tools: &[Value]) -> Result<Value> {
-    let mut payload = json!({"model":"qwen4-35b-a3b-local","temperature":0.1,"max_tokens":1024,"stream":false,"messages":messages});
-    if !tools.is_empty() {
-        payload["tools"] = json!(tools);
-    }
-    let client = http()?;
-    let send = || {
-        client
-            .post("http://127.0.0.1:8080/v1/chat/completions")
-            .json(&payload)
-            .send()
-    };
-    let mut response = send().await?;
-    // The local inference bridge serializes chat and embedding calls.
-    if matches!(response.status().as_u16(), 429 | 503) {
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        response = send().await?;
-    }
-    let res = response.error_for_status()?.json::<Value>().await?;
-    let choice = &res["choices"][0];
-    ensure!(choice["message"].is_object());
-    Ok(choice.clone())
+    model()?.chat(messages, tools).await
 }
 
 // Only explicit terms from the verified operator can leave the network.

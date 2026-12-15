@@ -16,6 +16,7 @@ import (
 // Room names and source links come from the application, never model HTML.
 type Presentation struct {
 	Room, Root, ID, Answer, Edit, Role string
+	Formatted                          string
 	Thread                             bool
 	Sources                            []Source
 }
@@ -30,31 +31,57 @@ func inline(s string) string {
 	return codeSpan.ReplaceAllString(s, "<code>$1</code>")
 }
 
+// The Rust renderer never supplies links for Network. Keep the broker
+// authoritative for links, headings and delivery. Accept only our small
+// formatting vocabulary, even if the Unix peer returns unexpected markup.
+var formatTag = regexp.MustCompile(`^(?:/?(?:p|h[1-6]|em|strong|del|ul|ol|li|blockquote|pre|code)|br ?/?|hr ?/?|span data-mx-color="#(?:16847A|8173D2|B47720)"|/span)$`)
+
+func safeFormatted(text string) bool {
+	if text == "" || len(text) > 20000 {
+		return false
+	}
+	for {
+		_, rest, ok := strings.Cut(text, "<")
+		if !ok {
+			return true
+		}
+		tag, after, ok := strings.Cut(rest, ">")
+		if !ok || !formatTag.MatchString(tag) {
+			return false
+		}
+		text = after
+	}
+}
+
 func renderAnswer(p Presentation) (string, string) {
 	label := map[string]string{"Changes": "🛠️ ", "Console": "🧭 ", "Briefings": "📋 ", "Alerts": "🔔 "}[p.Role] + p.Role + " · Local AI"
 	plain := label + "\n\n" + strings.TrimLeft(p.Answer, "\r\n")
 	var rich strings.Builder
 	rich.WriteString("<strong>" + html.EscapeString(label) + "</strong><br><br>")
-	list := false
-	for _, line := range strings.Split(p.Answer, "\n") {
-		line = strings.TrimSpace(line)
-		bullet := strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "• ")
-		if list && !bullet {
-			rich.WriteString("</ul>")
-			list = false
-		}
-		if bullet {
-			if !list {
-				rich.WriteString("<ul>")
-				list = true
+	if safeFormatted(p.Formatted) {
+		rich.WriteString(p.Formatted)
+	} else {
+		list := false
+		for _, line := range strings.Split(p.Answer, "\n") {
+			line = strings.TrimSpace(line)
+			bullet := strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "• ")
+			if list && !bullet {
+				rich.WriteString("</ul>")
+				list = false
 			}
-			rich.WriteString("<li>" + inline(strings.SplitN(line, " ", 2)[1]) + "</li>")
-		} else if line != "" {
-			rich.WriteString("<p>" + inline(line) + "</p>")
+			if bullet {
+				if !list {
+					rich.WriteString("<ul>")
+					list = true
+				}
+				rich.WriteString("<li>" + inline(strings.SplitN(line, " ", 2)[1]) + "</li>")
+			} else if line != "" {
+				rich.WriteString("<p>" + inline(line) + "</p>")
+			}
 		}
-	}
-	if list {
-		rich.WriteString("</ul>")
+		if list {
+			rich.WriteString("</ul>")
+		}
 	}
 	for i, s := range p.Sources {
 		u, err := url.Parse(s.URL)

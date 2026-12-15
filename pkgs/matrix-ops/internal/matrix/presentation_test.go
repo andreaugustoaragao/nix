@@ -50,3 +50,19 @@ func TestPresentation(t *testing.T) {
 		t.Fatal("edited another sender")
 	}
 }
+
+func TestSharedFormatting(t *testing.T) {
+	markup := `<ul><li><strong><span data-mx-color="#16847A">WAN</span></strong> <code>up</code></li></ul>`
+	p := Presentation{Answer: "WAN up", Formatted: markup, Role: "Console"}
+	plain, rich := renderAnswer(p)
+	if !strings.Contains(rich, markup) || !strings.HasSuffix(plain, "WAN up") {
+		t.Fatal(plain, rich)
+	}
+	for _, s := range []string{`<a href="https://example.test">Link</a>`, `<span onclick="bad">text</span>`, `<img src="x">`, `<p><script>x</script></p>`, `<em`} {
+		p.Formatted = s
+		_, rich = renderAnswer(p)
+		if strings.Contains(rich, s) || !strings.Contains(rich, "WAN up") {
+			t.Fatal(rich)
+		}
+	}
+}

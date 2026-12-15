@@ -222,7 +222,12 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		}
 		txn := fmt.Sprintf("ai-%x", sha256.Sum256([]byte(input.ID)))
 		input.Role = a.role(b, input.Room)
-		input.Answer = cards.LocalTimes(input.Answer, cards.Location(b.Timezone))
+		loc := cards.Location(b.Timezone)
+		input.Answer = cards.LocalTimes(input.Answer, loc)
+		// Apply the same clock to text at the beginning of an HTML element.
+		if input.Formatted != "" {
+			input.Formatted = cards.LocalTimesHTML(input.Formatted, loc)
+		}
 		if err := mx.Present(r.Context(), input, txn, b.BotMXID); err != nil {
 			w.WriteHeader(502)
 			return

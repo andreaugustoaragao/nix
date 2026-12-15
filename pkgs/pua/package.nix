@@ -10,13 +10,16 @@ rustPlatform.buildRustPackage {
   pname = "pua";
   version = "0.1.0";
   src = lib.fileset.toSource {
-    root = ./.;
+    root = ../.;
     fileset = lib.fileset.unions [
+      ../agent-runtime/Cargo.toml
+      ../agent-runtime/src
       ./Cargo.toml
       ./Cargo.lock
       ./src
     ];
   };
+  sourceRoot = "source/pua";
   cargoLock.lockFile = ./Cargo.lock;
   nativeBuildInputs = [
     perl

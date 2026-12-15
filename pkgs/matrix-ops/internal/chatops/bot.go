@@ -110,6 +110,8 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 				}
 			case "!ask":
 				kind = "ask"
+			case "!new":
+				kind = "reset"
 			case "!watch":
 				kind = "watch"
 			case "!stop":
@@ -279,7 +281,7 @@ Bounded audited writes (Phase C):
 Out of scope (SSH + ./bin/netctl only): OPNsense, tamatoa switch, NixOS switches, SOPS secrets.`)
 
 	if b.Ask != nil {
-		plain += "\n\nAsk naturally in any Ops room. Say “Search the web for …” for public sources. Use !watch 1h <question>, !stop, or !packages in Changes."
+		plain += "\n\nAsk naturally in any Ops room. Say “Search the web for …” for public sources. Use !new for a fresh conversation, !watch 1h <question> to monitor, !stop to cancel, or !packages for a change report."
 	}
 	h := `<strong>Network commands</strong><br/>` +
 		`<pre><code>` + html.EscapeString(plain) + `</code></pre>`
