@@ -144,8 +144,8 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tool", func(w http.ResponseWriter, r *http.Request) {
-		var input struct{ Name, Query, Root, Host string }
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&input) != nil || len(input.Query) > 400 {
+		var input toolInput
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&input) != nil {
 			w.WriteHeader(400)
 			return
 		}
@@ -153,6 +153,16 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		defer cancel()
 		loc := cards.Location(b.Timezone)
 		now := time.Now().In(loc)
+		switch input.Name {
+		case "grafana", "promql", "logql":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(b.investigation(ctx, input, now))
+			return
+		}
+		if len(input.Query) > 400 {
+			w.WriteHeader(400)
+			return
+		}
 		if input.Name == "cve_advisories" {
 			json.NewEncoder(w).Encode(b.publicAdvisories(ctx, input.Query, nil))
 			return

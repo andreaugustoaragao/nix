@@ -157,7 +157,7 @@ export class Queue {
       .all(now - 6 * minute)
       .map((job) => job.room);
   }
-  async lookup(job, name, query) {
+  async lookup(job, name, query, options) {
     if (name === "get_network_topology") return docs.split("# Runbooks")[0];
     if (name === "search_network_docs")
       return (
@@ -188,7 +188,7 @@ export class Queue {
         "No matching local history in this room (30 days since collection began at most)"
       );
     }
-    return this.backend("/tool", { name, query });
+    return this.backend("/tool", { name, query, ...options });
   }
   async report(job) {
     const host =
@@ -285,8 +285,8 @@ export class Queue {
         question: prompt,
         automatic,
         web: Boolean(terms),
-        lookup: (name, q) =>
-          name === "web_search" ? evidence : this.lookup(job, name, q),
+        lookup: (name, q, options) =>
+          name === "web_search" ? evidence : this.lookup(job, name, q, options),
       });
     } catch (error) {
       // Leave the first retry and silent background jobs alone. Only a

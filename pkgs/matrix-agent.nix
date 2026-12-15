@@ -14,6 +14,7 @@ buildNpmPackage {
       ./matrix-agent/package.json
       ./matrix-agent/package-lock.json
       ./matrix-agent/harness.mjs
+      ./matrix-agent/analysis.mjs
       ./matrix-agent/agent.test.mjs
       ./matrix-agent/queue.mjs
       ./matrix-agent/server.mjs

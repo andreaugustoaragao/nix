@@ -10,6 +10,12 @@ let
   networkRoom = cfg.publish || cfg.networkRoom;
   server = if networkRoom then "palpo.service" else "continuwuity.service";
   matrixOpsPkg = pkgs.callPackage ../../pkgs/matrix-ops.nix { };
+  analysis = pkgs.rustPlatform.buildRustPackage {
+    pname = "matrix-analysis";
+    version = "0.1.0";
+    src = ../../pkgs/matrix-analysis;
+    cargoLock.lockFile = ../../pkgs/matrix-analysis/Cargo.lock;
+  };
   roomTimezone = "America/Denver";
   allowedWebhookCIDRs = [ "192.168.40.10/32" ]; # tala netwatch only
 in
@@ -27,9 +33,60 @@ in
   };
   systemd.tmpfiles.rules = [ "d /run/matrix-model 2750 adm matrix-ops - -" ];
 
+  # Only matrix-agent may submit data. A fresh user and process per calculation
+  # keeps the interpreter away from both the agent history and bot credentials.
+  systemd.sockets.matrix-analysis = {
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "/run/matrix-analysis.sock";
+      SocketMode = "0600";
+      SocketUser = "matrix-agent";
+      Accept = true;
+      MaxConnections = 2;
+      RemoveOnStop = true;
+    };
+  };
   systemd.services = {
+    "matrix-analysis@" = {
+      description = "Isolated Network data analysis";
+      serviceConfig = {
+        ExecStart = "${analysis}/bin/matrix-analysis";
+        StandardInput = "socket";
+        StandardOutput = "socket";
+        StandardError = "null";
+        DynamicUser = true;
+        PrivateNetwork = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        ProtectProc = "invisible";
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        MemoryDenyWriteExecute = true;
+        CapabilityBoundingSet = "";
+        InaccessiblePaths = [
+          "-/var/lib/matrix-agent"
+          "-/var/lib/matrix-ops"
+          "-/run/secrets"
+          "-/run/credentials"
+        ];
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        SystemCallFilter = [ "~@network-io" ];
+        IPAddressDeny = "any";
+        MemoryMax = "80M";
+        RuntimeMaxSec = 4;
+        LimitCORE = 0;
+        TasksMax = 4;
+      };
+    };
     matrix-agent = {
       description = "Local Pi Durable network investigations";
+      requires = [ "matrix-analysis.socket" ];
+      after = [ "matrix-analysis.socket" ];
       wantedBy = [ "multi-user.target" ];
       environment.TZ = roomTimezone;
       serviceConfig = {
@@ -74,6 +131,7 @@ in
         MATRIX_RESVG = "${pkgs.resvg}/bin/resvg";
         MATRIX_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts/truetype";
         MATRIX_OPS_ASK = "1";
+        MATRIX_GRAFANA_DASHBOARDS = "${./dashboards}";
         MATRIX_HOMESERVER_URL =
           if networkRoom && !cfg.publish then "http://127.0.0.1:6168" else "http://127.0.0.1:6167";
         MATRIX_OPS_LISTEN_ADDR = "0.0.0.0:9099";

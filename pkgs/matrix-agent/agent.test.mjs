@@ -7,6 +7,59 @@ import { createServer, connect } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { Queue, advisoryRequest } from "./queue.mjs";
 import { investigate, modelReady } from "./harness.mjs";
+import { analyze, investigationTools } from "./analysis.mjs";
+
+test("bounded previews and full data stay scoped to one investigation", async () => {
+  const samples = Array.from({ length: 12 }, (_, i) => ["time", String(i)]);
+  const lookup = async (name, query, opts) => {
+    assert.equal(query.length, 120);
+    assert.equal(opts.window, "2h");
+    return JSON.stringify({
+      type: "matrix",
+      rows: [{ labels: { source: name }, samples }],
+    });
+  };
+  const run = investigationTools(lookup, (data, code) => {
+    assert.equal(code, "return 1");
+    assert.equal(data.r1[0].samples.length, 12);
+    assert.equal(data.r2[0].labels.source, "logql");
+    return "1";
+  });
+  for (const name of ["promql", "logql"]) {
+    const preview = JSON.parse(
+      await run(name, { query: "x".repeat(120), window: "2h" }),
+    );
+    assert.equal(preview.previewOnly, true);
+    assert.equal(preview.rows[0].samples.length, 5);
+    assert.equal(preview.rows[0].sampleCount, 12);
+  }
+  assert.equal(await run("analyze", { code: "return 1" }), "1");
+  assert.match(
+    await investigationTools(lookup)("analyze", { code: "return 1" }),
+    /No datasets/,
+  );
+});
+
+test("analysis uses a bounded one-request socket", async (t) => {
+  const { dir } = setup(t);
+  const path = join(dir, "analysis.sock");
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    let body = "";
+    socket.on("data", (chunk) => (body += chunk));
+    socket.on("end", () => {
+      const { code, data } = JSON.parse(body);
+      assert.equal(code, "return data.r1");
+      socket.end(JSON.stringify({ value: data.r1 }));
+    });
+  });
+  await new Promise((resolve) => server.listen(path, resolve));
+  t.after(() => server.close());
+  assert.deepEqual(
+    JSON.parse(await analyze({ r1: [1, 2] }, "return data.r1", path)),
+    { value: [1, 2] },
+  );
+  assert.throws(() => analyze({}, "x".repeat(6001), path), /too large/);
+});
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), "matrix-test-"));
