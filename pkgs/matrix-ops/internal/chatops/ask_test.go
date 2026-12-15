@@ -65,7 +65,7 @@ func TestEvidenceBoundary(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/alerts":
-			io.WriteString(w, `[{"labels":{"alertname":"APDown"},"annotations":{"summary":"excluded"}}]`)
+			io.WriteString(w, `[{"labels":{"alertname":"APDown"},"startsAt":"2026-12-10T02:14:55Z","annotations":{"summary":"excluded"}}]`)
 		case "/loki/api/v1/query_range":
 			if !strings.Contains(r.URL.Query().Get("query"), `\\.\\*`) {
 				t.Error("unescaped search")
@@ -76,9 +76,9 @@ func TestEvidenceBoundary(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	b := Bot{Backend: clients.NewBackend(srv.URL, srv.URL, srv.URL, "test", srv.URL, "")}
+	b := Bot{Backend: clients.NewBackend(srv.URL, srv.URL, srv.URL, "test", srv.URL, ""), Timezone: "America/Denver"}
 	run := func(name, q string) string { return b.lookup(t.Context(), name, q, time.Now()) }
-	if answer := run("get_active_alerts", ""); !strings.Contains(answer, "APDown") || strings.Contains(answer, "excluded") {
+	if answer := run("get_active_alerts", ""); !strings.Contains(answer, "APDown") || !strings.Contains(answer, "2026-12-09 19:14:55 MST") || strings.Contains(answer, "excluded") {
 		t.Fatal(answer)
 	}
 	if run("execute", "") != "Unknown tool" || !strings.Contains(run("search_logs", "all test"), "Supply") {

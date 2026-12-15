@@ -37,10 +37,7 @@ func BuildWithStatus(ctx context.Context, be *clients.Backend, grafanaBaseURL, t
 
 // BuildDetailed queries live monitoring backends and returns formatted bodies plus structured unhealthy reasons.
 func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzName string) Result {
-	loc := time.UTC
-	if l, err := time.LoadLocation(tzName); err == nil {
-		loc = l
-	}
+	loc := cards.Location(tzName)
 	now := time.Now().In(loc)
 
 	infraOK := true
@@ -248,7 +245,7 @@ func BuildDetailed(ctx context.Context, be *clients.Backend, grafanaBaseURL, tzN
 		if nw.MaintenanceActive {
 			maint = "ACTIVE"
 			if nw.MaintenanceUntil != "" {
-				maint += " until " + nw.MaintenanceUntil
+				maint += " until " + cards.LocalTimes(nw.MaintenanceUntil, loc)
 			}
 		}
 		nwStr = fmt.Sprintf("%d open finding(s) · %d fleet devices · maint=%s · hb=%s",

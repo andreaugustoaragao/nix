@@ -172,10 +172,7 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 		collected = collected[len(collected)-maxEventsPerPoll:]
 	}
 
-	loc := time.UTC
-	if l, err := time.LoadLocation(w.Timezone); err == nil {
-		loc = l
-	}
+	loc := cards.Location(w.Timezone)
 
 	plainLines := []string{fmt.Sprintf("[Changes] Detected %d configuration/upgrade event(s):", len(collected))}
 	var h strings.Builder
@@ -259,7 +256,7 @@ func RecentSummary(ctx context.Context, be *clients.Backend, now time.Time) stri
 		case len(entries) == 0:
 			fmt.Fprintf(&out, "%s no match\n", q.Name)
 		default:
-			fmt.Fprintf(&out, "%s latest match %s\n", q.Name, entries[0].Timestamp.UTC().Format(time.RFC3339))
+			fmt.Fprintf(&out, "%s latest match %s\n", q.Name, cards.Timestamp(entries[0].Timestamp, now.Location()))
 		}
 	}
 	return out.String()

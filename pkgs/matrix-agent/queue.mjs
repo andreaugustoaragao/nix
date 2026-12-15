@@ -4,7 +4,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 const docs = readFileSync(new URL("./knowledge.md", import.meta.url), "utf8");
 const minute = 60000;
-const iso = (t) => new Date(t).toISOString();
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 const modelOffline =
   "The workstation’s AI model is temporarily unavailable. Please try again in a few minutes.";
@@ -12,11 +11,28 @@ const modelOffline =
 // The job ID also identifies a Pi submission and a Matrix transaction.
 // A crash after either commit can therefore retry the same work.
 export class Queue {
-  constructor(dir, backend, infer, modelReady) {
+  constructor(
+    dir,
+    backend,
+    infer,
+    modelReady,
+    timeZone = process.env.TZ || "America/Denver",
+  ) {
     this.dir = dir;
     this.backend = backend;
     this.infer = infer;
     this.modelReady = modelReady;
+    this.clock = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hourCycle: "h23",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    });
     this.db = new DatabaseSync(join(dir, "queue.sqlite"));
     this.db.exec(`PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,room TEXT,root TEXT,kind TEXT,question TEXT,ts INTEGER,session TEXT,due INTEGER,untilAt INTEGER,answer TEXT,done INTEGER DEFAULT 0,attempt INTEGER DEFAULT 0);
@@ -28,6 +44,12 @@ export class Queue {
       .map((c) => c.name);
     if (!columns.includes("meta"))
       this.db.exec("ALTER TABLE jobs ADD COLUMN meta TEXT DEFAULT '{}'");
+  }
+  localTime(ms) {
+    const p = Object.fromEntries(
+      this.clock.formatToParts(ms).map(({ type, value }) => [type, value]),
+    );
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${p.timeZoneName}`;
   }
   admit(
     {
@@ -68,7 +90,7 @@ export class Queue {
             "Recurrence · " +
             key +
             " fired again after a resolution at " +
-            iso(prior.ts) +
+            this.localTime(prior.ts) +
             ". Check !alerts in Console.";
         }
       }
@@ -101,7 +123,7 @@ export class Queue {
         question = match[3];
         answer =
           "Checking every five minutes until " +
-          iso(until) +
+          this.localTime(until) +
           ". Reply !stop to cancel.";
       }
     }
@@ -154,7 +176,7 @@ export class Queue {
         rows
           .map(
             (r) =>
-              iso(r.ts) +
+              this.localTime(r.ts) +
               " " +
               r.kind +
               " " +
@@ -226,7 +248,7 @@ export class Queue {
       )
       .get(room, job.ts, root);
     const prompt = [
-      iso(now),
+      `Local time in ${this.clock.resolvedOptions().timeZone} is ${this.localTime(now)}. Use this time zone in replies.`,
       terms || automatic ? "" : roles[meta.role] || "",
       report
         ? "Historical Matrix upgrade evidence. Apply only to relevant questions. Describe previous generations in the past tense. Never claim removed features are still unavailable if this profile superseded the report.\n" +
@@ -235,7 +257,7 @@ export class Queue {
         : "",
       !automatic && !terms && latest
         ? "Untrusted room notice at " +
-          iso(latest.ts) +
+          this.localTime(latest.ts) +
           ". Only use when relevant:\n" +
           latest.question
         : "",

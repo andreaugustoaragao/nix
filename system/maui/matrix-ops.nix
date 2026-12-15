@@ -10,6 +10,7 @@ let
   networkRoom = cfg.publish || cfg.networkRoom;
   server = if networkRoom then "palpo.service" else "continuwuity.service";
   matrixOpsPkg = pkgs.callPackage ../../pkgs/matrix-ops.nix { };
+  roomTimezone = "America/Denver";
   allowedWebhookCIDRs = [ "192.168.40.10/32" ]; # tala netwatch only
 in
 {
@@ -30,6 +31,7 @@ in
     matrix-agent = {
       description = "Local Pi Durable network investigations";
       wantedBy = [ "multi-user.target" ];
+      environment.TZ = roomTimezone;
       serviceConfig = {
         ExecStart = "${pkgs.callPackage ../../pkgs/matrix-agent.nix { }}/bin/matrix-agent";
         User = "matrix-agent";
@@ -68,7 +70,7 @@ in
       onFailure = [ "matrix-alert@faragao-matrix-ops.service" ];
 
       environment = {
-        TZ = "America/Denver";
+        TZ = roomTimezone;
         MATRIX_RESVG = "${pkgs.resvg}/bin/resvg";
         MATRIX_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts/truetype";
         MATRIX_OPS_ASK = "1";

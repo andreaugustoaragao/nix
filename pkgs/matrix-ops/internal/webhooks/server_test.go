@@ -160,6 +160,7 @@ func TestNetwatchWebhookAuthAndRouting(t *testing.T) {
 		Store:           st,
 		Metrics:         metrics.New(),
 		WebhookToken:    "valid-bearer-token-999",
+		Timezone:        "America/Denver",
 		AlertsRoomID:    "!alerts:matrix.faragao.net",
 		BriefingsRoomID: "!briefings:matrix.faragao.net",
 		ChangesRoomID:   "!changes:matrix.faragao.net",
@@ -185,7 +186,7 @@ func TestNetwatchWebhookAuthAndRouting(t *testing.T) {
 		{`{"kind":"urgent","finding_id":"kev-1","title":"KEV CVE","device":"chief-tui-opn","summary":"patch"}`, "!alerts:matrix.faragao.net", "m.text", ""},
 		{`{"kind":"unit_alert","host":"tala","unit":"loki.service","title":"loki failed","summary":"exit 1"}`, "!alerts:matrix.faragao.net", "m.text", ""},
 		{`{"kind":"resolution","finding_id":"kev-1","title":"KEV CVE","device":"chief-tui-opn","summary":"resolved"}`, "!alerts:matrix.faragao.net", "m.notice", "$ev-1"},
-		{`{"kind":"daily","title":"Daily Security Summary","summary":"1 advisory"}`, "!briefings:matrix.faragao.net", "m.notice", ""},
+		{`{"kind":"daily","title":"Daily Security Summary","summary":"Last check: 2026-07-01T08:00:00Z"}`, "!briefings:matrix.faragao.net", "m.notice", ""},
 		{`{"kind":"weekly","title":"Weekly Digest","summary":"10 devices"}`, "!briefings:matrix.faragao.net", "m.notice", ""},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/webhook/netwatch", strings.NewReader(tc.payload))
@@ -196,6 +197,13 @@ func TestNetwatchWebhookAuthAndRouting(t *testing.T) {
 			t.Fatalf("payload %s status=%d body=%s", tc.payload, rec.Code, rec.Body.String())
 		}
 		last := sender.msgs[len(sender.msgs)-1]
+		if strings.Contains(tc.payload, "Last check:") {
+			for _, body := range []string{last.Plain, last.HTML} {
+				if !strings.Contains(body, "Last check: 2026-07-01 02:00:00 MDT") {
+					t.Fatalf("unlocalized notification: %s", body)
+				}
+			}
+		}
 		if last.RoomID != tc.wantRoom || last.MsgType != tc.wantType || last.ThreadRootEventID != tc.wantSub {
 			t.Fatalf("payload %s routed to %+v (want room=%s type=%s thread=%s)",
 				tc.payload, last, tc.wantRoom, tc.wantType, tc.wantSub)

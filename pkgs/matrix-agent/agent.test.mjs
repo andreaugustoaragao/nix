@@ -29,10 +29,29 @@ function setup(t) {
       },
       async (options) => options.question,
       async () => true,
+      "America/Denver",
     );
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return { dir, sent, now, job, open };
 }
+test("watch deadlines and evidence follow the Denver clock across DST", async (t) => {
+  const { open, job, sent } = setup(t);
+  const q = open();
+  const now = Date.parse("2026-03-08T08:30:00Z");
+  assert.equal(q.localTime(now), "2026-03-08 01:30:00 MST");
+  q.admit({ ...job, ts: now, kind: "watch", question: "1h Check AP" }, now);
+  await q.tick(now);
+  assert.match(sent[0].answer, /2026-03-08 03:30:00 MDT/);
+  assert.equal(
+    q.localTime(Date.parse("2026-07-01T05:30:00Z")),
+    "2026-06-30 23:30:00 MDT",
+  );
+  assert.equal(
+    q.localTime(Date.parse("2026-12-01T07:05:00Z")),
+    "2026-12-01 00:05:00 MST",
+  );
+  q.db.close();
+});
 test("restart, duplicate delivery, watch and stop", async (t) => {
   const { open, now, job, sent } = setup(t);
   let queue = open();

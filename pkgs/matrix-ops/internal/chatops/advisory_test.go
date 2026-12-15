@@ -26,7 +26,7 @@ func TestAdvisoriesUseOnlyExistingPublicIDs(t *testing.T) {
 		}})
 	}))
 	defer nw.Close()
-	b := Bot{Backend: clients.NewBackend("", "", "", "", nw.URL, "fake-local")}
+	b := Bot{Backend: clients.NewBackend("", "", "", "", nw.URL, "fake-local"), Timezone: "America/Denver"}
 	var requests atomic.Int32
 	transport := transportFunc(func(r *http.Request) (*http.Response, error) {
 		requests.Add(1)
@@ -44,7 +44,7 @@ func TestAdvisoriesUseOnlyExistingPublicIDs(t *testing.T) {
 		}
 	})
 	result := b.publicAdvisories(t.Context(), "Find me information about the CVEs in chief-tui-opn", transport)
-	if requests.Load() != 2 || len(result.Hits) != 1 || result.Hits[0].Excerpt != "Public example" || !strings.Contains(result.Note, "CVE-2024-12346") || !strings.Contains(result.Note, "2026-12-12 14:25 UTC") || !strings.HasSuffix(result.Hits[0].URL, "CVE-2024-12345") {
+	if requests.Load() != 2 || len(result.Hits) != 1 || result.Hits[0].Excerpt != "Public example" || !strings.Contains(result.Note, "CVE-2024-12346") || !strings.Contains(result.Note, "2026-12-12 07:25:00 MST") || !strings.HasSuffix(result.Hits[0].URL, "CVE-2024-12345") {
 		t.Fatalf("wrong result %+v", result)
 	}
 	for _, question := range []string{"CVEs on tala", "CVEs on unknown", "CVEs on chief-tui and chief-tui-opn"} {

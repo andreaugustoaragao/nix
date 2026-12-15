@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"faragao.net/matrix-ops/internal/briefing"
+	"faragao.net/matrix-ops/internal/cards"
 	"faragao.net/matrix-ops/internal/changes"
 	"faragao.net/matrix-ops/internal/matrix"
 	"faragao.net/matrix-ops/internal/upgrade"
@@ -150,7 +151,8 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		now := time.Now().UTC()
+		loc := cards.Location(b.Timezone)
+		now := time.Now().In(loc)
 		if input.Name == "cve_advisories" {
 			json.NewEncoder(w).Encode(b.publicAdvisories(ctx, input.Query, nil))
 			return
@@ -182,11 +184,12 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 				fmt.Fprint(w, "No matching bot upgrade notice found in the selected event or recent Changes history.")
 				return
 			}
+			when := cards.Timestamp(report.Timestamp, loc)
 			if input.Query == "packages" {
-				fmt.Fprintf(w, "%s · %s\n%s", report.Host, report.Timestamp.Format(time.RFC3339), report.Diff)
+				fmt.Fprintf(w, "%s · %s\n%s", report.Host, when, report.Diff)
 				return
 			}
-			fmt.Fprintf(w, "Changes room, %s, nixos-upgrade on %s. %s\n", report.Timestamp.Format(time.RFC3339), report.Host, upgrade.Summary(report.Diff))
+			fmt.Fprintf(w, "Changes room, %s, nixos-upgrade on %s. %s\n", when, report.Host, upgrade.Summary(report.Diff))
 			if report.Host == "maui" {
 				if link, e := os.Readlink("/nix/var/nix/profiles/system"); e == nil {
 					fmt.Fprintf(w, "Current maui profile: %s. The Matrix assistant is running now.\n", filepath.Base(link))
@@ -199,7 +202,7 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 			return
 		}
 		result := b.lookup(ctx, input.Name, input.Query, now)
-		fmt.Fprintf(w, "maui %s\n%s", now.Format(time.RFC3339), result)
+		fmt.Fprintf(w, "maui %s\n%s", cards.Timestamp(now, loc), result)
 	})
 	mux.HandleFunc("POST /reply", func(w http.ResponseWriter, r *http.Request) {
 		var input matrix.Presentation
@@ -209,6 +212,7 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		}
 		txn := fmt.Sprintf("ai-%x", sha256.Sum256([]byte(input.ID)))
 		input.Role = a.role(b, input.Room)
+		input.Answer = cards.LocalTimes(input.Answer, cards.Location(b.Timezone))
 		if err := mx.Present(r.Context(), input, txn, b.BotMXID); err != nil {
 			w.WriteHeader(502)
 			return
@@ -229,7 +233,7 @@ func (b *Bot) lookup(ctx context.Context, name, q string, now time.Time) string 
 	case "get_device_health":
 		return healthSummary(ctx, b)
 	case "get_recent_changes":
-		return changes.RecentSummary(ctx, b.Backend, now)
+		return changes.RecentSummary(ctx, b.Backend, now.In(cards.Location(b.Timezone)))
 	case "get_metric_history":
 		var out strings.Builder
 		for _, window := range []string{"24h", "7d"} {
@@ -257,15 +261,17 @@ func (b *Bot) lookup(ctx context.Context, name, q string, now time.Time) string 
 			return "Loki unavailable"
 		}
 		var out strings.Builder
-		fmt.Fprintf(&out, "Loki %s last 24h, %d matches (cap 25). UTC timestamps only:\n", dev, len(entries))
+		loc := cards.Location(b.Timezone)
+		fmt.Fprintf(&out, "Loki %s last 24h, %d matches (cap 25). Local times:\n", dev, len(entries))
 		for _, e := range entries {
-			fmt.Fprintln(&out, e.Timestamp.UTC().Format(time.RFC3339))
+			fmt.Fprintln(&out, cards.Timestamp(e.Timestamp, loc))
 		}
 		return out.String()
 	}
 	return "Unknown tool"
 }
 func alertsSummary(ctx context.Context, b *Bot) string {
+	loc := cards.Location(b.Timezone)
 	var out strings.Builder
 	alerts, err := b.Backend.ActiveAlerts(ctx)
 	if err != nil {
@@ -273,14 +279,14 @@ func alertsSummary(ctx context.Context, b *Bot) string {
 	} else {
 		fmt.Fprintf(&out, "Alertmanager %d active unsilenced uninhibited alerts (first 20)\n", len(alerts))
 		for _, al := range alerts[:min(len(alerts), 20)] {
-			fmt.Fprintf(&out, "%.100s %.100s %.40s %.40s since %s\n", al.Labels["alertname"], al.Labels["device"], al.Labels["severity"], al.Status.State, al.StartsAt.UTC().Format(time.RFC3339))
+			fmt.Fprintf(&out, "%.100s %.100s %.40s %.40s since %s\n", al.Labels["alertname"], al.Labels["device"], al.Labels["severity"], al.Status.State, cards.Timestamp(al.StartsAt, loc))
 		}
 	}
 	nw, err := b.Backend.GetNetwatchStatus(ctx)
 	if err != nil {
 		out.WriteString("Netwatch unavailable\n")
 	} else {
-		fmt.Fprintf(&out, "Netwatch snapshot %s open %d (first 10)\n", nw.LastSnapshot, nw.OpenCount)
+		fmt.Fprintf(&out, "Netwatch snapshot %s open %d (first 10)\n", cards.LocalTimes(nw.LastSnapshot, loc), nw.OpenCount)
 		for _, f := range nw.OpenFindings[:min(len(nw.OpenFindings), 10)] {
 			fmt.Fprintf(&out, "%.60s %.40s %.120s\n", f.Device, f.Severity, f.Title)
 		}

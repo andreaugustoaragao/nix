@@ -307,6 +307,9 @@ func (s *Server) handleAlertmanager(ctx context.Context, p alertmanagerWebhook) 
 	if desc == "" && len(p.Alerts) > 0 {
 		desc = p.Alerts[0].Annotations["description"]
 	}
+	loc := cards.Location(s.Timezone)
+	summary = cards.LocalTimes(summary, loc)
+	desc = cards.LocalTimes(desc, loc)
 
 	dashUID, dashTitle := DashboardForAlert(alertName)
 	base := strings.TrimRight(s.GrafanaBaseURL, "/")
@@ -433,7 +436,7 @@ func (s *Server) handleNetwatch(ctx context.Context, p netwatchWebhook) (string,
 		}
 	}
 
-	summary := strings.TrimSpace(p.Summary)
+	summary := cards.LocalTimes(strings.TrimSpace(p.Summary), cards.Location(s.Timezone))
 	if len(summary) > 1200 {
 		summary = summary[:1197] + "..."
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"faragao.net/matrix-ops/internal/briefing"
+	"faragao.net/matrix-ops/internal/cards"
 	"faragao.net/matrix-ops/internal/clients"
 	"faragao.net/matrix-ops/internal/config"
 	"faragao.net/matrix-ops/internal/matrix"
@@ -339,12 +340,13 @@ func (b *Bot) cmdAlerts(ctx context.Context) (string, string, error) {
 					}
 					ms = append(ms, m.Name+op+m.Value)
 				}
+				until := cards.Timestamp(s.EndsAt, cards.Location(b.Timezone))
 				line := fmt.Sprintf("id=%s (%s) until %s — %s",
-					s.ID, strings.Join(ms, ","), s.EndsAt.Local().Format("01-02 15:04"), s.Comment)
+					s.ID, strings.Join(ms, ","), until, s.Comment)
 				p = append(p, "  • "+line)
 				fmt.Fprintf(&h, "<li><code>%s</code> %s until %s (%s)</li>",
 					html.EscapeString(s.ID), html.EscapeString(strings.Join(ms, ",")),
-					html.EscapeString(s.EndsAt.Local().Format("01-02 15:04")), html.EscapeString(s.Comment))
+					html.EscapeString(until), html.EscapeString(s.Comment))
 			}
 			h.WriteString("</ul>")
 		}
@@ -356,7 +358,7 @@ func (b *Bot) cmdAlerts(ctx context.Context) (string, string, error) {
 	} else {
 		maint := "off"
 		if nw.MaintenanceActive {
-			maint = "ACTIVE until " + nw.MaintenanceUntil
+			maint = "ACTIVE until " + cards.LocalTimes(nw.MaintenanceUntil, cards.Location(b.Timezone))
 		}
 		p = append(p, fmt.Sprintf("netwatch (tala): %d open finding(s) · maintenance=%s", nw.OpenCount, maint))
 		fmt.Fprintf(&h, "<b>netwatch (tala):</b> %d open finding(s) · maint=<code>%s</code>", nw.OpenCount, html.EscapeString(maint))
@@ -446,10 +448,7 @@ func (b *Bot) cmdLogs(ctx context.Context, args []string, now time.Time) (string
 		return "", "", err
 	}
 
-	loc := time.UTC
-	if l, err := time.LoadLocation(b.Timezone); err == nil {
-		loc = l
-	}
+	loc := cards.Location(b.Timezone)
 
 	var lines []string
 	// Display chronological order (oldest -> newest among matched top 25).
@@ -464,7 +463,7 @@ func (b *Bot) cmdLogs(ctx context.Context, args []string, now time.Time) (string
 		if len(txt) > 180 {
 			txt = txt[:177] + "..."
 		}
-		lines = append(lines, fmt.Sprintf("%s [%s/%s] %s", e.Timestamp.In(loc).Format("15:04:05"), d, svc, txt))
+		lines = append(lines, fmt.Sprintf("%s [%s/%s] %s", e.Timestamp.In(loc).Format("15:04:05 MST"), d, svc, txt))
 	}
 
 	header := fmt.Sprintf("Loki logs device=%s window=%s (%d line(s))", dev, window, len(lines))
@@ -769,7 +768,7 @@ func (b *Bot) cmdSilence(ctx context.Context, args []string) (string, string, st
 		return "", "", "", err
 	}
 
-	untilStr := endsAt.Local().Format("2006-01-02 15:04 MST")
+	untilStr := cards.Timestamp(endsAt, cards.Location(b.Timezone))
 	plain := fmt.Sprintf("Created Alertmanager silence id=%s for alertname=%q (%s, until %s)\nReason: %s\nLift early: !unsilence %s",
 		id, pattern, dur, untilStr, reason, id)
 	h := fmt.Sprintf(`<b>Silence created</b>: <code>id=%s</code> for <code>alertname=%s</code> (%s, until <code>%s</code>)<br/>Reason: %s<br/>Lift early: <code>!unsilence %s</code>`,
@@ -835,6 +834,7 @@ func (b *Bot) cmdMaint(ctx context.Context, args []string) (string, string, stri
 		h := "<b>Cleared</b> <code>tala</code> netwatch maintenance suppression window."
 		return plain, h, "!maint off", nil
 	}
+	resp.MaintenanceUntil = cards.LocalTimes(resp.MaintenanceUntil, cards.Location(b.Timezone))
 	plain := fmt.Sprintf("Enabled netwatch maintenance window on tala for %d minutes (until %s)\nNote: %s",
 		minutes, resp.MaintenanceUntil, resp.Note)
 	h := fmt.Sprintf(`<b>Maintenance ACTIVE</b> on <code>tala</code> netwatch for %dm (until <code>%s</code>)<br/>Note: %s`,

@@ -196,6 +196,7 @@ func TestPhaseCCommandsAndAudit(t *testing.T) {
 	bot := &Bot{
 		Sender:        spy,
 		Backend:       clients.NewBackend("", amSrv.URL, "", "", nwSrv.URL, "fleet-tok"),
+		Timezone:      "America/Denver",
 		BotMXID:       "@alertbot:matrix.faragao.net",
 		AllowedUser:   "@andre:matrix.faragao.net",
 		ConsoleRoomID: "!console:matrix.faragao.net",
@@ -244,6 +245,12 @@ func TestPhaseCCommandsAndAudit(t *testing.T) {
 	sendCmd("!maint 30m router upgrade")
 	if !gotMaintCall || maintMinutes != 30 {
 		t.Fatalf("maintMinutes=%d want 30", maintMinutes)
+	}
+	reply, audit := spy.msgs[len(spy.msgs)-2], spy.msgs[len(spy.msgs)-1]
+	for _, content := range []string{reply.plain, reply.html, audit.plain} {
+		if !strings.Contains(content, "2026-11-28 13:00:00 MST") {
+			t.Fatalf("maintenance time not localized: %s", content)
+		}
 	}
 	sendCmd("!maint off")
 	if maintMinutes != 0 {

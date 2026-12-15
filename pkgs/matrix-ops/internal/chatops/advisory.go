@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"faragao.net/matrix-ops/internal/cards"
 	"faragao.net/matrix-ops/internal/clients"
 	"faragao.net/matrix-ops/internal/matrix"
 )
@@ -120,7 +121,7 @@ func (b *Bot) publicAdvisories(ctx context.Context, q string, transport http.Rou
 		}
 		when := ""
 		if snapshot, err := time.Parse(time.RFC3339, status.LastSnapshot); err == nil {
-			when = " at " + snapshot.UTC().Format("2006-01-02 15:04 UTC")
+			when = " at " + cards.Timestamp(snapshot, cards.Location(b.Timezone))
 		}
 		result.Note = fmt.Sprintf("Netwatch reported %d CVE IDs for %s%s. Changes since then may affect which still apply.", len(ids), host, when)
 	}
