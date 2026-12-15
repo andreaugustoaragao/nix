@@ -1,6 +1,7 @@
 mod activity;
 mod agent;
 mod archive;
+mod catalog;
 mod conversation;
 mod matrix;
 mod probe;
@@ -42,8 +43,23 @@ fn run() -> Result<()> {
         return tokio::runtime::Runtime::new()?.block_on(probe::check_chat());
     }
     let (dir, key) = state()?;
+    if env::args().nth(1).as_deref() == Some("catalog") {
+        println!("files={}", catalog::build(&dir, &key, io::stdin().lock())?);
+        return Ok(());
+    }
     let mut db = archive::open(&dir.join("archive.db"), &key)?;
     match env::args().nth(1).as_deref() {
+        Some("check-files") => tokio::runtime::Runtime::new()?.block_on(catalog::check(
+            &db,
+            &dir,
+            env::args().nth(2).as_deref() == Some("--fetch"),
+        ))?,
+        Some("import-communications") => {
+            println!(
+                "observations={}",
+                activity::import_communications(&mut db, io::stdin().lock())?
+            )
+        }
         Some("import-activity") => {
             println!(
                 "observations={}",

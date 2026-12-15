@@ -76,10 +76,10 @@ fn memory(db: &Connection) -> Result<Vec<String>> {
 fn introduction(input: &str) -> Option<&'static str> {
     match input.trim() {
         "!help" => Some(
-            "I can **find and summarize notes**, send originals, analyze activity and compare findings with public sources. Continue here or use `!new` to start fresh. Use `!search words` for excerpts, `!status` for coverage and `!public terms | question` for web research.",
+            "I can **find, group and read backup files**, send originals with `!file ID`, analyze activity and compare findings with public sources. Continue here or use `!new` to start fresh. Use `!search words` for excerpts, `!status` for coverage and `!public terms | question` for web research.",
         ),
         "!ajuda" => Some(
-            "Posso **pesquisar e resumir notas**, enviar os originais, analisar registros e comparar resultados com fontes públicas. Continue aqui ou use `!new` para recomeçar. Use `!search palavras` para ver trechos, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
+            "Posso **pesquisar e agrupar arquivos do backup**, enviar os originais, analisar registros e comparar resultados com fontes públicas. Continue aqui ou use `!new` para recomeçar. Use `!search palavras` para ver trechos, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
         ),
         _ => None,
     }
@@ -131,7 +131,7 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
             })? {
                 lines.push(row?);
             }
-            lines.push("\n> Partial coverage. Mail and attachments are excluded.".into());
+            lines.push(format!("- {}", crate::catalog::coverage(db)?));
             lines.join("\n")
         }
         _ if q.starts_with("!remember ") && q.len() <= 512 => {
@@ -191,7 +191,7 @@ pub(crate) fn compose(text: &str, hits: &[Hit], deep: bool) -> String {
     let mut refs = vec![];
     for (i, h) in hits.iter().enumerate() {
         let marker = format!("[{}]", i + 1);
-        if reply.contains(&marker) {
+        if reply.contains(&marker) && !h.kind.contains("exceeds 18 MiB") {
             refs.push(format!("{marker} `!file {}`", &h.original[..16]));
         }
     }
@@ -315,7 +315,11 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
             .unwrap_or(q)
     });
     if q.starts_with("!search ") {
-        let hits = archive::search(db, query)?;
+        let hits = if crate::catalog::available(db) {
+            crate::catalog::find(db, serde_json::from_value(json!({"query":query}))?)?.0
+        } else {
+            archive::search(db, query)?
+        };
         return Ok(Some(if hits.is_empty() {
             "No matching indexed text. Coverage may be incomplete.".into()
         } else {

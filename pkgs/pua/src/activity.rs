@@ -1,4 +1,4 @@
-//! Snapshot of anonymized, time-stamped observations. No raw communication text.
+//! Personal activity metadata, including local contact details when available.
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -24,13 +24,33 @@ struct Observation {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     peer: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     city: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     geonames: Option<CityInfo>,
 }
-pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<usize> {
+pub fn import(db: &mut Connection, input: impl BufRead) -> Result<usize> {
+    replace(db, input, false)
+}
+
+pub fn import_communications(db: &mut Connection, input: impl BufRead) -> Result<usize> {
+    replace(db, input, true)
+}
+
+fn replace(db: &mut Connection, mut input: impl BufRead, communications: bool) -> Result<usize> {
     let tx = db.transaction()?;
-    tx.execute("DELETE FROM observations", [])?;
+    let seal = if communications {
+        tx.execute(
+            "DELETE FROM observations WHERE kind IN ('call','message')",
+            [],
+        )?;
+        "complete_communications"
+    } else {
+        tx.execute("DELETE FROM observations", [])?;
+        "complete"
+    };
+    let mut kinds = [false; 2];
     let mut n = 0;
     let mut sealed = false;
     loop {
@@ -40,7 +60,7 @@ pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<usize> {
         }
         ensure!(!sealed && line.ends_with('\n'));
         let row: Value = serde_json::from_str(&line)?;
-        if let Some(total) = row.get("complete").and_then(Value::as_u64) {
+        if let Some(total) = row.get(seal).and_then(Value::as_u64) {
             ensure!(total == n as u64 && n > 0);
             sealed = true;
             continue;
@@ -62,14 +82,21 @@ pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<usize> {
             );
         }
         match v.kind.as_str() {
-            "call" | "message" => ensure!(
-                matches!(v.direction.as_str(), "incoming" | "outgoing")
-                    && v.peer.len() == 24
-                    && hex::decode(&v.peer).is_ok()
-                    && v.city.is_empty()
-            ),
+            "call" | "message" => {
+                kinds[usize::from(v.kind == "message")] = true;
+                ensure!(
+                    matches!(v.direction.as_str(), "incoming" | "outgoing")
+                        && !v.peer.trim().is_empty()
+                        && v.peer.len() <= 320
+                        && v.name.len() <= 256
+                        && !v.peer.chars().chain(v.name.chars()).any(char::is_control)
+                        && v.city.is_empty()
+                )
+            }
             "calendar" => ensure!(
-                v.peer.is_empty()
+                !communications
+                    && v.peer.is_empty()
+                    && v.name.is_empty()
                     && v.direction.is_empty()
                     && v.city.len() < 128
                     && !v.city.contains(['\n', '\r'])
@@ -80,7 +107,7 @@ pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<usize> {
             .execute(params![year, v.kind, serde_json::to_string(&v)?])?;
         n += 1;
     }
-    ensure!(sealed);
+    ensure!(sealed && (!communications || kinds == [true, true]));
     tx.commit()?;
     Ok(n)
 }

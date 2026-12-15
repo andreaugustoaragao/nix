@@ -48,7 +48,12 @@ struct Policy {
 }
 impl Policy {
     fn db(&self) -> Result<Connection> {
-        archive::open(&self.dir.join("archive.db"), &self.key)
+        let db = archive::open(&self.dir.join("archive.db"), &self.key)?;
+        if crate::catalog::attach(&db, &self.dir).is_err() {
+            let _ = db.execute_batch("DETACH DATABASE catalog");
+            eprintln!("File catalog unavailable");
+        }
+        Ok(db)
     }
     async fn authorize(&self, client: &Client, device: &str) -> Result<Room> {
         let room = client.get_room(&self.room).context("room")?;
@@ -136,11 +141,62 @@ async fn receive(
     }
     Ok(())
 }
+fn retrieve(ssh: String, hash: String) -> Result<Vec<u8>> {
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+    };
+    ensure!(hash.len() == 64 && hex::decode(&hash).is_ok());
+    let mut child = Command::new(ssh)
+        .env_clear()
+        .args([
+            "-T",
+            "-F",
+            "/dev/null",
+            "-oBatchMode=yes",
+            "-oIdentitiesOnly=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oUpdateHostKeys=no",
+            "-oConnectTimeout=10",
+            "-oServerAliveInterval=10",
+            "-oServerAliveCountMax=2",
+            "-oUserKnownHostsFile=/var/lib/pua/maui.known_hosts",
+            "-i",
+            "/var/lib/pua/maui_read",
+            "adm@192.168.40.3",
+            "deliver",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut bytes = Vec::new();
+    let result = (|| -> Result<()> {
+        child
+            .stdin
+            .take()
+            .context("stdin")?
+            .write_all(hash.as_bytes())?;
+        child
+            .stdout
+            .take()
+            .context("stdout")?
+            .take((18 << 20) + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 18 << 20);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    result?;
+    ensure!(status.success() && archive::digest(&bytes) == hash);
+    Ok(bytes)
+}
+
 pub(crate) async fn original(db: &Connection, prefix: &str) -> Result<(String, Vec<u8>)> {
-    ensure!(prefix.len() == 16 && hex::decode(prefix).is_ok());
-    let (hash,source):(String,String)=db.query_row(
-        "SELECT original,source FROM paths WHERE substr(original,1,16)=? GROUP BY substr(original,1,16) HAVING count(distinct original)=1",
-        [prefix],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (hash, source) = crate::catalog::resolve(db, prefix)?;
     let name = std::path::Path::new(&source)
         .file_name()
         .context("file")?
@@ -153,6 +209,10 @@ pub(crate) async fn original(db: &Connection, prefix: &str) -> Result<(String, V
         .optional()?
     {
         ensure!(data.len() <= 2 << 20 && archive::digest(&data) == hash);
+        return Ok((name, data));
+    }
+    if let Ok(ssh) = env::var("PUA_ARCHIVE_SSH") {
+        let data = tokio::task::spawn_blocking(move || retrieve(ssh, hash)).await??;
         return Ok((name, data));
     }
     let http = reqwest::Client::builder()
