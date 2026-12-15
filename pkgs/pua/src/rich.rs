@@ -16,7 +16,8 @@ fn render(raw: &str) -> (String, String) {
     let mut markup = String::new();
     let mut events = vec![];
     let mut link = false;
-    for ev in Parser::new_ext(raw, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+    let parsed = Parser::new_ext(raw, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH);
+    for ev in mobile_rows(parsed) {
         match &ev {
             Event::Text(s) | Event::Code(s) => plain.push_str(s),
             Event::Start(Tag::Item) => plain.push_str("• "),
@@ -74,9 +75,77 @@ fn render(raw: &str) -> (String, String) {
     }
     (plain, markup)
 }
+
+// A phone screen may be narrower than a single table row. Reuse the
+// Markdown parser's cells so escaped pipes, inline markup and links survive.
+fn mobile_rows<'a>(input: impl Iterator<Item = Event<'a>>) -> Vec<Event<'a>> {
+    let mut out = Vec::new();
+    let mut headers: Vec<String> = Vec::new();
+    let mut head = false;
+    let mut col = 0;
+    for event in input {
+        match event {
+            Event::Start(Tag::Table(_)) => headers.clear(),
+            Event::Start(Tag::TableHead) => head = true,
+            Event::Start(Tag::TableCell) if head => headers.push(String::new()),
+            Event::End(TagEnd::TableHead) => {
+                head = false;
+                if headers.len() <= 2 {
+                    out.extend([
+                        Event::Start(Tag::Paragraph),
+                        Event::Start(Tag::Strong),
+                        Event::Text(headers.join(" · ").into()),
+                        Event::End(TagEnd::Strong),
+                        Event::End(TagEnd::Paragraph),
+                    ]);
+                }
+                out.push(Event::Start(Tag::List(None)));
+            }
+            e if head => {
+                if let (Some(h), Event::Text(v) | Event::Code(v)) = (headers.last_mut(), e) {
+                    h.push_str(&v)
+                }
+            }
+            Event::Start(Tag::TableRow) => {
+                col = 0;
+                out.push(Event::Start(Tag::Item));
+            }
+            Event::Start(Tag::TableCell) => {
+                if col == 0 {
+                    out.push(Event::Start(Tag::Strong))
+                } else if headers.len() <= 2 {
+                    out.push(Event::Text(" — ".into()))
+                } else {
+                    out.push(Event::HardBreak);
+                    if let Some(h) = headers.get(col) {
+                        out.push(Event::Text(format!("{h}  ").into()))
+                    }
+                }
+            }
+            Event::End(TagEnd::TableCell) => {
+                if col == 0 {
+                    out.push(Event::End(TagEnd::Strong))
+                }
+                col += 1;
+            }
+            Event::End(TagEnd::TableRow) => out.push(Event::End(TagEnd::Item)),
+            Event::End(TagEnd::Table) => out.push(Event::End(TagEnd::List(false))),
+            e => out.push(e),
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mobile_table_cells_keep_labels_and_escape_markup() {
+        let (plain, html) = render(
+            "| Category | Files | Dates |\n|---|---|---|\n| **Notes** | 13 | 2018 |\n| a\\|b | 21 | <script> |",
+        );
+        assert!(plain.contains("• Notes\nFiles  13\nDates  2018") && plain.contains("a|b"));
+        assert!(html.contains("<li>") && !html.contains("<script") && !html.contains("<table"));
+    }
     #[test]
     fn semantic_and_safe() {
         let (p, h) = render(
@@ -84,7 +153,8 @@ mod tests {
         );
         assert!(
             h.contains("data-mx-color")
-                && h.contains("<table>")
+                && !h.contains("<table>")
+                && p.contains("• 1 — 2")
                 && h.contains("<ul>")
                 && h.contains("<em>")
                 && h.contains("href=\"https://example.org/")

@@ -23,6 +23,7 @@ fn estimate(text: &str) -> usize {
 // ID and can see that one parent, never sibling threads or the rest of the room.
 const VISIBLE: &str = "FROM jobs WHERE (thread=?1 OR id=?1 OR id=(SELECT job FROM replies WHERE event=?1))
  AND rowid>?2 AND rowid<?3 AND done=1 AND answer IS NOT NULL
+ AND instr(lower(answer),'<tool_call')=0 AND instr(lower(answer),'<function=')=0
  AND (ltrim(question) NOT LIKE '!%' OR ltrim(question) LIKE '!deep %' OR ltrim(question) LIKE '!public %')";
 
 fn bounds(db: &Connection, j: &Job) -> Result<(i64, i64)> {
@@ -88,7 +89,12 @@ async fn compact(previous: &str, turns: &[Turn]) -> Result<String> {
         json!({"role":"user","content":input.to_string()})
     ],&[]).await?;
     let text = choice["message"]["content"].as_str().unwrap_or("").trim();
-    ensure!(!text.is_empty() && text.len() <= 6000 && choice["finish_reason"] == "stop");
+    ensure!(
+        !text.is_empty()
+            && !crate::research::protocol(text)
+            && text.len() <= 6000
+            && choice["finish_reason"] == "stop"
+    );
     Ok(text.to_owned())
 }
 

@@ -4,6 +4,7 @@ mod archive;
 mod catalog;
 mod conversation;
 mod matrix;
+mod messages;
 mod probe;
 mod research;
 mod rich;
@@ -43,6 +44,10 @@ fn run() -> Result<()> {
         return tokio::runtime::Runtime::new()?.block_on(probe::check_chat());
     }
     let (dir, key) = state()?;
+    if env::args().nth(1).as_deref() == Some("index-messages") {
+        catalog::index_messages(&dir, &key)?;
+        return Ok(());
+    }
     if env::args().nth(1).as_deref() == Some("catalog") {
         println!("files={}", catalog::build(&dir, &key, io::stdin().lock())?);
         return Ok(());

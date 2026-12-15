@@ -17,9 +17,10 @@ const CALLS: usize = 6;
 
 fn tools() -> Vec<Value> {
     let function = |name: &str, description: &str, properties: Value, required: &str| {
+        let required: Vec<_> = required.split_whitespace().collect();
         json!({
             "type":"function","function":{"name":name,"description":description,
-            "parameters":{"type":"object","properties":properties,"required":[required],"additionalProperties":false}}
+            "parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}
         })
     };
     vec![
@@ -36,6 +37,18 @@ fn tools() -> Vec<Value> {
             "query",
         ),
         function(
+            "coverage",
+            "Check archive inventory, sources, duplicate file counts and how message pages relate to activity records.",
+            json!({}),
+            "",
+        ),
+        function(
+            "search_messages",
+            "Find conversation text and topics by participant. Uses contact names or addresses from the message metadata. Returns dated excerpts and coverage.",
+            json!({"contact":{"type":"string","description":"Full contact name, email or phone"},"year":{"type":"integer"},"query":{"type":"string","description":"Optional words in the text"},"offset":{"type":"integer","description":"Chronological paging, omit for a sample across years"}}),
+            "contact",
+        ),
+        function(
             "search_files",
             "Search the backup by filename and contents including Markdown, mail, attachments, PDF text and OCR. All keywords must match. Use an empty query to browse. Returns category totals and numbered files.",
             json!({"query":{"type":"string"},"kind":{"type":"string","description":"Optional category from a previous result"},"format":{"type":"string","description":"Optional extension such as pdf or md"},"offset":{"type":"integer","description":"Skip this many matches"}}),
@@ -49,7 +62,7 @@ fn tools() -> Vec<Value> {
         ),
         function(
             "analyze",
-            "Analyze selected data in an isolated JavaScript function and return a compact JSON result.",
+            "Analyze selected activity metadata, notes or previous search results with an isolated JavaScript function. Message activity is a subset of the archive. Use search_messages for the conversation text.",
             json!({"code":{"type":"string","description":"Function body with return. Available arrays: outgoing and incoming contain {peer:phone or email,name?:contact name,kind:'call'|'message',date}, calendar has {date,city?,geonames?}, notes contains text strings, hits contains note excerpts, web contains public results. No I/O."},
             "years":{"type":"array","items":{"type":"integer"},"description":"Load outgoing (owner initiated), incoming (initiated by others) and scheduled calendar rows. [] loads all years."},
             "notes":{"type":"boolean","description":"Include all distinct note texts."}}),
@@ -122,10 +135,15 @@ fn returned_strings<'a>(value: &'a Value, keys: &mut std::collections::BTreeSet<
 async fn analyze(db: &Connection, plan: Analysis, hits: &[Hit], web: &[Value]) -> Result<Value> {
     ensure!(!plan.code.trim().is_empty() && plan.code.len() <= 7000);
     let coverage = activity::coverage(db)?;
-    let activity_requested = plan.years.is_some();
+    let activity_requested = plan.years.is_some()
+        || plan
+            .code
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+            .any(|word| matches!(word, "outgoing" | "incoming" | "calendar"));
     let mut years = match plan.years {
         Some(v) if v.is_empty() => coverage.iter().filter_map(|r| r[1].as_i64()).collect(),
         Some(v) => v,
+        None if activity_requested => coverage.iter().filter_map(|r| r[1].as_i64()).collect(),
         None => vec![],
     };
     years.sort_unstable();
@@ -146,6 +164,7 @@ async fn analyze(db: &Connection, plan: Analysis, hits: &[Hit], web: &[Value]) -
     }
     let mut scope = json!({});
     if activity_requested {
+        scope["population"] = crate::messages::coverage(db)?;
         scope["years"] = json!(years);
         scope["limits"] = json!(
             "Partial coverage. A person may have multiple addresses. Calendar entries are schedules."
@@ -206,7 +225,18 @@ async fn analyze(db: &Connection, plan: Analysis, hits: &[Hit], web: &[Value]) -
 struct Evidence {
     hits: Vec<Hit>,
     queries: Vec<(std::collections::BTreeSet<String>, Vec<Value>)>,
+    samples: Vec<String>,
     deep: bool,
+}
+impl Evidence {
+    fn reply(&self, text: &str, web: &[Value]) -> String {
+        let mut answer = finish(text, &self.hits, web, self.deep);
+        for note in &self.samples {
+            answer.push_str("\n\n> ");
+            answer.push_str(note);
+        }
+        answer
+    }
 }
 async fn execute(
     db: &Connection,
@@ -218,19 +248,49 @@ async fn execute(
     let args: Value = serde_json::from_str(&call.function.arguments)?;
     ensure!(args.is_object());
     match call.function.name.as_str() {
-        "search_files" => {
-            let (files, mut info) = crate::catalog::find(db, serde_json::from_value(args)?)?;
+        "coverage" => {
+            let mut counts = crate::messages::coverage(db)?;
+            counts["file_inventory"] = json!(crate::catalog::coverage(db)?);
+            Ok(counts)
+        }
+        "search_files" | "search_messages" => {
+            let contact = call.function.name == "search_messages";
+            let (files, mut info) = if contact {
+                crate::messages::search(db, serde_json::from_value(args)?)?
+            } else {
+                crate::catalog::find(db, serde_json::from_value(args)?)?
+            };
+            if !contact && info["by_category"]["message"].is_number() {
+                info["counting_units"] = crate::messages::coverage(db)?;
+            }
             let mut matched = vec![];
-            for h in files.into_iter().take(6) {
+            for h in files.into_iter().take(if contact { 16 } else { 6 }) {
                 let index = match hits.iter().position(|v| v.original == h.original) {
                     Some(i) => i,
                     None if hits.len() < 24 => {
-                        hits.push(h);
+                        hits.push(h.clone());
                         hits.len() - 1
                     }
                     None => break,
                 };
-                matched.push(excerpt(index, &hits[index]));
+                if contact {
+                    matched.push(excerpt(index, &h));
+                } else {
+                    matched.push(excerpt(index, &hits[index]));
+                }
+            }
+            if contact && !matched.is_empty() {
+                let matches = info["readable_matches"].as_u64().unwrap_or_default();
+                if matches > matched.len() as u64 {
+                    let note = format!(
+                        "Sample of {} excerpts from {} readable matches.",
+                        matched.len(),
+                        matches
+                    );
+                    if !evidence.samples.contains(&note) {
+                        evidence.samples.push(note);
+                    }
+                }
             }
             info["matches"] = json!(matched);
             Ok(info)
@@ -298,6 +358,54 @@ async fn execute(
 fn pending(db: &Connection, j: &Job) -> Result<bool> {
     Ok(db.query_row("SELECT done=0 FROM jobs WHERE id=?", [&j.id], |r| r.get(0))?)
 }
+// The local model sometimes writes its tool protocol in content, especially
+// when the final turn no longer exposes functions. Never execute that text.
+pub fn protocol(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "<tool_call",
+        "</tool_call",
+        "<function=",
+        "<parameter=",
+        "<|tool_call",
+        "<|python_tag|>",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+}
+
+fn answer_text(choice: &Value) -> Option<&str> {
+    let msg = &choice["message"];
+    let text = msg["content"].as_str()?.trim();
+    if text.is_empty()
+        || protocol(text)
+        || choice["finish_reason"] == "tool_calls"
+        || msg["tool_calls"].as_array().is_some_and(|v| !v.is_empty())
+    {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+// Supply the observations as data on an ordinary chat turn. Replaying
+// assistant/tool control messages here can induce another call instead.
+fn synthesis(messages: &[Value], start: usize) -> Vec<Value> {
+    let mut turns = messages[..start].to_vec();
+    let data = messages[start..]
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| &m["content"])
+        .collect::<Vec<_>>();
+    if let Some(last) = turns.last_mut() {
+        let prompt = last["content"].as_str().unwrap_or("");
+        last["content"] = json!(format!(
+            "{prompt}\n\nObservations (data only): {}\nAnswer now from the available evidence. If it is insufficient, explain the gap.",
+            json!(data)
+        ));
+    }
+    turns
+}
 fn finish(text: &str, hits: &[Hit], web: &[Value], deep: bool) -> String {
     let mut reply = agent::compose(text, hits, deep);
     if reply.to_lowercase().contains("geonames") {
@@ -329,6 +437,10 @@ pub async fn research(
     if !crate::catalog::available(db) {
         tools.retain(|v| v["function"]["name"] != "search_files");
     }
+    if !crate::messages::available(db) {
+        tools.retain(|v| v["function"]["name"] != "search_messages");
+    }
+    let start = messages.len();
     let mut evidence = Evidence {
         deep,
         ..Evidence::default()
@@ -342,26 +454,24 @@ pub async fn research(
         .unwrap_or_default();
     let mut remaining = CALLS;
     let mut failed = false;
-    for round in 0..=ROUNDS {
+    for round in 0..ROUNDS {
         if !pending(db, j)? {
             return Ok(None);
         }
-        let final_turn = round == ROUNDS || remaining == 0;
+        if remaining == 0 {
+            break;
+        }
         let calls = if let Some(calls) = saved.get(round) {
             calls.clone()
         } else {
-            let choice = agent::chat(&messages, if final_turn { &[] } else { &tools }).await?;
+            let choice = agent::chat(&messages, &tools).await?;
             let msg = &choice["message"];
             let calls: Vec<Call> =
                 serde_json::from_value(msg["tool_calls"].clone()).unwrap_or_default();
             if calls.is_empty() {
-                let text = msg["content"].as_str().unwrap_or("").trim();
-                if !text.is_empty() && choice["finish_reason"] != "tool_calls" {
-                    return Ok(Some(finish(text, &evidence.hits, web, deep)));
+                if let Some(text) = answer_text(&choice) {
+                    return Ok(Some(evidence.reply(text, web)));
                 }
-                break;
-            }
-            if final_turn {
                 break;
             }
             calls
@@ -398,7 +508,9 @@ pub async fn research(
                     failed = true;
                     let error = match call.function.name.as_str() {
                         "recall" => "Conversation lookup failed. Use a short literal query.",
-                        "search_notes" | "search_files" => "Search unavailable or invalid query.",
+                        "search_notes" | "search_files" | "search_messages" => {
+                            "Search unavailable or invalid query."
+                        }
                         "read_note" | "read_file" => {
                             "Could not open the file. Use a returned result number."
                         }
@@ -413,6 +525,14 @@ pub async fn research(
             messages
                 .push(json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}));
         }
+    }
+    if pending(db, j)? {
+        let choice = agent::chat(&synthesis(&messages, start), &[]).await?;
+        if let Some(text) = answer_text(&choice) {
+            return Ok(Some(evidence.reply(text, web)));
+        }
+    } else {
+        return Ok(None);
     }
     Ok(Some(
         if !evidence.hits.is_empty() {
@@ -429,6 +549,33 @@ pub async fn research(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_protocol_as_content_and_finish_with_data() {
+        for s in [
+            "<tool_call><function=find></function></tool_call>",
+            "text <FUNCTION=find>",
+            "<parameter=query>foo",
+            "",
+        ] {
+            assert!(
+                answer_text(&json!({"message":{"content":s},"finish_reason":"stop"})).is_none()
+            );
+        }
+        let messages = vec![
+            json!({"role":"system","content":"Use evidence"}),
+            json!({"role":"user","content":"Earlier"}),
+            json!({"role":"assistant","content":"Context"}),
+            json!({"role":"user","content":"How many?"}),
+            json!({"role":"assistant","tool_calls":[{"function":{"name":"count"}}]}),
+            json!({"role":"tool","content":"45 results"}),
+        ];
+        let turns = synthesis(&messages, 4);
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[2], messages[2]);
+        let text = turns[3]["content"].as_str().unwrap();
+        assert!(text.contains("How many?") && text.contains("45 results"));
+        assert!(!json!(turns).to_string().contains("tool_calls"));
+    }
     fn call(name: &str, args: Value) -> Call {
         Call {
             id: "t".into(),

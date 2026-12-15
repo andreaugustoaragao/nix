@@ -217,14 +217,20 @@ pub async fn chat(messages: &[Value], tools: &[Value]) -> Result<Value> {
     if !tools.is_empty() {
         payload["tools"] = json!(tools);
     }
-    let res = http()?
-        .post("http://127.0.0.1:8080/v1/chat/completions")
-        .json(&payload)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Value>()
-        .await?;
+    let client = http()?;
+    let send = || {
+        client
+            .post("http://127.0.0.1:8080/v1/chat/completions")
+            .json(&payload)
+            .send()
+    };
+    let mut response = send().await?;
+    // The local inference bridge serializes chat and embedding calls.
+    if matches!(response.status().as_u16(), 429 | 503) {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        response = send().await?;
+    }
+    let res = response.error_for_status()?.json::<Value>().await?;
     let choice = &res["choices"][0];
     ensure!(choice["message"].is_object());
     Ok(choice.clone())

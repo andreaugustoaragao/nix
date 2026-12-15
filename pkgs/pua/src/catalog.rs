@@ -73,8 +73,39 @@ pub fn build(dir: &Path, key: &str, mut input: impl BufRead) -> Result<usize> {
         CREATE INDEX extension ON records(format);
         INSERT INTO totals SELECT kind,format,method,count(*) FROM records GROUP BY kind,format,method;
         PRAGMA user_version=1;")?;
+    crate::messages::index(&tx)?;
     tx.commit()?;
     Ok(count)
+}
+
+pub fn index_messages(dir: &Path, key: &str) -> Result<()> {
+    ensure!(key.len() == 64 && hex::decode(key).is_ok());
+    let path = dir.join("files.db");
+    // The running service opens an immutable file. Migrate only a staged copy.
+    ensure!(
+        dir.canonicalize()?
+            .file_name()
+            .is_some_and(|s| s == "catalog-next")
+            && path.is_file()
+    );
+    let mut db = Connection::open(path)?;
+    db.pragma_update(None, "key", format!("x'{key}'"))?;
+    ensure!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? == 1);
+    db.execute_batch("PRAGMA temp_store=MEMORY;PRAGMA cache_size=-65536;")?;
+    let tx = db.transaction()?;
+    crate::messages::index(&tx)?;
+    tx.commit()?;
+    println!(
+        "message_pages={} participants_indexed={}",
+        db.query_row(
+            "select coalesce(sum(pages),0) from message_sources",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        db.query_row("select count(*) from participants", [], |r| r
+            .get::<_, i64>(0))?
+    );
+    Ok(())
 }
 
 pub fn attach(db: &Connection, dir: &Path) -> Result<bool> {
