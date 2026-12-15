@@ -165,6 +165,17 @@ in
         # Cloud & Networking
         cloudflared # Cloudflare Tunnel client for exposing local services
 
+        # CI / GitOps / Infra
+        actionlint # GitHub Actions workflow linter
+        argocd # ArgoCD CLI
+        cosign # Container image signing and verification
+        crane # OCI registry / image digest tool
+        kind # Local Kubernetes in Docker clusters
+        kubeconform # Kubernetes manifest validator
+        opentofu # OpenTofu (Terraform) CLI
+        protobuf # Protocol Buffers compiler (protoc)
+        tesseract # OCR engine
+
         # AI/ML Development
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).client
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).enroll
