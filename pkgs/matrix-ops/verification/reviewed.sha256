@@ -1,0 +1,4 @@
+8a37d652d7bc7ef621f4152243358be7dffc8efd1cfaf5495dfc288892a4ff0d  internal/changes/watcher.go
+590b14e9df3ffbe3c52db60a40a6d46e1a52e536094b63e1d46d0c4e7ac75090  internal/clients/clients.go
+76a4aacc7ebf2d184b691ff1cc3e8109cc0a2476dd413d2948fd619c6fe4c994  internal/matrix/client.go
+dfdcdc49baabe3c9d6999c7b8db5328dc7a2d68c9d41737b87a16dc1f4ac47e0  internal/state/state.go
