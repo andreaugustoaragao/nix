@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod activity;
 mod agent;
 mod archive;
@@ -26,15 +28,58 @@ fn state() -> Result<(PathBuf, String)> {
     let key = fs::read_to_string(env::var("PUA_KEY_FILE")?)?;
     Ok((dir, key.trim().to_owned()))
 }
+fn failure(error: &anyhow::Error) -> &'static str {
+    use matrix_sdk::{Error, HttpError};
+    if let Some(e) = error.downcast_ref::<Error>() {
+        return match e {
+            Error::Http(http) => match http.as_ref() {
+                HttpError::Reqwest(e) if e.is_timeout() => "Matrix timeout",
+                HttpError::Reqwest(e) if e.is_connect() => "Matrix connection",
+                HttpError::Api(_) => {
+                    match e.as_client_api_error().map(|e| e.status_code.as_u16()) {
+                        Some(401 | 403) => "Matrix authorization",
+                        Some(429) => "Matrix rate limit",
+                        Some(500..=599) => "Matrix server",
+                        Some(_) => "Matrix request rejected",
+                        None => "Matrix response decoding",
+                    }
+                }
+                _ => "Matrix transport",
+            },
+            Error::CryptoStoreError(_) => "Matrix crypto store",
+            Error::StateStore(_) => "Matrix state store",
+            Error::EventCacheStore(_) => "Matrix event store",
+            Error::OlmError(_) | Error::MegolmError(_) => "Matrix encryption",
+            Error::SerdeJson(_) => "Matrix JSON",
+            Error::AuthenticationRequired => "Matrix authentication",
+            _ => "Matrix client",
+        };
+    }
+    if error.is::<rusqlite::Error>() {
+        "storage"
+    } else if error.is::<io::Error>() {
+        "I/O"
+    } else {
+        "configuration or input"
+    }
+}
+
+#[test]
+fn failures_identify_the_subsystem_without_printing_private_details() {
+    let err =
+        anyhow::Error::new(matrix_sdk::Error::AuthenticationRequired).context("session secret");
+    assert_eq!(failure(&err), "Matrix authentication");
+    assert_eq!(failure(&io::Error::other("private path").into()), "I/O");
+    assert_eq!(failure(&rusqlite::Error::InvalidQuery.into()), "storage");
+    assert_eq!(
+        failure(&anyhow::anyhow!("private input")),
+        "configuration or input"
+    );
+}
+
 fn main() {
     if let Err(e) = run() {
-        eprintln!(
-            "Pua operation failed ({})",
-            match e.downcast_ref::<rusqlite::Error>() {
-                Some(_) => "storage",
-                None => "configuration or input",
-            }
-        );
+        eprintln!("Pua operation failed ({})", failure(&e));
         std::process::exit(1)
     }
 }

@@ -441,7 +441,8 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
     ) {
         eprintln!("Pua deferred legacy conversation import");
     }
-    let sync = client.sync(SyncSettings::default());
+    let receiver = client.clone();
+    let sync = async move { receiver.sync(SyncSettings::default()).await };
     let work = async {
         let mut schedule_due = 0;
         loop {
@@ -461,7 +462,39 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {r=sync=>Ok(r?),r=work=>r}
+    run_service(sync, work).await
+}
+
+async fn run_service(
+    sync: impl Future<Output = matrix_sdk::Result<()>> + Send + 'static,
+    work: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let mut receiver = tokio::spawn(sync);
+    tokio::select! {
+        result = &mut receiver => Ok(result??),
+        result = work => {
+            receiver.abort();
+            let _ = receiver.await;
+            result
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_progresses_while_archive_worker_is_blocked() {
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let (respond, response) = std::sync::mpsc::channel();
+    let sync = async move {
+        waiting.await.unwrap();
+        respond.send(()).unwrap();
+        std::future::pending().await
+    };
+    let work = async move {
+        started.send(()).unwrap();
+        response.recv_timeout(Duration::from_secs(2))?;
+        Ok(())
+    };
+    run_service(sync, work).await.unwrap();
 }
 
 #[test]
