@@ -4,6 +4,7 @@ package changes
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"html"
 	"log"
@@ -50,15 +51,14 @@ var changeQueries = []struct {
 // Watcher periodically queries Loki since the persisted nanosecond cursor.
 type Watcher struct {
 	Backend       *clients.Backend
-	Sender        matrix.Sender
+	Sender        *matrix.Client
 	Store         *state.Store
 	Metrics       *metrics.Registry
 	ChangesRoomID string
 	Interval      time.Duration
 	Timezone      string
 
-	mu     sync.Mutex
-	recent map[string]time.Time
+	poll sync.Mutex
 }
 
 // Run polls Loki until ctx cancels.
@@ -66,15 +66,11 @@ func (w *Watcher) Run(ctx context.Context) {
 	if w.Interval <= 0 {
 		w.Interval = 60 * time.Second
 	}
-	if w.recent == nil {
-		w.recent = make(map[string]time.Time)
-	}
 	if w.Store != nil && w.Store.LastChangeNS() == 0 {
-		if err := w.Store.SetLastChangeNS(time.Now().UTC().UnixNano()); err != nil {
+		if err := w.PollOnce(ctx, time.Now().UTC()); err != nil {
 			log.Printf("warn initializing change cursor: %v", err)
 		}
 	}
-
 	ticker := time.NewTicker(w.Interval)
 	defer ticker.Stop()
 
@@ -94,84 +90,83 @@ func (w *Watcher) Run(ctx context.Context) {
 
 // PollOnce checks Loki for new config-change lines since LastChangeNS and posts a concise summary.
 func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
-	lastNS := int64(0)
-	if w.Store != nil {
-		lastNS = w.Store.LastChangeNS()
+	w.poll.Lock()
+	defer w.poll.Unlock()
+	if w.Store == nil {
+		return fmt.Errorf("Loki polling requires a state store")
 	}
-	if lastNS == 0 {
-		if w.Store != nil {
-			return w.Store.SetLastChangeNS(now.UnixNano())
-		}
+	last := w.Store.LastChangeNS()
+	if last == 0 {
+		return w.Store.CommitChanges(now.UnixNano(), nil)
+	}
+	if now.UnixNano() <= last {
 		return nil
 	}
 
-	// Small overlap covers slightly delayed syslog arrival; stale watermark Guard + recent map dedupe repeats.
-	startNS := lastNS - int64(pollOverlap)
-	if startNS < 0 {
-		startNS = 0
-	}
-	endNS := now.UnixNano()
-	if endNS <= startNS {
-		return nil
-	}
-
-	var collected []clients.LogEntry
-	maxSeenNS := lastNS
-	allOK := true
-	batchSeen := make(map[string]struct{})
-
+	start := max(0, last-int64(pollOverlap))
+	end := now.UnixNano()
+	const page = 100
+	var entries []clients.LogEntry
 	for _, q := range changeQueries {
-		entries, err := w.Backend.QueryLokiRange(ctx, q.LogQL, startNS, endNS, maxEventsPerPoll, "forward")
+		rows, err := w.Backend.QueryLokiRange(ctx, q.LogQL, start, end, page, "forward")
 		if err != nil {
-			allOK = false
-			log.Printf("warn loki change query (%s): %v", q.Name, err)
+			return fmt.Errorf("read %s: %w", q.Name, err)
+		}
+		if len(rows) >= page {
+			end = min(end, rows[page-1].UnixNS)
+			if end <= last {
+				return fmt.Errorf("Loki page saturated at cursor for %s", q.Name)
+			}
+		}
+		entries = append(entries, rows...)
+	}
+
+	receipts := w.Store.ChangeReceipts(now)
+	next := max(last, end-int64(pollOverlap))
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].UnixNS == entries[j].UnixNS {
+			return dedupeKey(entries[i]) < dedupeKey(entries[j])
+		}
+		return entries[i].UnixNS < entries[j].UnixNS
+	})
+	queued := map[string]bool{}
+	var batch []clients.LogEntry
+	for _, e := range entries {
+		if e.UnixNS >= end || e.UnixNS < start || (e.UnixNS < last && now.Sub(e.Timestamp) > 2*pollOverlap) {
 			continue
 		}
-		for _, e := range entries {
-			if e.UnixNS > maxSeenNS {
-				maxSeenNS = e.UnixNS
+		next = max(next, e.UnixNS+1)
+		key := dedupeKey(e)
+		if _, seen := receipts[key]; seen || queued[key] {
+			continue
+		}
+		queued[key] = true
+		batch = append(batch, e)
+	}
+	for len(batch) > 0 {
+		n := min(len(batch), maxEventsPerPoll)
+		if err := w.post(ctx, batch[:n]); err != nil {
+			return err
+		}
+		for _, e := range batch[:n] {
+			receipts[dedupeKey(e)] = now.Add(dedupeTTL).UnixNano()
+		}
+		batch = batch[n:]
+		if len(batch) > 0 {
+			if err := w.Store.CommitChanges(last, receipts); err != nil {
+				return err
 			}
-			// Ignore entries older than the persisted watermark once the overlap window has aged out,
-			// so a stationary Loki window can never replay after dedupeTTL expires or across restarts.
-			if e.UnixNS < lastNS && now.Sub(e.Timestamp) > 2*pollOverlap {
-				continue
-			}
-			key := dedupeKey(e)
-			if _, dup := batchSeen[key]; dup {
-				continue
-			}
-			if w.isSeenRecently(key, now) {
-				continue
-			}
-			batchSeen[key] = struct{}{}
-			collected = append(collected, e)
 		}
 	}
+	return w.Store.CommitChanges(next, receipts)
+}
 
-	nextCursor := lastNS
-	if maxSeenNS >= lastNS {
-		nextCursor = maxSeenNS + 1
+func (w *Watcher) post(ctx context.Context, collected []clients.LogEntry) error {
+	txn := sha256.New()
+	fmt.Fprintln(txn, w.ChangesRoomID)
+	for _, e := range collected {
+		fmt.Fprintln(txn, e.UnixNS, dedupeKey(e))
 	}
-	if allOK {
-		if safeFloor := now.Add(-pollOverlap).UnixNano(); safeFloor > nextCursor {
-			nextCursor = safeFloor
-		}
-	}
-
-	if len(collected) == 0 {
-		if w.Store != nil && nextCursor > lastNS {
-			if err := w.Store.SetLastChangeNS(nextCursor); err != nil {
-				log.Printf("warn saving change cursor: %v", err)
-			}
-		}
-		return nil
-	}
-
-	sort.Slice(collected, func(i, j int) bool { return collected[i].UnixNS < collected[j].UnixNS })
-	if len(collected) > maxEventsPerPoll {
-		collected = collected[len(collected)-maxEventsPerPoll:]
-	}
-
 	loc := cards.Location(w.Timezone)
 
 	plainLines := []string{fmt.Sprintf("[Changes] Detected %d configuration/upgrade event(s):", len(collected))}
@@ -198,14 +193,8 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 	}
 	h.WriteString("</ul></details>")
 
-	if _, err := w.Sender.SendMessage(ctx, w.ChangesRoomID, "m.notice", strings.Join(plainLines, "\n"), h.String(), ""); err != nil {
+	if _, err := w.Sender.SendTransaction(ctx, w.ChangesRoomID, "m.notice", strings.Join(plainLines, "\n"), h.String(), "", fmt.Sprintf("changes-%x", txn.Sum(nil))); err != nil {
 		return fmt.Errorf("send changes room: %w", err)
-	}
-	w.markSeen(collected, now)
-	if w.Store != nil && nextCursor > lastNS {
-		if err := w.Store.SetLastChangeNS(nextCursor); err != nil {
-			log.Printf("warn saving change cursor: %v", err)
-		}
 	}
 	if w.Metrics != nil {
 		w.Metrics.IncMessageSent("changes")
@@ -215,34 +204,8 @@ func (w *Watcher) PollOnce(ctx context.Context, now time.Time) error {
 }
 
 func dedupeKey(e clients.LogEntry) string {
-	return e.Stream["device"] + "\x00" + e.Stream["service"] + "\x00" + strings.TrimSpace(e.Line)
-}
-
-func (w *Watcher) isSeenRecently(key string, now time.Time) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.recent == nil {
-		return false
-	}
-	for k, exp := range w.recent {
-		if now.After(exp) {
-			delete(w.recent, k)
-		}
-	}
-	exp, ok := w.recent[key]
-	return ok && now.Before(exp)
-}
-
-func (w *Watcher) markSeen(entries []clients.LogEntry, now time.Time) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.recent == nil {
-		w.recent = make(map[string]time.Time)
-	}
-	exp := now.Add(dedupeTTL)
-	for _, e := range entries {
-		w.recent[dedupeKey(e)] = exp
-	}
+	key := e.Stream["device"] + "\x00" + e.Stream["service"] + "\x00" + strings.TrimSpace(e.Line)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 }
 
 // RecentSummary uses the watcher filters without exposing raw log lines.
