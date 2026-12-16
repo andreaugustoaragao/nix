@@ -6,10 +6,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import tempfile
 
 import json5
+
+RETIRED_PI_RS_HOOK = re.compile(r"^/nix/store/[^/\s]+-pi-rs-[^/\s]+/share/pi-rs/agent-hooks/")
+
+
+def is_retired_pi_rs_hook(command):
+    return any(RETIRED_PI_RS_HOOK.match(token) for token in shlex.split(command))
 
 
 def load(path):
@@ -67,21 +74,46 @@ def configure(home, config_home, state_home):
     codex = home / ".codex/hooks.json"
     write(codex, codex_hooks(load(codex), home / ".codex/herdr-agent-state.sh"))
 
+def retire_hooks(path, should_retire, prune_empty_events=False):
+    if not path.exists():
+        return
+    value = load(path)
+    hooks = value.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return
+    for event in list(hooks):
+        groups = hooks[event]
+        if not isinstance(groups, list):
+            continue
+        remaining = []
+        for group in groups:
+            handlers = group.get("hooks", [])
+            kept = [handler for handler in handlers if not should_retire(handler.get("command", ""))]
+            if kept or not handlers:
+                remaining.append({**group, "hooks": kept})
+        if prune_empty_events and not remaining and groups:
+            del hooks[event]
+        else:
+            hooks[event] = remaining
+    write(path, value)
+
+
 def retire(home, config_home, state_home):
     script = str(home / ".codex/herdr-agent-state.sh")
-    codex = home / ".codex/hooks.json"
-    if codex.exists():
-        value = load(codex)
-        for event, groups in value.get("hooks", {}).items():
-            remaining = []
-            for group in groups:
-                kept = [handler for handler in group["hooks"]
-                        if script not in shlex.split(handler.get("command", ""))
-                        and not handler.get("command", "").startswith(": orca-agent-hook-form=1;")]
-                if kept or not group["hooks"]:
-                    remaining.append({**group, "hooks": kept})
-            value["hooks"][event] = remaining
-        write(codex, value)
+    retire_hooks(
+        home / ".codex/hooks.json",
+        lambda command: (
+            script in shlex.split(command)
+            or command.startswith(": orca-agent-hook-form=1;")
+            or is_retired_pi_rs_hook(command)
+        ),
+    )
+    retire_hooks(
+        home / ".claude/settings.json",
+        is_retired_pi_rs_hook,
+        prune_empty_events=True,
+    )
+    (state_home / "agent-json/claude.json").unlink(missing_ok=True)
 
     legacy_plugins = {"./herdr-opencode", "./herdr-tui-session.js"}
     for name in ("cli.json", "cli.jsonc", "tui.json", "tui.jsonc"):

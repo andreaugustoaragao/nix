@@ -79,6 +79,33 @@ class IntegrationTests(unittest.TestCase):
         configure.retire(self.home, self.config, self.state)
         self.assertEqual(before, [p.read_bytes() for p in (codex, cli)])
 
+    def test_retirement_strips_stale_pi_rs_hooks_and_claude_state(self):
+        codex = self.home / ".codex/hooks.json"
+        claude = self.home / ".claude/settings.json"
+        claude_state = self.state / "agent-json/claude.json"
+        stale = "/nix/store/ljksfr8k5fs8fh3lkc9rrxkg68zwqczw-pi-rs-0.1.0/share/pi-rs/agent-hooks/claude-rewrite.sh"
+        rex = {"type": "command", "command": "/bin/sh -c 'rex __internal session-start'"}
+        configure.write(codex, {"hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": stale}]}],
+            "SessionStart": [{"hooks": [rex]}],
+        }})
+        configure.write(claude, {"hooks": {
+            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": stale}]}],
+            "SessionStart": [{"hooks": [rex]}],
+        }})
+        configure.write(claude_state, {"managed": [{}]})
+
+        configure.retire(self.home, self.config, self.state)
+
+        self.assertEqual(configure.load(codex)["hooks"], {
+            "PreToolUse": [],
+            "SessionStart": [{"hooks": [rex]}],
+        })
+        self.assertEqual(configure.load(claude)["hooks"], {
+            "SessionStart": [{"hooks": [rex]}],
+        })
+        self.assertFalse(claude_state.exists())
+
     def test_retirement_does_not_create_missing_agent_configs(self):
         configure.retire(self.home, self.config, self.state)
         self.assertEqual(list(self.home.iterdir()), [])

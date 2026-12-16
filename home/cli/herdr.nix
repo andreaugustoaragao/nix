@@ -23,6 +23,8 @@ in
           --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/herdr-integrations.sha256"} \
           --store ${./herdr-configure.py} \
           --file ${lib.escapeShellArg "${config.home.homeDirectory}/.codex/hooks.json"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.claude/settings.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/agent-json/claude.json"} \
           --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/cli.json"} \
           --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/cli.jsonc"} \
           --file ${lib.escapeShellArg "${config.xdg.configHome}/opencode/tui.json"} \
