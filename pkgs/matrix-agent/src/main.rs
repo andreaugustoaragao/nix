@@ -191,6 +191,7 @@ async fn serve(app: Rc<Network>, socket: &Path) -> Result<()> {
     tokio::select! {
         result=accept=>result,
         _=app.process(false)=>anyhow::bail!("interactive queue stopped"),
+        _=app.process(false)=>anyhow::bail!("second interactive worker stopped"),
         _=app.process(true)=>anyhow::bail!("notification queue stopped"),
     }
 }

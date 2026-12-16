@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn normalized(raw: &str) -> String {
+pub(crate) fn normalized(raw: &str) -> String {
     let value = raw.trim().to_lowercase();
     let value = value
         .strip_prefix("tel:")
@@ -180,22 +180,56 @@ pub struct Request {
     offset: Option<usize>,
 }
 
-pub fn search(db: &Connection, req: Request) -> Result<(Vec<Hit>, Value)> {
-    let who = normalized(&req.contact);
-    ensure!(!who.is_empty() && who.len() <= 320 && req.query.len() <= 240);
-    let mut parties = BTreeSet::from([who.clone()]);
-    let mut labels = BTreeSet::new();
+pub fn refresh_contacts(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM contacts", [])?;
+    let mut insert = db.prepare("INSERT OR IGNORE INTO contacts VALUES(?,?,?)")?;
     let mut names=db.prepare("SELECT distinct json_extract(data,'$.name'),json_extract(data,'$.peer') FROM observations WHERE json_extract(data,'$.name') IS NOT NULL AND kind IN ('message','call')")?;
     let mut rows = names.query([])?;
     while let Some(r) = rows.next()? {
         let name = r.get_ref(0)?.as_str()?;
         let peer = r.get_ref(1)?.as_str()?;
-        if normalized(name) == who {
-            parties.insert(normalized(peer));
-            labels.insert(name.to_owned());
+        let peer = normalized(peer);
+        for alias in [normalized(name), peer.clone()] {
+            if !alias.is_empty() && !peer.is_empty() {
+                insert.execute(params![alias, peer, name])?;
+            }
         }
     }
-    ensure!(parties.len() <= 64);
+    db.execute(
+        "INSERT OR REPLACE INTO meta VALUES('contacts-version','1')",
+        [],
+    )?;
+    Ok(())
+}
+
+pub fn contacts(db: &Connection, text: &str) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+    let who = normalized(text);
+    ensure!(!who.is_empty() && who.len() <= 320);
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE name='contacts-version' AND value='1')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let tx =
+            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        refresh_contacts(&tx)?;
+        tx.commit()?;
+    }
+    let mut parties = BTreeSet::from([who.clone()]);
+    let mut labels = BTreeSet::new();
+    let mut q = db.prepare_cached("SELECT peer,label FROM contacts WHERE alias=? LIMIT 65")?;
+    let mut rows = q.query([who])?;
+    while let Some(r) = rows.next()? {
+        parties.insert(r.get::<_, String>(0)?);
+        labels.insert(r.get::<_, String>(1)?);
+    }
+    ensure!(parties.len() <= 64 && labels.len() <= 64);
+    Ok((parties, labels))
+}
+
+pub fn search(db: &Connection, req: Request) -> Result<(Vec<Hit>, Value)> {
+    ensure!(req.query.len() <= 240);
+    let (parties, labels) = contacts(db, &req.contact)?;
     let words = req
         .query
         .to_lowercase()

@@ -55,8 +55,8 @@ fn tools(has_catalog: bool) -> Vec<Value> {
         ),
         function(
             "search_files",
-            "Search by filename and indexed contents. All query words must match. Use an empty query to browse and path for folders or years. Numbers are local to this turn.",
-            json!({"query":{"type":"string"},"path":{"type":"string","description":"Optional substring of the full archive path, such as a year"},"kind":{"type":"string","description":"Optional category such as image"},"format":{"type":"string","description":"Optional extension such as pdf or md"},"offset":{"type":"integer","description":"Skip this many matches"}}),
+            "Search filenames and indexed content by all words, or browse with an empty query. Optional alternatives to exact search include hybrid, contact, timeline or copies_of. Result numbers are local to this turn.",
+            json!({"visual":{"type":"string","description":"Find previously inspected images by description"},"similar_to":{"type":"string","description":"File ID for color and composition similarity among indexed photos"},"hybrid":{"type":"boolean","description":"Fuse text, path and semantic candidates for a query"},"contact":{"type":"string","description":"Name or address across documents and messages"},"timeline":{"type":"string","description":"YYYY, YYYY-MM or YYYY-MM-DD for dated archive and activity evidence"},"copies_of":{"type":"string","description":"File ID to locate exact duplicates"},"query":{"type":"string"},"path":{"type":"string","description":"Optional substring of the full archive path, such as a year"},"kind":{"type":"string","description":"Optional category such as image"},"format":{"type":"string","description":"Optional extension such as pdf or md"},"offset":{"type":"integer","description":"Skip this many matches"}}),
             "query",
         ),
         function(
@@ -69,7 +69,7 @@ fn tools(has_catalog: bool) -> Vec<Value> {
             function(
                 "read_file",
                 "Read a text passage by result number, or set attach=true to send an original as an inline image or downloadable file. For attachments supply a number or earlier file_id.",
-                json!({"number":{"type":"integer"},"file_id":{"type":"string"},"attach":{"type":"boolean"},"offset":{"type":"integer"}}),
+                json!({"zip":{"type":"array","items":{"type":"string"},"description":"Send a ZIP with these 1-24 file IDs, combined 18 MiB maximum"},"number":{"type":"integer"},"file_id":{"type":"string"},"attach":{"type":"boolean"},"offset":{"type":"integer"}}),
                 "",
             )
         } else {
@@ -82,7 +82,7 @@ fn tools(has_catalog: bool) -> Vec<Value> {
         },
         function(
             "analyze",
-            "Analyze selected activity metadata, notes or previous search results with an isolated JavaScript function. Message activity is a subset of the archive. Use search_messages for the conversation text.",
+            "Analyze selected activity metadata, notes or previous search results with an isolated JavaScript function. Message activity is a subset of the archive. Use search_messages for the conversation text. To render a bar chart return {chart:[[label,number],...]} with 2-16 rows.",
             json!({"code":{"type":"string","description":"Function body with return. Available arrays: outgoing and incoming contain {peer:phone or email,name?:contact name,kind:'call'|'message',date}, calendar has {date,city?,geonames?}, notes contains text strings, hits contains note excerpts, web contains public results. No I/O."},
             "years":{"type":"array","items":{"type":"integer"},"description":"Load outgoing (owner initiated), incoming (initiated by others) and scheduled calendar rows. [] loads all years."},
             "notes":{"type":"boolean","description":"Include all distinct note texts."}}),
@@ -228,9 +228,11 @@ async fn analyze(db: &Connection, plan: Analysis, hits: &[Hit], web: &[Value]) -
 // Preserve the best available match. When a later query simply drops words
 // from a successful lookup, return the existing stronger passages. Deep
 // investigations can explicitly explore the broader matches.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, Deserialize)]
 struct Evidence {
     hits: Vec<Hit>,
+    #[serde(default)]
+    zip: Vec<String>,
     selected: Vec<usize>,
     files: Vec<usize>,
     queries: Vec<(std::collections::BTreeSet<String>, Vec<Value>)>,
@@ -276,6 +278,26 @@ impl Evidence {
         answer
     }
 }
+async fn step(
+    db: &Connection,
+    job: &Job,
+    call: &Call,
+    evidence: &mut Evidence,
+    web: &[Value],
+) -> Result<Value> {
+    use agent_runtime::work;
+    let key = archive::digest(serde_json::to_vec(&(call, &*evidence, web))?);
+    if let Some((prior, output)) = work::resume::<(Evidence, Value)>(db, &job.id, &key, 3600)? {
+        *evidence = prior;
+        return Ok(output);
+    }
+    let result = execute(db, call, evidence, web).await?;
+    if result.get("error").is_none() {
+        work::save(db, &job.id, &key, &(&*evidence, &result))?;
+    }
+    Ok(result)
+}
+
 async fn execute(
     db: &Connection,
     call: &Call,
@@ -296,7 +318,7 @@ async fn execute(
             let (files, mut info) = if contact {
                 crate::messages::search(db, serde_json::from_value(args)?)?
             } else {
-                crate::catalog::find(db, serde_json::from_value(args)?)?
+                crate::discovery::search(db, args).await?
             };
             if !contact && info["by_category"]["message"].is_number() {
                 info["counting_units"] = crate::messages::coverage(db)?;
@@ -409,6 +431,15 @@ async fn execute(
             result["visual_description"] = json!(description);
             Ok(result)
         }
+        "read_file" if args.get("zip").is_some() => {
+            let ids: Vec<String> = serde_json::from_value(args["zip"].clone())?;
+            ensure!((1..=24).contains(&ids.len()));
+            for id in &ids {
+                crate::catalog::resolve(db, id)?;
+            }
+            evidence.zip = ids;
+            Ok(json!({"status":"ZIP selected for delivery instead of individual attachments."}))
+        }
         "read_file" if args["attach"] == true => {
             let hash = match (args["number"].as_u64(), args["file_id"].as_str()) {
                 (Some(n), None) if n > 0 && n <= hits.len() as u64 => {
@@ -518,12 +549,30 @@ pub async fn research(
         rounds: ROUNDS,
         calls: CALLS,
     };
-    let result=run.run(messages,&tools,async |call: &Call| {
-        if call.function.name=="recall" {
-            crate::conversation::recall(db,j,&call.function.arguments)
-        } else {
-            execute(db,call,&mut evidence,web).await
+    let result=run.run(messages,&tools,async |calls: &[Call]| {
+        let mut results=Vec::new();
+        let prefetch=if let [first,second]=calls && first.function.name=="search_files" && second.function.name=="search_files"
+            && first.function.arguments!=second.function.arguments && let Ok((dir,key))=crate::state()
+            && db.path().map(std::path::Path::new)==Some(&dir.join("archive.db")) &&
+            let Ok(query)=serde_json::from_str::<crate::catalog::Query>(&second.function.arguments) {
+                Some(tokio::task::spawn_blocking(move || ->Result<()>{
+                    let mut db=archive::open(&dir.join("archive.db"),&key)?;
+                    let end=std::time::Instant::now()+std::time::Duration::from_secs(30);
+                    db.progress_handler(20000,Some(move ||std::time::Instant::now()>=end))?;
+                    if crate::catalog::attach(&db,&dir)? {crate::catalog::find(&db,query)?;}
+                    Ok(())
+                }))
+            } else {None};
+        let mut prefetch=prefetch;
+        for call in calls {
+            if !results.is_empty() && let Some(handle)=prefetch.take(){let _=handle.await;}
+            if call.function.name=="recall" {
+                results.push(crate::conversation::recall(db,j,&call.function.arguments))
+            } else if db.query_row("SELECT done=0 FROM jobs WHERE id=?",[&j.id],|r|r.get::<_,bool>(0)).unwrap_or(false){
+                results.push(step(db,j,call,&mut evidence,web).await)
+            } else {results.push(Err(anyhow::anyhow!("cancelled")))}
         }
+        results
     },|name|match name {
         "recall"=>"Conversation lookup failed. Use a short literal query.",
         "search_notes"|"search_files"|"search_messages"=>"Search unavailable or invalid query.",
@@ -534,6 +583,13 @@ pub async fn research(
     }).await?;
     let failed = match result {
         Outcome::Cancelled => return Ok(None),
+        Outcome::Answer(text) if !evidence.zip.is_empty() => {
+            let message = crate::collection::queue(db, j, &evidence.zip).await?;
+            return Ok(Some(format!("{text}\n\n{message}")));
+        }
+        Outcome::Unfinished { .. } if !evidence.zip.is_empty() => {
+            return Ok(Some(crate::collection::queue(db, j, &evidence.zip).await?));
+        }
         Outcome::Answer(text) => {
             crate::media::queue(db, j, evidence.attachments(&text))?;
             return Ok(Some(evidence.reply(&text, web)));

@@ -381,6 +381,12 @@ async fn verify() -> Result<()> {
                 sends,
             ));
         }
+        let generated = prepare(&db, &policy, "generated", 1, false)?;
+        cases.push((generated, vec![Send::File, Send::Text]));
+        let mut working = prepare(&db, &policy, "progress", 0, false)?;
+        working.answer = None;
+        db.execute("UPDATE jobs SET answer=NULL WHERE id=?", [&working.id])?;
+        db.execute("INSERT INTO progress VALUES('$saved0','$working')", [])?;
         let mut client = Client {
             policy: policy.clone(),
             sent: Rc::default(),
@@ -393,10 +399,14 @@ async fn verify() -> Result<()> {
                 for cut in 0..expected.len() {
                     client.change_at = match (expected.first(), cut) {
                         (Some(Send::Text), 0) => ChangeAt::Entry,
+                        (_, 0) if job.id == "$generated" => ChangeAt::Entry,
                         (_, 0) => ChangeAt::Retrieval,
                         (_, n) => ChangeAt::AfterFiles(n),
                     };
                     client.sent.borrow_mut().clear();
+                    if job.id == "$generated" {
+                        db.execute("INSERT OR REPLACE INTO generated SELECT '$generated',hash,'collection.zip',body FROM originals WHERE hash=?",[archive::digest([0u8])])?;
+                    }
                     let result = RETRIEVED
                         .scope(Cell::new(false), process(&client, &policy, &db, job))
                         .await;
@@ -429,13 +439,25 @@ async fn verify() -> Result<()> {
                     paths += 1;
                 }
             }
+            client.sent.borrow_mut().clear();
+            client.change_at = ChangeAt::Entry;
+            let result = RETRIEVED
+                .scope(Cell::new(false), progress(&client, &policy, &db, &working))
+                .await;
+            let want: &[Send] = if view == GOOD { &[Send::Text] } else { &[] };
+            ensure!(
+                client.sent.borrow().as_slice() == want && result.is_ok() == (view == GOOD),
+                "unexpected progress send for {view:?}"
+            );
+            db.execute("DELETE FROM progress WHERE job=?", [&working.id])?;
+            paths += 1;
         }
     }
     ensure!(
         !DELETED_DEVICE_CONTROL,
         "deleted-device control failed to reveal an unauthorized file send"
     );
-    assert_eq!(paths, 73920);
+    assert_eq!(paths, 94080);
     println!(
         "Verified Pua: {paths} delivery paths, {} views, 2 identity pairs",
         states.len()

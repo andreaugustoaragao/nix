@@ -23,6 +23,10 @@ pub const ANALYSIS: Sandbox = Sandbox {
 
 const QUERIES: &[(&str, &str)] = &[
     (
+        "investigate_incident",
+        "Correlate room incident history, Loki configuration changes, Grafana panels, active alerts, drift and reachability deviations. Query an optional device name. Cite evidence and distinguish hypotheses.",
+    ),
+    (
         "get_active_alerts",
         "Current Alertmanager alerts and netwatch findings. Use empty query.",
     ),
@@ -88,7 +92,7 @@ pub fn tools() -> Vec<Value> {
     ] {
         tools.push(function(name,&format!("{desc} Optional window (30m, 6h), offset (end this long ago, up to 30d), step (1m, default auto). Local timestamps and string values."),json!({"query":{"type":"string"},"window":{"type":"string"},"offset":{"type":"string"},"step":{"type":"string"}}),"query"));
     }
-    tools.push(function("analyze","Run a JavaScript function body on full datasets from this turn. No I/O. Return a small JSON value, e.g. return data.r1.map(row=>[row.labels.device,Math.max(...row.samples.map(([time,v])=>Number(v)))]);",json!({"code":{"type":"string"}}),"code"));
+    tools.push(function("analyze","Run a JavaScript function body on full datasets from this turn. No I/O. Return {chart:[[label,number],...]} with 2-16 rows for a bar chart, or a small JSON value, e.g. return data.r1.map(row=>[row.labels.device,Math.max(...row.samples.map(([time,v])=>Number(v)))]);",json!({"code":{"type":"string"}}),"code"));
     tools
 }
 
@@ -137,6 +141,28 @@ impl Datasets {
         Ok(result)
     }
 
+    pub async fn batch(&mut self, app: &Network, job: &Job, calls: &[Call]) -> Vec<Result<Value>> {
+        if let [a, b] = calls
+            && !calls.iter().any(|c| c.function.name == "analyze")
+        {
+            let mut right = Datasets::default();
+            let (first, mut second) =
+                tokio::join!(self.lookup(app, job, a), right.lookup(app, job, b));
+            if let Ok(v) = &mut second
+                && !right.0.is_empty()
+            {
+                v["dataset"] = json!(format!("data.r{}", self.0.len() + 1));
+                self.0.append(&mut right.0);
+            }
+            return vec![first, second];
+        }
+        let mut outputs = Vec::new();
+        for call in calls {
+            outputs.push(self.lookup(app, job, call).await);
+        }
+        outputs
+    }
+
     pub async fn lookup(&mut self, app: &Network, job: &Job, call: &Call) -> Result<Value> {
         let name = call.function.name.as_str();
         let args: Value = serde_json::from_str(&call.function.arguments)?;
@@ -168,7 +194,16 @@ impl Datasets {
             ensure!(input.to_string().len() <= 8192);
             return self.preview(&app.backend("/tool", &input).await?);
         }
+        let key = serde_json::to_string(call)?;
+        if let Some(value) = agent_runtime::work::resume(&app.db, &job.id, &key, 60)? {
+            return Ok(value);
+        }
         let q = query.chars().take(100).collect::<String>();
+        if name == "investigate_incident" {
+            let result = app.correlate(job, &q).await?;
+            agent_runtime::work::save(&app.db, &job.id, &key, &result)?;
+            return Ok(result);
+        }
         let text = match name {
             "recall" => return app.conversation(job)?.recall(&call.function.arguments),
             "get_network_topology" => DOCS.split("# Runbooks").next().unwrap_or("").to_string(),
@@ -192,11 +227,70 @@ impl Datasets {
             }
             _ => anyhow::bail!("unsupported tool"),
         };
-        Ok(Value::String(text.chars().take(4000).collect()))
+        let result = Value::String(text.chars().take(4000).collect());
+        agent_runtime::work::save(&app.db, &job.id, &key, &result)?;
+        Ok(result)
     }
 }
 
 impl Network {
+    pub async fn correlate(&self, job: &Job, query: &str) -> Result<Value> {
+        let history = self.incidents(job, query)?;
+        let live = async |name: &str, q: &str| match self
+            .backend("/tool", &json!({"name":name,"query":q}))
+            .await
+        {
+            Ok(raw) if matches!(name, "promql" | "grafana") => {
+                match serde_json::from_str::<Value>(&raw) {
+                    Ok(data) if data["rows"].is_array() => {
+                        let mut rows = vec![];
+                        for row in data["rows"].as_array().unwrap() {
+                            if name == "promql"
+                                && !query.is_empty()
+                                && row["labels"]["device"] != query
+                            {
+                                continue;
+                            }
+                            if row.to_string().len() <= 700 {
+                                rows.push(row.clone())
+                            }
+                            if rows.len() == 4 {
+                                break;
+                            }
+                        }
+                        json!({"sample":rows,"returned":data["rows"].as_array().unwrap().len()})
+                    }
+                    _ => json!({"unavailable":true}),
+                }
+            }
+            Ok(text) => Value::String(text.chars().take(1000).collect()),
+            Err(_) => json!({"unavailable":true}),
+        };
+        let baseline = r#"topk(12, (avg_over_time(probe_success{job="blackbox_icmp"}[7d] offset 15m) - avg_over_time(probe_success{job="blackbox_icmp"}[15m])) > 0.1 and (count_over_time(probe_success{job="blackbox_icmp"}[7d] offset 15m) >= 1440))"#;
+        let (alerts, changes) = tokio::join!(
+            live("get_active_alerts", ""),
+            live("get_recent_changes", "")
+        );
+        let (metrics, panels) =
+            tokio::join!(live("promql", baseline), live("grafana", "probe_success"));
+        let drift = live(
+            "promql",
+            "matrix_agent_profile_drift == 1 or matrix_agent_unit_drift == 1",
+        )
+        .await;
+        let mut leads = Vec::new();
+        if drift["sample"].as_array().is_some_and(|v| !v.is_empty()) {
+            leads.push("Profile or unit activation drift was observed. Compare declared and running generations.");
+        }
+        if metrics["sample"].as_array().is_some_and(|v| !v.is_empty()) {
+            leads.push("ICMP availability declined. Compare the onset to configuration changes and affected links.");
+        }
+        Ok(json!({"observed":self.local(super::now()),"scope":query,
+            "timeline_newest_first":history.chars().take(1600).collect::<String>(),"active_alerts":alerts,
+            "loki_changes_1h":changes,"grafana_panels":panels,"activation_drift":drift,
+            "reachability_loss_15m_vs_preceding_7d":metrics,"investigation_leads":leads}))
+    }
+
     fn incidents(&self, job: &Job, query: &str) -> Result<String> {
         // Only operational records are room-wide. Direct questions and
         // answers use the same reset and thread boundaries as normal recall.

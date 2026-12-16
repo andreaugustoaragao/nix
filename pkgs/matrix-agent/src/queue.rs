@@ -58,6 +58,8 @@ pub fn initialize(db: &Connection) -> Result<()> {
         attempt INTEGER DEFAULT 0, meta TEXT DEFAULT '{}');
     CREATE INDEX IF NOT EXISTS pending ON jobs(done,due);
     CREATE INDEX IF NOT EXISTS history ON jobs(room,ts);
+    CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,room TEXT,scope TEXT,fact TEXT,UNIQUE(room,scope,fact));
+    CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,due INTEGER,period INTEGER);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,phrases TEXT);
     CREATE TABLE IF NOT EXISTS summaries(thread TEXT PRIMARY KEY,boundary INTEGER NOT NULL,through_id TEXT NOT NULL,body TEXT NOT NULL);")?;
     if !db.query_row(
@@ -67,6 +69,11 @@ pub fn initialize(db: &Connection) -> Result<()> {
     )? {
         db.execute_batch("ALTER TABLE jobs ADD COLUMN meta TEXT DEFAULT '{}'")?;
     }
+    agent_runtime::work::initialize(db)?;
+    db.execute_batch("CREATE TRIGGER IF NOT EXISTS close_progress AFTER UPDATE OF done ON jobs
+        WHEN new.done=2 AND new.kind<>'cancelled' AND EXISTS(SELECT 1 FROM progress WHERE job=new.id) BEGIN
+        INSERT OR IGNORE INTO jobs(id,room,root,kind,question,ts,session,due,untilAt,answer,meta)
+        VALUES('cancelled:'||new.id,new.room,new.root,'cancelled','',new.ts,new.session,0,0,'Cancelled.',new.meta); END;")?;
     Ok(())
 }
 
@@ -88,7 +95,22 @@ impl Network {
         ensure!(e.room.starts_with('!') && e.root.starts_with('$') && !e.id.is_empty());
         ensure!(matches!(
             e.kind.as_str(),
-            "ask" | "changes" | "packages" | "digest" | "watch" | "stop" | "card" | "reset"
+            "ask"
+                | "changes"
+                | "packages"
+                | "digest"
+                | "watch"
+                | "stop"
+                | "card"
+                | "reset"
+                | "report"
+                | "remind"
+                | "cancel"
+                | "voice"
+                | "feedback"
+                | "remember"
+                | "memory"
+                | "forget"
         ));
         let tx = self.db.unchecked_transaction()?;
         if tx.query_row(
@@ -135,21 +157,89 @@ impl Network {
                         && prior.starts_with("[RESOLVED")
                     {
                         answer = Some(format!(
-                            "Recurrence · {key} fired again after a resolution at {}. Check !alerts.",
+                            "Recurrence · {key} fired again after a resolution at {}. Compare the last recovery with recent configuration changes using investigate_incident and check !alerts.",
                             self.local(ts)
                         ));
                         done = false;
                     }
                 }
             }
+            "report" | "remind" => {
+                let repeat = e.kind == "report";
+                answer = Some(
+                    if let Some((minutes, body)) =
+                        agent_runtime::work::interval(&e.question, repeat)
+                    {
+                        if tx.query_row("SELECT count(*) FROM schedule", [], |r| {
+                            r.get::<_, i64>(0)
+                        })? >= 16
+                        {
+                            "Sixteen tasks are already scheduled.".into()
+                        } else {
+                            let due = now + minutes * MIN;
+                            tx.execute(
+                                "INSERT INTO schedule VALUES(?,?,?)",
+                                params![e.id, due, if repeat { minutes * MIN } else { 0 }],
+                            )?;
+                            e.question = body.into();
+                            format!(
+                                "{} {}. Reply !stop in this thread to cancel.",
+                                if repeat {
+                                    "First report at"
+                                } else {
+                                    "Reminder at"
+                                },
+                                self.local(due)
+                            )
+                        }
+                    } else {
+                        "Use !remind 10m MESSAGE or !report 1h QUESTION. Repeat every 15 minutes or longer.".into()
+                    },
+                );
+            }
+            "memory" | "remember" | "forget" => {
+                let scope = if e.thread { e.root.as_str() } else { "" };
+                let fact = e.question.trim();
+                answer=Some(match e.kind.as_str(){
+                    "remember" if !fact.is_empty() && fact.len()<=320=>{
+                        let n=tx.execute("INSERT OR IGNORE INTO preferences(room,scope,fact) SELECT ?1,?2,?3 WHERE (SELECT count(*) FROM preferences WHERE room=?1 AND scope=?2)<24",params![e.room,scope,fact])?;
+                        if n==1{"Saved. Use !memory to review.".into()}else{"Already saved or memory is full.".into()}
+                    }
+                    "memory"=>tx.prepare("SELECT id||' · '||fact FROM preferences WHERE room=? AND scope=? ORDER BY id")?.query_map(params![e.room,scope],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?.join("\n"),
+                    "forget"=>{
+                        let n=tx.execute("DELETE FROM preferences WHERE room=? AND scope=? AND id=?",params![e.room,scope,fact])?;
+                        format!("Removed {n} preferences.")
+                    }
+                    _=>"Use !remember followed by up to 320 bytes of text.".into()
+                });
+                if answer.as_deref() == Some("") {
+                    answer = Some("No saved preferences here.".into());
+                }
+                e.question.clear();
+            }
+            "feedback" => {
+                if let Some(job)=tx.query_row("SELECT j.id FROM jobs j LEFT JOIN progress p ON p.job=j.id WHERE j.room=?1 AND (p.event=?2 OR j.id=?2) AND j.kind IN ('ask','changes','voice','spoken','report-run')",params![e.room,e.root],|r|r.get::<_,String>(0)).optional()?{
+                    agent_runtime::work::feedback(&tx,&job,&e.question)?;
+                }
+                done = true;
+            }
+            "cancel" => {
+                let count=tx.execute("UPDATE jobs SET done=2 WHERE done=0 AND room=?1 AND kind IN ('ask','changes','report-run','voice','spoken') AND (root=?2 OR (NOT ?3 AND coalesce(json_extract(meta,'$.thread'),0)=0))",
+                    params![e.room,e.root,e.thread])?;
+                answer = Some(format!("Stopped {count} pending requests."));
+            }
             "stop" => {
+                let schedules=tx.execute("DELETE FROM schedule WHERE id IN (SELECT id FROM jobs WHERE room=? AND root=?)",params![e.room,e.root])?;
+                tx.execute("UPDATE jobs SET done=2 WHERE room=? AND root=? AND kind IN ('report-run','remind-run') AND done=0",params![e.room,e.root])?;
                 let count = tx.execute(
                     "UPDATE jobs SET done=1 WHERE kind='watch' AND done=0 AND room=? AND root=?",
                     params![e.room, e.root],
                 )?;
                 tx.execute("DELETE FROM plans WHERE id IN (SELECT id FROM jobs WHERE kind='watch' AND done=1 AND room=? AND root=?)",params![e.room,e.root])?;
                 answer = Some(
-                    if count > 0 {
+                    if schedules > 0 {
+                        "Scheduled tasks stopped."
+                    } else if count > 0 {
                         "Watch stopped."
                     } else {
                         "No active watch in this thread."
@@ -209,18 +299,58 @@ impl Network {
     }
 
     pub fn typing(&self, now: i64) -> Result<Vec<String>> {
-        let mut stmt=self.db.prepare_cached("SELECT DISTINCT room FROM jobs WHERE done=0 AND kind IN ('ask','changes','packages') AND due>=? ORDER BY room")?;
+        let mut stmt=self.db.prepare_cached("SELECT DISTINCT room FROM jobs WHERE done=0 AND kind IN ('ask','changes','packages','voice','spoken') AND due>=? AND id NOT IN (SELECT id FROM job_attempts WHERE attempts>=3) ORDER BY room")?;
         Ok(stmt
             .query_map([now - 6 * MIN], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    fn schedule_due(&self, now: i64) -> Result<()> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id,due,period FROM schedule WHERE due<=? ORDER BY due LIMIT 8",
+        )?;
+        let due = stmt
+            .query_map([now], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if due.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.unchecked_transaction()?;
+        for (id, time, period) in due {
+            tx.execute("INSERT OR IGNORE INTO jobs(id,room,root,kind,question,ts,session,due,untilAt,answer,meta)
+                SELECT ?1,room,root,kind||'-run',question,?2,session,?2,0,CASE WHEN kind='remind' THEN 'Reminder · '||question END,json_set(meta,'$.thread',json('true')) FROM jobs WHERE id=?3",
+                params![format!("schedule:{time}:{id}"),now,id])?;
+            if period == 0 {
+                tx.execute("DELETE FROM schedule WHERE id=?", [id])?;
+            } else {
+                tx.execute(
+                    "UPDATE schedule SET due=? WHERE id=?",
+                    params![agent_runtime::work::next_due(now, time, period), id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn next(&self, now: i64, background: bool) -> Result<Option<Job>> {
+        if !background {
+            self.schedule_due(now)?;
+        }
         let mut j = self
             .db
             .query_row(
                 "SELECT id,room,root,kind,question,ts,due,untilAt,answer,attempt,meta
-             FROM jobs WHERE done=0 AND due<=? AND (kind='digest')=? ORDER BY due,rowid LIMIT 1",
+             FROM jobs WHERE done=0 AND due<=? AND (kind='digest')=?
+             AND id NOT IN (SELECT id FROM active_jobs)
+             AND id NOT IN (SELECT id FROM job_attempts WHERE retry_ms>?1)
+             ORDER BY due,rowid LIMIT 1",
                 params![now, background],
                 |r| {
                     let meta: Meta =
@@ -272,7 +402,7 @@ impl Network {
         )?;
         const VISIBLE:&str="FROM jobs WHERE room=json_extract(?1,'$[0]') AND rowid>?2 AND rowid<?3
           AND (id=json_extract(?1,'$[1]') OR CASE WHEN json_extract(meta,'$.thread') THEN root ELSE '' END=json_extract(?1,'$[1]'))
-          AND done=1 AND kind IN ('ask','changes') AND answer IS NOT NULL
+          AND kind IN ('ask','changes','spoken')
           AND coalesce(json_extract(meta,'$.public'),0)=0 AND coalesce(json_array_length(meta,'$.sources'),0)=0";
         Ok(Conversation {
             db: &self.db,

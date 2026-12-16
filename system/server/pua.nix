@@ -226,6 +226,8 @@ in
         ];
         Restart = "on-failure";
         RestartSec = 20;
+        RuntimeDirectory = "pua";
+        RuntimeDirectoryMode = "0711";
         StateDirectory = "pua";
         BindPaths = matrixMount;
         StateDirectoryMode = "0700";

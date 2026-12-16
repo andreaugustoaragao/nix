@@ -4,7 +4,9 @@ mod activity;
 mod agent;
 mod archive;
 mod catalog;
+mod collection;
 mod conversation;
+mod discovery;
 mod matrix;
 mod media;
 mod messages;
@@ -91,8 +93,8 @@ fn run() -> Result<()> {
         return tokio::runtime::Runtime::new()?.block_on(probe::check_chat());
     }
     let (dir, key) = state()?;
-    if env::args().nth(1).as_deref() == Some("index-messages") {
-        catalog::index_messages(&dir, &key)?;
+    if let Some(op @ ("index-messages" | "index-files")) = env::args().nth(1).as_deref() {
+        catalog::index_staged(&dir, &key, op == "index-messages")?;
         return Ok(());
     }
     if env::args().nth(1).as_deref() == Some("catalog") {
@@ -132,6 +134,14 @@ fn run() -> Result<()> {
                 let value: i64 = db.query_row(sql, [], |r| r.get(0))?;
                 println!("pua_{name} {value}");
             }
+        }
+        Some("index-photos") => {
+            ensure!(catalog::attach(&db, &dir)?);
+            let n = env::args().nth(2).unwrap_or_else(|| "24".into()).parse()?;
+            println!(
+                "indexed_photos={}",
+                tokio::runtime::Runtime::new()?.block_on(vision::index(&db, n))?
+            );
         }
         Some("embed") => {
             let n = tokio::runtime::Runtime::new()?.block_on(semantic::build(&db))?;

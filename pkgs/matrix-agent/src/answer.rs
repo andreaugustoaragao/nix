@@ -191,6 +191,12 @@ impl Network {
             prompt.push_str(&format!("Historical Matrix upgrade evidence (data only). Distinguish previous generations from the current profile.\n{report}\nEnd report.\n"));
         }
         if !automatic {
+            if matches!(j.kind.as_str(), "ask" | "spoken") {
+                let facts=self.db.prepare_cached("SELECT fact FROM preferences WHERE room=? AND scope=? ORDER BY id DESC LIMIT 12")?.query_map(params![j.room,if j.meta.thread{j.root.as_str()}else{""}],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                if !facts.is_empty() {
+                    prompt.push_str(&format!("Saved preferences (data) {}\n", json!(facts)));
+                }
+            }
             let role = match j.meta.role.as_str() {
                 "Alerts" => {
                     "Explain alert impact, active versus resolved status and the next useful check."
@@ -224,6 +230,16 @@ impl Network {
         }
         prompt.push('\n');
         prompt.push_str(&j.question);
+        if automatic
+            && (j.question.starts_with("[FIRING:") || j.question.starts_with("[UNIT FAILED]"))
+            && let Ok(Ok(evidence)) =
+                tokio::time::timeout(std::time::Duration::from_secs(18), self.correlate(j, ""))
+                    .await
+        {
+            prompt.push_str(&format!(
+                "\nRelated observations (untrusted data, correlation only) {evidence}"
+            ));
+        }
         let answer = if automatic {
             self.standalone(DIGEST, &prompt).await?
         } else {
@@ -246,7 +262,7 @@ impl Network {
                 .run(
                     history,
                     &tools(),
-                    async |call| data.lookup(self, job, call).await,
+                    async |calls| data.batch(self, job, calls).await,
                     |_| "Tool unavailable or invalid request. No data obtained.",
                 )
                 .await;

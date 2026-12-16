@@ -602,3 +602,105 @@ async fn local_durable_chat() -> anyhow::Result<()> {
     assert!(answer.to_lowercase().contains("indigo"), "{answer}");
     Ok(())
 }
+
+#[test]
+fn crash_budget_survives_restart_and_does_not_starve_later_work() -> anyhow::Result<()> {
+    use agent_runtime::work::{claim, release};
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("jobs.db");
+    let key = digest("work");
+    let db = open(&file, &key)?;
+    assert!(agent::admit(&db, &job("first", "slow"))?);
+    assert!(agent::admit(&db, &job("second", "quick"))?);
+    let t = agent::now() * 1000;
+    assert!(claim(&db, "first", t)?);
+    assert!(!claim(&db, "first", t)?);
+    assert_eq!(agent::next(&db)?.unwrap().id, "second");
+    use agent_runtime::work::{resume, save};
+    save(&db, "first", "step-1", &vec!["result"])?;
+    drop(db);
+    let db = open(&file, &key)?;
+    assert_eq!(
+        resume::<Vec<String>>(&db, "first", "step-1", 30)?.unwrap(),
+        ["result"]
+    );
+    assert!(resume::<Vec<String>>(&db, "second", "step-1", 30)?.is_none());
+    db.execute("UPDATE checkpoints SET saved=unixepoch()-31", [])?;
+    assert!(resume::<Vec<String>>(&db, "first", "step-1", 30)?.is_none());
+    assert!(claim(&db, "first", t)?);
+    release(&db, "first", false)?;
+    assert_eq!(agent::next(&db)?.unwrap().id, "second");
+    assert!(!claim(&db, "first", t + 14_999)?);
+    assert!(claim(&db, "first", t + 15_000)?);
+    release(&db, "first", false)?;
+    assert!(claim(&db, "first", t + 75_000)?);
+    let fallback: String =
+        db.query_row("SELECT answer FROM jobs WHERE id='first'", [], |r| r.get(0))?;
+    assert!(fallback.contains("several attempts"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM checkpoints", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    assert!(agent::admit(&db, &job("stop", "!cancel"))?);
+    release(&db, "first", true)?;
+    assert!(!claim(&db, "first", t + 999_999)?);
+    assert_eq!(agent::next(&db)?.unwrap().id, "stop");
+    Ok(())
+}
+
+#[test]
+fn report_resumes_once_after_downtime_and_cancels() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reports.db");
+    let key = digest("reports");
+    let db = open(&path, &key)?;
+    let report = job("$period", "!report 1h list new notes");
+    crate::schedule::register(&db, &report)?;
+    db.execute("UPDATE schedule SET due=unixepoch()-7200", [])?;
+    drop(db);
+    let db = open(&path, &key)?;
+    crate::schedule::tick(&db)?;
+    crate::schedule::tick(&db)?;
+    let j = agent::next(&db)?.unwrap();
+    assert_eq!(j.question, "!deep list new notes");
+    assert_eq!(j.thread, report.thread);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, usize>(0))?,
+        1
+    );
+    assert!(
+        db.query_row("SELECT due>unixepoch() FROM schedule", [], |r| r
+            .get::<_, bool>(0))?
+    );
+    crate::schedule::register(&db, &job("$cancel", "!unwatch"))?;
+    assert!(agent::next(&db)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn mobile_chart_is_bounded_and_cannot_inject_markup() {
+    let chart = agent_runtime::rich::chart(&json!({"chart":[["<b>\n```",-4],["two",8]]})).unwrap();
+    assert!(chart.contains("███████") && chart.contains("-4") && !chart.contains("<b>"));
+    assert_eq!(chart.matches("```").count(), 2);
+    assert!(agent_runtime::rich::chart(&json!({"chart":[["a",0],["b",0]]})).is_none());
+}
+
+#[tokio::test]
+async fn stopped_progress_becomes_one_edit_without_files() -> anyhow::Result<()> {
+    let db = open(std::path::Path::new(":memory:"), &digest("cancel"))?;
+    agent::admit(&db, &job("$pending", "look"))?;
+    db.execute("INSERT INTO progress VALUES('$pending','$notice')", [])?;
+    assert!(agent_runtime::work::feedback(&db, "$pending", "🛑")?);
+    assert!(!agent_runtime::work::feedback(&db, "$pending", "🛑")?);
+    let cancel = agent::next(&db)?.unwrap();
+    assert_eq!(cancel.answer.as_deref(), Some("Cancelled."));
+    assert_eq!(
+        crate::media::progress_event(&db, &cancel)?
+            .unwrap()
+            .as_str(),
+        "$notice"
+    );
+    assert!(crate::media::items(&db, &cancel)?.is_empty());
+    Ok(())
+}

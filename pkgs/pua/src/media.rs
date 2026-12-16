@@ -77,7 +77,13 @@ pub fn relation(
     room: &RoomId,
     job: &Job,
 ) -> Result<Relation<RoomMessageEventContentWithoutRelation>> {
-    let parent = job.id.strip_prefix("notice:").unwrap_or(&job.id).parse()?;
+    let reference = job.id.strip_prefix("notice:").unwrap_or(&job.id);
+    let parent = if reference.starts_with('$') {
+        reference
+    } else {
+        reference.split_once(':').map_or(reference, |(_, id)| id)
+    }
+    .parse()?;
     Ok(if job.thread == room.as_str() {
         Relation::Reply(Reply::with_event_id(parent))
     } else {
@@ -97,6 +103,8 @@ fn content_type(b: &[u8]) -> mime::Mime {
         "image/webp".parse().unwrap()
     } else if b.starts_with(b"%PDF-") {
         mime::APPLICATION_PDF
+    } else if b.starts_with(b"PK\x03\x04") {
+        "application/zip".parse().unwrap()
     } else {
         mime::APPLICATION_OCTET_STREAM
     }
@@ -132,6 +140,18 @@ pub fn attachment(
             .info(info)
             .extra_content(Some(extra)),
     ))
+}
+
+pub fn progress_event(db: &Connection, job: &Job) -> Result<Option<OwnedEventId>> {
+    use rusqlite::OptionalExtension;
+    let id = db
+        .query_row(
+            "SELECT event FROM progress WHERE job=?",
+            [job.id.strip_prefix("cancelled:").unwrap_or(&job.id)],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(id.map(|s| s.parse()).transpose()?)
 }
 
 #[cfg(test)]

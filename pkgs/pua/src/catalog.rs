@@ -74,11 +74,22 @@ pub fn build(dir: &Path, key: &str, mut input: impl BufRead) -> Result<usize> {
         INSERT INTO totals SELECT kind,format,method,count(*) FROM records GROUP BY kind,format,method;
         PRAGMA user_version=1;")?;
     crate::messages::index(&tx)?;
+    index_lookups(&tx)?;
     tx.commit()?;
     Ok(count)
 }
 
-pub fn index_messages(dir: &Path, key: &str) -> Result<()> {
+fn index_lookups(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE facets(id INTEGER PRIMARY KEY,kind TEXT,format TEXT,path TEXT);
+        INSERT INTO facets SELECT id,kind,format,path FROM records;
+        CREATE VIRTUAL TABLE path_terms USING fts5(path,content='facets',content_rowid='id',tokenize='trigram');
+        INSERT INTO path_terms(path_terms) VALUES('rebuild');
+        INSERT INTO path_terms(path_terms,rank) VALUES('integrity-check',1);")?;
+    crate::discovery::index_dates(db)?;
+    Ok(())
+}
+
+pub fn index_staged(dir: &Path, key: &str, messages: bool) -> Result<()> {
     ensure!(key.len() == 64 && hex::decode(key).is_ok());
     let path = dir.join("files.db");
     // The running service opens an immutable file. Migrate only a staged copy.
@@ -87,12 +98,20 @@ pub fn index_messages(dir: &Path, key: &str) -> Result<()> {
             .file_name()
             .is_some_and(|s| s == "catalog-next")
             && path.is_file()
+            && !path.is_symlink()
+            && std::os::unix::fs::MetadataExt::nlink(&path.metadata()?) == 1
     );
     let mut db = Connection::open(path)?;
     db.pragma_update(None, "key", format!("x'{key}'"))?;
     ensure!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? == 1);
     db.execute_batch("PRAGMA temp_store=MEMORY;PRAGMA cache_size=-65536;")?;
     let tx = db.transaction()?;
+    if !messages {
+        index_lookups(&tx)?;
+        tx.commit()?;
+        println!("path_index=ready");
+        return Ok(());
+    }
     crate::messages::index(&tx)?;
     tx.commit()?;
     println!(
@@ -116,6 +135,19 @@ pub fn attach(db: &Connection, dir: &Path) -> Result<bool> {
     let raw = fs::read_to_string(dir.join("files.key"))?;
     let key = raw.trim();
     ensure!(key.len() == 64 && hex::decode(key).is_ok());
+    use std::os::unix::fs::MetadataExt;
+    let stamp = || -> Result<String> {
+        let s = path.metadata()?;
+        Ok(format!(
+            "{}:{}:{}:{}:{}",
+            s.dev(),
+            s.ino(),
+            s.size(),
+            s.mtime(),
+            s.mtime_nsec()
+        ))
+    };
+    let generation = stamp()?;
     db.execute(
         "ATTACH DATABASE ? AS catalog KEY ?",
         params![
@@ -124,6 +156,9 @@ pub fn attach(db: &Connection, dir: &Path) -> Result<bool> {
         ],
     )?;
     ensure!(db.query_row("PRAGMA catalog.user_version", [], |r| r.get::<_, i32>(0))? == 1);
+    ensure!(stamp()? == generation);
+    db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS catalog_generation(id TEXT);DELETE FROM catalog_generation;")?;
+    db.execute("INSERT INTO catalog_generation VALUES(?)", [generation])?;
     Ok(true)
 }
 
@@ -168,14 +203,14 @@ pub fn coverage(db: &Connection) -> Result<String> {
     ))
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Query {
     pub query: String,
-    path: String,
-    kind: String,
-    format: String,
-    offset: usize,
+    pub path: String,
+    pub kind: String,
+    pub format: String,
+    pub offset: usize,
 }
 pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     ensure!(
@@ -186,6 +221,27 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
             && args.format.len() <= 24
             && args.kind.len() <= 32
     );
+    type Page = (Vec<Hit>, Value);
+    type Cache = std::collections::VecDeque<(String, Page)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache::new());
+    let cache_key = db
+        .query_row("SELECT id FROM temp.catalog_generation", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+        .map(|generation| serde_json::to_vec(&(generation, &args)).map(crate::archive::digest))
+        .transpose()?;
+    if let Some(key) = &cache_key
+        && let Ok(cache) = CACHE.lock()
+        && let Some((_, page)) = cache.iter().find(|(k, _)| k == key)
+    {
+        return Ok(page.clone());
+    }
+    let indexed = db.query_row(
+        "SELECT count(*)=2 FROM catalog.sqlite_master WHERE name IN ('facets','path_terms')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
     let words = args
         .query
         .split(|c: char| !c.is_alphanumeric())
@@ -208,6 +264,10 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
         filters.push("format=?3")
     }
     let path = args.path.trim();
+    let phrase = format!("\"{}\"", path.replace('"', "\"\""));
+    if indexed && path.chars().count() >= 3 {
+        filters.push("id IN (SELECT rowid FROM catalog.path_terms WHERE path_terms MATCH ?5)");
+    }
     if !path.is_empty() {
         filters.push("instr(lower(path),lower(?4))>0");
     }
@@ -226,9 +286,9 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     } else {
         ("snippet(files,1,'[',']',' … ',36)", "rank")
     };
-    let mut stmt=db.prepare_cached(&format!("SELECT path,hash,kind,format,method,size,{snippet},records.name FROM {base}{clause} ORDER BY {sort} LIMIT 12 OFFSET ?5"))?;
+    let mut stmt=db.prepare_cached(&format!("SELECT path,hash,kind,format,method,size,{snippet},records.name FROM {base}{clause} ORDER BY {sort} LIMIT 12 OFFSET ?6"))?;
     let mut hits = Vec::new();
-    let mut rows = stmt.query(params![expr, kind, format, path, args.offset])?;
+    let mut rows = stmt.query(params![expr, kind, format, path, phrase, args.offset])?;
     while let Some(row) = rows.next()? {
         let hash: String = row.get(1)?;
         if hits.iter().any(|h: &Hit| h.original == hash) {
@@ -266,10 +326,25 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
     let summary = if expr.is_empty() && path.is_empty() {
         format!("SELECT kind,sum(n) FROM catalog.totals{clause} GROUP BY kind")
     } else {
+        let base = if indexed {
+            if expr.is_empty() {
+                "catalog.facets"
+            } else {
+                "catalog.files CROSS JOIN catalog.facets ON facets.id=files.rowid"
+            }
+        } else {
+            base
+        };
         format!("SELECT kind,count(*) FROM {base}{clause} GROUP BY kind")
     };
     let mut group = db.prepare_cached(&summary)?;
-    let bindings = [expr.as_str(), kind.as_str(), format.as_str(), path];
+    let bindings = [
+        expr.as_str(),
+        kind.as_str(),
+        format.as_str(),
+        path,
+        phrase.as_str(),
+    ];
     let n = group.parameter_count();
     let mut rows = group.query(rusqlite::params_from_iter(&bindings[..n]))?;
     while let Some(row) = rows.next()? {
@@ -277,10 +352,18 @@ pub fn find(db: &Connection, args: Query) -> Result<(Vec<Hit>, Value)> {
         total += n;
         counts.insert(row.get(0)?, json!(n));
     }
-    Ok((
+    let page = (
         hits,
         json!({"files":total,"by_category":counts,"offset":args.offset}),
-    ))
+    );
+    if let Some(key) = cache_key
+        && serde_json::to_vec(&page)?.len() <= 32768
+        && let Ok(mut cache) = CACHE.lock()
+    {
+        cache.truncate(31);
+        cache.push_front((key, page.clone()));
+    }
+    Ok(page)
 }
 
 pub fn passage(db: &Connection, id: &str, offset: u64) -> Result<Option<String>> {

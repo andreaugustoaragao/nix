@@ -1,6 +1,6 @@
 //! Durable read-only tool loop. Save the plan before invoking a tool.
 //! Restarting a job reconstructs its per-turn evidence with the adapter's
-//! current authorization. Extracts and full datasets remain ephemeral.
+//! current authorization. Adapters may checkpoint bounded results.
 use crate::model::Model;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -102,7 +102,7 @@ impl Run<'_> {
         &self,
         mut messages: Vec<Value>,
         tools: &[Value],
-        mut execute: impl AsyncFnMut(&Call) -> Result<Value>,
+        mut execute: impl AsyncFnMut(&[Call]) -> Vec<Result<Value>>,
         error: impl Fn(&str) -> &'static str,
     ) -> Result<Outcome> {
         let Self {
@@ -122,6 +122,7 @@ impl Run<'_> {
             .unwrap_or_default();
         let mut remaining = calls;
         let mut failed = false;
+        let mut chart = String::new();
         for round in 0..rounds {
             if !self.pending()? {
                 return Ok(Outcome::Cancelled);
@@ -141,7 +142,7 @@ impl Run<'_> {
                         .unwrap_or_default();
                 if calls.is_empty() {
                     if let Some(text) = answer_text(&choice) {
-                        return Ok(Outcome::Answer(text.to_owned()));
+                        return Ok(Outcome::Answer(format!("{text}{chart}")));
                     }
                     break;
                 }
@@ -170,22 +171,39 @@ impl Run<'_> {
                     params![serde_json::to_string(&saved)?,id])?==0{return Ok(Outcome::Cancelled);}
             }
             messages.push(json!({"role":"assistant","content":"","tool_calls":calls}));
-            for call in calls {
+            for batch in calls.chunks(2) {
                 if !self.pending()? {
                     return Ok(Outcome::Cancelled);
                 }
-                let result = match execute(&call).await {
-                    Ok(v) => v,
-                    Err(_) => {
+                let results = execute(batch).await;
+                anyhow::ensure!(results.len() == batch.len());
+                for (call, response) in batch.iter().zip(results) {
+                    let mut result = match response {
+                        Ok(v) => v,
+                        Err(_) => {
+                            failed = true;
+                            json!({"error":error(&call.function.name)})
+                        }
+                    };
+                    if result.get("error").is_some() {
                         failed = true;
-                        json!({"error":error(&call.function.name)})
+                        if remaining > 0 && round + 1 < rounds {
+                            result["retry"] =
+                                json!("Correct the arguments or try another available tool.");
+                        }
                     }
-                };
-                let content = match result {
-                    Value::String(s) => s,
-                    other => other.to_string(),
-                };
-                messages.push(json!({"role":"tool","tool_call_id":call.id,"content":content}));
+                    if call.function.name == "analyze"
+                        && let Some(drawing) = crate::rich::chart(&result["result"])
+                            .or_else(|| crate::rich::chart(&result["value"]))
+                    {
+                        chart = drawing;
+                    }
+                    let content = match result {
+                        Value::String(s) => s,
+                        other => other.to_string(),
+                    };
+                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":content}));
+                }
             }
         }
         if !self.pending()? {
@@ -198,7 +216,7 @@ impl Run<'_> {
         };
         let choice = model.chat(&final_messages, &[]).await?;
         Ok(match answer_text(&choice) {
-            Some(text) => Outcome::Answer(text.to_owned()),
+            Some(text) => Outcome::Answer(format!("{text}{chart}")),
             None => Outcome::Unfinished { failed },
         })
     }

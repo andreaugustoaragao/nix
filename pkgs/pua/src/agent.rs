@@ -22,6 +22,9 @@ pub struct Job {
     pub answer: Option<String>,
 }
 pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
+    admit_message(db, j, None)
+}
+pub fn admit_message(db: &Connection, j: &Job, voice: Option<&str>) -> Result<bool> {
     if !(0..=300).contains(&(now() - j.asked))
         || j.question.len() > 4096
         || j.question.trim().is_empty()
@@ -54,9 +57,12 @@ pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
     {
         return Ok(false);
     }
+    if let Some(content) = voice {
+        tx.execute("INSERT INTO voice VALUES(?,?)", params![j.id, content])?;
+    }
     if q == "!cancel" {
         tx.execute(
-            "UPDATE jobs SET done=2 WHERE done=0 AND thread=? AND id<>?",
+            "UPDATE jobs SET done=2 WHERE done=0 AND thread=? AND id<>? AND id NOT LIKE 'cancelled:%'",
             params![j.thread, j.id],
         )?;
     }
@@ -64,7 +70,10 @@ pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
     Ok(true)
 }
 pub fn next(db: &Connection) -> Result<Option<Job>> {
-    Ok(db.query_row("SELECT id,thread,question,asked,device,answer FROM jobs WHERE done=0 AND due<=unixepoch() ORDER BY rowid LIMIT 1",[],|r|Ok(Job{id:r.get(0)?,thread:r.get(1)?,question:r.get(2)?,asked:r.get(3)?,device:r.get(4)?,answer:r.get(5)?})).optional()?)
+    Ok(db.query_row("SELECT id,thread,question,asked,device,answer FROM jobs WHERE done=0 AND due<=unixepoch()
+         AND id NOT IN (SELECT id FROM active_jobs)
+         AND id NOT IN (SELECT id FROM job_attempts WHERE retry_ms > unixepoch()*1000)
+         ORDER BY (question IN ('!cancel','!help','!status')) DESC,due,rowid LIMIT 1",[],|r|Ok(Job{id:r.get(0)?,thread:r.get(1)?,question:r.get(2)?,asked:r.get(3)?,device:r.get(4)?,answer:r.get(5)?})).optional()?)
 }
 fn memory(db: &Connection) -> Result<Vec<String>> {
     let mut query=db.prepare("SELECT id||' · '||date(created,'unixepoch')||' · '||fact FROM memory ORDER BY id DESC LIMIT 40")?;
@@ -76,10 +85,10 @@ fn memory(db: &Connection) -> Result<Vec<String>> {
 fn introduction(input: &str) -> Option<&'static str> {
     match input.trim() {
         "!help" => Some(
-            "I can **find, group and read backup files**, inspect pictures, send originals with `!file ID`, analyze activity and compare findings with public sources. Continue here or use `!new` to start fresh. Use `!search words` for excerpts, `!vision ID` to view a picture, `!status` for coverage and `!public terms | question` for web research.",
+            "I can **search and read your backups**, inspect photos, send files and analyze activity. Try `!search words`, `!vision ID`, `!file ID` or `!zip ID ID`. Use `!public terms | question` for web research, `!remind 10m message` or `!report 1h question` for updates. Use `!unwatch` to stop schedules, 🛑 to cancel, `!new` to start fresh and `!status` for coverage.",
         ),
         "!ajuda" => Some(
-            "Posso **pesquisar e agrupar arquivos do backup**, examinar fotos, enviar os originais, analisar registros e comparar resultados com fontes públicas. Continue aqui ou use `!new` para recomeçar. Use `!search palavras` para ver trechos, `!vision ID` para examinar uma imagem, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
+            "Posso **pesquisar e ler seus backups**, examinar fotos, enviar arquivos e analisar atividades. Use `!search palavras`, `!vision ID`, `!file ID` ou `!zip ID ID`. Para a web, `!public termos | pergunta`. Agende com `!remind 10m mensagem` ou `!report 1h pergunta`. Use `!unwatch` para encerrar avisos, 🛑 para cancelar, `!new` para recomeçar e `!status` para ver a cobertura.",
         ),
         _ => None,
     }
@@ -102,6 +111,7 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
         "!memory" => memory(db)?.join("\n"),
         "!forget-thread" => {
             db.execute("DELETE FROM summaries WHERE thread=?", [&j.thread])?;
+            db.execute("DELETE FROM progress WHERE job IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",params![j.thread,j.id])?;
             db.execute(
                 "DELETE FROM media WHERE job IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",
                 params![j.thread, j.id],
@@ -198,8 +208,13 @@ pub(crate) fn compose(text: &str, hits: &[Hit], _deep: bool) -> String {
 }
 
 pub fn model() -> Result<agent_runtime::model::Model> {
+    static LOCAL: std::sync::OnceLock<agent_runtime::model::Model> = std::sync::OnceLock::new();
+    if let Some(m) = LOCAL.get() {
+        return Ok(m.clone());
+    }
     let path = env::var_os("PUA_MODEL_SOCKET").map(std::path::PathBuf::from);
-    agent_runtime::model::Model::new(path.as_deref(), 1024, false)
+    let m = agent_runtime::model::Model::new(path.as_deref(), 1024, false)?;
+    Ok(LOCAL.get_or_init(|| m).clone())
 }
 
 #[cfg(test)]
@@ -284,6 +299,13 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
     }
     tx.commit()?;
     let q = j.question.trim();
+    if let Some(request) = q.strip_prefix("!zip ") {
+        let ids = request
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        return Ok(Some(crate::collection::queue(db, j, &ids).await?));
+    }
     if let Some(request) = q.strip_prefix("!vision ") {
         let (id, focus) = request
             .trim()

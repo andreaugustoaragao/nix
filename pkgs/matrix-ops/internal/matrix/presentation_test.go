@@ -66,3 +66,70 @@ func TestSharedFormatting(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressEditsOnlyMatchingNotices(t *testing.T) {
+	count := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			json.NewEncoder(w).Encode(map[string]any{"sender": "@bot:test", "type": "m.room.message", "content": map[string]string{"net.faragao.progress": "$job", "msgtype": "m.notice"}})
+			return
+		}
+		var v map[string]any
+		if json.NewDecoder(r.Body).Decode(&v) != nil {
+			t.Error("decode")
+		}
+		if count == 0 && v["net.faragao.progress"] != "$job" {
+			t.Error("missing progress marker")
+		}
+		if count == 1 && v["m.new_content"] == nil {
+			t.Error("missing replacement")
+		}
+		count++
+		json.NewEncoder(w).Encode(map[string]string{"event_id": "$progress"})
+	}))
+	defer s.Close()
+	c := NewClient(s.URL, "synthetic")
+	p := Presentation{Room: "!r:test", Root: "$root", ID: "$job", Thread: true}
+	id, err := c.Progress(t.Context(), p, "progress")
+	if err != nil || id != "$progress" {
+		t.Fatalf("send %v", err)
+	}
+	p.Edit = id
+	p.Progress = p.ID
+	p.Answer = "Done"
+	if err := c.Present(t.Context(), p, "final", "@bot:test"); err != nil {
+		t.Fatal(err)
+	}
+	p.Progress = "$different"
+	if c.Present(t.Context(), p, "wrong", "@bot:test") == nil || count != 2 {
+		t.Fatal("wrong replacement allowed")
+	}
+}
+func TestVoiceRequiresLocalIdentifier(t *testing.T) {
+	for _, s := range []string{"mxc://lab.how/f", "mxc://faragao.net/a/b", "file:///a", "mxc://faragao.net/../../test"} {
+		if localVoice.MatchString(s) {
+			t.Fatal("invalid media id")
+		}
+	}
+	if !localVoice.MatchString("mxc://faragao.net/voice-c2_3") {
+		t.Fatal("valid media id rejected")
+	}
+}
+
+func TestVoiceAndReactionSync(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("filter"), "m.reaction") {
+			t.Error("missing reaction filter")
+		}
+		w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!a:test":{"timeline":{"events":[
+ {"event_id":"$a","type":"m.room.message","content":{"msgtype":"m.audio","url":"mxc://faragao.net/clip"}},
+ {"event_id":"$b","type":"m.reaction","content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$a","key":"👍"}}},
+ {"event_id":"$c","type":"m.room.message","content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$a"}}}
+ ]}}}}}`))
+	}))
+	defer s.Close()
+	next, events, err := NewClient(s.URL, "synthetic").SyncOnce(t.Context(), "since", []string{"!a:test"}, 1)
+	if err != nil || next != "next" || len(events) != 2 || events[0].AudioURL != "mxc://faragao.net/clip" || events[1].Reaction != "👍" || events[1].ReplyTo != "$a" {
+		t.Fatalf("sync metadata: %v", err)
+	}
+}

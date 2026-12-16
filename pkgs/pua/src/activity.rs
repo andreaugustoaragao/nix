@@ -108,6 +108,7 @@ fn replace(db: &mut Connection, mut input: impl BufRead, communications: bool) -
         n += 1;
     }
     ensure!(sealed && (!communications || kinds == [true, true]));
+    crate::messages::refresh_contacts(&tx)?;
     tx.commit()?;
     Ok(n)
 }

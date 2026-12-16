@@ -58,3 +58,23 @@ func TestImageBounds(t *testing.T) {
 		t.Fatal("oversize accepted")
 	}
 }
+
+func TestLocalPhotoSignature(t *testing.T) {
+	imageData := image.NewRGBA(image.Rect(0, 0, 10, 8))
+	for y := range 8 {
+		for x := range 10 {
+			imageData.Set(x, y, color.RGBA{255, 0, 0, 255})
+		}
+	}
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, imageData, nil); err != nil {
+		t.Fatal(err)
+	}
+	result := signature(data.Bytes())
+	if len(result) != 192 || result[0] < 245 || result[1] > 10 || result[2] > 10 {
+		t.Fatal("invalid color layout")
+	}
+	if signature([]byte("invalid")) != nil {
+		t.Fatal("accepted invalid jpeg")
+	}
+}

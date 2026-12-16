@@ -15,6 +15,8 @@ import (
 
 // Room names and source links come from the application, never model HTML.
 type Presentation struct {
+	Progress                           string
+	Receipt                            *string `json:"-"`
 	Room, Root, ID, Answer, Edit, Role string
 	Formatted                          string
 	Thread                             bool
@@ -94,10 +96,25 @@ func renderAnswer(p Presentation) (string, string) {
 	return plain, rich.String()
 }
 
+func (c *Client) Progress(ctx context.Context, p Presentation, txn string) (string, error) {
+	content := map[string]any{"msgtype": "m.notice", "body": "Investigating… React with 🛑 to cancel.", "net.faragao.progress": p.ID}
+	rel := map[string]any{"m.in_reply_to": map[string]string{"event_id": p.Root}}
+	if p.Thread {
+		rel["rel_type"] = "m.thread"
+		rel["event_id"] = p.Root
+		rel["is_falling_back"] = true
+	}
+	content["m.relates_to"] = rel
+	return c.sendContent(ctx, p.Room, txn, content)
+}
+
 func (c *Client) Present(ctx context.Context, p Presentation, txn, bot string) error {
 	plain, rich := renderAnswer(p)
 	if p.Thread && p.Edit == "" {
-		_, err := c.SendTransaction(ctx, p.Room, "m.notice", plain, rich, p.Root, txn)
+		id, err := c.SendTransaction(ctx, p.Room, "m.notice", plain, rich, p.Root, txn)
+		if p.Receipt != nil {
+			*p.Receipt = id
+		}
 		return err
 	}
 	payload := map[string]any{"msgtype": "m.notice", "body": plain, "format": "org.matrix.custom.html", "formatted_body": rich}
@@ -120,7 +137,7 @@ func (c *Client) Present(ctx context.Context, p Presentation, txn, bot string) e
 			return err
 		}
 		defer res.Body.Close()
-		if res.StatusCode == 404 {
+		if res.StatusCode == 404 && p.Progress == "" {
 			return nil
 		}
 		if res.StatusCode != 200 {
@@ -134,6 +151,13 @@ func (c *Client) Present(ctx context.Context, p Presentation, txn, bot string) e
 			return err
 		}
 		body, _ := e.Content["body"].(string)
+		if p.Progress != "" {
+			if bot == "" || e.Sender != bot || e.Type != "m.room.message" || e.Content["net.faragao.progress"] != p.Progress || e.Content["msgtype"] != "m.notice" {
+				return fmt.Errorf("progress identity mismatch")
+			}
+			_, err := c.sendContent(ctx, p.Room, txn, map[string]any{"body": "* " + plain, "msgtype": "m.notice", "m.new_content": payload, "m.relates_to": map[string]string{"rel_type": "m.replace", "event_id": p.Edit}})
+			return err
+		}
 		if bot == "" || e.Sender != bot || e.Type != "m.room.message" || !Automated(body) {
 			return nil
 		}
@@ -160,7 +184,10 @@ func (c *Client) Present(ctx context.Context, p Presentation, txn, bot string) e
 		}
 		payload = map[string]any{"body": "* " + plain, "msgtype": e.Content["msgtype"], "m.new_content": content, "m.relates_to": map[string]string{"rel_type": "m.replace", "event_id": p.Edit}}
 	}
-	_, err := c.sendContent(ctx, p.Room, txn, payload)
+	id, err := c.sendContent(ctx, p.Room, txn, payload)
+	if p.Receipt != nil {
+		*p.Receipt = id
+	}
 	return err
 }
 

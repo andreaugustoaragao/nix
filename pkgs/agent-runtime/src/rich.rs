@@ -156,3 +156,40 @@ fn mobile_rows<'a>(input: impl Iterator<Item = Event<'a>>) -> Vec<Event<'a>> {
     }
     out
 }
+
+pub fn chart(value: &serde_json::Value) -> Option<String> {
+    let rows = value.get("chart")?.as_array()?;
+    if !(2..=16).contains(&rows.len()) {
+        return None;
+    }
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let label: String = row[0]
+                .as_str()?
+                .chars()
+                .filter(|c| c.is_alphanumeric() || " .-%_/:".contains(*c))
+                .take(18)
+                .collect();
+            let v = row[1].as_f64()?;
+            (!label.trim().is_empty() && v.is_finite() && v.abs() <= 1e12).then_some((label, v))
+        })
+        .collect::<Option<_>>()?;
+    let scale = rows.iter().map(|(_, v)| v.abs()).fold(0.0_f64, f64::max);
+    if scale == 0. {
+        return None;
+    }
+    let mut out = "\n\n```\n".to_owned();
+    for (label, v) in rows {
+        let n = (v.abs() / scale * 14.).round() as usize;
+        let sign = if v < 0. { "−" } else { " " };
+        let number = if v.fract() == 0. {
+            v.to_string()
+        } else {
+            format!("{v:.3}")
+        };
+        out.push_str(&format!("{label}  {number}\n{sign}{}\n", "█".repeat(n)));
+    }
+    out.push_str("```");
+    Some(out)
+}

@@ -458,7 +458,7 @@ async fn offline_retry_and_silent_background_fallback() -> Result<()> {
     let mock = f.mock(vec![
         err.clone(),
         err.clone(),
-        err.clone(),
+        // The fourth attempt is suppressed by the shared breaker.
         err,
         ("/health", 503, json!({"status":"loading"})),
         (REPLY, 200, json!({})),
@@ -854,5 +854,272 @@ async fn stopped_watch_never_posts_an_in_flight_result() -> Result<()> {
     cancelled?;
     assert!(done?);
     assert_eq!(a.next(NOW + 2, false)?.unwrap().kind, "stop");
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_workers_do_not_share_a_job_or_block_a_later_reply() -> Result<()> {
+    let f = Fixture::new();
+    let app = f.open();
+    app.admit(ask("slow"), NOW)?;
+    app.admit(ask("quick"), NOW + 1)?;
+    assert!(agent_runtime::work::claim(&app.db, "$slow", NOW)?);
+    assert!(!agent_runtime::work::claim(&app.db, "$slow", NOW)?);
+    let mock = f.mock(vec![
+        (CHAT, 200, chat("Quick answer")),
+        (REPLY, 200, json!({})),
+    ]);
+    assert!(app.tick(NOW + 1, false).await?);
+    assert!(!app.tick(NOW + 1, false).await?);
+    assert_eq!(mock.done()[1]["id"], format!("$quick:{}", NOW + 1));
+    drop(app);
+    let recovered = f.open();
+    assert_eq!(recovered.next(NOW + 2, false)?.unwrap().id, "$slow");
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_delivery_cools_down_without_changing_transaction_or_losing_answer() -> Result<()> {
+    let f = Fixture::new();
+    let mock = f.mock(vec![
+        (CHAT, 200, chat("Ready")),
+        (REPLY, 503, json!({})),
+        (REPLY, 503, json!({})),
+        (REPLY, 200, json!({})),
+    ]);
+    let app = f.open();
+    app.admit(ask("slow"), NOW)?;
+    assert!(app.tick(NOW, false).await.is_err());
+    assert!(app.tick(NOW + 1, false).await.is_err());
+    drop(app);
+    let app = f.open();
+    assert!(!app.tick(NOW + 15_000, false).await?);
+    assert!(app.tick(NOW + 15_001, false).await?);
+    let sent = mock.done();
+    assert_eq!(sent[1], sent[2]);
+    assert_eq!(sent[2], sent[3]);
+    assert_eq!(
+        app.db
+            .query_row("SELECT count(*) FROM job_attempts", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn schedules_recover_once_and_do_not_cross_threads() -> Result<()> {
+    let fixture = Fixture::new();
+    let app = fixture.open();
+    answered(
+        &app,
+        event("report", "report", "1h show outages"),
+        "scheduled",
+    );
+    answered(&app, event("remind", "remind", "10m review"), "scheduled");
+    drop(app);
+    let app = fixture.open();
+    let t = NOW + 185 * MIN;
+    let first = app.next(t, false)?.unwrap();
+    assert_eq!(first.answer.as_deref(), Some("Reminder · review"));
+    app.db
+        .execute("UPDATE jobs SET done=1 WHERE id=?", [&first.id])?;
+    let second = app.next(t, false)?.unwrap();
+    assert_eq!(second.question, "show outages");
+    assert!(second.meta.thread);
+    assert_eq!(second.root, "$report");
+    assert_eq!(
+        app.db
+            .query_row("SELECT due FROM schedule", [], |r| r.get::<_, i64>(0))?,
+        NOW + 240 * MIN
+    );
+    let mut stop = event("stop", "stop", "");
+    stop.root = "$report".into();
+    answered(&app, stop, "stopped");
+    assert!(app.next(t + 24 * 60 * MIN, false)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn summary_never_skips_a_pending_turn() -> Result<()> {
+    let fixture = Fixture::new();
+    let app = fixture.open();
+    app.admit(ask("slow"), NOW)?;
+    for n in 0..16 {
+        answered(&app, ask(&format!("row{n}")), "done");
+    }
+    app.admit(ask("follow"), NOW)?;
+    agent_runtime::work::claim(&app.db, "$slow", NOW)?;
+    let follow = app.next(NOW, false)?.unwrap();
+    let history = app
+        .conversation(&follow)?
+        .history(|| panic!("compaction crossed unfinished turn"))
+        .await?;
+    assert!(history.len() <= 20);
+    app.db.execute(
+        "UPDATE jobs SET done=1,answer='prior choice' WHERE id='$slow'",
+        [],
+    )?;
+    let mock = fixture.mock(vec![(CHAT, 200, chat("summary of earlier choices"))]);
+    app.conversation(&follow)?
+        .history(|| Ok(app.model.clone()))
+        .await?;
+    let calls = mock.done();
+    assert!(calls[0].to_string().contains("prior choice"));
+    let hits = app
+        .conversation(&follow)?
+        .recall(r#"{"query":"choices"}"#)?;
+    assert_eq!(hits["summaries"][0], "summary of earlier choices");
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_tool_results_keep_their_dataset_numbers() -> Result<()> {
+    let fixture = Fixture::new();
+    let mut first = call("promql", json!({"query":"up"}));
+    let mut second =
+        call("logql", json!({"query":"{}"}))["choices"][0]["message"]["tool_calls"][0].clone();
+    second["id"] = json!("other");
+    first["choices"][0]["message"]["tool_calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    let mock = fixture.mock(vec![
+        (CHAT, 200, first),
+        ("/tool", 200, json!({"rows":[1]})),
+        ("/tool", 200, json!({"rows":[2]})),
+        (CHAT, 200, chat("done")),
+        (REPLY, 200, json!({})),
+    ]);
+    let app = fixture.open();
+    app.admit(ask("check"), NOW)?;
+    app.tick(NOW, false).await?;
+    let requests = mock.done();
+    let turns = requests[3]["messages"].as_array().unwrap();
+    assert!(
+        turns[turns.len() - 2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("data.r1")
+    );
+    assert!(
+        turns.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("data.r2")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dependency_breaker_skips_requests_until_recovery() -> Result<()> {
+    let fixture = Fixture::new();
+    let mock = fixture.mock(vec![(CHAT, 500, json!({})); 3]);
+    let app = fixture.open();
+    for _ in 0..3 {
+        assert!(app.model.chat(&[], &[]).await.is_err());
+    }
+    let err = app.model.clone().chat(&[], &[]).await.unwrap_err();
+    assert!(err.to_string().contains("cooling down"));
+    mock.done();
+    Ok(())
+}
+
+#[tokio::test]
+async fn voice_transcript_is_a_question_and_not_a_management_command() -> Result<()> {
+    let f = Fixture::new();
+    let mock = f.mock(vec![
+        ("/progress", 200, json!({"event":"$progress"})),
+        ("/voice", 200, json!({"text":"!stop"})),
+        (CHAT, 200, chat("Response")),
+        (REPLY, 200, json!({})),
+    ]);
+    let app = f.open();
+    app.admit(event("v", "voice", "mxc://faragao.net/audio"), NOW)?;
+    assert!(app.tick(NOW, false).await?);
+    let calls = mock.done();
+    assert!(calls[2].to_string().contains("!stop"));
+    assert!(!calls[2].to_string().contains("mxc://"));
+    assert_eq!(calls[3]["edit"], "$progress");
+    let mut feedback = event("f", "feedback", "👍");
+    feedback.root = "$progress".into();
+    app.admit(feedback, NOW)?;
+    assert_eq!(
+        app.db
+            .query_row("SELECT reaction FROM feedback WHERE job='$v'", [], |r| {
+                r.get::<_, String>(0)
+            })?,
+        "👍"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_reaction_edits_only_the_original_progress() -> Result<()> {
+    let f = Fixture::new();
+    let a = f.open();
+    let mock = f.mock(vec![(REPLY, 200, json!({}))]);
+    a.admit(ask("pending"), NOW)?;
+    a.db.execute("INSERT INTO progress VALUES('$pending','$notice')", [])?;
+    let mut stop = event("react", "feedback", "🛑");
+    stop.root = "$notice".into();
+    a.admit(stop, NOW)?;
+    a.tick(NOW, false).await?;
+    assert!(a.next(NOW, false)?.is_none());
+    let calls = mock.done();
+    assert_eq!(calls[0]["answer"], "Cancelled.");
+    assert_eq!(calls[0]["edit"], "$notice");
+    assert_eq!(calls[0]["progress"], "$pending");
+    Ok(())
+}
+
+#[tokio::test]
+async fn incident_combines_sources_and_replays_bounded_evidence() -> Result<()> {
+    let f = Fixture::new();
+    let app = f.open();
+    answered(
+        &app,
+        event("past", "card", "[RESOLVED:1] tala"),
+        "Recovered",
+    );
+    app.admit(ask("fresh"), NOW)?;
+    let j = app.next(NOW, false)?.unwrap();
+    let rows = json!({"rows":[{"labels":{"device":"tala"},"samples":[["now","0.3"]]}]});
+    let mock = f.mock(vec![
+        ("/tool", 200, json!("tala alert")),
+        ("/tool", 200, json!("configuration change")),
+        ("/tool", 200, rows.clone()),
+        ("/tool", 200, rows),
+        ("/tool", 500, json!({})),
+    ]);
+    let c:agent_runtime::engine::Call=serde_json::from_value(call("investigate_incident",json!({"query":"tala"}))["choices"][0]["message"]["tool_calls"][0].clone())?;
+    let out = investigation::Datasets::default()
+        .lookup(&app, &j, &c)
+        .await?;
+    assert!(
+        out["timeline_newest_first"]
+            .as_str()
+            .unwrap()
+            .contains("Recovered")
+    );
+    assert_eq!(out["activation_drift"]["unavailable"], true);
+    assert_eq!(out["investigation_leads"].as_array().unwrap().len(), 1);
+    let calls = mock.done();
+    for name in [
+        "get_active_alerts",
+        "get_recent_changes",
+        "promql",
+        "grafana",
+    ] {
+        assert!(calls.iter().any(|r| r["name"] == name));
+    }
+    drop(app);
+    let app = f.open();
+    assert_eq!(
+        investigation::Datasets::default()
+            .lookup(&app, &j, &c)
+            .await?,
+        out
+    );
     Ok(())
 }

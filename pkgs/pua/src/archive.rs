@@ -20,27 +20,39 @@ pub fn open(path: &Path, key: &str) -> Result<Connection> {
     ensure!(!version.is_empty());
     db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS objects(id INTEGER PRIMARY KEY,hash TEXT UNIQUE NOT NULL,body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS pictures(hash TEXT PRIMARY KEY,layout BLOB NOT NULL,caption TEXT,embedding BLOB);
  CREATE TABLE IF NOT EXISTS embeddings(obj INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,model TEXT,vector BLOB);
  CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body,content='objects',content_rowid='id',tokenize='unicode61 remove_diacritics 2');
  CREATE TRIGGER IF NOT EXISTS ai AFTER INSERT ON objects BEGIN INSERT INTO docs(rowid,body) VALUES(new.id,new.body); END;
  CREATE TRIGGER IF NOT EXISTS ad AFTER DELETE ON objects BEGIN INSERT INTO docs(docs,rowid,body) VALUES('delete',old.id,old.body); END;
  CREATE TABLE IF NOT EXISTS paths(path TEXT PRIMARY KEY,kind TEXT,source TEXT,original TEXT,obj INTEGER REFERENCES objects(id));
  CREATE INDEX IF NOT EXISTS ref ON paths(obj);
+ CREATE INDEX IF NOT EXISTS prefix_ref ON paths(substr(original,1,16));
  CREATE INDEX IF NOT EXISTS original_ref ON paths(original);
  CREATE TABLE IF NOT EXISTS originals(hash TEXT PRIMARY KEY, body BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS revision(id INTEGER PRIMARY KEY CHECK(id=1),indexed INTEGER,count INTEGER);
  CREATE TABLE IF NOT EXISTS observations(year INTEGER,kind TEXT,data TEXT);
+ CREATE TABLE IF NOT EXISTS contacts(alias TEXT, peer TEXT, label TEXT,PRIMARY KEY(alias,peer,label)) WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS observation_year ON observations(year,kind);
  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,thread TEXT NOT NULL,asked INTEGER NOT NULL,question TEXT NOT NULL,answer TEXT,done INTEGER DEFAULT 0,due INTEGER DEFAULT 0,device TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS pending ON jobs(done,due,asked);
  CREATE INDEX IF NOT EXISTS by_conversation ON jobs(thread);
  CREATE TABLE IF NOT EXISTS replies(event TEXT PRIMARY KEY,job TEXT UNIQUE NOT NULL REFERENCES jobs(id));
  CREATE TABLE IF NOT EXISTS media(job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,hash TEXT NOT NULL,event TEXT UNIQUE,name TEXT,UNIQUE(job,hash));
+ CREATE TABLE IF NOT EXISTS voice(job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,content TEXT);
+ CREATE TRIGGER IF NOT EXISTS clean_voice AFTER UPDATE OF done ON jobs WHEN new.done<>0 BEGIN DELETE FROM voice WHERE job=new.id; END;
+ CREATE TABLE IF NOT EXISTS generated(job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,hash TEXT NOT NULL,name TEXT NOT NULL,body BLOB NOT NULL);
+ CREATE TRIGGER IF NOT EXISTS release_generated AFTER UPDATE OF done ON jobs WHEN new.done<>0 BEGIN DELETE FROM generated WHERE job=new.id; END;
  CREATE TABLE IF NOT EXISTS summaries(thread TEXT PRIMARY KEY, boundary INTEGER NOT NULL, through_id TEXT NOT NULL, body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,thread TEXT,device TEXT,due INTEGER,kind TEXT,text TEXT);
  CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,phrases TEXT);
  CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY,fact TEXT UNIQUE,created INTEGER);
  CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY,value TEXT);")?;
+    agent_runtime::work::initialize(&db)?;
+    db.execute_batch("CREATE TRIGGER IF NOT EXISTS close_progress AFTER UPDATE OF done ON jobs
+        WHEN new.done=2 AND new.question<>'' AND new.id NOT LIKE 'cancelled:%' AND EXISTS(SELECT 1 FROM progress WHERE job=new.id) BEGIN
+        INSERT OR IGNORE INTO jobs(id,thread,asked,question,answer,device)
+        VALUES('cancelled:'||new.id,new.thread,unixepoch(),'!notice','Cancelled.',new.device); END;")?;
     Ok(db)
 }
 
@@ -126,7 +138,7 @@ pub fn import(db: &mut Connection, mut input: impl BufRead) -> Result<(usize, us
     tx.commit()?;
     Ok((count, added))
 }
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Hit {
     pub source: String,
     pub original: String,

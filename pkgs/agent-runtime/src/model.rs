@@ -4,9 +4,16 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
+#[derive(Default)]
+struct Breaker {
+    failures: u8,
+    until: Option<std::time::Instant>,
+}
+
 #[derive(Clone)]
 pub struct Model {
     client: reqwest::Client,
+    breaker: std::sync::Arc<std::sync::Mutex<Breaker>>,
     max_tokens: usize,
     no_thinking: bool,
 }
@@ -31,6 +38,7 @@ impl Model {
         }
         Ok(Self {
             client: builder.build()?,
+            breaker: Default::default(),
             max_tokens,
             no_thinking,
         })
@@ -55,6 +63,37 @@ impl Model {
     }
 
     pub async fn chat(&self, messages: &[Value], tools: &[Value]) -> Result<Value> {
+        {
+            let mut breaker = self.breaker.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(deadline) = breaker.until {
+                anyhow::ensure!(
+                    deadline <= std::time::Instant::now(),
+                    "inference cooling down"
+                );
+                breaker.until = None;
+            }
+        }
+        let reply = self.complete(messages, tools).await;
+        let mut breaker = self.breaker.lock().unwrap_or_else(|e| e.into_inner());
+        if reply.is_ok() {
+            *breaker = Breaker::default();
+        } else if let Some(cause) = reply
+            .as_ref()
+            .err()
+            .and_then(|e| e.downcast_ref::<reqwest::Error>())
+            && (cause.is_timeout()
+                || cause.is_connect()
+                || cause.status().is_some_and(|s| s.is_server_error()))
+        {
+            breaker.failures = breaker.failures.saturating_add(1);
+            if breaker.failures >= 3 {
+                breaker.until = Some(std::time::Instant::now() + Duration::from_secs(12))
+            }
+        }
+        reply
+    }
+
+    async fn complete(&self, messages: &[Value], tools: &[Value]) -> Result<Value> {
         let mut payload = json!({"model":"qwen4-35b-a3b-local","temperature":if self.no_thinking {0.0} else {0.1},"max_tokens":self.max_tokens,"stream":false,"messages":messages});
         if self.no_thinking {
             payload["chat_template_kwargs"] = json!({"enable_thinking":false});

@@ -761,6 +761,53 @@ let
             };
           }
           {
+            alert = "MatrixConfigurationDrift";
+            expr = "matrix_agent_profile_drift == 1 or matrix_agent_unit_drift == 1";
+            "for" = "10m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Activation drift on {{ $labels.device }} {{ $labels.unit }}";
+              description = "Compare the active system to the selected system profile and check for changed unit files.";
+            };
+          }
+          {
+            alert = "NetworkAvailabilityRegression";
+            expr = ''((avg_over_time(probe_success{job="blackbox_icmp"}[7d] offset 15m) - avg_over_time(probe_success{job="blackbox_icmp"}[15m])) > 0.1) and (count_over_time(probe_success{job="blackbox_icmp"}[7d] offset 15m) >= 1440)'';
+            "for" = "10m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Reachability fell below baseline on {{ $labels.device }}";
+              description = "The last 15 minutes are more than ten percentage points below the preceding seven-day mean. Correlate with recent changes.";
+            };
+          }
+          {
+            alert = "MatrixAgentSyncStale";
+            expr = "abs(time() - matrix_agent_last_sync_seconds) > 90 or abs(time() - matrix_ops_last_sync_timestamp_seconds) > 90";
+            "for" = "1m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "Matrix sync stalled on {{ $labels.device }}";
+              description = "No recent successful sync. Check the homeserver and agent transport before restarting.";
+            };
+          }
+          {
+            alert = "MatrixAgentUnhealthy";
+            expr = "matrix_agent_active == 0 or matrix_agent_restarts_10m >= 2";
+            "for" = "1m";
+            labels.severity = "warning";
+            annotations = {
+              summary = "{{ $labels.unit }} is stopped or repeatedly restarting on {{ $labels.device }}";
+              description = "Run netctl verify agents --live and inspect the service journal.";
+            };
+          }
+          {
+            alert = "MatrixAgentProbeStale";
+            expr = ''(up{job=~"node|node_remote",device=~"tala|maui"} == 1) unless on(device) (abs(time() - matrix_agent_probe_seconds) < 120)'';
+            "for" = "2m";
+            labels.severity = "warning";
+            annotations.summary = "Missing Matrix agent health samples on {{ $labels.device }}";
+          }
+          {
             alert = "MatrixOpsDown";
             expr = ''up{job="matrix_ops"} == 0'';
             "for" = "5m";
@@ -776,6 +823,7 @@ let
   };
 in
 {
+  imports = [ ../agent-health.nix ];
   systemd.tmpfiles.rules = [
     "d ${textfileDir} 0755 root root -"
     "L+ ${textfileDir}/fleet_inventory.prom - - - - ${fleetInventoryProm}"

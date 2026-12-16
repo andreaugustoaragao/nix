@@ -113,8 +113,14 @@ async fn receive(
         Some(Relation::Replacement(_)) => return Ok(()),
         _ => p.room.to_string(),
     };
-    let MessageType::Text(msg) = ev.content.msgtype else {
-        return Ok(());
+    let (question, audio) = match ev.content.msgtype {
+        MessageType::Text(msg) => (msg.body, None),
+        MessageType::Audio(audio) => {
+            let raw = serde_json::to_string(&audio)?;
+            ensure!(raw.len() <= 8192);
+            ("!voice".to_owned(), Some(raw))
+        }
+        _ => return Ok(()),
     };
     let asked = u64::from(ev.origin_server_ts.get()) as i64 / 1000;
     if !(0..=300).contains(&(agent::now() - asked)) {
@@ -125,7 +131,7 @@ async fn receive(
         id: ev.event_id.to_string(),
         thread,
         asked,
-        question: msg.body,
+        question,
         device,
         answer: None,
     };
@@ -133,11 +139,79 @@ async fn receive(
     if job.question.trim() == "!status" {
         archive::activate(&mut db, &p.dir, &p.key)?;
     }
-    if agent::admit(&db, &job)? {
+    if if let Some(audio) = audio {
+        agent::admit_message(&db, &job, Some(&audio))?
+    } else {
+        agent::admit(&db, &job)?
+    } {
         let _ = r.typing_notice(true).await;
     }
     Ok(())
 }
+async fn transcribe(client: &Client, db: &Connection, job: &Job) -> Result<String> {
+    use matrix_sdk::ruma::events::room::message::AudioMessageEventContent;
+    let raw: String = db.query_row("SELECT content FROM voice WHERE job=?", [&job.id], |r| {
+        r.get(0)
+    })?;
+    let content: AudioMessageEventContent = serde_json::from_str(&raw)?;
+    let info = content.info.as_ref().context("audio metadata")?;
+    ensure!(
+        info.size.is_some_and(|n| u64::from(n) <= 2 << 20)
+            && info.duration.is_none_or(|d| d <= Duration::from_secs(120))
+    );
+    let data = client
+        .media()
+        .get_file(&content, false)
+        .await?
+        .context("audio download")?;
+    ensure!(data.len() <= 2 << 20);
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .unix_socket(env::var("PUA_MODEL_SOCKET")?)
+        .timeout(Duration::from_secs(62))
+        .build()?
+        .post("http://localhost/v1/voice")
+        .body(data)
+        .send()
+        .await?
+        .error_for_status()?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&agent_runtime::model::bounded(response, 8192).await?)?;
+    let transcript = value["text"].as_str().context("speech unavailable")?.trim();
+    ensure!(!transcript.is_empty() && transcript.len() <= 4096);
+    Ok(format!("!deep {transcript}"))
+}
+
+async fn reaction(
+    ev: matrix_sdk::ruma::events::reaction::OriginalSyncReactionEvent,
+    room: Room,
+    info: Option<EncryptionInfo>,
+    p: Arc<Policy>,
+) -> Result<()> {
+    if ev.sender != p.owner
+        || room.room_id() != p.room
+        || !(0..=300).contains(&(agent::now() - u64::from(ev.origin_server_ts.get()) as i64 / 1000))
+    {
+        return Ok(());
+    }
+    let info = info.context("encrypted reaction")?;
+    ensure!(
+        info.sender == ev.sender && matches!(info.verification_state, VerificationState::Verified)
+    );
+    p.authorize(
+        &room.client(),
+        info.sender_device.context("device")?.as_str(),
+    )
+    .await?;
+    let db = p.db()?;
+    let reaction = ev.content.relates_to;
+    if let Some(job)=db.query_row("SELECT job FROM progress WHERE event=?1 UNION SELECT job FROM replies WHERE event=?1 UNION SELECT job FROM media WHERE event=?1",[reaction.event_id.as_str()],|r|r.get::<_,String>(0)).optional()?{
+        agent_runtime::work::feedback(&db,&job,&reaction.key)?;
+    }
+    Ok(())
+}
+
 fn retrieve(ssh: String, hash: String) -> Result<Vec<u8>> {
     use std::{
         io::{Read, Write},
@@ -243,7 +317,12 @@ async fn deliver(
         if item.event.is_some() || !(0..=300).contains(&(agent::now() - job.asked)) {
             continue;
         }
-        let Ok((name, data)) = original(db, &item.hash[..16]).await else {
+        let (name, data) = if let Some(generated) = crate::collection::staged(db, job, &item.hash)?
+        {
+            generated
+        } else if let Ok(original) = original(db, &item.hash[..16]).await {
+            original
+        } else {
             continue;
         };
         if archive::digest(&data) != item.hash {
@@ -275,6 +354,32 @@ async fn deliver(
     }
     Ok(items)
 }
+async fn progress(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Result<()> {
+    if job.id.starts_with("notice:")
+        || job.answer.is_some()
+        || agent::now() - job.asked > 300
+        || media::progress_event(db, job)?.is_some()
+    {
+        return Ok(());
+    }
+    let room = p.authorize(client, &job.device).await?;
+    if !db.query_row("SELECT done=0 FROM jobs WHERE id=?", [&job.id], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Ok(());
+    }
+    let mut body = crate::rich::message("Working on this… React with 🛑 to cancel.");
+    body.relates_to = Some(media::relation(&p.room, job)?);
+    let txn = archive::digest(format!("progress:{}", job.id));
+    let sent = room.send(body).with_transaction_id(txn.into()).await?;
+    db.execute(
+        "INSERT OR IGNORE INTO progress VALUES(?,?)",
+        params![job.id, sent.response.event_id.as_str()],
+    )?;
+    db.execute("UPDATE jobs SET done=2 WHERE id=? AND done=2", [&job.id])?;
+    Ok(())
+}
+
 async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Result<()> {
     let _ = p.authorize(client, &job.device).await?;
     let answer = if let Some(saved) = &job.answer {
@@ -304,7 +409,16 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
     } else {
         // A crash before saving the answer may leave an unconfirmed selection.
         db.execute("DELETE FROM media WHERE job=? AND event IS NULL", [&job.id])?;
-        let Some(a) = agent::answer(db, job).await? else {
+        let answer = agent::answer(db, job);
+        tokio::pin!(answer);
+        let result = tokio::select! {
+            v=&mut answer=>v,
+            _=tokio::time::sleep(std::time::Duration::from_millis(1100))=>{
+                let _=progress(client,p,db,job).await;
+                answer.await
+            }
+        };
+        let Some(a) = result? else {
             db.execute("UPDATE jobs SET due=unixepoch()+90 WHERE id=?", [&job.id])?;
             return Ok(());
         };
@@ -323,7 +437,13 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
         return Ok(());
     }
     let mut content = crate::rich::with_media(&answer, &p.room, &items);
-    content.relates_to = Some(media::relation(&p.room, job)?);
+    if let Some(event) = media::progress_event(db, job)? {
+        content = content.make_replacement(
+            matrix_sdk::ruma::events::room::message::ReplacementMetadata::new(event, None),
+        );
+    } else {
+        content.relates_to = Some(media::relation(&p.room, job)?);
+    }
     let txn = archive::digest(&job.id);
     let sent = room.send(content).with_transaction_id(txn.into()).await?;
     let tx = db.unchecked_transaction()?;
@@ -434,6 +554,13 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
             }
         }
     });
+    let p = policy.clone();
+    client.add_event_handler(move |ev, room, info| {
+        let p = p.clone();
+        async move {
+            let _ = reaction(ev, room, info, p).await;
+        }
+    });
     let db = policy.db()?;
     if !matches!(
         tokio::time::timeout(Duration::from_secs(8), adopt_roots(&client, &policy, &db)).await,
@@ -442,21 +569,83 @@ pub async fn serve(dir: PathBuf, key: String, bootstrap: bool) -> Result<()> {
         eprintln!("Pua deferred legacy conversation import");
     }
     let receiver = client.clone();
-    let sync = async move { receiver.sync(SyncSettings::default()).await };
+    let marker = env::var_os("RUNTIME_DIRECTORY").map(|dir| PathBuf::from(dir).join("last-sync"));
+    let sync = async move {
+        receiver
+            .sync_with_callback(SyncSettings::default(), move |_| {
+                if let Some(path) = &marker
+                    && fs::write(path, []).is_err()
+                {
+                    eprintln!("Pua sync timestamp unavailable");
+                }
+                std::future::ready(matrix_sdk::LoopCtrl::Continue)
+            })
+            .await
+    };
     let work = async {
+        let mut workers = tokio::task::JoinSet::new();
         let mut schedule_due = 0;
         loop {
             if agent::now() >= schedule_due {
                 crate::schedule::tick(&db)?;
                 schedule_due = agent::now() + 15;
             }
-            if let Some(job) = agent::next(&db)? {
-                if process(&client, &policy, &db, &job).await.is_err() {
-                    db.execute("UPDATE jobs SET due=unixepoch()+30 WHERE id=?", [job.id])?;
-                    eprintln!("Pua job deferred");
+            if workers.len() < 2
+                && let Some(mut job) = agent::next(&db)?
+                && agent_runtime::work::claim(&db, &job.id, agent::now() * 1000)?
+            {
+                let policy = policy.clone();
+                let client = client.clone();
+                let handle = tokio::runtime::Handle::current();
+                workers.spawn_blocking(move || {
+                    let result = handle.block_on(async {
+                        let mut db = policy.db()?;
+                        let limit = std::time::Instant::now() + Duration::from_secs(300);
+                        db.progress_handler(
+                            20000,
+                            Some(move || std::time::Instant::now() >= limit),
+                        )?;
+                        job.answer =
+                            db.query_row("SELECT answer FROM jobs WHERE id=?", [&job.id], |r| {
+                                r.get(0)
+                            })?;
+                        if job.answer.is_none() && job.question=="!voice" {
+                            let _=progress(&client,&policy,&db,&job).await;
+                            policy.authorize(&client,&job.device).await?;
+                            match transcribe(&client,&db,&job).await{
+                                Ok(question)=>job.question=question,
+                                Err(_)=>job.answer=Some("I couldn’t transcribe this audio. Send a voice note up to two minutes and 2 MiB.".into())
+                            }
+                            db.execute("UPDATE jobs SET question=?,answer=? WHERE id=? AND done=0",params![job.question,job.answer,job.id])?;
+                            db.execute("DELETE FROM voice WHERE job=?",[&job.id])?;
+                        }
+                        if job.answer.as_deref() == Some(agent_runtime::work::EXHAUSTED) {
+                            db.execute(
+                                "DELETE FROM media WHERE job=? AND event IS NULL",
+                                [&job.id],
+                            )?;
+                        }
+                        tokio::time::timeout(
+                            Duration::from_secs(300),
+                            process(&client, &policy, &db, &job),
+                        )
+                        .await??;
+                        Ok::<_, anyhow::Error>(())
+                    });
+                    (job.id, result.is_ok())
+                });
+                continue;
+            }
+            tokio::select! {
+                Some(result) = workers.join_next(), if !workers.is_empty() => {
+                    let (id, ok) = result?;
+                    let done:bool=db.query_row("SELECT done<>0 FROM jobs WHERE id=?", [&id], |r|r.get(0))?;
+                    agent_runtime::work::release(&db,&id,done)?;
+                    if !ok {
+                        eprintln!("Pua job deferred");
+                    }
                 }
-            } else {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                _ = tokio::time::sleep(Duration::from_millis(300)) => {}
             }
         }
         #[allow(unreachable_code)]

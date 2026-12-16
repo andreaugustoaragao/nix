@@ -44,7 +44,10 @@ impl Conversation<'_> {
                 })
                 .collect()
         });
-        format!("{}{}", self.visible, *FILTER)
+        format!(
+            "{} AND done=1 AND answer IS NOT NULL{}",
+            self.visible, *FILTER
+        )
     }
 
     pub fn recall(&self, args: &str) -> Result<Value> {
@@ -71,7 +74,16 @@ impl Conversation<'_> {
                 Ok(json!({"question":r.get::<_,String>(0)?,"answer":r.get::<_,String>(1)?}))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"exchanges":rows}))
+        let mut summaries = db.prepare_cached(
+            "SELECT substr(body,max(1,instr(lower(body),lower(?4))-180),600)
+            FROM summary_history h JOIN jobs j ON j.id=h.through_id
+            WHERE h.thread=?1 AND h.boundary=?2 AND j.rowid<?3 AND length(?4)>0
+            AND instr(lower(body),lower(?4)) ORDER BY j.rowid DESC LIMIT 2",
+        )?;
+        let summaries = summaries
+            .query_map(params![scope, start, end, q], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"exchanges":rows,"summaries":summaries}))
     }
 }
 struct Turn {
@@ -153,13 +165,22 @@ impl Conversation<'_> {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         };
+        let pending: i64 = db.query_row(
+            &format!("SELECT coalesce(min(rowid),?3) {} AND done=0", self.visible),
+            params![scope, through, end],
+            |r| r.get(0),
+        )?;
         let mut tail = load(through, false)?;
-        let budget = |summary: &str| HISTORY_TOKENS.saturating_sub(estimate(summary) + 40);
+        let input: String =
+            db.query_row("SELECT question FROM jobs WHERE id=?", [id], |r| r.get(0))?;
+        let reserve = estimate(&input).saturating_sub(128).min(KEEP_TOKENS);
+        let budget =
+            |summary: &str| HISTORY_TOKENS.saturating_sub(reserve + estimate(summary) + 40);
         if keep(&tail, RECENT, budget(&summary)) < tail.len() {
             // Amortize compaction. One bounded batch per turn, with no transaction
             // held over inference. Retry later if the workstation is unavailable.
             let retained = keep(&tail, RECENT / 2, KEEP_TOKENS);
-            let first_kept = tail[retained - 1].0;
+            let first_kept = tail[retained - 1].0.min(pending);
             let oldest = load(through, true)?;
             let mut batch = Vec::new();
             let mut tokens = estimate(&summary);
@@ -177,11 +198,22 @@ impl Conversation<'_> {
                 && let Ok(client) = model()
                 && let Ok(text) = compact(&client, &summary, &batch).await
             {
-                db.execute(
-                    "INSERT OR REPLACE INTO summaries(thread,boundary,through_id,body)
-              SELECT ?5,?2,?3,?4 FROM jobs WHERE id=?1 AND done=0",
-                    params![id, start, last.id, text, scope],
-                )?;
+                let tx = db.unchecked_transaction()?;
+                if tx.execute(
+                    "INSERT INTO summaries(thread,boundary,through_id,body)
+              SELECT ?5,?2,?3,?4 FROM jobs WHERE id=?1 AND done=0
+              ON CONFLICT(thread) DO UPDATE SET boundary=?2,through_id=?3,body=?4
+              WHERE summaries.boundary<?2 OR (summaries.boundary=?2 AND
+                coalesce((SELECT rowid FROM jobs WHERE id=summaries.through_id),0)<?6)",
+                    params![id, start, last.id, text, scope, through],
+                )? == 1
+                {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO summary_history VALUES(?,?,?,?)",
+                        params![scope, start, last.id, text],
+                    )?;
+                }
+                tx.commit()?;
                 summary = text;
                 tail.retain(|(pos, _)| *pos > through);
             }

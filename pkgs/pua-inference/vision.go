@@ -20,7 +20,14 @@ const previewLimit = 2 << 20
 var errImage = errors.New("invalid or unsupported image")
 
 func readRequest(w http.ResponseWriter, r *http.Request) (request, error) {
-	if r.URL.Path == "/v1/vision" {
+	if r.URL.Path == "/v1/voice" {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, audioLimit))
+		if err != nil || len(raw) == 0 {
+			return request{}, errors.New("invalid audio")
+		}
+		return request{Audio: raw}, nil
+	}
+	if r.URL.Path == "/v1/vision" || r.URL.Path == "/v1/features" {
 		focus := r.URL.Query().Get("focus")
 		if len(focus) > 512 {
 			return request{}, errImage
@@ -96,4 +103,32 @@ func vision(q request) (string, any, error) {
 		},
 	}
 	return "http://127.0.0.1:8080/v1/chat/completions", payload, nil
+}
+
+func signature(raw []byte) []int {
+	img, err := jpeg.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	vector := make([]int, 8*8*3)
+	for y := range 8 {
+		for x := range 8 {
+			totals := [3]uint64{}
+			var count uint64
+			for j := y * h / 8; j < max(y*h/8+1, (y+1)*h/8); j++ {
+				for i := x * w / 8; i < max(x*w/8+1, (x+1)*w/8); i++ {
+					r, g, b, _ := img.At(i, j).RGBA()
+					totals[0] += uint64(r)
+					totals[1] += uint64(g)
+					totals[2] += uint64(b)
+					count++
+				}
+			}
+			for c := range 3 {
+				vector[(y*8+x)*3+c] = int(totals[c] / count / 257)
+			}
+		}
+	}
+	return vector
 }
