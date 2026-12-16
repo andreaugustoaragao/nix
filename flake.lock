@@ -28,11 +28,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796671062,
-        "narHash": "sha256-hNU/Xv0snmuXxYJQub9jvXo+OUdbB8WB8m5yB+vtlW8=",
+        "lastModified": 1797385530,
+        "narHash": "sha256-/908ZEeWZMwXBNqWA1YktgMt0TM+57gtdSRGCPn5LQM=",
         "ref": "main",
-        "rev": "4a6757199472f42bbc2f525aa662445d6046b2d2",
-        "revCount": 16,
+        "rev": "de7efa6adef14398682233ddfe14c86af08f0c93",
+        "revCount": 17,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/call-recorder.git"
       },
@@ -200,11 +200,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796960696,
-        "narHash": "sha256-dlsJGq9eMtTxztjdQPGr351KWSQQB9+9i10ePxT6i0o=",
+        "lastModified": 1797386400,
+        "narHash": "sha256-zgT2SOgLZp4D8PL97dYnLvrbDLXMJCgwgqB+h0xcWIw=",
         "ref": "main",
-        "rev": "519afdb9582ca3b4270572039778f09c8eae6fb5",
-        "revCount": 3477,
+        "rev": "58728f7b8e3a219ef69b9d2330935b4e82b040c1",
+        "revCount": 3486,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
