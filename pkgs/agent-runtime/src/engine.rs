@@ -22,18 +22,18 @@ pub struct Function {
 
 // The local model sometimes writes its tool protocol in content, especially
 // when the final turn no longer exposes functions. Never execute that text.
+pub(crate) const PROTOCOL_MARKERS: &[&str] = &[
+    "<tool_call",
+    "</tool_call",
+    "<function=",
+    "<parameter=",
+    "<|tool_call",
+    "<|python_tag|>",
+];
+
 pub fn protocol(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    [
-        "<tool_call",
-        "</tool_call",
-        "<function=",
-        "<parameter=",
-        "<|tool_call",
-        "<|python_tag|>",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
+    PROTOCOL_MARKERS.iter().any(|s| lower.contains(s))
 }
 
 pub fn answer_text(choice: &Value) -> Option<&str> {
@@ -41,8 +41,9 @@ pub fn answer_text(choice: &Value) -> Option<&str> {
     let text = msg["content"].as_str()?.trim();
     if text.is_empty()
         || protocol(text)
-        || choice["finish_reason"] == "tool_calls"
-        || msg["tool_calls"].as_array().is_some_and(|v| !v.is_empty())
+        || choice["finish_reason"] != "stop"
+        || !msg["function_call"].is_null()
+        || !(msg["tool_calls"].is_null() || msg["tool_calls"].as_array().is_some_and(Vec::is_empty))
     {
         None
     } else {
@@ -132,6 +133,9 @@ impl Run<'_> {
                 calls.clone()
             } else {
                 let choice = model.chat(&messages, tools).await?;
+                if choice["finish_reason"] == "length" {
+                    break;
+                }
                 let calls: Vec<Call> =
                     serde_json::from_value(choice["message"]["tool_calls"].clone())
                         .unwrap_or_default();

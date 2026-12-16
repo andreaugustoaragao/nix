@@ -9,25 +9,39 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 fn payload(j: &Job, answer: &str) -> Value {
-    // Keep the original delivery key across crashes and HTTP retries.
+    const BROKER_REQUEST_BYTES: usize = 32768;
+    const BROKER_ANSWER_BYTES: usize = 16000;
+    const BROKER_HTML_BYTES: usize = 20000;
+    const DIGEST_EDIT_CHARS: usize = 700;
     let mut body = json!({"room":j.room,"root":j.root,"id":format!("{}:{}",j.id,j.due),
-        "answer":answer,"thread":j.meta.thread || matches!(j.kind.as_str(),"watch"|"card"),
+        "answer":"","thread":j.meta.thread || matches!(j.kind.as_str(),"watch"|"card"),
         "edit":if j.kind=="digest"{&j.root}else{""},"sources":j.meta.sources});
-    if j.kind != "packages" {
-        let (plain, html) = rich::render(answer, false);
-        body["answer"] = json!(plain);
-        body["formatted"] = json!(html);
-        if body.to_string().len() > 32768 {
+    let (mut plain, html) = if j.kind == "packages" {
+        (answer.to_owned(), String::new())
+    } else {
+        rich::render(answer, false)
+    };
+    let limit = if j.kind == "digest" {
+        plain
+            .char_indices()
+            .nth(DIGEST_EDIT_CHARS)
+            .map_or(BROKER_ANSWER_BYTES, |(i, _)| i)
+    } else {
+        BROKER_ANSWER_BYTES
+    };
+    let mut remaining = BROKER_REQUEST_BYTES.saturating_sub(body.to_string().len());
+    while remaining < limit.min(plain.len())
+        && body["sources"].as_array_mut().and_then(Vec::pop).is_some()
+    {
+        remaining = BROKER_REQUEST_BYTES.saturating_sub(body.to_string().len());
+    }
+    let complete = rich::fit_plain(&mut plain, limit, remaining);
+    body["answer"] = Value::String(plain);
+    if complete && !html.is_empty() && html.len() <= BROKER_HTML_BYTES {
+        body["formatted"] = Value::String(html);
+        if body.to_string().len() > BROKER_REQUEST_BYTES {
             body.as_object_mut().unwrap().remove("formatted");
         }
-    }
-    // A response near the bridge limit must not block every later job.
-    if body.to_string().len() > 32768 || body["answer"].as_str().is_some_and(|s| s.len() > 16000) {
-        body["answer"] = json!(answer.chars().take(3000).collect::<String>() + "…");
-        body["formatted"] = json!("");
-        while body.to_string().len() > 32768
-            && body["sources"].as_array_mut().and_then(Vec::pop).is_some()
-        {}
     }
     body
 }

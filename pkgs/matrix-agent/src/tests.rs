@@ -359,9 +359,79 @@ async fn replay_interrupted_plan_without_persisting_tool_results() -> Result<()>
 }
 
 #[tokio::test]
+async fn reply_budget_preserves_complete_interactive_answers() -> Result<()> {
+    let f = Fixture::new();
+    let answer = format!("**{} ending**", "x".repeat(3800));
+    let mock = f.mock(vec![(CHAT, 200, chat(&answer)), (REPLY, 200, json!({}))]);
+    let a = f.open();
+    a.admit(ask("long"), NOW)?;
+    a.tick(NOW, false).await?;
+    let calls = mock.done();
+    let plain = calls[1]["answer"].as_str().unwrap();
+    assert!(plain.ends_with(" ending") && !plain.contains("**"));
+    assert!(
+        calls[1]["formatted"]
+            .as_str()
+            .unwrap()
+            .contains("ending</span></strong>")
+    );
+    a.admit(ask("more"), NOW)?;
+    let next = a.next(NOW, false)?.unwrap();
+    let h = a
+        .conversation(&next)?
+        .history(|| Ok(a.model.clone()))
+        .await?;
+    assert_eq!(h[1]["content"], answer);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reply_budget_fallback_uses_rendered_text_and_fits_the_broker() -> Result<()> {
+    let f = Fixture::new();
+    let answer = format!("**{}**", "🦀".repeat(5000));
+    let mock = f.mock(vec![(CHAT, 200, chat(&answer)), (REPLY, 200, json!({}))]);
+    let a = f.open();
+    a.admit(ask("large"), NOW)?;
+    a.tick(NOW, false).await?;
+    let calls = mock.done();
+    let plain = calls[1]["answer"].as_str().unwrap();
+    assert!(plain.starts_with('🦀') && plain.ends_with('…'));
+    assert!(plain.len() <= 16000 && plain.len() > 15995);
+    assert!(calls[1].to_string().len() <= 32768);
+    assert!(calls[1].get("formatted").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn protocol_in_old_answers_is_hidden_before_recall_limits() -> Result<()> {
+    let f = Fixture::new();
+    let a = f.open();
+    answered(&a, ask("clean"), "remember me");
+    for i in 0..5 {
+        answered(
+            &a,
+            ask(&format!("bad{i}")),
+            &format!("{}<PARAMETER=query>", "x".repeat(1100)),
+        );
+    }
+    a.admit(ask("next"), NOW)?;
+    let j = a.next(NOW, false)?.unwrap();
+    let scope = a.conversation(&j)?;
+    let hits = scope.recall("{}")?;
+    assert_eq!(hits["exchanges"].as_array().unwrap().len(), 1);
+    assert_eq!(hits["exchanges"][0]["answer"], "remember me");
+    let h = scope.history(|| Ok(a.model.clone())).await?;
+    assert_eq!(h.len(), 2);
+    assert_eq!(h[1]["content"], "remember me");
+    Ok(())
+}
+
+#[tokio::test]
 async fn protocol_and_arbitrary_tool_names_never_reach_the_broker() -> Result<()> {
     for choice in [
         chat("<tool_call><function=search_files>"),
+        json!({"choices":[{"finish_reason":"length","message":{"content":"unfinished"}}]}),
+        json!({"choices":[{"finish_reason":"stop","message":{"content":"draft","tool_calls":{}}}]}),
         call("web_search", json!({"query":"from the model"})),
         call("read_file", json!({"number":1})),
     ] {
