@@ -465,6 +465,27 @@ mod tests {
                 && answer.contains(&archive::digest("receipt.pdf")[..16]),
             "synthetic answer {answer}"
         );
+        let selected = crate::media::items(&db, &job)?;
+        ensure!(
+            selected.len() == 1 && selected[0].hash == archive::digest("receipt.pdf"),
+            "missing original: {answer}"
+        );
+        db.execute(
+            "UPDATE jobs SET answer=?,done=1 WHERE id=?",
+            params![answer, job.id],
+        )?;
+        let follow = agent::Job {
+            id: "more".into(),
+            question: "Please attach that PDF here so I can download it.".into(),
+            ..job
+        };
+        ensure!(agent::admit(&db, &follow)?);
+        let reply = agent::answer(&db, &follow).await?.unwrap();
+        let selected = crate::media::items(&db, &follow)?;
+        ensure!(
+            selected.len() == 1 && selected[0].hash == archive::digest("receipt.pdf"),
+            "missing follow-up: {reply}"
+        );
         Ok(())
     }
 }

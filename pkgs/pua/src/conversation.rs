@@ -6,7 +6,7 @@ use serde_json::Value;
 
 // A Matrix room ID scopes the main conversation. A thread uses its root event
 // ID and can see that one parent, never sibling threads or the rest of the room.
-const VISIBLE: &str = "FROM jobs WHERE (thread=?1 OR id=?1 OR id=(SELECT job FROM replies WHERE event=?1))
+const VISIBLE: &str = "FROM jobs WHERE (thread=?1 OR id=?1 OR id=(SELECT job FROM replies WHERE event=?1) OR id=(SELECT job FROM media WHERE event=?1))
  AND rowid>?2 AND rowid<?3 AND done=1 AND answer IS NOT NULL
  AND instr(lower(answer),'<tool_call')=0 AND instr(lower(answer),'<function=')=0
  AND (ltrim(question) NOT LIKE '!%' OR ltrim(question) LIKE '!deep %' OR ltrim(question) LIKE '!public %' OR ltrim(question) LIKE '!vision %')";

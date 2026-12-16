@@ -4,6 +4,7 @@ mod archive;
 mod catalog;
 mod conversation;
 mod matrix;
+mod media;
 mod messages;
 mod probe;
 mod research;

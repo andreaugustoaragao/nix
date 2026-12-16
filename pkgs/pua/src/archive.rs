@@ -35,6 +35,7 @@ pub fn open(path: &Path, key: &str) -> Result<Connection> {
  CREATE INDEX IF NOT EXISTS pending ON jobs(done,due,asked);
  CREATE INDEX IF NOT EXISTS by_conversation ON jobs(thread);
  CREATE TABLE IF NOT EXISTS replies(event TEXT PRIMARY KEY,job TEXT UNIQUE NOT NULL REFERENCES jobs(id));
+ CREATE TABLE IF NOT EXISTS media(job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,hash TEXT NOT NULL,event TEXT UNIQUE,name TEXT,UNIQUE(job,hash));
  CREATE TABLE IF NOT EXISTS summaries(thread TEXT PRIMARY KEY, boundary INTEGER NOT NULL, through_id TEXT NOT NULL, body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS schedule(id TEXT PRIMARY KEY,thread TEXT,device TEXT,due INTEGER,kind TEXT,text TEXT);
  CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,phrases TEXT);

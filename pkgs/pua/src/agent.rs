@@ -103,6 +103,10 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
         "!forget-thread" => {
             db.execute("DELETE FROM summaries WHERE thread=?", [&j.thread])?;
             db.execute(
+                "DELETE FROM media WHERE job IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",
+                params![j.thread, j.id],
+            )?;
+            db.execute(
                 "DELETE FROM plans WHERE id IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",
                 params![j.thread, j.id],
             )?;
@@ -292,7 +296,10 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
             ));
         };
         return Ok(Some(match crate::vision::inspect(db, &hit, focus).await {
-            Ok(text) => format!("{text}\n\n`!file {}`", &hit.original[..16]),
+            Ok(text) => {
+                crate::media::queue(db, j, [hit.original.as_str()])?;
+                format!("{text}\n\n`!file {}`", &hit.original[..16])
+            }
             Err(_) => "I couldn’t retrieve or inspect this picture with local vision.".into(),
         }));
     }

@@ -1,6 +1,6 @@
 use crate::{
     agent::{self, Job},
-    archive,
+    archive, media,
 };
 use anyhow::{Context, Result, ensure};
 use matrix_sdk::{
@@ -11,10 +11,7 @@ use matrix_sdk::{
     ruma::{
         OwnedRoomId, UserId,
         api::client::{membership::joined_members, room::get_room_event},
-        events::{
-            relation::{Reply, Thread},
-            room::message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
-        },
+        events::room::message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
         user_id,
     },
 };
@@ -235,6 +232,49 @@ pub(crate) async fn original(db: &Connection, prefix: &str) -> Result<(String, V
     ensure!(archive::digest(&data) == hash);
     Ok((name, data))
 }
+async fn deliver(
+    client: &Client,
+    p: &Policy,
+    db: &Connection,
+    job: &Job,
+) -> Result<Vec<media::Item>> {
+    let mut items = media::items(db, job)?;
+    for item in &mut items {
+        if item.event.is_some() || !(0..=300).contains(&(agent::now() - job.asked)) {
+            continue;
+        }
+        let Ok((name, data)) = original(db, &item.hash[..16]).await else {
+            continue;
+        };
+        if archive::digest(&data) != item.hash {
+            continue;
+        }
+        let room = p.authorize(client, &job.device).await?;
+        let active: bool = db.query_row(
+            "SELECT done=0 AND unixepoch()-asked BETWEEN 0 AND 300 FROM jobs WHERE id=?",
+            [&job.id],
+            |r| r.get(0),
+        )?;
+        if !active {
+            break;
+        }
+        let (mime, cfg) = media::attachment(&p.room, job, &item.hash, &data, false)?;
+        let sent = match room.send_attachment(name.clone(), &mime, data, cfg).await {
+            Ok(sent) => sent,
+            Err(_) => {
+                eprintln!("Pua attachment unavailable");
+                continue;
+            }
+        };
+        db.execute(
+            "UPDATE media SET event=?,name=? WHERE job=? AND hash=?",
+            params![sent.event_id.as_str(), name, job.id, item.hash],
+        )?;
+        item.event = Some(sent.event_id);
+        item.name = Some(name);
+    }
+    Ok(items)
+}
 async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Result<()> {
     let _ = p.authorize(client, &job.device).await?;
     let answer = if let Some(saved) = &job.answer {
@@ -251,10 +291,8 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
                 if !active {
                     return Ok(());
                 }
-                let cfg = matrix_sdk::attachment::AttachmentConfig::new()
-                    .txn_id(archive::digest(&job.id).into());
-                room.send_attachment(name, &mime::APPLICATION_OCTET_STREAM, data, cfg)
-                    .await?;
+                let (mime, cfg) = media::attachment(&p.room, job, prefix.trim(), &data, true)?;
+                room.send_attachment(name, &mime, data, cfg).await?;
                 db.execute("UPDATE jobs SET done=1 WHERE id=?", [&job.id])?;
                 let _ = room.typing_notice(false).await;
                 return Ok(());
@@ -264,6 +302,8 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
             "File request expired. Request the original again.".to_owned()
         }
     } else {
+        // A crash before saving the answer may leave an unconfirmed selection.
+        db.execute("DELETE FROM media WHERE job=? AND event IS NULL", [&job.id])?;
         let Some(a) = agent::answer(db, job).await? else {
             db.execute("UPDATE jobs SET due=unixepoch()+90 WHERE id=?", [&job.id])?;
             return Ok(());
@@ -274,6 +314,7 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
         )?;
         a
     };
+    let items = deliver(client, p, db, job).await?;
     let room = p.authorize(client, &job.device).await?;
     let pending: bool = db.query_row("SELECT done=0 FROM jobs WHERE id=?", [&job.id], |r| {
         r.get(0)
@@ -281,13 +322,8 @@ async fn process(client: &Client, p: &Policy, db: &Connection, job: &Job) -> Res
     if !pending {
         return Ok(());
     }
-    let mut content = crate::rich::message(&answer);
-    let parent = job.id.strip_prefix("notice:").unwrap_or(&job.id).parse()?;
-    content.relates_to = Some(if job.thread == p.room.as_str() {
-        Relation::Reply(Reply::with_event_id(parent))
-    } else {
-        Relation::Thread(Thread::reply(job.thread.parse()?, parent))
-    });
+    let mut content = crate::rich::with_media(&answer, &p.room, &items);
+    content.relates_to = Some(media::relation(&p.room, job)?);
     let txn = archive::digest(&job.id);
     let sent = room.send(content).with_transaction_id(txn.into()).await?;
     let tx = db.unchecked_transaction()?;

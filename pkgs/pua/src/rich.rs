@@ -10,6 +10,66 @@ pub fn message(raw: &str) -> RoomMessageEventContent {
     RoomMessageEventContent::text_html(plain, html)
 }
 
+pub fn with_media(
+    raw: &str,
+    room: &matrix_sdk::ruma::RoomId,
+    items: &[crate::media::Item],
+) -> RoomMessageEventContent {
+    if items.is_empty() {
+        return message(raw);
+    }
+    // Change the presentation only. Conversation history keeps stable IDs.
+    let mut body = raw.to_owned();
+    let mut links = Vec::new();
+    for item in items {
+        let cmd = format!("`!file {}`", &item.hash[..16]);
+        if let (Some(event), Some(name)) = (&item.event, &item.name) {
+            let url = room.matrix_to_event_uri(event.clone()).to_string();
+            let label: String = name.chars().filter(|c| !c.is_control()).take(140).collect();
+            // Match only our generated reference syntax, never delete prose.
+            let mut marker = String::new();
+            if let Some((before, _)) = body.rsplit_once(&cmd)
+                && let Some((_, n)) = before.rsplit_once('[')
+                && let Some(index) = n.strip_suffix("] ").and_then(|n| n.parse::<usize>().ok())
+            {
+                marker = format!("[{index}] ");
+            }
+            let entry = format!("{marker}{cmd}");
+            for token in [format!("{entry} · "), format!(" · {entry}"), entry] {
+                body = body.replace(&token, "");
+            }
+            links.push((format!("{marker}{label}"), url));
+        } else {
+            body.push_str(&format!("\n\nAttachment unavailable. Retry with {cmd}."));
+        }
+    }
+    let mut body = body.trim().chars().take(10000).collect::<String>();
+    if body.is_empty() {
+        body.push_str("Attached.");
+    }
+    let (mut plain, mut html) = render(&body);
+    if plain.len() + html.len() > 31000 {
+        plain = plain.chars().take(4500).collect();
+        html = escape(&plain);
+    }
+    for (name, url) in links {
+        plain.push_str(&format!("\n\n📎 {name}  {url}"));
+        html.push_str(&format!(
+            "<p>📎 <a href=\"{}\">{}</a></p>",
+            escape(&url),
+            escape(&name)
+        ));
+    }
+    RoomMessageEventContent::text_html(plain, html)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 fn render(raw: &str) -> (String, String) {
     agent_runtime::rich::render(raw, true)
 }
