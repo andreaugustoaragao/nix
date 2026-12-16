@@ -2,12 +2,27 @@
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 
 pub fn message(raw: &str) -> RoomMessageEventContent {
-    let s = raw.chars().take(11000).collect::<String>();
-    let (plain, html) = render(&s);
-    if html.len() + plain.len() > 38000 {
-        return RoomMessageEventContent::text_plain(plain.chars().take(8500).collect::<String>());
+    finish(raw, String::new(), String::new())
+}
+
+fn finish(raw: &str, footer: String, html_footer: String) -> RoomMessageEventContent {
+    const PRE_ENCRYPTION_CONTENT_BYTES: usize = 38000;
+    let (mut plain, mut html) = render(raw);
+    html.push_str(&html_footer);
+    let rich = RoomMessageEventContent::text_html(format!("{plain}{footer}"), html);
+    if serde_json::to_vec(&rich).expect("Matrix text").len() <= PRE_ENCRYPTION_CONTENT_BYTES {
+        return rich;
     }
-    RoomMessageEventContent::text_html(plain, html)
+    let reserved = serde_json::to_vec(&RoomMessageEventContent::text_plain(&footer))
+        .expect("Matrix text")
+        .len();
+    agent_runtime::rich::fit_plain(
+        &mut plain,
+        PRE_ENCRYPTION_CONTENT_BYTES,
+        PRE_ENCRYPTION_CONTENT_BYTES.saturating_sub(reserved),
+    );
+    plain.push_str(&footer);
+    RoomMessageEventContent::text_plain(plain)
 }
 
 pub fn with_media(
@@ -20,7 +35,8 @@ pub fn with_media(
     }
     // Change the presentation only. Conversation history keeps stable IDs.
     let mut body = raw.to_owned();
-    let mut links = Vec::new();
+    let mut footer = String::new();
+    let mut html_footer = String::new();
     for item in items {
         let cmd = format!("`!file {}`", &item.hash[..16]);
         if let (Some(event), Some(name)) = (&item.event, &item.name) {
@@ -38,29 +54,32 @@ pub fn with_media(
             for token in [format!("{entry} · "), format!(" · {entry}"), entry] {
                 body = body.replace(&token, "");
             }
-            links.push((format!("{marker}{label}"), url));
+            let name = format!("{marker}{label}");
+            footer.push_str(&format!("\n\n📎 {name}  {url}"));
+            html_footer.push_str(&format!(
+                "<p>📎 <a href=\"{}\">{}</a></p>",
+                escape(&url),
+                escape(&name)
+            ));
         } else {
-            body.push_str(&format!("\n\nAttachment unavailable. Retry with {cmd}."));
+            let retry = format!(
+                "Attachment unavailable. Retry with !file {}.",
+                &item.hash[..16]
+            );
+            footer.push_str(&format!("\n\n{retry}"));
+            html_footer.push_str(&format!("<p>{}</p>", escape(&retry)));
         }
     }
-    let mut body = body.trim().chars().take(10000).collect::<String>();
-    if body.is_empty() {
-        body.push_str("Attached.");
-    }
-    let (mut plain, mut html) = render(&body);
-    if plain.len() + html.len() > 31000 {
-        plain = plain.chars().take(4500).collect();
-        html = escape(&plain);
-    }
-    for (name, url) in links {
-        plain.push_str(&format!("\n\n📎 {name}  {url}"));
-        html.push_str(&format!(
-            "<p>📎 <a href=\"{}\">{}</a></p>",
-            escape(&url),
-            escape(&name)
-        ));
-    }
-    RoomMessageEventContent::text_html(plain, html)
+    let body = body.trim();
+    finish(
+        if body.is_empty() && items.iter().any(|item| item.event.is_some()) {
+            "Attached."
+        } else {
+            body
+        },
+        footer,
+        html_footer,
+    )
 }
 
 fn escape(text: &str) -> String {
@@ -84,6 +103,42 @@ mod tests {
         assert!(plain.contains("• Notes\nFiles  13\nDates  2018") && plain.contains("a|b"));
         assert!(html.contains("<li>") && !html.contains("<script") && !html.contains("<table"));
     }
+    #[test]
+    fn reply_budget_preserves_text_and_file_links() {
+        let room = matrix_sdk::ruma::room_id!("!room:example.org");
+        let file = crate::media::Item {
+            hash: "a".repeat(64),
+            event: Some(matrix_sdk::ruma::event_id!("$picture").to_owned()),
+            name: Some("a <photo>.jpg".into()),
+        };
+        let raw = format!("**{} ending**", "x".repeat(11100));
+        for event in [
+            super::message(&raw),
+            super::with_media(&raw, room, std::slice::from_ref(&file)),
+        ] {
+            let value = serde_json::to_value(event).unwrap();
+            let plain = value["body"].as_str().unwrap();
+            assert!(plain.contains(" ending") && !plain.contains("**"));
+            assert!(
+                value["formatted_body"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ending</span></strong>")
+            );
+        }
+        let big = format!("**{}**", "🦀\"".repeat(9000));
+        let event = super::with_media(&big, room, &[file]);
+        let value = serde_json::to_value(event).unwrap();
+        assert!((37992..=38000).contains(&value.to_string().len()));
+        let plain = value["body"].as_str().unwrap();
+        assert!(
+            plain.contains("…")
+                && plain.contains("https://matrix.to/#/")
+                && plain.contains("picture")
+        );
+        assert!(!plain.contains("**"));
+    }
+
     #[test]
     fn semantic_and_safe() {
         let (p, h) = render(

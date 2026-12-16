@@ -497,6 +497,42 @@ async fn conversation_scopes_resets_and_retries() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn protocol_in_old_answers_and_checkpoints_cannot_enter_context() -> anyhow::Result<()> {
+    let db = open(std::path::Path::new(":memory:"), &"aa".repeat(32))?;
+    delivered(&db, &job("clean", "first"), "remember me")?;
+    db.execute(
+        "INSERT INTO summaries VALUES('thread',0,'clean','<|python_tag|>')",
+        [],
+    )?;
+    for (i, marker) in [
+        "<TOOL_CALL>",
+        "</tool_call>",
+        "<function=lookup>",
+        "<parameter=query>",
+        "<|tool_call|>",
+        "<|python_tag|>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        delivered(
+            &db,
+            &job(&format!("old{i}"), "old"),
+            &format!("{}{marker}", "x".repeat(1100)),
+        )?;
+    }
+    let j = job("next", "follow up");
+    agent::admit(&db, &j)?;
+    let h = crate::conversation::history(&db, &j).await?;
+    assert_eq!(h.len(), 2);
+    assert_eq!(h[1]["content"], "remember me");
+    let hits = crate::conversation::recall(&db, &j, "{}")?;
+    assert_eq!(hits["exchanges"].as_array().unwrap().len(), 1);
+    assert_eq!(hits["exchanges"][0]["answer"], "remember me");
+    Ok(())
+}
+
+#[tokio::test]
 async fn recall_beyond_summary_is_scoped() -> anyhow::Result<()> {
     let db = open(std::path::Path::new(":memory:"), &"aa".repeat(32))?;
     for i in 0..300 {

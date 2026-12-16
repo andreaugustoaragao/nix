@@ -261,11 +261,6 @@ impl Network {
         if corrected(&report, &j.question, &answer, automatic) {
             return Ok(Some("That update removed the Matrix assistant from maui. Investigations and scheduled checks were interrupted. Alerts used a separate service. The assistant is running again on the current system.".into()));
         }
-        Ok(Some(
-            answer
-                .chars()
-                .take(if automatic { 700 } else { 3500 })
-                .collect(),
-        ))
+        Ok(Some(answer))
     }
 }

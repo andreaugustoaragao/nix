@@ -273,8 +273,7 @@ impl Network {
         const VISIBLE:&str="FROM jobs WHERE room=json_extract(?1,'$[0]') AND rowid>?2 AND rowid<?3
           AND (id=json_extract(?1,'$[1]') OR CASE WHEN json_extract(meta,'$.thread') THEN root ELSE '' END=json_extract(?1,'$[1]'))
           AND done=1 AND kind IN ('ask','changes') AND answer IS NOT NULL
-          AND coalesce(json_extract(meta,'$.public'),0)=0 AND coalesce(json_array_length(meta,'$.sources'),0)=0
-          AND instr(lower(answer),'<tool_call')=0 AND instr(lower(answer),'<function=')=0";
+          AND coalesce(json_extract(meta,'$.public'),0)=0 AND coalesce(json_array_length(meta,'$.sources'),0)=0";
         Ok(Conversation {
             db: &self.db,
             id: &j.id,

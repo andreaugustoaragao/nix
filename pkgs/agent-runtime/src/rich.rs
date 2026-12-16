@@ -3,6 +3,34 @@
 //! separately verified source links at the Go delivery boundary.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 
+/// Fit rendered text to the adapter's encoded message budget. The caller
+/// reserves the envelope and any links first. Never cut Markdown or HTML.
+/// Returns true if the whole text fits, so matching HTML may be included.
+pub fn fit_plain(text: &mut String, byte_limit: usize, json_budget: usize) -> bool {
+    const END: &str = "…";
+    let mut encoded = 0;
+    let mut cut = 0;
+    for (i, ch) in text.char_indices() {
+        let end = i + ch.len_utf8();
+        encoded += match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            '\u{00}'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if end > byte_limit || encoded > json_budget {
+            text.truncate(cut);
+            if byte_limit.min(json_budget) >= END.len() {
+                text.push_str(END);
+            }
+            return false;
+        }
+        if end + END.len() <= byte_limit && encoded + END.len() <= json_budget {
+            cut = end;
+        }
+    }
+    true
+}
+
 pub fn render(raw: &str, allow_links: bool) -> (String, String) {
     let mut plain = String::new();
     let mut markup = String::new();
