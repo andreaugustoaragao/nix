@@ -200,11 +200,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1797465594,
-        "narHash": "sha256-J0i9LsFSb+Qn/hmdeZBEqeoWwYjSNbyJIQVzjEMMMBM=",
+        "lastModified": 1797476333,
+        "narHash": "sha256-LCmQXCWo2LbOESI9URFA7+2gqY8eD/Sj80wfElpfY4A=",
         "ref": "main",
-        "rev": "1118fb6f60c9495f092c412ebd2f1ed3f4cfd733",
-        "revCount": 3509,
+        "rev": "c58e9a5fffed975be3ff6a5b0296f037dc552594",
+        "revCount": 3513,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
@@ -238,11 +238,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797462532,
-        "narHash": "sha256-Vmvob/uf4eD8BUIpuLd2NtPJ9DfNtCyuu/RcunKZtTI=",
+        "lastModified": 1797476909,
+        "narHash": "sha256-4swNplLX51QejXS8fxyIHWu3nsJCZ5KZzvz42xHFEII=",
         "ref": "main",
-        "rev": "d9ca669d27cd12d336e2756aeb220b02795c7fa3",
-        "revCount": 15,
+        "rev": "3dc38bc69ec3469f75403077d8301f49bbd56a81",
+        "revCount": 21,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/google-ws-tools.git"
       },
