@@ -1,6 +1,6 @@
 # Private backup photo search
 
-Ask Pua to “find photos of a beach in 2018” or “find more pictures like this one”. Use `!status` for indexing progress. The archive search tool accepts `visual` for a short English description or `similar_to` for a file ID. An optional four-digit `year` filters dates from the archive. Missing dates exclude a photo from year-specific results. Visual matches are suggestions and cannot establish a person's identity.
+Ask Pua to “find photos of a beach in 2018” or “find more pictures like this one”. Use `!status` for indexing progress. The archive search tool accepts `visual` for a short English description or `similar_to` for a file ID. An optional four-digit `year` filters dates from the archive. An indexed date on any copy takes precedence. Otherwise an exact year directory such as `2018/` supplies a labelled folder match. A folder year cannot establish a capture date. Ambiguous paths and undated photos without a year directory are excluded from year-specific results. Visual matches are suggestions and cannot establish a person's identity.
 
 Pua uses the personal backup catalog and its existing read-only file grant. It checks the SHA-256 of each original. JPEG, PNG, GIF, HEIC, WebP, TIFF and BMP originals up to 18 MiB and 40 megapixels are eligible. The image decoder also limits allocations. The separate CLIP process reads inputs over pipes and loads pinned quantized ViT-B/32 weights from the Nix store. No upload, external inference, OCR or photo server is involved.
 

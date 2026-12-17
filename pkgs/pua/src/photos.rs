@@ -50,7 +50,18 @@ impl Drop for Encoder {
 }
 
 pub fn current(db: &Connection) -> Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM photo_generation g JOIN temp.catalog_generation c ON g.stamp=c.id WHERE g.model=?)",[MODEL],|r|r.get(0))?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM photo_generation g JOIN temp.catalog_generation c ON g.stamp=(c.id||':years1') WHERE g.model=?)",[MODEL],|r|r.get(0))?)
+}
+
+fn directory_year(path: &str) -> Option<&str> {
+    let (dirs, _) = path.rsplit_once('/')?;
+    let mut years = dirs.split('/').filter(|part| {
+        part.len() == 4
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && matches!(&part[..2], "19" | "20")
+    });
+    let y = years.next()?;
+    years.all(|other| other == y).then_some(y)
 }
 
 fn refresh(db: &Connection) -> Result<()> {
@@ -58,12 +69,20 @@ fn refresh(db: &Connection) -> Result<()> {
         return Ok(());
     }
     // Build the eligibility list before taking the conversation database write lock.
-    db.execute_batch(
-        "CREATE TEMP TABLE photo_source(id INTEGER PRIMARY KEY,hash TEXT NOT NULL,year TEXT);
- INSERT INTO photo_source(id,hash)
- SELECT id,hash FROM catalog.records WHERE kind='image' AND format IN ('jpg','jpeg','png','gif','heic','webp','tiff','bmp')
- AND size BETWEEN 1 AND 18874368 AND length(hash)=64;",
-    )?;
+    db.execute_batch("CREATE TEMP TABLE photo_source(id INTEGER PRIMARY KEY,hash TEXT NOT NULL,year TEXT,folder TEXT);")?;
+    {
+        let mut input=db.prepare("SELECT id,hash,path FROM catalog.records WHERE kind='image' AND format IN ('jpg','jpeg','png','gif','heic','webp','tiff','bmp')
+ AND size BETWEEN 1 AND 18874368 AND length(hash)=64")?;
+        let mut rows = input.query([])?;
+        let mut save = db.prepare("INSERT INTO photo_source(id,hash,folder) VALUES(?,?,?)")?;
+        while let Some(r) = rows.next()? {
+            save.execute(params![
+                r.get::<_, i64>(0)?,
+                r.get_ref(1)?.as_str()?,
+                directory_year(r.get_ref(2)?.as_str()?)
+            ])?;
+        }
+    }
     if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM catalog.sqlite_master WHERE name='dated')",
         [],
@@ -72,7 +91,7 @@ fn refresh(db: &Connection) -> Result<()> {
         db.execute_batch("UPDATE photo_source SET year=substr(day,1,4) FROM catalog.dated WHERE record=photo_source.id;")?;
     }
     db.execute_batch("CREATE TEMP TABLE photo_set(hash TEXT PRIMARY KEY,years TEXT) WITHOUT ROWID;
- INSERT INTO photo_set SELECT hash,coalesce(group_concat(DISTINCT year),'') FROM photo_source GROUP BY hash;
+ INSERT INTO photo_set SELECT hash,coalesce(group_concat(DISTINCT year),'folder:'||group_concat(DISTINCT folder),'') FROM photo_source GROUP BY hash;
  DROP TABLE photo_source;")?;
     let tx = db.unchecked_transaction()?;
     tx.execute("DELETE FROM photo_vectors WHERE NOT EXISTS (SELECT 1 FROM photo_generation WHERE model=?) OR hash NOT IN (SELECT hash FROM photo_set)",[MODEL])?;
@@ -82,7 +101,7 @@ fn refresh(db: &Connection) -> Result<()> {
  DELETE FROM photo_generation; DROP TABLE photo_set;",
     )?;
     tx.execute(
-        "INSERT INTO photo_generation SELECT id,? FROM temp.catalog_generation",
+        "INSERT INTO photo_generation SELECT id||':years1',? FROM temp.catalog_generation",
         [MODEL],
     )?;
     tx.commit()?;
@@ -174,9 +193,9 @@ fn ranked(
     offset: usize,
 ) -> Result<(Vec<Hit>, Value)> {
     ensure!(offset <= 240 && target.len() == DIM && target.iter().any(|x| *x != 0));
-    let mut stmt=db.prepare("SELECT hash,vector FROM photo_vectors WHERE vector IS NOT NULL AND hash!=? AND (?='' OR instr(years,?)>0)")?;
+    let mut stmt=db.prepare("SELECT hash,vector,years FROM photo_vectors WHERE vector IS NOT NULL AND hash!=? AND (?='' OR instr(years,?)>0)")?;
     let mut rows = stmt.query(params![skip, year, year])?;
-    let mut best: Vec<(f32, String)> = Vec::new();
+    let mut best: Vec<(f32, String, bool)> = Vec::new();
     let mut count = 0;
     while let Some(row) = rows.next()? {
         let Some(s) = score(row.get_ref(1)?.as_blob()?, target) else {
@@ -186,14 +205,28 @@ fn ranked(
         if best.len() < offset + 12 || best.last().is_some_and(|v| v.0 < s) {
             let hash = row.get_ref(0)?.as_str()?;
             let i = best.partition_point(|x| x.0 >= s);
-            best.insert(i, (s, hash.to_owned()));
+            best.insert(
+                i,
+                (
+                    s,
+                    hash.to_owned(),
+                    row.get_ref(2)?.as_str()?.starts_with("folder:"),
+                ),
+            );
             best.truncate(offset + 12);
         }
     }
     drop(rows);
     let mut hits = Vec::new();
-    for (_, hash) in best.into_iter().skip(offset) {
-        if let Ok(hit) = vision::image(db, &hash) {
+    for (_, hash, folder) in best.into_iter().skip(offset) {
+        if let Ok(mut hit) = vision::image(db, &hash) {
+            if !year.is_empty() {
+                hit.excerpt = if folder {
+                    format!("Year {year} from a backup folder. Capture date unknown.")
+                } else {
+                    format!("Year {year} from an indexed archive date.")
+                };
+            }
             hits.push(hit);
         }
     }
@@ -332,6 +365,40 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].original, hashes[1]);
         assert!(ranked(&db, &v, "", "2020", 0)?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_years_are_a_labelled_fallback_and_reuse_vectors() -> Result<()> {
+        assert_eq!(directory_year("backup/2018/Trip/IMG.jpg"), Some("2018"));
+        assert_eq!(directory_year("2008/2008/pic.jpg"), Some("2008"));
+        for path in [
+            "work/2018.jpg",
+            "2018",
+            "a/2018-party/pic.jpg",
+            "a/2009/2018/pic.jpg",
+            "a/2100/pic.jpg",
+            "a/éé/pic.jpg",
+        ] {
+            assert_eq!(directory_year(path), None);
+        }
+        let db = db()?;
+        db.execute("UPDATE photo_vectors SET vector=?", [&[1u8; DIM][..]])?;
+        db.execute_batch(
+            "UPDATE photo_generation SET stamp='old';
+        UPDATE catalog.records SET path='2001/x.jpg' WHERE id=2;
+        UPDATE catalog.records SET path='backup/2001/y.jpg' WHERE id=3;
+        DELETE FROM catalog.dated WHERE record IN (2,3);",
+        )?;
+        assert!(!current(&db)?);
+        refresh(&db)?;
+        assert_eq!(counts(&db)?, (2, 0, 0));
+        let (hits, _) = ranked(&db, &[1; DIM], "", "2001", 0)?;
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].excerpt.contains("folder"));
+        let (dated, _) = ranked(&db, &[1; DIM], "", "2018", 0)?;
+        assert_eq!(dated.len(), 1);
+        assert!(dated[0].excerpt.contains("indexed archive date"));
         Ok(())
     }
 
