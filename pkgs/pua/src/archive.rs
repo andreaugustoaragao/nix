@@ -20,6 +20,9 @@ pub fn open(path: &Path, key: &str) -> Result<Connection> {
     ensure!(!version.is_empty());
     db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
  CREATE TABLE IF NOT EXISTS objects(id INTEGER PRIMARY KEY,hash TEXT UNIQUE NOT NULL,body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS photo_generation(stamp TEXT NOT NULL,model TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS photo_vectors(hash TEXT PRIMARY KEY,years TEXT NOT NULL,vector BLOB,attempts INTEGER DEFAULT 0,retry INTEGER DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS waiting_photos ON photo_vectors(retry,hash) WHERE vector IS NULL;
  CREATE TABLE IF NOT EXISTS pictures(hash TEXT PRIMARY KEY,layout BLOB NOT NULL,caption TEXT,embedding BLOB);
  CREATE TABLE IF NOT EXISTS embeddings(obj INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,model TEXT,vector BLOB);
  CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body,content='objects',content_rowid='id',tokenize='unicode61 remove_diacritics 2');

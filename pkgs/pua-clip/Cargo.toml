@@ -1,0 +1,14 @@
+[package]
+name = "pua-clip"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+tokenizers = { version = "=0.22.1", default-features = false, features = ["fancy-regex"] }
+
+[profile.release]
+strip = "symbols"

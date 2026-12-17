@@ -185,6 +185,15 @@ fn fuse(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
 
 pub async fn search(db: &Connection, mut args: Value) -> Result<(Vec<Hit>, Value)> {
     let obj = args.as_object_mut().context("search arguments")?;
+    let year = obj
+        .remove("year")
+        .map(|y| match y {
+            Value::Number(n) => Ok(n.to_string()),
+            Value::String(y) => Ok(y),
+            _ => anyhow::bail!("invalid year"),
+        })
+        .transpose()?
+        .unwrap_or_default();
     let mut mode = None;
     for key in [
         "contact",
@@ -202,6 +211,7 @@ pub async fn search(db: &Connection, mut args: Value) -> Result<(Vec<Hit>, Value
             mode = Some((key, value));
         }
     }
+    ensure!(year.is_empty() || matches!(mode, Some(("visual" | "similar_to", _))));
     let q: Query = serde_json::from_value(args)?;
     let Some((mode, arg)) = mode else {
         return catalog::find(db, q);
@@ -210,7 +220,7 @@ pub async fn search(db: &Connection, mut args: Value) -> Result<(Vec<Hit>, Value
     let text = arg.as_str().unwrap_or("");
     match mode {
         "visual" | "similar_to" if q.query.is_empty() => {
-            crate::vision::search(db, mode, text).await
+            crate::photos::search(db, mode, text, &year, q.offset).await
         }
         "timeline" if q.query.is_empty() => timeline(db, text, q.offset),
         "copies_of" if q.query.is_empty() => copies(db, text, q.offset),

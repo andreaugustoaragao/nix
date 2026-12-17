@@ -146,6 +146,10 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
                 lines.push(row?);
             }
             lines.push(format!("- {}", crate::catalog::coverage(db)?));
+            if crate::catalog::available(db) && crate::photos::current(db)? {
+                let (total, pending, deferred) = crate::photos::counts(db)?;
+                lines.push(format!("- Visual search covers {} of {total} eligible backup photos. {deferred} awaiting retry.",total-pending));
+            }
             lines.join("\n")
         }
         _ if q.starts_with("!remember ") && q.len() <= 512 => {

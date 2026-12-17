@@ -10,6 +10,7 @@ mod discovery;
 mod matrix;
 mod media;
 mod messages;
+mod photos;
 mod probe;
 mod research;
 mod rich;
@@ -135,12 +136,27 @@ fn run() -> Result<()> {
                 println!("pua_{name} {value}");
             }
         }
+        Some("check-photos") => {
+            ensure!(catalog::attach(&db, &dir)?);
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(photos::check(&db))?;
+        }
         Some("index-photos") => {
             ensure!(catalog::attach(&db, &dir)?);
             let n = env::args().nth(2).unwrap_or_else(|| "24".into()).parse()?;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let indexed = if env::var_os("PUA_PHOTO_ENCODER").is_some() {
+                rt.block_on(photos::index(&db, n))?
+            } else {
+                rt.block_on(vision::index(&db, n))?
+            };
+            let (eligible, pending, deferred) = photos::counts(&db)?;
             println!(
-                "indexed_photos={}",
-                tokio::runtime::Runtime::new()?.block_on(vision::index(&db, n))?
+                "indexed_photos={indexed} eligible={eligible} pending={pending} deferred={deferred}"
             );
         }
         Some("embed") => {

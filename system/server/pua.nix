@@ -7,6 +7,7 @@
 }:
 let
   cfg = config.services.faragao-pua;
+  photoEncoder = pkgs.callPackage ../../pkgs/pua-clip/package.nix { };
   approval =
     if cfg.palpo then "/var/lib/pua/palpo-identity-approved" else "/var/lib/pua/identity-approved";
   # Use the new account's crypto store in the service and its backup only.
@@ -85,6 +86,61 @@ in
     users.users.pua = {
       isSystemUser = true;
       group = "pua";
+    };
+    systemd.timers.pua-photos = {
+      description = "Resume backup-only visual indexing";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "3min";
+        OnUnitInactiveSec = "45s";
+        AccuracySec = "10s";
+      };
+    };
+    systemd.services.pua-photos = {
+      description = "Index verified personal backup photos locally";
+      wants = [ "network-online.target" ];
+      after = [
+        "pua.service"
+        "network-online.target"
+      ];
+      unitConfig.ConditionPathExists = [
+        approval
+        "/var/lib/pua/files.db"
+        "/var/lib/pua/files.key"
+      ];
+      environment = {
+        PUA_STATE = "/var/lib/pua";
+        PUA_PHOTO_ENCODER = lib.getExe photoEncoder;
+        PUA_ARCHIVE_SSH = "${pkgs.openssh}/bin/ssh";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe cfg.package} index-photos 512";
+        User = "pua";
+        Group = "pua";
+        Environment = [ "PUA_KEY_FILE=%d/key" ];
+        LoadCredential = [ "key:${secret "pua_key"}" ];
+        Nice = 15;
+        IOSchedulingClass = "idle";
+        CPUQuota = "65%";
+        MemoryMax = "768M";
+        TasksMax = 32;
+        TimeoutStartSec = "20min";
+        LimitCORE = 0;
+        UMask = "0077";
+        NoNewPrivileges = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ReadWritePaths = [ "/var/lib/pua" ];
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+        ];
+        IPAddressDeny = "any";
+        IPAddressAllow = [ "192.168.40.3" ];
+      };
     };
     systemd.services.pua-backup = {
       description = "Encrypted Pua snapshot and isolated restore on Teka";
@@ -206,6 +262,7 @@ in
       environment = {
         PUA_SANDBOX_SOCKET = "/run/pua-sandbox.sock";
         PUA_STATE = "/var/lib/pua";
+        PUA_PHOTO_ENCODER = lib.getExe photoEncoder;
         PUA_MODEL_SOCKET = "/run/pua-transport/model.sock";
         PUA_EMBED_SOCKET = "/run/pua-transport/model.sock";
         PUA_ARCHIVE_SOCKET = "/run/pua-transport/archive.sock";

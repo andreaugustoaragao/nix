@@ -5,11 +5,11 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use std::{env, time::Duration};
 
-fn image(db: &Connection, hash: &str) -> Result<Hit> {
+pub(super) fn image(db: &Connection, hash: &str) -> Result<Hit> {
     ensure!(hash.len() == 64 && hex::decode(hash).is_ok());
     let hit = db.query_row(
         "SELECT path,format FROM catalog.records WHERE substr(hash,1,16)=?1 AND hash=?2
-         AND lower(format) IN ('jpg','jpeg','png','gif') AND size BETWEEN 1 AND 18874368
+         AND lower(format) IN ('jpg','jpeg','png','gif','heic','webp','tiff','bmp') AND size BETWEEN 1 AND 18874368
          ORDER BY kind='image' DESC LIMIT 1",
         params![&hash[..16], hash],
         |r| {
