@@ -12,6 +12,7 @@
     ./nginx.nix
     ./certs.nix
     ./smb.nix
+    ./household.nix
     ./immich.nix
     ./immich-backup.nix
     ./backup.nix
