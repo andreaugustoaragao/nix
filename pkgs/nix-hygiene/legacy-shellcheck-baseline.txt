@@ -11,4 +11,3 @@ home/desktop/screenshot.nix|screenshot|SC2027:1
 home/desktop/screenshot.nix|screenshot|SC2086:1
 home/scripts/bw-query.nix|bw-query|SC2016:3
 home/scripts/bw-query.nix|bw-query|SC2034:1
-home/scripts/record-call.nix|record-call-test|SC2001:1

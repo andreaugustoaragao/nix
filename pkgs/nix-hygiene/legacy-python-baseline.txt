@@ -65,13 +65,6 @@ home/desktop/noctalia-nix-rebuild.test.py
 home/desktop/noctalia-toolbar.test.py
 home/desktop/parallels-display-layout.py
 home/desktop/parallels-display-layout.test.py
-home/scripts/record-call-align.py
-home/scripts/record-call-contract.test.py
-home/scripts/record-call-pipewire.test.py
-home/scripts/record-call-refine.py
-home/scripts/record-call-session.py
-home/scripts/record-call-session.test.py
-home/scripts/record-call-systemd.test.py
 home/services/notes-sync-reconcile.test.py
 home/services/pi-models-configure.py
 home/services/voxtype-auto-stop.py

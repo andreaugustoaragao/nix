@@ -2,7 +2,6 @@
 # New shell wrappers must use pkgs.writeShellApplication (which runs shellcheck
 # and bash -n at build time and enforces set -euo pipefail).
 # Never add new entries here; ratchet counts down as wrappers are migrated.
-darwin/services/diarization-server.nix:3
 darwin/services/local-llm.nix:3
 darwin/services/record-call-diarizer.nix:2
 darwin/services/whisper-server.nix:3
@@ -24,7 +23,6 @@ home/scripts/browser-app.nix:1
 home/scripts/browser-default.nix:1
 home/scripts/bw-query.nix:1
 home/scripts/fulcrum-logs.nix:1
-home/scripts/record-call.nix:4
 home/services/local-llm.nix:4
 home/services/vault-v2.nix:1
 pkgs/workstation-build-client-identity.nix:2

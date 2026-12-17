@@ -248,7 +248,7 @@ credentials as root access to this VM.
    `system/kubernetes/networking.nix`.
    Shared/NAT networking still permits connections to services exposed by the
    Mac and desktop VM, including Mac inference/transcription services on
-   `10.211.55.2:8080–8082`. Disabling file sharing does not block this traffic.
+   `10.211.55.2:8080–8083`. Disabling file sharing does not block this traffic.
    Any additional network restriction must be enforced outside the
    administrator-controlled cluster VM, such as by the host or hypervisor.
 3. In Parallels, disable **shared folders, Mac home/iCloud sharing, shared
