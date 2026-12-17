@@ -1,13 +1,22 @@
+#![recursion_limit = "256"]
+
 mod activity;
 mod agent;
 mod archive;
+mod catalog;
+mod collection;
+mod conversation;
+mod discovery;
 mod matrix;
+mod media;
+mod messages;
 mod probe;
 mod research;
 mod rich;
 mod sandbox;
 mod schedule;
 mod semantic;
+mod vision;
 use anyhow::{Result, ensure};
 use std::{env, fs, io, path::PathBuf};
 
@@ -21,15 +30,58 @@ fn state() -> Result<(PathBuf, String)> {
     let key = fs::read_to_string(env::var("PUA_KEY_FILE")?)?;
     Ok((dir, key.trim().to_owned()))
 }
+fn failure(error: &anyhow::Error) -> &'static str {
+    use matrix_sdk::{Error, HttpError};
+    if let Some(e) = error.downcast_ref::<Error>() {
+        return match e {
+            Error::Http(http) => match http.as_ref() {
+                HttpError::Reqwest(e) if e.is_timeout() => "Matrix timeout",
+                HttpError::Reqwest(e) if e.is_connect() => "Matrix connection",
+                HttpError::Api(_) => {
+                    match e.as_client_api_error().map(|e| e.status_code.as_u16()) {
+                        Some(401 | 403) => "Matrix authorization",
+                        Some(429) => "Matrix rate limit",
+                        Some(500..=599) => "Matrix server",
+                        Some(_) => "Matrix request rejected",
+                        None => "Matrix response decoding",
+                    }
+                }
+                _ => "Matrix transport",
+            },
+            Error::CryptoStoreError(_) => "Matrix crypto store",
+            Error::StateStore(_) => "Matrix state store",
+            Error::EventCacheStore(_) => "Matrix event store",
+            Error::OlmError(_) | Error::MegolmError(_) => "Matrix encryption",
+            Error::SerdeJson(_) => "Matrix JSON",
+            Error::AuthenticationRequired => "Matrix authentication",
+            _ => "Matrix client",
+        };
+    }
+    if error.is::<rusqlite::Error>() {
+        "storage"
+    } else if error.is::<io::Error>() {
+        "I/O"
+    } else {
+        "configuration or input"
+    }
+}
+
+#[test]
+fn failures_identify_the_subsystem_without_printing_private_details() {
+    let err =
+        anyhow::Error::new(matrix_sdk::Error::AuthenticationRequired).context("session secret");
+    assert_eq!(failure(&err), "Matrix authentication");
+    assert_eq!(failure(&io::Error::other("private path").into()), "I/O");
+    assert_eq!(failure(&rusqlite::Error::InvalidQuery.into()), "storage");
+    assert_eq!(
+        failure(&anyhow::anyhow!("private input")),
+        "configuration or input"
+    );
+}
+
 fn main() {
     if let Err(e) = run() {
-        eprintln!(
-            "Pua operation failed ({})",
-            match e.downcast_ref::<rusqlite::Error>() {
-                Some(_) => "storage",
-                None => "configuration or input",
-            }
-        );
+        eprintln!("Pua operation failed ({})", failure(&e));
         std::process::exit(1)
     }
 }
@@ -41,8 +93,27 @@ fn run() -> Result<()> {
         return tokio::runtime::Runtime::new()?.block_on(probe::check_chat());
     }
     let (dir, key) = state()?;
+    if let Some(op @ ("index-messages" | "index-files")) = env::args().nth(1).as_deref() {
+        catalog::index_staged(&dir, &key, op == "index-messages")?;
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("catalog") {
+        println!("files={}", catalog::build(&dir, &key, io::stdin().lock())?);
+        return Ok(());
+    }
     let mut db = archive::open(&dir.join("archive.db"), &key)?;
     match env::args().nth(1).as_deref() {
+        Some("check-files") => tokio::runtime::Runtime::new()?.block_on(catalog::check(
+            &db,
+            &dir,
+            env::args().nth(2).as_deref() == Some("--fetch"),
+        ))?,
+        Some("import-communications") => {
+            println!(
+                "observations={}",
+                activity::import_communications(&mut db, io::stdin().lock())?
+            )
+        }
         Some("import-activity") => {
             println!(
                 "observations={}",
@@ -63,6 +134,14 @@ fn run() -> Result<()> {
                 let value: i64 = db.query_row(sql, [], |r| r.get(0))?;
                 println!("pua_{name} {value}");
             }
+        }
+        Some("index-photos") => {
+            ensure!(catalog::attach(&db, &dir)?);
+            let n = env::args().nth(2).unwrap_or_else(|| "24".into()).parse()?;
+            println!(
+                "indexed_photos={}",
+                tokio::runtime::Runtime::new()?.block_on(vision::index(&db, n))?
+            );
         }
         Some("embed") => {
             let n = tokio::runtime::Runtime::new()?.block_on(semantic::build(&db))?;

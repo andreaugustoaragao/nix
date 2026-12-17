@@ -209,6 +209,7 @@ in
         PUA_MODEL_SOCKET = "/run/pua-transport/model.sock";
         PUA_EMBED_SOCKET = "/run/pua-transport/model.sock";
         PUA_ARCHIVE_SOCKET = "/run/pua-transport/archive.sock";
+        PUA_ARCHIVE_SSH = "${pkgs.openssh}/bin/ssh";
       };
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} serve";
@@ -225,6 +226,8 @@ in
         ];
         Restart = "on-failure";
         RestartSec = 20;
+        RuntimeDirectory = "pua";
+        RuntimeDirectoryMode = "0711";
         StateDirectory = "pua";
         BindPaths = matrixMount;
         StateDirectoryMode = "0700";

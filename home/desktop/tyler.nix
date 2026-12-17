@@ -269,7 +269,7 @@ in
           "autonomous"
         ];
         default = "assisted";
-        description = "Policy tier enforced in Rust (persistent tabs always clamp autonomous back to assisted).";
+        description = "Policy tier enforced in Rust. Everyday persistent MCP tabs clamp autonomous back to assisted.";
       };
       eval_js = lib.mkOption {
         type = lib.types.enum [
@@ -471,6 +471,16 @@ in
             sites = cleanSites;
           };
         };
+
+        profiles = lib.genAttrs [ "automation-work" "automation-personal" ] (_: {
+          agent = {
+            mcp_enabled = true;
+            trust_level = "autonomous";
+            eval_js = "always";
+            mcp_allow_ephemeral_tabs = true;
+            idle_shutdown_secs = 300;
+          };
+        });
 
         agent = {
           inherit (cfg.agent)

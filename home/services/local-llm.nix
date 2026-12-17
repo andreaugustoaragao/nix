@@ -320,6 +320,27 @@ in
     };
   };
 
+  systemd.user.services.matrix-voice = lib.mkIf isWorkstation {
+    Unit.Description = "Local Matrix voice transcription";
+    Service = {
+      Environment = "PATH=${
+        lib.makeBinPath [
+          pkgs.ffmpeg-headless
+          pkgs.whisper-cpp
+        ]
+      }";
+      ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference voice";
+      RuntimeDirectory = "matrix-voice";
+      RuntimeDirectoryMode = "0700";
+      Restart = "on-failure";
+      RestartSec = "10s";
+      NoNewPrivileges = true;
+      LimitCORE = 0;
+      MemoryMax = "4G";
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
   # Reverse Unix socket keeps inference off the LAN. Only the monitoring group can connect.
   systemd.user.services.matrix-model-forward = lib.mkIf isWorkstation {
     Unit = {
@@ -333,10 +354,11 @@ in
       let
         ssh = "${pkgs.openssh}/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=20 -o ServerAliveCountMax=3";
         socket = "/run/matrix-model/model.sock";
+        voice = "/run/matrix-model/voice.sock";
       in
       {
-        ExecStartPre = "${ssh} maui rm -f ${socket}";
-        ExecStart = "${ssh} -o ExitOnForwardFailure=yes -R ${socket}:127.0.0.1:8080 maui chmod 660 ${socket} && exec sleep infinity";
+        ExecStartPre = "${ssh} maui rm -f ${socket} ${voice}";
+        ExecStart = "${ssh} -o ExitOnForwardFailure=yes -R ${socket}:127.0.0.1:8080 -R ${voice}:%t/matrix-voice/voice.sock maui chmod 660 ${socket} ${voice} && exec sleep infinity";
         Restart = "always";
         RestartSec = "30s";
       };
@@ -381,7 +403,13 @@ in
       ];
     };
     Service = {
-      Environment = "PATH=${lib.makeBinPath [ pkgs.openssh ]}";
+      Environment = "PATH=${
+        lib.makeBinPath [
+          pkgs.openssh
+          pkgs.ffmpeg-headless
+          pkgs.whisper-cpp
+        ]
+      }";
       ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference work";
       Restart = "on-failure";
       RestartSec = "30s";

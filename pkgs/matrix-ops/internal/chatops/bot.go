@@ -83,13 +83,24 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 		}
 		return
 	}
-	if ev.MsgType != "" && ev.MsgType != "m.text" {
-		return
-	}
 	if ev.OriginServerTS > 0 && now.UnixMilli()-ev.OriginServerTS > maxCommandAge.Milliseconds() {
 		return
 	}
 
+	if ev.MsgType != "" && ev.MsgType != "m.text" {
+		if !askRoom || ev.EventID == "" || ev.OriginServerTS <= 0 || ev.OriginServerTS > now.Add(time.Minute).UnixMilli() {
+			return
+		}
+		if ev.MsgType == "m.audio" && len(ev.AudioURL) <= 512 && strings.HasPrefix(ev.AudioURL, "mxc://faragao.net/") && b.allowRate(now) {
+			b.Ask.submit(b, ev, "voice", ev.AudioURL)
+		} else if ev.MsgType == "m.reaction" && strings.HasPrefix(ev.ReplyTo, "$") {
+			switch ev.Reaction {
+			case "👍", "👎", "🛑", "❌":
+				b.Ask.submit(b, ev, "feedback", ev.Reaction)
+			}
+		}
+		return
+	}
 	line := strings.TrimSpace(ev.Body)
 	if askRoom {
 		question := line
@@ -110,6 +121,10 @@ func (b *Bot) HandleEvent(ctx context.Context, ev matrix.RoomEvent, now time.Tim
 				}
 			case "!ask":
 				kind = "ask"
+			case "!new":
+				kind = "reset"
+			case "!remind", "!report", "!cancel", "!remember", "!memory", "!forget":
+				kind = cmd[1:]
 			case "!watch":
 				kind = "watch"
 			case "!stop":
@@ -279,7 +294,7 @@ Bounded audited writes (Phase C):
 Out of scope (SSH + ./bin/netctl only): OPNsense, tamatoa switch, NixOS switches, SOPS secrets.`)
 
 	if b.Ask != nil {
-		plain += "\n\nAsk naturally in any Ops room. Say “Search the web for …” for public sources. Use !watch 1h <question>, !stop, or !packages in Changes."
+		plain += "\n\nAsk naturally in any Ops room. Say “Search the web for …” for public sources. Use !new for a fresh conversation, !watch 1h <question> to monitor, !remind 10m <message> or !report 1h <question> to schedule, !stop to end a schedule, !cancel to stop research, or !packages for a change report."
 	}
 	h := `<strong>Network commands</strong><br/>` +
 		`<pre><code>` + html.EscapeString(plain) + `</code></pre>`

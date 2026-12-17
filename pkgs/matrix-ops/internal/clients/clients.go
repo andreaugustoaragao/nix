@@ -341,25 +341,31 @@ func (b *Backend) QueryLokiRange(ctx context.Context, logql string, startNS, end
 		Data   struct {
 			Result []struct {
 				Stream map[string]string `json:"stream"`
-				Values [][]string        `json:"values"`
+				Values [][2]*string      `json:"values"`
 			} `json:"result"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return nil, err
 	}
+	if decoded.Status != "success" || decoded.Data.Result == nil {
+		return nil, fmt.Errorf("incomplete Loki range result")
+	}
 	var entries []LogEntry
 	for _, stream := range decoded.Data.Result {
 		for _, pair := range stream.Values {
-			if len(pair) < 2 {
-				continue
+			if pair[0] == nil || pair[1] == nil {
+				return nil, fmt.Errorf("incomplete Loki log entry")
 			}
-			ns, _ := strconv.ParseInt(pair[0], 10, 64)
+			ns, err := strconv.ParseInt(*pair[0], 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("invalid Loki entry timestamp")
+			}
 			entries = append(entries, LogEntry{
 				Timestamp: time.Unix(0, ns),
 				UnixNS:    ns,
 				Stream:    stream.Stream,
-				Line:      pair[1],
+				Line:      *pair[1],
 			})
 		}
 	}

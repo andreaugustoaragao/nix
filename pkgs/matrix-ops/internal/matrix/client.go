@@ -24,6 +24,8 @@ type Sender interface {
 
 // RoomEvent represents an inbound m.room.message timeline event returned by /sync.
 type RoomEvent struct {
+	AudioURL       string
+	Reaction       string
 	ThreadRoot     string
 	ReplyTo        string
 	RoomID         string
@@ -167,7 +169,7 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 			"ephemeral":    map[string]any{"types": []string{}},
 			"state":        map[string]any{"types": []string{}},
 			"timeline": map[string]any{
-				"types": []string{"m.room.message"},
+				"types": []string{"m.room.message", "m.reaction"},
 				"limit": 25,
 			},
 		},
@@ -216,9 +218,11 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 						Sender         string `json:"sender"`
 						OriginServerTS int64  `json:"origin_server_ts"`
 						Content        struct {
+							AudioURL string `json:"url"`
 							MsgType  string `json:"msgtype"`
 							Body     string `json:"body"`
 							Relation struct {
+								Key   string `json:"key"`
 								Type  string `json:"rel_type"`
 								Reply struct {
 									ID string `json:"event_id"`
@@ -238,6 +242,10 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 	var events []RoomEvent
 	for rID, rm := range decoded.Rooms.Join {
 		for _, ev := range rm.Timeline.Events {
+			if ev.Type == "m.reaction" && ev.Content.Relation.Type == "m.annotation" {
+				events = append(events, RoomEvent{RoomID: rID, EventID: ev.EventID, Sender: ev.Sender, OriginServerTS: ev.OriginServerTS, ReplyTo: ev.Content.Relation.ID, Reaction: ev.Content.Relation.Key, MsgType: "m.reaction"})
+				continue
+			}
 			if ev.Type != "m.room.message" || ev.Content.Relation.Type == "m.replace" {
 				continue
 			}
@@ -246,6 +254,7 @@ func (c *Client) SyncOnce(ctx context.Context, since string, rooms []string, tim
 				root = ev.Content.Relation.ID
 			}
 			events = append(events, RoomEvent{
+				AudioURL:       ev.Content.AudioURL,
 				ThreadRoot:     root,
 				ReplyTo:        ev.Content.Relation.Reply.ID,
 				RoomID:         rID,

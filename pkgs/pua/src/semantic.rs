@@ -9,7 +9,7 @@ const DIM: usize = 1024;
 const LIMIT: i64 = 20000;
 const MODEL: &str = "qwen3-embedding-0.6b-q8-06507c7b";
 
-async fn encode(prefix: &str, text: &str) -> Result<Vec<f32>> {
+pub(crate) async fn encode(prefix: &str, text: &str) -> Result<Vec<f32>> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_millis(1400))

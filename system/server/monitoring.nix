@@ -116,6 +116,7 @@ let
   };
 in
 {
+  imports = [ ../agent-health.nix ];
   config = lib.mkIf (hostName == "tala") {
     environment.systemPackages = [ pkgs.smartmontools ];
 

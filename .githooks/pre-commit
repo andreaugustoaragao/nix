@@ -1,7 +1,30 @@
 #!/usr/bin/env sh
 set -eu
 
-# Run the fast deterministic checks (~1.1s cached/uncached) locally before commit.
+check_staged() (
+  staged=$(mktemp -d)
+  trap 'rm -r -- "$staged"' EXIT
+  area=$1
+  case "$area" in
+    network) set -- pkgs/matrix-ops ;;
+    pua) set -- pkgs/pua pkgs/agent-runtime .agents/skills/verify-pua-delivery ;;
+  esac
+  git ls-files -z -- "$@" | git checkout-index --prefix="$staged/" --stdin -z
+  cd "$staged"
+  if [ "$area" = network ]; then
+    go run -C pkgs/matrix-ops ./verification
+  else
+    go run .agents/skills/verify-pua-delivery/verify.go
+  fi
+)
+
+if ! git diff --cached --quiet -- pkgs/matrix-ops .github/workflows/network-changes.yml .githooks/pre-commit; then
+  check_staged network
+fi
+if ! git diff --cached --quiet -- pkgs/pua pkgs/agent-runtime .agents/skills/verify-pua-delivery .github/workflows/matrix-agents.yml .githooks/pre-commit; then
+  check_staged pua
+fi
+
 case "$(uname -s)-$(uname -m)" in
   Linux-aarch64|Linux-arm64) system="aarch64-linux" ;;
   Linux-x86_64) system="x86_64-linux" ;;

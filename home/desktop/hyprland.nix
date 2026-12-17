@@ -165,15 +165,18 @@ let
     center = true;
   }) browserProfiles;
 
-  # Tyler silent on-demand automation window (`tyler --background`): lands in a
-  # dedicated special scratchpad without stealing focus or switching workspaces.
+  tylerTaskWindow = import ./tyler-task-window.nix { inherit pkgs; };
+
+  # Park on creation. The shortcut moves individual clients to regular workspaces.
   tylerAutoWindowRules = lib.optionals useTyler [
     {
       name = "tyler_automation";
       match = {
-        class = "^tyler-automation$";
+        class = "^tyler-(automation(-host)?|task-(work|personal)-.*)$";
       };
       workspace = "special:tyler-auto silent";
+      no_initial_focus = true;
+      suppress_event = "activate activatefocus";
       float = true;
       size = "monitor_w*0.76 monitor_h*0.80";
       center = true;
@@ -403,9 +406,6 @@ let
       "special:vereda" = fileManager;
       "special:bitwarden" = "bitwarden";
       "special:agent-browser-accounts" = "agent-browser-viewer --view-only accounts";
-    }
-    // lib.optionalAttrs useTyler {
-      "special:tyler-auto" = "tyler --profile=automation --ephemeral-mcp --background";
     }
     // builtins.listToAttrs (
       map (app: lib.nameValuePair "special:${app.key}" (webAppCommand app)) webDropdowns
@@ -1083,7 +1083,7 @@ in
           main = true;
           mods = [ "SHIFT" ];
           key = "F10";
-          dispatcher = exec "${hyprDropdown}/bin/hypr-dropdown --special tyler-auto --class '^tyler-automation$'";
+          dispatcher = exec "${tylerTaskWindow}/bin/tyler-task-window";
         })
         (bind {
           main = true;
@@ -1501,5 +1501,5 @@ in
     )
   '';
 
-  home.packages = [ hyprDropdown ];
+  home.packages = [ hyprDropdown ] ++ lib.optional useTyler tylerTaskWindow;
 }

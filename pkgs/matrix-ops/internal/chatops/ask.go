@@ -94,7 +94,7 @@ func (a *Assistant) submit(b *Bot, ev matrix.RoomEvent, kind, q string) {
 	if err == nil {
 		res.Body.Close()
 		if res.StatusCode == 202 {
-			if kind == "ask" || kind == "changes" || kind == "packages" {
+			if kind == "ask" || kind == "changes" || kind == "packages" || kind == "voice" {
 				a.typing.changed()
 			}
 			return
@@ -143,6 +143,20 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		return
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /voice", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Audio string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		data, err := mx.Voice(r.Context(), in.Audio)
+		if err != nil {
+			w.WriteHeader(502)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(data)
+	})
 	mux.HandleFunc("POST /tool", func(w http.ResponseWriter, r *http.Request) {
 		var input toolInput
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&input) != nil {
@@ -214,6 +228,19 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		result := b.lookup(ctx, input.Name, input.Query, now)
 		fmt.Fprintf(w, "maui %s\n%s", cards.Timestamp(now, loc), result)
 	})
+	mux.HandleFunc("POST /progress", func(w http.ResponseWriter, r *http.Request) {
+		var input matrix.Presentation
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&input) != nil || !a.rooms[input.Room] || !strings.HasPrefix(input.Root, "$") || input.ID == "" {
+			w.WriteHeader(400)
+			return
+		}
+		id, err := mx.Progress(r.Context(), input, fmt.Sprintf("working-%x", sha256.Sum256([]byte(input.ID))))
+		if err != nil {
+			w.WriteHeader(502)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"event": id})
+	})
 	mux.HandleFunc("POST /reply", func(w http.ResponseWriter, r *http.Request) {
 		var input matrix.Presentation
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&input) != nil || !a.rooms[input.Room] || !strings.HasPrefix(input.Root, "$") || input.ID == "" || len(input.Answer) > 16000 {
@@ -222,14 +249,25 @@ func (a *Assistant) Serve(b *Bot, mx *matrix.Client) {
 		}
 		txn := fmt.Sprintf("ai-%x", sha256.Sum256([]byte(input.ID)))
 		input.Role = a.role(b, input.Room)
-		input.Answer = cards.LocalTimes(input.Answer, cards.Location(b.Timezone))
+		loc := cards.Location(b.Timezone)
+		input.Answer = cards.LocalTimes(input.Answer, loc)
+		// Apply the same clock to text at the beginning of an HTML element.
+		if input.Formatted != "" {
+			input.Formatted = cards.LocalTimesHTML(input.Formatted, loc)
+		}
+		var sent string
+		input.Receipt = &sent
 		if err := mx.Present(r.Context(), input, txn, b.BotMXID); err != nil {
 			w.WriteHeader(502)
 			return
 		}
+		if sent != "" {
+			json.NewEncoder(w).Encode(map[string]string{"event": sent})
+			return
+		}
 		w.WriteHeader(204)
 	})
-	srv := http.Server{Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: 20 * time.Second}
+	srv := http.Server{Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: 65 * time.Second}
 	go func() { <-a.ctx.Done(); srv.Close() }()
 	if err := srv.Serve(ln); err != http.ErrServerClosed {
 		log.Print("AI tools stopped")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,7 @@ type ThreadRef struct {
 type Data struct {
 	NextBatch       string               `json:"next_batch,omitempty"`
 	LastChangeNS    int64                `json:"last_change_ns,omitempty"`
+	ChangeReceipts  map[string]int64     `json:"change_receipts,omitempty"`
 	IncidentThreads map[string]ThreadRef `json:"incident_threads,omitempty"`
 }
 
@@ -91,15 +93,32 @@ func (s *Store) LastChangeNS() int64 {
 	return s.data.LastChangeNS
 }
 
-// SetLastChangeNS updates and persists the Loki change-watcher watermark.
-func (s *Store) SetLastChangeNS(ns int64) error {
+func (s *Store) ChangeReceipts(now time.Time) map[string]int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	live := make(map[string]int64)
+	for k, expires := range s.data.ChangeReceipts {
+		if expires >= now.UnixNano() {
+			live[k] = expires
+		}
+	}
+	return live
+}
+
+func (s *Store) CommitChanges(cursor int64, receipts map[string]int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ns <= s.data.LastChangeNS {
-		return nil
+	before := s.data
+	if cursor < before.LastChangeNS {
+		return fmt.Errorf("stale Loki checkpoint")
 	}
-	s.data.LastChangeNS = ns
-	return s.saveLocked()
+	s.data.LastChangeNS = cursor
+	s.data.ChangeReceipts = maps.Clone(receipts)
+	if err := s.saveLocked(); err != nil {
+		s.data = before
+		return err
+	}
+	return nil
 }
 
 // ThreadEvent returns the Matrix root event ID for key if recorded and fresh.

@@ -22,6 +22,9 @@ pub struct Job {
     pub answer: Option<String>,
 }
 pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
+    admit_message(db, j, None)
+}
+pub fn admit_message(db: &Connection, j: &Job, voice: Option<&str>) -> Result<bool> {
     if !(0..=300).contains(&(now() - j.asked))
         || j.question.len() > 4096
         || j.question.trim().is_empty()
@@ -54,9 +57,12 @@ pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
     {
         return Ok(false);
     }
+    if let Some(content) = voice {
+        tx.execute("INSERT INTO voice VALUES(?,?)", params![j.id, content])?;
+    }
     if q == "!cancel" {
         tx.execute(
-            "UPDATE jobs SET done=2 WHERE done=0 AND thread=? AND id<>?",
+            "UPDATE jobs SET done=2 WHERE done=0 AND thread=? AND id<>? AND id NOT LIKE 'cancelled:%'",
             params![j.thread, j.id],
         )?;
     }
@@ -64,25 +70,10 @@ pub fn admit(db: &Connection, j: &Job) -> Result<bool> {
     Ok(true)
 }
 pub fn next(db: &Connection) -> Result<Option<Job>> {
-    Ok(db.query_row("SELECT id,thread,question,asked,device,answer FROM jobs WHERE done=0 AND due<=unixepoch() ORDER BY rowid LIMIT 1",[],|r|Ok(Job{id:r.get(0)?,thread:r.get(1)?,question:r.get(2)?,asked:r.get(3)?,device:r.get(4)?,answer:r.get(5)?})).optional()?)
-}
-fn history(db: &Connection, j: &Job) -> Result<Vec<Value>> {
-    let mut stmt=db.prepare("SELECT substr(question,1,500),substr(answer,1,1400) FROM jobs WHERE thread=? AND done=1 AND answer IS NOT NULL AND (question NOT LIKE '!%' OR question LIKE '!deep %' OR question LIKE '!public %') ORDER BY rowid DESC LIMIT 4")?;
-    let rows = stmt
-        .query_map([&j.thread], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows
-        .into_iter()
-        .rev()
-        .flat_map(|(q, a)| {
-            [
-                json!({"role":"user","content":q}),
-                json!({"role":"assistant","content":a}),
-            ]
-        })
-        .collect())
+    Ok(db.query_row("SELECT id,thread,question,asked,device,answer FROM jobs WHERE done=0 AND due<=unixepoch()
+         AND id NOT IN (SELECT id FROM active_jobs)
+         AND id NOT IN (SELECT id FROM job_attempts WHERE retry_ms > unixepoch()*1000)
+         ORDER BY (question IN ('!cancel','!help','!status')) DESC,due,rowid LIMIT 1",[],|r|Ok(Job{id:r.get(0)?,thread:r.get(1)?,question:r.get(2)?,asked:r.get(3)?,device:r.get(4)?,answer:r.get(5)?})).optional()?)
 }
 fn memory(db: &Connection) -> Result<Vec<String>> {
     let mut query=db.prepare("SELECT id||' · '||date(created,'unixepoch')||' · '||fact FROM memory ORDER BY id DESC LIMIT 40")?;
@@ -94,10 +85,10 @@ fn memory(db: &Connection) -> Result<Vec<String>> {
 fn introduction(input: &str) -> Option<&'static str> {
     match input.trim() {
         "!help" => Some(
-            "I can **find and summarize notes**, send originals, analyze activity and compare findings with public sources. Ask me a question or use `!search words` for excerpts, `!status` for coverage and `!public terms | question` for web research.",
+            "I can **search and read your backups**, inspect photos, send files and analyze activity. Try `!search words`, `!vision ID`, `!file ID` or `!zip ID ID`. Use `!public terms | question` for web research, `!remind 10m message` or `!report 1h question` for updates. Use `!unwatch` to stop schedules, 🛑 to cancel, `!new` to start fresh and `!status` for coverage.",
         ),
         "!ajuda" => Some(
-            "Posso **pesquisar e resumir notas**, enviar os originais, analisar registros e comparar resultados com fontes públicas. Use `!search palavras` para ver trechos, `!status` para consultar a cobertura e `!public termos | pergunta` para pesquisar na web.",
+            "Posso **pesquisar e ler seus backups**, examinar fotos, enviar arquivos e analisar atividades. Use `!search palavras`, `!vision ID`, `!file ID` ou `!zip ID ID`. Para a web, `!public termos | pergunta`. Agende com `!remind 10m mensagem` ou `!report 1h pergunta`. Use `!unwatch` para encerrar avisos, 🛑 para cancelar, `!new` para recomeçar e `!status` para ver a cobertura.",
         ),
         _ => None,
     }
@@ -112,19 +103,29 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
     let q = j.question.trim();
     let reply = match q {
         "!restricted" => "I cannot process credentials or recovery material.".into(),
-        "!cancel" => "Stopped pending research in this thread.".into(),
+        "!cancel" => "Stopped pending research in this conversation.".into(),
+        "!new" => {
+            db.execute("DELETE FROM summaries WHERE thread=?", [&j.thread])?;
+            "Started a fresh conversation. Saved memories and schedules are unchanged.".into()
+        }
         "!memory" => memory(db)?.join("\n"),
         "!forget-thread" => {
+            db.execute("DELETE FROM summaries WHERE thread=?", [&j.thread])?;
+            db.execute("DELETE FROM progress WHERE job IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",params![j.thread,j.id])?;
             db.execute(
-                "DELETE FROM plans WHERE id IN (SELECT id FROM jobs WHERE thread=?)",
-                [&j.thread],
+                "DELETE FROM media WHERE job IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",
+                params![j.thread, j.id],
             )?;
             db.execute(
-                "UPDATE jobs SET question='',answer=NULL,done=2 WHERE thread=? AND id<>?",
+                "DELETE FROM plans WHERE id IN (SELECT id FROM jobs WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?))",
+                params![j.thread, j.id],
+            )?;
+            db.execute(
+                "UPDATE jobs SET question='',answer=NULL,done=2 WHERE thread=? AND rowid < (SELECT rowid FROM jobs WHERE id=?)",
                 params![j.thread, j.id],
             )?;
             db.execute("DELETE FROM schedule WHERE thread=?", [&j.thread])?;
-            "Cleared Pua's thread history and schedules. Matrix history and backups are separate."
+            "Cleared this conversation’s local history and schedules. Matrix history and backups are separate."
                 .into()
         }
         "!status" => {
@@ -144,7 +145,7 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
             })? {
                 lines.push(row?);
             }
-            lines.push("\n> Partial coverage. Mail and attachments are excluded.".into());
+            lines.push(format!("- {}", crate::catalog::coverage(db)?));
             lines.join("\n")
         }
         _ if q.starts_with("!remember ") && q.len() <= 512 => {
@@ -190,21 +191,12 @@ pub fn references(hits: &[Hit]) -> String {
 
 // Use short references only for evidence actually cited in the reply.
 // Full excerpts and original paths belong to explicit !search results.
-pub(crate) fn compose(text: &str, hits: &[Hit], deep: bool) -> String {
+pub(crate) fn compose(text: &str, hits: &[Hit], _deep: bool) -> String {
     let mut reply = text.trim().to_owned();
-    if !deep && reply.chars().count() > 1050 {
-        let start = reply.chars().take(1049).collect::<String>();
-        reply = format!(
-            "{}…",
-            start
-                .rsplit_once(char::is_whitespace)
-                .map_or(start.as_str(), |(s, _)| s)
-        );
-    }
     let mut refs = vec![];
     for (i, h) in hits.iter().enumerate() {
         let marker = format!("[{}]", i + 1);
-        if reply.contains(&marker) {
+        if reply.contains(&marker) && !h.kind.contains("exceeds 18 MiB") {
             refs.push(format!("{marker} `!file {}`", &h.original[..16]));
         }
     }
@@ -215,32 +207,19 @@ pub(crate) fn compose(text: &str, hits: &[Hit], deep: bool) -> String {
     reply
 }
 
-fn http() -> Result<reqwest::Client> {
-    let mut b = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(65));
-    if let Ok(socket) = env::var("PUA_MODEL_SOCKET") {
-        b = b.unix_socket(socket)
+pub fn model() -> Result<agent_runtime::model::Model> {
+    static LOCAL: std::sync::OnceLock<agent_runtime::model::Model> = std::sync::OnceLock::new();
+    if let Some(m) = LOCAL.get() {
+        return Ok(m.clone());
     }
-    Ok(b.build()?)
+    let path = env::var_os("PUA_MODEL_SOCKET").map(std::path::PathBuf::from);
+    let m = agent_runtime::model::Model::new(path.as_deref(), 1024, false)?;
+    Ok(LOCAL.get_or_init(|| m).clone())
 }
+
+#[cfg(test)]
 pub async fn chat(messages: &[Value], tools: &[Value]) -> Result<Value> {
-    let mut payload = json!({"model":"qwen4-35b-a3b-local","temperature":0.1,"max_tokens":1024,"stream":false,"messages":messages});
-    if !tools.is_empty() {
-        payload["tools"] = json!(tools);
-    }
-    let res = http()?
-        .post("http://127.0.0.1:8080/v1/chat/completions")
-        .json(&payload)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Value>()
-        .await?;
-    let choice = &res["choices"][0];
-    ensure!(choice["message"].is_object());
-    Ok(choice.clone())
+    model()?.chat(messages, tools).await
 }
 
 // Only explicit terms from the verified operator can leave the network.
@@ -320,6 +299,32 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
     }
     tx.commit()?;
     let q = j.question.trim();
+    if let Some(request) = q.strip_prefix("!zip ") {
+        let ids = request
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        return Ok(Some(crate::collection::queue(db, j, &ids).await?));
+    }
+    if let Some(request) = q.strip_prefix("!vision ") {
+        let (id, focus) = request
+            .trim()
+            .split_once(char::is_whitespace)
+            .unwrap_or((request.trim(), ""));
+        let Ok(hit) = crate::vision::resolve(db, id) else {
+            return Ok(Some(
+                "I couldn’t resolve that ID to a unique JPEG, PNG or GIF under the 18 MiB limit."
+                    .into(),
+            ));
+        };
+        return Ok(Some(match crate::vision::inspect(db, &hit, focus).await {
+            Ok(text) => {
+                crate::media::queue(db, j, [hit.original.as_str()])?;
+                format!("{text}\n\n`!file {}`", &hit.original[..16])
+            }
+            Err(_) => "I couldn’t retrieve or inspect this picture with local vision.".into(),
+        }));
+    }
     let deep = q.starts_with("!deep ");
     let (public, private) = public_request(q).unzip();
     let query = private.unwrap_or_else(|| {
@@ -328,7 +333,11 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
             .unwrap_or(q)
     });
     if q.starts_with("!search ") {
-        let hits = archive::search(db, query)?;
+        let hits = if crate::catalog::available(db) {
+            crate::catalog::find(db, serde_json::from_value(json!({"query":query}))?)?.0
+        } else {
+            archive::search(db, query)?
+        };
         return Ok(Some(if hits.is_empty() {
             "No matching indexed text. Coverage may be incomplete.".into()
         } else {
@@ -352,7 +361,7 @@ pub async fn answer(db: &Connection, j: &Job) -> Result<Option<String>> {
     } else {
         vec![]
     };
-    let mut messages = history(db, j)?;
+    let mut messages = crate::conversation::history(db, j).await?;
     let facts = memory(db)?;
     let mut input = query.to_owned();
     if !facts.is_empty() {

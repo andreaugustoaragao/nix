@@ -13,15 +13,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"sync"
 	"time"
 )
 
 const limit = 256 << 10
 
 type request struct {
+	Audio     []byte `json:",omitempty"`
 	Embedding bool
 	Payload   json.RawMessage
+	Image     []byte `json:",omitempty"`
+	Focus     string `json:",omitempty"`
 }
 
 // Preserve function calls separately from prose. Only the Rust broker on Tala
@@ -107,6 +109,12 @@ func validChat(p completion) bool {
 }
 
 func validate(q request) (string, any, error) {
+	if len(q.Image) > 0 || q.Focus != "" {
+		return vision(q)
+	}
+	if len(q.Payload) > limit {
+		return "", nil, errors.New("oversized request")
+	}
 	if q.Embedding {
 		var payload struct {
 			Input string `json:"input"`
@@ -123,6 +131,12 @@ func validate(q request) (string, any, error) {
 	return "", nil, errors.New("invalid request")
 }
 func infer(c *http.Client, q request) json.RawMessage {
+	if len(q.Audio) > 0 {
+		if q.Embedding || len(q.Image) > 0 || q.Focus != "" || (len(q.Payload) > 0 && !bytes.Equal(q.Payload, []byte("null"))) {
+			return nil
+		}
+		return voice(context.Background(), q.Audio)
+	}
 	url, p, e := validate(q)
 	if e != nil {
 		return nil
@@ -160,7 +174,7 @@ func worker() error {
 	}
 	defer func() { out.Close(); cmd.Process.Kill(); cmd.Wait() }()
 	scan := bufio.NewScanner(in)
-	scan.Buffer(make([]byte, 8192), 2*limit)
+	scan.Buffer(make([]byte, 8192), 3<<20)
 	c := &http.Client{Transport: &http.Transport{}, Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for scan.Scan() {
 		var q request
@@ -205,25 +219,44 @@ func receive() error {
 		}
 		listener.Close()
 	}()
-	var mu sync.Mutex
-	server := http.Server{ReadTimeout: 5 * time.Second, WriteTimeout: 70 * time.Second, MaxHeaderBytes: 4096}
+	slots := make(chan struct{}, 2)
+	active := make(chan struct{}, 1)
+	server := http.Server{ReadTimeout: 5 * time.Second, WriteTimeout: 78 * time.Second, MaxHeaderBytes: 4096}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if r.Method != "POST" || (path != "/v1/chat/completions" && path != "/v1/embeddings") {
+		if r.Method != "POST" || (path != "/v1/chat/completions" && path != "/v1/embeddings" && path != "/v1/vision" && path != "/v1/features" && path != "/v1/voice") {
 			w.WriteHeader(404)
 			return
 		}
-		b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-		if e != nil || !json.Valid(b) {
-			w.WriteHeader(400)
-			return
-		}
-		if !mu.TryLock() {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
 			w.WriteHeader(429)
 			return
 		}
-		defer mu.Unlock()
-		if json.NewEncoder(os.Stdout).Encode(request{path == "/v1/embeddings", b}) != nil {
+		q, err := readRequest(w, r)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if path == "/v1/features" {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"signature": signature(q.Image)})
+			return
+		}
+		deadline := time.NewTimer(8 * time.Second)
+		defer deadline.Stop()
+		select {
+		case active <- struct{}{}:
+			defer func() { <-active }()
+		case <-deadline.C:
+			w.WriteHeader(429)
+			return
+		case <-r.Context().Done():
+			return
+		}
+		if json.NewEncoder(os.Stdout).Encode(q) != nil {
 			w.WriteHeader(503)
 			listener.Close()
 			return
@@ -235,6 +268,14 @@ func receive() error {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+			if path == "/v1/vision" {
+				var data map[string]any
+				if json.Unmarshal(answer, &data) == nil && data != nil {
+					data["signature"] = signature(q.Image)
+					json.NewEncoder(w).Encode(data)
+					return
+				}
+			}
 			w.Write(answer)
 		case <-time.After(65 * time.Second):
 			listener.Close()
@@ -252,6 +293,8 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "voice":
+		_ = voiceServer()
 	case "receive":
 		_ = receive()
 	case "work":

@@ -39,3 +39,25 @@ func LocalTimes(text string, loc *time.Location) string {
 		return match[:len(match)-len(raw)] + Timestamp(t, loc)
 	})
 }
+
+// LocalTimesHTML also recognizes an ISO timestamp immediately after a tag.
+// Only exact timestamps change. Attribute values and URLs are left intact.
+func LocalTimesHTML(text string, loc *time.Location) string {
+	if !strings.Contains(text, "T") {
+		return text
+	}
+	var out strings.Builder
+	for {
+		body, tail, more := strings.Cut(text, "<")
+		out.WriteString(LocalTimes(body, loc))
+		if !more {
+			return out.String()
+		}
+		tag, rest, ok := strings.Cut(tail, ">")
+		if !ok {
+			return text
+		}
+		out.WriteString("<" + tag + ">")
+		text = rest
+	}
+}

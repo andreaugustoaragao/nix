@@ -10,12 +10,7 @@ let
   networkRoom = cfg.publish || cfg.networkRoom;
   server = if networkRoom then "palpo.service" else "continuwuity.service";
   matrixOpsPkg = pkgs.callPackage ../../pkgs/matrix-ops.nix { };
-  analysis = pkgs.rustPlatform.buildRustPackage {
-    pname = "matrix-analysis";
-    version = "0.1.0";
-    src = ../../pkgs/matrix-analysis;
-    cargoLock.lockFile = ../../pkgs/matrix-analysis/Cargo.lock;
-  };
+  agent = pkgs.callPackage ../../pkgs/matrix-agent.nix { };
   roomTimezone = "America/Denver";
   allowedWebhookCIDRs = [ "192.168.40.10/32" ]; # tala netwatch only
 in
@@ -50,7 +45,7 @@ in
     "matrix-analysis@" = {
       description = "Isolated Network data analysis";
       serviceConfig = {
-        ExecStart = "${analysis}/bin/matrix-analysis";
+        ExecStart = "${lib.getExe agent} sandbox";
         StandardInput = "socket";
         StandardOutput = "socket";
         StandardError = "null";
@@ -84,13 +79,13 @@ in
       };
     };
     matrix-agent = {
-      description = "Local Pi Durable network investigations";
+      description = "Local Rust network investigations";
       requires = [ "matrix-analysis.socket" ];
       after = [ "matrix-analysis.socket" ];
       wantedBy = [ "multi-user.target" ];
       environment.TZ = roomTimezone;
       serviceConfig = {
-        ExecStart = "${pkgs.callPackage ../../pkgs/matrix-agent.nix { }}/bin/matrix-agent";
+        ExecStart = "${lib.getExe agent}";
         User = "matrix-agent";
         Group = "matrix-ops";
         StateDirectory = "matrix-agent";

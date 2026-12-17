@@ -29,3 +29,11 @@ func TestCards(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestLocalTimesHTML(t *testing.T) {
+	input := `<p>2026-12-15T16:00:00Z <strong>2026-07-01T06:00:00Z</strong> https://example.test/2026-12-15T16:00:00Z</p>`
+	got := LocalTimesHTML(input, Location("America/Denver"))
+	if got != `<p>2026-12-15 09:00:00 MST <strong>2026-07-01 00:00:00 MDT</strong> https://example.test/2026-12-15T16:00:00Z</p>` {
+		t.Fatal(got)
+	}
+}
