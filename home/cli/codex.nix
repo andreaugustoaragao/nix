@@ -90,7 +90,7 @@ let
 
     ${lib.optionalString isLinux ''
       # Progressive-disclosure Tyler browser MCP (2 tools: tyler_help + tyler_call).
-      # Spawns `tyler --profile=automation --background` silently on first call
+      # Routes dedicated desktop tasks by project and keeps ephemeral QA separate
       # (falling back to --headless when WAYLAND_DISPLAY is unset) and exits idle.
       [mcp_servers.tyler]
       command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp"

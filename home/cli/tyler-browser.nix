@@ -3,7 +3,7 @@
 # (`tyler-load`).
 #
 # Exposes a compact 2-tool MCP server (`tyler_help` + `tyler_call`, ~450 tokens)
-# via `tyler-browser-mcp` (`tyler-mcp --compact --profile=automation --auto-spawn
+# via `tyler-browser-mcp` (`tyler-mcp --compact --desktop --auto-spawn
 # --background`) plus a cross-agent progressive-disclosure `tyler-browser` skill
 # under `~/.agents/skills/tyler-browser` and `~/.cursor/skills/tyler-browser`.
 {
@@ -20,16 +20,17 @@ let
 
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
   # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450
-  # tokens), isolated `--profile=automation`, silent `--background` (auto-falls
+  # tokens), project-specific `--desktop`, silent `--background` (auto-falls
   # back to `--headless` when WAYLAND_DISPLAY is unset), and on-demand spawn.
   tylerBrowserMcp =
     if isLinux then
       pkgs.writeShellApplication {
         name = "tyler-browser-mcp";
+        runtimeInputs = lib.optional useTyler (import ../desktop/tyler-task-window.nix { inherit pkgs; });
         text = ''
           exec ${tylerPkg}/bin/tyler-mcp \
             --compact \
-            --profile=automation \
+            ${if useTyler then "--desktop" else "--profile=automation"} \
             --auto-spawn \
             --background \
             "$@"

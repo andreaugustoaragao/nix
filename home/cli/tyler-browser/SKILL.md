@@ -7,18 +7,25 @@ description: Control the Tyler browser for web automation, frontend QA/auditing,
 
 Use **Tyler** as the default browser engine for interactive web automation, frontend QA/UX audits, deterministic E2E suites (`tyler-test`), and closed-loop real-browser load testing (`tyler-load`).
 
-- **Zero workspace-jumping**: `tyler-browser-mcp` runs `tyler-mcp --compact --profile=automation --auto-spawn --background`. Tyler spawns silently into `special:tyler-auto` (`app_id=tyler-automation`, falling back to `--headless` when `WAYLAND_DISPLAY` is unset) and exits cleanly after 5 minutes idle. Press **`Mod+Shift+F10`** anytime to peek or intervene.
+- **Desktop tasks** open silently in a dedicated window. **Mod+Shift+F10** shows or hides one task, with a picker when several are open. **Mod+V** tiles the window. The user can take over, resume or stop in browser chrome.
 - **Boundary**: Use `gws`, `email-send`, and `chat-send` for signed-in Google Workspace (`aragao@avaya.com`). Never drive the everyday personal/work browser unless the user explicitly leases a tab.
+
+## Signed-in desktop work
+
+1. Call `tyler_call` with `{"tool":"desktop_task","arguments":{"op":"start","label":"OMP Kestrel","url":"https://example.com","project_dir":"/home/aragao/projects/work/kestrel"}}`. Use the actual agent, task, URL and absolute project path. For a project outside the two roots, supply `"profile":"work"` or `"profile":"personal"` in place of `project_dir`. Never guess the account.
+2. Use `observe_page`, `locator_action` and the other page tools directly. The agent owns its window and popups. `list_leased_tabs` lists those tabs. Agents in the same profile share site storage. Avoid signing out or switching accounts without direction.
+3. For watching, call `desktop_task` with `{"op":"show","tab_id":N}`. For human authentication use `{"op":"handoff","tab_id":N}`. Tell the user which site needs attention. If another sign-in is in progress, the picker marks this one as waiting. Check `{"op":"status"}` at intervals until the user presses Resume, then observe again. Do not type credentials, use the compositor or take over another window.
+4. Call `{"op":"finish"}` after completing the task. Hidden windows close. Visible results stay with the user. For CLI calls use `tyler-browser-mcp call desktop_task '{"op":"start","url":"https://example.com","label":"Kestrel"}'` from the project directory. Keep the same working directory and agent identity. Set a distinct stable `TYLER_TASK_KEY` if absent. Use a single transport throughout.
 
 ## 1. Interactive Automation & QA (Progressive-Disclosure MCP or CLI)
 
 The registered `tyler` MCP server exposes only **2 compact tools (~450 tokens)**:
 
 1. **`tyler_help`** (zero browser startup):
-   - `{}` or `{"category": "session|nav|interact|inspect|qa|network|media"}` -> compact catalog of all 48 tools.
+   - `{}` or `{"category": "session|nav|interact|inspect|qa|network|media"}` -> compact catalog of all 49 tools.
    - `{"tool": "<name>"}` -> exact JSON `inputSchema` for any single tool.
 2. **`tyler_call`** (`{"tool": "<name>", "arguments": {...}}`):
-   - Typical flow:
+   - For isolated QA, use a fresh session.
      1. `create_ephemeral_tab` (`{"url": "http://127.0.0.1:3000", "wait_until": "idle", "keep_alive": true, "return_observation": true}`) -> returns `tab_id` + sanitized interactive hints (`keep_alive` exempts from idle TTL cleanup).
      2. Drive UI with `batch_actions` (multi-step in one roundtrip), `locator_action` (role/label/testid/text/css with push auto-wait, dblclick/right_click/check/press/get_attribute/is_visible/all_texts), `mouse_action`, `type_text`, or `click_hint` / `type_hint` / `press_key`.
      3. Inspect & audit with `audit_page` (a11y/overflow/overlap/broken-images), `get_console_logs`, `get_network_requests`, `get_routes`, `get_downloads`, `capture_screenshot` (inline PNG/JPEG), `emulate_viewport`, `emulate_media`, `emulate_environment`, `evaluate_js`.
