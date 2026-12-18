@@ -200,11 +200,11 @@
     "fulcrum-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1797552976,
-        "narHash": "sha256-MDoiCzC60q+cycj2lR8MwG3OhAHWCCjgnlfGoYy9iLA=",
+        "lastModified": 1797611237,
+        "narHash": "sha256-EHPmWsjpnKWZdlyZsc+Qt59+l3wJPxQzj4gVW1n/efM=",
         "ref": "main",
-        "rev": "d8fca5f4f62a371ddc7ca44877574f9ac83f039a",
-        "revCount": 3572,
+        "rev": "342e8317ff52d9afd0311ac6f5d15e32a1ec792f",
+        "revCount": 3582,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/fulcrum.git"
       },
@@ -406,14 +406,14 @@
         ]
       },
       "locked": {
-        "lastModified": 1796935506,
-        "narHash": "sha256-M6RANj+VTNUV5P/5BIFDahdx171w+xE950YdiRdEGyg=",
+        "lastModified": 1797522903,
+        "narHash": "sha256-LTkXMN8E/KLBcXeRrrYRmV++2DcMtV9JX/vpep+sRC8=",
         "type": "tarball",
-        "url": "https://pkgs.superlogical.com/rex/nix/preview/1.0.2-preview.3.tar.gz"
+        "url": "https://pkgs.superlogical.com/rex/nix/snapshot/1.0.2-snapshot.3399.tar.gz"
       },
       "original": {
         "type": "tarball",
-        "url": "https://pkgs.superlogical.com/rex/nix/preview.tar.gz"
+        "url": "https://pkgs.superlogical.com/rex/nix/snapshot.tar.gz"
       }
     },
     "root": {
@@ -488,11 +488,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797466734,
-        "narHash": "sha256-NiBvi2cXu6pSC+MBUJ/Px57Pfu/PAzKYo1F+09Cg3Mo=",
+        "lastModified": 1797531007,
+        "narHash": "sha256-Dqhwcau3PHzotyogfKgnXC2U/FqE7blMzSIXtPsKeP4=",
         "ref": "main",
-        "rev": "c43b33c2e8fc3418247a31ab96be441f12d7878d",
-        "revCount": 167,
+        "rev": "63995fa19a268f585ce6ceda1a199ad3c37965d8",
+        "revCount": 170,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },
