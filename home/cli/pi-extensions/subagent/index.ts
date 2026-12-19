@@ -765,6 +765,12 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				"Use `subagent` instead of shelling out to `pi -p` via `bash`. Use `scout` for codebase recon, `reviewer` for diffs/reviews, `researcher` for web/docs/NixOS lookups, `worker` for isolated implementation, or omit `agent` for ad-hoc tasks.",
 				"Batch independent read-only investigations with `tasks` (parallel mode) to save wall-clock time. Use `background: true` when you want to continue other work while long reviews or research run, and `action: 'status' | 'wait' | 'cancel'` to manage them.",
 			],
+			annotations: {
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: true,
+			},
 			parameters: SubagentParamsSchema,
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
 				latestCtx = ctx;

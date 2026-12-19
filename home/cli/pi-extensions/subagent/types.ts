@@ -13,7 +13,7 @@ export const BG_RESULT_MESSAGE_TYPE = "subagent:bg:v1";
 export const COST_ENTRY_TYPE = "usage-footer:cost:v1";
 export const DEPTH_ENV_VAR = "PI_SUBAGENT_DEPTH";
 
-export const EXCLUDED_CHILD_TOOLS = ["subagent", "work_plan", "elevate"] as const;
+export const EXCLUDED_CHILD_TOOLS = ["subagent", "work_plan", "elevate", "gpg_unlock"] as const;
 export const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export const MAX_PARALLEL_TASKS = 8;

@@ -181,7 +181,7 @@ test("buildChildArgs enforces depth/tool exclusions, --no-approve, --no-mcp, mcp
 			cwd: "/tmp",
 			model: "litellm/gemini-4-neon",
 			thinking: "medium",
-			tools: ["read", "code_search", "subagent", "elevate"],
+			tools: ["read", "code_search", "subagent", "elevate", "gpg_unlock"],
 			mcp: false,
 			timeoutSec: 600,
 			untrustedCwd: true,
@@ -196,7 +196,7 @@ test("buildChildArgs enforces depth/tool exclusions, --no-approve, --no-mcp, mcp
 	const toolsIdx = args1.indexOf("--tools");
 	assert.equal(args1[toolsIdx + 1], "read,code_search");
 	const exclIdx = args1.indexOf("--exclude-tools");
-	assert.equal(args1[exclIdx + 1], "subagent,work_plan,elevate");
+	assert.equal(args1[exclIdx + 1], "subagent,work_plan,elevate,gpg_unlock");
 	assert.equal(args1[args1.length - 2], "--");
 	assert.equal(args1[args1.length - 1], "Task: @file-like -flag prompt");
 
