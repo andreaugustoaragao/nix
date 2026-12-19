@@ -296,6 +296,7 @@ assert lib.assertMsg
       ".cursor/skills/email-send"
       ".agents/skills/chat-send"
       ".pi/agent/extensions/elevate"
+      ".omp/agent/extensions/elevate"
       ".pi/agent/skills/explore-frontend/SKILL.md"
     ]
     && lib.all (pname: !(hasPackage darwinHome pname)) [

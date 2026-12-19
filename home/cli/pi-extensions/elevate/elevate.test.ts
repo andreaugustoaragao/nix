@@ -32,7 +32,7 @@ registerHooks({
 });
 
 const { visibleWidth } = await import("@earendil-works/pi-tui");
-const { formatShellArgv, parseCommandLine, resolveAskpassBinary, runElevated } = await import("./runner.ts");
+const { formatShellArgv, hasNoNewPrivs, parseCommandLine, resolveAskpassBinary, runElevated } = await import("./runner.ts");
 const { assertTmpMountUnchanged, parseBuiltClosure, verifyActivatedSystem } = await import("./nix-apply.ts");
 const { ElevateOverlay } = await import("./overlay.ts");
 const { runInteractiveElevation, default: registerElevate } = await import("./index.ts");
@@ -80,9 +80,9 @@ c.on("end", () => {
 });
 c.on("error", () => process.exit(1));
 `,
-		{ mode: 0o700 },
+		{ mode: 0o555 },
 	);
-	chmodSync(askpassPath, 0o700);
+	chmodSync(askpassPath, 0o555);
 
 	// Fake sudo supporting `-K`, `-k -A -p <prompt> -- <argv...>`, and PAM retry semantics (3 tries).
 	writeFileSync(
@@ -242,20 +242,44 @@ test("runElevated delivers password once via AF_UNIX socket, zeroes buffer, clea
 	}
 });
 
-test("runInteractiveElevation retries deterministically on PAM failure, fails closed outside TUI, and respects user denial", async () => {
+test("runInteractiveElevation retries deterministically on PAM failure, fails closed outside TUI, and respects user denial", { skip: process.platform !== "linux" }, async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pie-int-"));
 	const prevAskpass = process.env.PI_ELEVATE_ASKPASS;
 	try {
 		const { sudoPath, askpassPath } = makeSudoFixture(dir, "right-pass");
 		process.env.PI_ELEVATE_ASKPASS = askpassPath;
+		const status0 = join(dir, "status-0");
+		const status1 = join(dir, "status-1");
+		writeFileSync(status0, "Name:\tpi\nNoNewPrivs:\t0\n");
+		writeFileSync(status1, "Name:\tpi\nNoNewPrivs:\t1\n");
 
 		// 1. Fails closed in non-TUI mode
 		const nonTui = await runInteractiveElevation(
 			{ mode: "rpc", cwd: dir, ui: {} } as never,
-			{ argv: ["true"], reason: "test", sudoBin: sudoPath, runtimeBaseDir: dir },
+			{ argv: ["true"], reason: "test", sudoBin: sudoPath, runtimeBaseDir: dir, procStatusPath: status0 },
 		);
 		assert.equal(nonTui.ok, false);
 		assert.equal(nonTui.details.status, "unavailable");
+
+		// 1b. Fails closed before prompting when NoNewPrivs: 1
+		let nnpPrompted = false;
+		const nnpBlocked = await runInteractiveElevation(
+			{
+				mode: "tui",
+				cwd: dir,
+				ui: {
+					custom: async () => {
+						nnpPrompted = true;
+						return null;
+					},
+				},
+			} as never,
+			{ argv: ["true"], reason: "test", sudoBin: sudoPath, runtimeBaseDir: dir, procStatusPath: status1 },
+		);
+		assert.equal(nnpPrompted, false);
+		assert.equal(nnpBlocked.ok, false);
+		assert.equal(nnpBlocked.details.status, "unavailable");
+		assert.match(nnpBlocked.text, /NoNewPrivs/);
 
 		// 2. First password wrong -> deterministic retry with error message -> second password succeeds
 		const seenErrors: (string | undefined)[] = [];
@@ -286,6 +310,7 @@ test("runInteractiveElevation retries deterministically on PAM failure, fails cl
 			reason: "Retry test",
 			sudoBin: sudoPath,
 			runtimeBaseDir: dir,
+			procStatusPath: status0,
 		});
 		assert.equal(retried.ok, true);
 		assert.equal(retried.details.status, "ok");
@@ -298,6 +323,7 @@ test("runInteractiveElevation retries deterministically on PAM failure, fails cl
 			reason: "Deny test",
 			sudoBin: sudoPath,
 			runtimeBaseDir: dir,
+			procStatusPath: status0,
 		});
 		assert.equal(denied.ok, false);
 		assert.equal(denied.details.status, "denied");
@@ -414,5 +440,43 @@ test("guardrail: elevate extension registers tool/commands cleanly and uses zero
 		for (const pat of literalPatterns) {
 			assert.doesNotMatch(source, pat, `${file} must derive all colors from Theme tokens`);
 		}
+	}
+});
+
+test("hasNoNewPrivs and resolveAskpassBinary enforce sandbox and immutability invariants", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pie-sec-"));
+	try {
+		const status1 = join(dir, "s1");
+		const status0 = join(dir, "s0");
+		writeFileSync(status1, "NoNewPrivs:\t1\n");
+		writeFileSync(status0, "NoNewPrivs:\t0\n");
+		assert.equal(hasNoNewPrivs(status1), true);
+		assert.equal(hasNoNewPrivs(status0), false);
+		assert.equal(hasNoNewPrivs(join(dir, "missing")), false);
+
+		const pinnedBin = join(dir, "pinned-askpass");
+		const decoyBin = join(dir, "pi-elevate-askpass");
+		const writableBin = join(dir, "writable-askpass");
+		writeFileSync(pinnedBin, "#!/bin/sh\n");
+		writeFileSync(decoyBin, "#!/bin/sh\n");
+		writeFileSync(writableBin, "#!/bin/sh\n");
+		chmodSync(pinnedBin, 0o555);
+		chmodSync(decoyBin, 0o555);
+		chmodSync(writableBin, 0o700);
+
+		assert.equal(
+			resolveAskpassBinary({ PI_ELEVATE_ASKPASS: decoyBin, PATH: dir }, pinnedBin),
+			pinnedBin,
+		);
+		assert.throws(
+			() => resolveAskpassBinary({ PI_ELEVATE_ASKPASS: decoyBin, PATH: dir }, writableBin),
+			/missing, not executable, or writable/,
+		);
+		assert.throws(
+			() => resolveAskpassBinary({ PI_ELEVATE_ASKPASS: writableBin, PATH: "" }, "__PI_ELEVATE_" + "ASKPASS__"),
+			/Could not find immutable executable/,
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

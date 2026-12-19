@@ -16,6 +16,7 @@ import {
 	chmodSync,
 	lstatSync,
 	mkdirSync,
+	readFileSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -26,6 +27,8 @@ import { delimiter, isAbsolute, join } from "node:path";
 
 export const DEFAULT_SUDO_BIN = "/run/wrappers/bin/sudo";
 export const ASKPASS_BIN_NAME = "pi-elevate-askpass";
+export const PINNED_ASKPASS_BIN = "__PI_ELEVATE_ASKPASS__";
+const UNPINNED_ASKPASS_SENTINEL = "__PI_ELEVATE_" + "ASKPASS__";
 export const MAX_OUTPUT_BYTES = 50 * 1024;
 export const MAX_OUTPUT_LINES = 2000;
 
@@ -135,8 +138,34 @@ export function parseCommandLine(input: string): string[] {
 	return out;
 }
 
+function isImmutableExecutable(candidate: string): boolean {
+	if (!isAbsolute(candidate)) return false;
+	try {
+		const st = statSync(candidate);
+		if (!st.isFile()) return false;
+		if ((st.mode & 0o111) === 0) return false;
+		// Reject any writable executable (user, group, or world).
+		if ((st.mode & 0o222) !== 0) return false;
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Resolve and validate the immutable `pi-elevate-askpass` binary path. */
-export function resolveAskpassBinary(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveAskpassBinary(
+	env: NodeJS.ProcessEnv = process.env,
+	pinned: string = PINNED_ASKPASS_BIN,
+): string {
+	if (pinned !== UNPINNED_ASKPASS_SENTINEL) {
+		if (!isImmutableExecutable(pinned)) {
+			throw new Error(
+				`Pinned askpass binary ${pinned} is missing, not executable, or writable.`,
+			);
+		}
+		return pinned;
+	}
+
 	const explicit = env.PI_ELEVATE_ASKPASS;
 	const candidates = explicit
 		? [explicit]
@@ -146,21 +175,24 @@ export function resolveAskpassBinary(env: NodeJS.ProcessEnv = process.env): stri
 				.map((dir) => join(dir, ASKPASS_BIN_NAME));
 
 	for (const candidate of candidates) {
-		if (!isAbsolute(candidate)) continue;
-		try {
-			const st = statSync(candidate);
-			if (!st.isFile()) continue;
-			if ((st.mode & 0o111) === 0) continue;
-			// Reject group/world-writable askpass binaries.
-			if ((st.mode & 0o022) !== 0) continue;
-			return candidate;
-		} catch {
-			// continue searching PATH
-		}
+		if (isImmutableExecutable(candidate)) return candidate;
 	}
 	throw new Error(
-		`Could not find executable ${ASKPASS_BIN_NAME} on PATH. Rebuild/activate Nix configuration first.`,
+		`Could not find immutable executable ${ASKPASS_BIN_NAME} on PATH. Rebuild/activate Nix configuration first.`,
 	);
+}
+
+/**
+ * Return true when the current Linux process has PR_SET_NO_NEW_PRIVS (`NoNewPrivs: 1`),
+ * where setuid binaries like `sudo` cannot gain root privileges.
+ */
+export function hasNoNewPrivs(procStatusPath = "/proc/self/status"): boolean {
+	try {
+		const status = readFileSync(procStatusPath, "utf8");
+		return /^NoNewPrivs:\s*1\b/m.test(status);
+	} catch {
+		return false;
+	}
 }
 
 export function resolveRuntimeBaseDir(env: NodeJS.ProcessEnv = process.env): string {

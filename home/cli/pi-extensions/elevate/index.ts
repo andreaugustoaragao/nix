@@ -18,6 +18,7 @@ import { buildHostClosure, verifyActivatedSystem } from "./nix-apply.ts";
 import { ElevateOverlay } from "./overlay.ts";
 import {
 	formatShellArgv,
+	hasNoNewPrivs,
 	parseCommandLine,
 	resolveAskpassBinary,
 	runElevated,
@@ -81,6 +82,7 @@ export async function runInteractiveElevation(
 		onStream?: (preview: string) => void;
 		sudoBin?: string;
 		runtimeBaseDir?: string;
+		procStatusPath?: string;
 	},
 ): Promise<ElevationOutcome> {
 	const argv = params.argv;
@@ -98,6 +100,14 @@ export async function runInteractiveElevation(
 		return {
 			ok: false,
 			text: "Privilege elevation requires an interactive Pi TUI session (refused in non-interactive mode).",
+			details: { status: "unavailable", argv, cwd },
+		};
+	}
+
+	if (hasNoNewPrivs(params.procStatusPath)) {
+		return {
+			ok: false,
+			text: "Privilege elevation unavailable: NoNewPrivs is enabled on this process, which blocks setuid sudo from gaining root.",
 			details: { status: "unavailable", argv, cwd },
 		};
 	}

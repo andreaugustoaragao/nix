@@ -3,7 +3,10 @@
   stdenv,
   stdenvNoCC,
   fetchurl,
-  buildFHSEnv ? null,
+  patchelf ? null,
+  alsa-lib ? null,
+  libpulseaudio ? null,
+  zlib ? null,
 }:
 let
   version = "19.6.1";
@@ -26,6 +29,14 @@ let
     };
   };
   source = sources.${stdenv.hostPlatform.system};
+  runtimeLibPath = lib.optionalString stdenv.hostPlatform.isLinux (
+    lib.makeLibraryPath [
+      stdenv.cc.cc.lib
+      alsa-lib
+      libpulseaudio
+      zlib
+    ]
+  );
   meta = {
     description = "Oh My Pi terminal coding agent";
     homepage = "https://omp.sh";
@@ -34,47 +45,38 @@ let
     platforms = builtins.attrNames sources;
     mainProgram = "omp";
   };
-  binary = stdenvNoCC.mkDerivation {
-    pname = "omp-unwrapped";
-    inherit version meta;
-    src = fetchurl {
-      url = "https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-${source.target}";
-      inherit (source) hash;
-    };
-    dontUnpack = true;
-    dontBuild = true;
-    dontStrip = true;
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 "$src" "$out/bin/omp"
-      runHook postInstall
-    '';
-    doInstallCheck = true;
-    installCheckPhase = ''
-      runHook preInstallCheck
-      ${
-        if stdenv.hostPlatform.isLinux then
-          ''"${stdenv.cc.bintools.dynamicLinker}" "$out/bin/omp" --version | grep -Fx 'omp/${version}' ''
-        else
-          ''"$out/bin/omp" --version | grep -Fx 'omp/${version}' ''
-      }
-      runHook postInstallCheck
-    '';
-  };
 in
-if stdenv.hostPlatform.isLinux then
-  buildFHSEnv {
-    pname = "omp";
-    inherit version meta;
-    targetPkgs = pkgs: [
-      binary
-      pkgs.stdenv.cc.cc.lib
-      pkgs.alsa-lib
-      pkgs.libpulseaudio
-      pkgs.zlib
-    ];
-    runScript = "${binary}/bin/omp";
-    passthru = { inherit binary; };
-  }
-else
-  binary
+stdenvNoCC.mkDerivation {
+  pname = "omp";
+  inherit version meta;
+  src = fetchurl {
+    url = "https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-${source.target}";
+    inherit (source) hash;
+  };
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ patchelf ];
+  dontUnpack = true;
+  dontBuild = true;
+  dontStrip = true;
+  dontPatchELF = true;
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 "$src" "$out/bin/omp"
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+      patchelf \
+        --set-interpreter "${stdenv.cc.bintools.dynamicLinker}" \
+        --force-rpath \
+        --set-rpath "${runtimeLibPath}" \
+        "$out/bin/omp"
+    ''}
+    runHook postInstall
+  '';
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+    "$out/bin/omp" --version | grep -Fx 'omp/${version}'
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+      test "$(patchelf --print-rpath "$out/bin/omp")" = "${runtimeLibPath}"
+    ''}
+    runHook postInstallCheck
+  '';
+}

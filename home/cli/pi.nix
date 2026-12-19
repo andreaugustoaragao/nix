@@ -19,6 +19,12 @@ let
   inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
   piRs = pkgs.callPackage ./pi-rs { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
+  piElevateExtension = pkgs.runCommand "pi-elevate-extension" { } ''
+    cp -r ${./pi-extensions/elevate} "$out"
+    chmod -R u+w "$out"
+    substituteInPlace "$out/runner.ts" \
+      --replace-fail __PI_ELEVATE_ASKPASS__ "${lib.getExe piElevateAskpass}"
+  '';
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   localModels = config.services.piModels.providers.llama-cpp.models or [ ];
   localModel = if localModels == [ ] then "" else "llama-cpp/${(builtins.head localModels).id}";
@@ -644,7 +650,7 @@ let
     home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {
-      source = ./pi-extensions/elevate;
+      source = piElevateExtension;
     };
 
     # Directory-style `web_fetch` and `web_search` extensions, both forked

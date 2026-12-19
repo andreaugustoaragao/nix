@@ -10,6 +10,13 @@ let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   enabled = config.my.agentHarness.omp.enable;
   omp = pkgs.callPackage ../../pkgs/omp.nix { };
+  piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
+  ompElevateExtension = pkgs.runCommand "omp-elevate-extension" { } ''
+    cp -r ${./omp-extensions/elevate} "$out"
+    chmod -R u+w "$out"
+    substituteInPlace "$out/runner.ts" \
+      --replace-fail __PI_ELEVATE_ASKPASS__ "${lib.getExe piElevateAskpass}"
+  '';
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
 
   gruvboxTheme =
@@ -260,7 +267,7 @@ in
 {
   my.agentHarness.ompMcp = if enabled then desiredMcp else { };
 
-  home.packages = lib.optionals enabled [ omp ];
+  home.packages = lib.optionals enabled ([ omp ] ++ lib.optional isLinux piElevateAskpass);
 
   home.file = lib.mkIf enabled (
     {
@@ -276,6 +283,9 @@ in
       ".omp/agent/lsp.json".text = builtins.toJSON {
         servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";
       };
+    }
+    // lib.optionalAttrs isLinux {
+      ".omp/agent/extensions/elevate".source = ompElevateExtension;
     }
     // lib.optionalAttrs appearance.isGruvbox {
       ".omp/agent/themes/gruvbox-dark.json".text = builtins.toJSON (gruvboxTheme "dark");
