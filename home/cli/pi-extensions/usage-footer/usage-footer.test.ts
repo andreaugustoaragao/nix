@@ -41,6 +41,7 @@ const {
 	visibleWidth,
 } = await import("@earendil-works/pi-tui");
 const { Canvas, hasGlyph } = await import("./canvas.ts");
+const { loadDefaultFontFamily, resetFontFamilyCache } = await import("./ttf.ts");
 const {
 	COST_ENTRY_TYPE,
 	extractHeaderCost,
@@ -286,6 +287,50 @@ test("Canvas encodes valid RGBA PNG, covers identifier glyphs, and truncates str
 	for (const maxPx of [0, 8, 24, 60, 120, 240, 600]) {
 		const fitted = Canvas.truncateText(longLabel, maxPx, 14, 0.13);
 		assert.ok(Canvas.measureText(fitted, 14, 0.13) <= maxPx + 1e-6, `Truncated text overflowed ${maxPx}px: ${fitted}`);
+	}
+});
+
+test("TrueType font rasterizer renders smooth analytic anti-aliased glyphs and falls back cleanly", () => {
+	const family = loadDefaultFontFamily();
+	assert.ok(family, "expected bundled or PI_HUD_FONT_DIR TrueType font family");
+
+	// Verify smooth anti-aliased coverage (both partial edge alpha and solid interior alpha)
+	// on curved glyphs and compound/Unicode telemetry symbols.
+	for (const ch of ["0", "8", "9", "e", "o", "s", "$", "%", "↑", "↓", "…", "—"]) {
+		const cp = ch.codePointAt(0)!;
+		assert.ok(family.semibold.hasCodePoint(cp), `missing glyph for ${ch}`);
+		const raster = family.semibold.rasterizeGlyph(cp, 24);
+		assert.ok(raster && raster.width > 0 && raster.height > 0 && raster.advancePx > 0);
+		let solid = 0;
+		let antiAliased = 0;
+		for (let i = 0; i < raster.alpha.length; i++) {
+			const a = raster.alpha[i]!;
+			if (a >= 240) solid++;
+			else if (a > 10 && a < 240) antiAliased++;
+		}
+		assert.ok(solid > 0, `glyph "${ch}" should have solid interior coverage`);
+		if ("089eos$%".includes(ch)) {
+			assert.ok(antiAliased > 0, `curved glyph "${ch}" should have smooth anti-aliased edges`);
+		}
+	}
+
+	// Deterministic cache hit returns identical raster object.
+	const first = family.medium.rasterizeGlyph("9".codePointAt(0)!, 20);
+	const second = family.medium.rasterizeGlyph("9".codePointAt(0)!, 20);
+	assert.strictEqual(first, second);
+
+	// Graceful fallback to vector stroke renderer when no font directory exists.
+	const prevDir = process.env.PI_HUD_FONT_DIR;
+	try {
+		process.env.PI_HUD_FONT_DIR = "/nonexistent-hud-font-dir";
+		resetFontFamilyCache();
+		const fallbackCanvas = new Canvas(160, 40);
+		const w = fallbackCanvas.drawText("94.2%", 4, 8, 18, 2.2, { r: 235, g: 219, b: 178 }, 1, 0.11);
+		assert.ok(w > 0);
+	} finally {
+		if (prevDir === undefined) delete process.env.PI_HUD_FONT_DIR;
+		else process.env.PI_HUD_FONT_DIR = prevDir;
+		resetFontFamilyCache();
 	}
 });
 

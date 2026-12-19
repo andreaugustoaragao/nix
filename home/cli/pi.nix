@@ -34,6 +34,12 @@ let
       --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
       --replace-fail __PI_GIT_BIN__ "${lib.getExe pkgs.git}"
   '';
+  piUsageFooterExtension = pkgs.runCommand "pi-usage-footer-extension" { } ''
+    cp -r ${./pi-extensions/usage-footer} "$out"
+    chmod -R u+w "$out"
+    mkdir -p "$out/fonts"
+    ln -s "${pkgs.inter}/share/fonts/truetype/Inter.ttc" "$out/fonts/Inter.ttc"
+  '';
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   localModels = config.services.piModels.providers.llama-cpp.models or [ ];
   localModel = if localModels == [ ] then "" else "llama-cpp/${(builtins.head localModels).id}";
@@ -687,7 +693,7 @@ let
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
 
     # Footer status-bar / UI directory extensions.
-    home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
+    home.file.".pi/agent/extensions/usage-footer".source = piUsageFooterExtension;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
     home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
     home.file.".pi/agent/extensions/subagent".source = ./pi-extensions/subagent;

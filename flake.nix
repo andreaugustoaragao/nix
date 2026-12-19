@@ -1178,6 +1178,7 @@
                     piRs = self.packages.${system}.pi-rs;
                   };
                   PI_RS_BIN = "${self.packages.${system}.pi-rs}/bin/pi-rs";
+                  PI_HUD_FONT_DIR = "${pkgs.inter}/share/fonts/truetype";
                 }
                 // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
                   PI_ELEVATE_ASKPASS_BIN = "${pkgs.callPackage ./pkgs/pi-elevate { }}/bin/pi-elevate-askpass";

@@ -28,6 +28,7 @@
     "pi-extensions/code-summary.ts",
     "pi-extensions/pi-rs-tools.test.ts",
     "pi-extensions/throughput.ts",
+    "pi-extensions/usage-footer/ttf.ts",
     "pi-extensions/usage-footer/canvas.ts",
     "pi-extensions/usage-footer/telemetry.ts",
     "pi-extensions/usage-footer/hud.ts",

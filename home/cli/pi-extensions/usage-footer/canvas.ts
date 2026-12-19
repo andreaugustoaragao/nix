@@ -5,6 +5,9 @@
 
 import { colorToRgb, mixColors, type Color, type RgbColor } from "@earendil-works/pi-tui";
 import { crc32, deflateSync } from "node:zlib";
+import { loadDefaultFontFamily, selectFontFace, type FontWeight, type TrueTypeFont } from "./ttf.ts";
+
+export type { FontWeight };
 
 export function rgbOf(color: Color): RgbColor {
 	return colorToRgb(color);
@@ -161,9 +164,36 @@ function lookupGlyph(ch: string): GlyphDef {
 	return GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? GLYPHS[" "]!;
 }
 
-/** Whether `ch` has a dedicated vector glyph (not falling back to space). */
+/** Whether `ch` has a dedicated glyph in the active TrueType font or vector fallback. */
 export function hasGlyph(ch: string): boolean {
-	return ch === " " || Object.prototype.hasOwnProperty.call(GLYPHS, ch) || Object.prototype.hasOwnProperty.call(GLYPHS, ch.toUpperCase());
+	if (ch === " ") return true;
+	const family = loadDefaultFontFamily();
+	if (family) {
+		const cp = ch.codePointAt(0);
+		if (cp !== undefined && family.medium.hasCodePoint(cp)) return true;
+	}
+	return Object.prototype.hasOwnProperty.call(GLYPHS, ch) || Object.prototype.hasOwnProperty.call(GLYPHS, ch.toUpperCase());
+}
+
+function inferWeight(height: number, strokeWidth?: number, tracking = 0.14): FontWeight {
+	if (strokeWidth !== undefined && height > 0) {
+		const ratio = strokeWidth / height;
+		if (ratio >= 0.125) return "semibold";
+		if (ratio >= 0.106) return "medium";
+		return "regular";
+	}
+	if (tracking <= 0.112) return "semibold";
+	return "medium";
+}
+
+function resolveTtfFace(weight: FontWeight): TrueTypeFont | null {
+	const family = loadDefaultFontFamily();
+	return family ? selectFontFace(family, weight) : null;
+}
+
+/** Convert legacy stroke-font tracking (0.06..0.14) to subtle TrueType extra tracking. */
+function ttfExtraTracking(tracking: number): number {
+	return Math.max(0, (tracking - 0.11) * 0.35);
 }
 
 export class Canvas {
@@ -467,9 +497,34 @@ export class Canvas {
 		}
 	}
 
-	/** Measure geometric vector text width in pixels. */
-	static measureText(text: string, height: number, tracking = 0.14): number {
-		if (!text) return 0;
+	/** Measure text width in pixels (uses active TrueType font when available, else vector fallback). */
+	static measureText(text: string, height: number, tracking = 0.14, weight?: FontWeight): number {
+		if (!text || height <= 0) return 0;
+		const face = resolveTtfFace(weight ?? inferWeight(height, undefined, tracking));
+		if (face) {
+			const extra = ttfExtraTracking(tracking);
+			const trackPx = extra * height;
+			let total = 0;
+			let prevGid = 0;
+			let idx = 0;
+			for (const ch of text) {
+				const cp = ch.codePointAt(0)!;
+				if (idx > 0) total += trackPx;
+				if (face.hasCodePoint(cp)) {
+					const gid = face.getGlyphId(cp);
+					if (idx > 0 && prevGid && gid) {
+						total += face.getKerningPx(prevGid, gid, height);
+					}
+					total += face.getAdvancePx(cp, height);
+					prevGid = gid;
+				} else {
+					total += lookupGlyph(ch).w * height;
+					prevGid = 0;
+				}
+				idx++;
+			}
+			return total;
+		}
 		let total = 0;
 		for (let i = 0; i < text.length; i++) {
 			const glyph = lookupGlyph(text[i]!);
@@ -479,29 +534,29 @@ export class Canvas {
 		return total;
 	}
 
-	measureText(text: string, height: number, tracking = 0.14): number {
-		return Canvas.measureText(text, height, tracking);
+	measureText(text: string, height: number, tracking = 0.14, weight?: FontWeight): number {
+		return Canvas.measureText(text, height, tracking, weight);
 	}
 
-	/** Truncate text with an ellipsis so its vector pixel width fits within `maxPx`. */
-	static truncateText(text: string, maxPx: number, height: number, tracking = 0.14): string {
+	/** Truncate text with an ellipsis so its rendered pixel width fits within `maxPx`. */
+	static truncateText(text: string, maxPx: number, height: number, tracking = 0.14, weight?: FontWeight): string {
 		if (!text || maxPx <= 0 || height <= 0) return "";
-		if (Canvas.measureText(text, height, tracking) <= maxPx) return text;
+		if (Canvas.measureText(text, height, tracking, weight) <= maxPx) return text;
 		const ellipsis = "…";
-		const ellW = Canvas.measureText(ellipsis, height, tracking);
+		const ellW = Canvas.measureText(ellipsis, height, tracking, weight);
 		if (ellW > maxPx) return "";
 		let end = text.length;
-		while (end > 0 && Canvas.measureText(text.slice(0, end) + ellipsis, height, tracking) > maxPx) {
+		while (end > 0 && Canvas.measureText(text.slice(0, end) + ellipsis, height, tracking, weight) > maxPx) {
 			end--;
 		}
 		return end > 0 ? text.slice(0, end).trimEnd() + ellipsis : "";
 	}
 
-	truncateText(text: string, maxPx: number, height: number, tracking = 0.14): string {
-		return Canvas.truncateText(text, maxPx, height, tracking);
+	truncateText(text: string, maxPx: number, height: number, tracking = 0.14, weight?: FontWeight): string {
+		return Canvas.truncateText(text, maxPx, height, tracking, weight);
 	}
 
-	/** Render anti-aliased geometric vector stroke text. Returns rendered width. */
+	/** Render smooth anti-aliased text (TrueType analytic coverage with vector stroke fallback). Returns rendered width. */
 	drawText(
 		text: string,
 		x: number,
@@ -511,35 +566,93 @@ export class Canvas {
 		color: RgbColor,
 		alpha = 1,
 		tracking = 0.14,
+		weight?: FontWeight,
 	): number {
 		if (!text || height <= 0 || alpha <= 0) return 0;
-		let cursor = x;
-		const r = Math.max(0.55, strokeWidth / 2);
-		for (let i = 0; i < text.length; i++) {
-			const glyph = lookupGlyph(text[i]!);
-			for (const stroke of glyph.strokes) {
-				if (stroke.length === 1) {
-					const [gx, gy] = stroke[0]!;
-					this.fillCircle(cursor + gx * height, y + gy * height, r * 1.15, color, alpha);
-					continue;
+		const resolvedWeight = weight ?? inferWeight(height, strokeWidth, tracking);
+		const face = resolveTtfFace(resolvedWeight);
+		if (face) {
+			const extraPx = ttfExtraTracking(tracking) * height;
+			let cursor = x;
+			let prevGid = 0;
+			let idx = 0;
+			const baseY = Math.round(y);
+			for (const ch of text) {
+				const cp = ch.codePointAt(0)!;
+				if (idx > 0) cursor += extraPx;
+				const raster = face.rasterizeGlyph(cp, height);
+				if (raster) {
+					const gid = face.getGlyphId(cp);
+					if (idx > 0 && prevGid && gid) {
+						cursor += face.getKerningPx(prevGid, gid, height);
+					}
+					if (raster.width > 0 && raster.height > 0) {
+						const gx = Math.round(cursor) + raster.offsetX;
+						const gy = baseY + raster.offsetY;
+						const mask = raster.alpha;
+						const gw = raster.width;
+						const gh = raster.height;
+						for (let ry = 0; ry < gh; ry++) {
+							const py = gy + ry;
+							if (py < 0 || py >= this.height) continue;
+							const rowOff = ry * gw;
+							for (let rx = 0; rx < gw; rx++) {
+								const cov = mask[rowOff + rx]!;
+								if (cov === 0) continue;
+								this.blend(gx + rx, py, color.r, color.g, color.b, (cov / 255) * alpha);
+							}
+						}
+					}
+					cursor += raster.advancePx;
+					prevGid = gid;
+				} else {
+					cursor += this.drawVectorGlyph(ch, cursor, y, height, strokeWidth, color, alpha);
+					prevGid = 0;
 				}
-				for (let j = 0; j < stroke.length - 1; j++) {
-					const [ax, ay] = stroke[j]!;
-					const [bx, by] = stroke[j + 1]!;
-					this.drawSegment(
-						cursor + ax * height,
-						y + ay * height,
-						cursor + bx * height,
-						y + by * height,
-						strokeWidth,
-						color,
-						alpha,
-					);
-				}
+				idx++;
 			}
-			cursor += glyph.w * height + (i < text.length - 1 ? tracking * height : 0);
+			return cursor - x;
+		}
+		let cursor = x;
+		for (let i = 0; i < text.length; i++) {
+			cursor += this.drawVectorGlyph(text[i]!, cursor, y, height, strokeWidth, color, alpha);
+			if (i < text.length - 1) cursor += tracking * height;
 		}
 		return cursor - x;
+	}
+
+	private drawVectorGlyph(
+		ch: string,
+		x: number,
+		y: number,
+		height: number,
+		strokeWidth: number,
+		color: RgbColor,
+		alpha: number,
+	): number {
+		const glyph = lookupGlyph(ch);
+		const r = Math.max(0.55, strokeWidth / 2);
+		for (const stroke of glyph.strokes) {
+			if (stroke.length === 1) {
+				const [gx, gy] = stroke[0]!;
+				this.fillCircle(x + gx * height, y + gy * height, r * 1.15, color, alpha);
+				continue;
+			}
+			for (let j = 0; j < stroke.length - 1; j++) {
+				const [ax, ay] = stroke[j]!;
+				const [bx, by] = stroke[j + 1]!;
+				this.drawSegment(
+					x + ax * height,
+					y + ay * height,
+					x + bx * height,
+					y + by * height,
+					strokeWidth,
+					color,
+					alpha,
+				);
+			}
+		}
+		return glyph.w * height;
 	}
 
 	/** Render a right-aligned text string ending at rightX. */
@@ -552,9 +665,11 @@ export class Canvas {
 		color: RgbColor,
 		alpha = 1,
 		tracking = 0.14,
+		weight?: FontWeight,
 	): number {
-		const w = this.measureText(text, height, tracking);
-		return this.drawText(text, rightX - w, y, height, strokeWidth, color, alpha, tracking);
+		const resolvedWeight = weight ?? inferWeight(height, strokeWidth, tracking);
+		const w = this.measureText(text, height, tracking, resolvedWeight);
+		return this.drawText(text, rightX - w, y, height, strokeWidth, color, alpha, tracking, resolvedWeight);
 	}
 
 	/** Render a centered text string around cx. */
@@ -567,9 +682,11 @@ export class Canvas {
 		color: RgbColor,
 		alpha = 1,
 		tracking = 0.14,
+		weight?: FontWeight,
 	): number {
-		const w = this.measureText(text, height, tracking);
-		return this.drawText(text, cx - w / 2, y, height, strokeWidth, color, alpha, tracking);
+		const resolvedWeight = weight ?? inferWeight(height, strokeWidth, tracking);
+		const w = this.measureText(text, height, tracking, resolvedWeight);
+		return this.drawText(text, cx - w / 2, y, height, strokeWidth, color, alpha, tracking, resolvedWeight);
 	}
 
 	/** Encode RGBA buffer to PNG (fast zlib level 1 for <3ms real-time updates). */

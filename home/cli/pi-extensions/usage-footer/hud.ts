@@ -8,7 +8,7 @@
 
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { type CellDimensions, type RgbColor, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { Canvas, lerpRgb, mixRgb, rgbOf } from "./canvas.ts";
+import { Canvas, lerpRgb, mixRgb, rgbOf, type FontWeight } from "./canvas.ts";
 import {
 	formatCost,
 	formatDuration,
@@ -68,6 +68,9 @@ export interface HudTypography {
 	heroStroke: number;
 	bodyStroke: number;
 	metaStroke: number;
+	heroWeight: FontWeight;
+	bodyWeight: FontWeight;
+	metaWeight: FontWeight;
 }
 
 /**
@@ -94,6 +97,9 @@ export function computeHudTypography(cellHeightPx: number, supersample: number):
 		heroStroke: Math.max(0.95 * supersample, heroH * 0.132),
 		bodyStroke: Math.max(0.85 * supersample, bodyH * 0.108),
 		metaStroke: Math.max(0.85 * supersample, metaH * 0.112),
+		heroWeight: "semibold",
+		bodyWeight: "medium",
+		metaWeight: "medium",
 	};
 }
 
@@ -339,10 +345,10 @@ function drawContextArc(
 	const pctStr = pct === null ? "—" : `${Math.round(pct)}%`;
 	const innerLimit = Math.max(4, (radius - thickness * 0.55) * 1.72);
 	const rawPctH = pctStr.length >= 4 ? t.metaH * 0.84 : t.metaH;
-	const rawW = canvas.measureText(pctStr, rawPctH, 0.06);
+	const rawW = canvas.measureText(pctStr, rawPctH, 0.06, t.heroWeight);
 	const pctH = rawW > innerLimit ? rawPctH * (innerLimit / rawW) : rawPctH;
 	const pctStroke = Math.max(t.metaStroke, pctH * 0.13);
-	canvas.drawTextCentered(pctStr, cx, cy - pctH * 0.48, pctH, pctStroke, p.text, 1, 0.06);
+	canvas.drawTextCentered(pctStr, cx, cy - pctH * 0.48, pctH, pctStroke, p.text, 1, 0.06, t.heroWeight);
 }
 
 /** Rounded bar equalizer rendering only real turn samples (no empty placeholder bars). */
@@ -476,7 +482,7 @@ function drawWorkspaceZone(
 	const tokenGap = 0.16 * u;
 	let deltaTotalW = 0;
 	for (let i = 0; i < deltaTokens.length; i++) {
-		deltaTotalW += canvas.measureText(deltaTokens[i]!.text, deltaH, 0.11);
+		deltaTotalW += canvas.measureText(deltaTokens[i]!.text, deltaH, 0.11, t.bodyWeight);
 		if (i > 0) deltaTotalW += tokenGap;
 	}
 	const showDelta = deltaTotalW > 0 && deltaTotalW + 1.6 * u <= availW;
@@ -485,8 +491,8 @@ function drawWorkspaceZone(
 	const folderBudget = ws.branch
 		? Math.min(row1LeftMax - left, Math.max(1.5 * u, (row1LeftMax - left) * 0.56))
 		: row1LeftMax - left;
-	const folderFit = canvas.truncateText(ws.folder, folderBudget, folderH, 0.11);
-	const curX = left + canvas.drawText(folderFit, left, top, folderH, t.heroStroke, p.text, 1, 0.11);
+	const folderFit = canvas.truncateText(ws.folder, folderBudget, folderH, 0.11, t.heroWeight);
+	const curX = left + canvas.drawText(folderFit, left, top, folderH, t.heroStroke, p.text, 1, 0.11, t.heroWeight);
 
 	if (ws.branch) {
 		const dotR = Math.max(1.3, 0.045 * u);
@@ -494,10 +500,10 @@ function drawWorkspaceZone(
 		const branchX = dotX + 0.18 * u;
 		const branchBudget = row1LeftMax - branchX;
 		if (branchBudget >= 0.7 * u) {
-			const branchFit = canvas.truncateText(ws.branch, branchBudget, branchH, 0.12);
+			const branchFit = canvas.truncateText(ws.branch, branchBudget, branchH, 0.12, t.bodyWeight);
 			if (branchFit) {
 				canvas.fillCircle(dotX, row1Base - branchH * 0.45, dotR, p.muted, 0.72);
-				canvas.drawText(branchFit, branchX, row1Base - branchH, branchH, t.bodyStroke, p.muted, 0.96, 0.12);
+				canvas.drawText(branchFit, branchX, row1Base - branchH, branchH, t.bodyStroke, p.muted, 0.96, 0.12, t.bodyWeight);
 			}
 		}
 	}
@@ -507,13 +513,13 @@ function drawWorkspaceZone(
 		const dy = row1Base - deltaH;
 		for (let i = 0; i < deltaTokens.length; i++) {
 			const tok = deltaTokens[i]!;
-			dx += canvas.drawText(tok.text, dx, dy, deltaH, t.bodyStroke, tok.color, 0.98, 0.11) + tokenGap;
+			dx += canvas.drawText(tok.text, dx, dy, deltaH, t.bodyStroke, tok.color, 0.98, 0.11, t.bodyWeight) + tokenGap;
 		}
 	}
 
 	const row2Y = row2Base - modelH;
 	const thinkStr = ws.thinkingLevel && ws.thinkingLevel !== "off" ? ws.thinkingLevel : "";
-	const thinkW = thinkStr ? canvas.measureText(thinkStr, thinkH, 0.11) : 0;
+	const thinkW = thinkStr ? canvas.measureText(thinkStr, thinkH, 0.11, t.bodyWeight) : 0;
 	const showThink = thinkW > 0 && thinkW + 1.4 * u <= availW;
 	const row2RightLimit = showThink ? right - thinkW - 0.30 * u : right;
 
@@ -524,8 +530,8 @@ function drawWorkspaceZone(
 			: undefined;
 
 	const modelBudget = row2RightLimit - left;
-	const modelFit = canvas.truncateText(ws.modelLabel, modelBudget, modelH, 0.11);
-	const modelEndX = left + canvas.drawText(modelFit, left, row2Y, modelH, t.bodyStroke, p.label, 0.96, 0.11);
+	const modelFit = canvas.truncateText(ws.modelLabel, modelBudget, modelH, 0.11, t.bodyWeight);
+	const modelEndX = left + canvas.drawText(modelFit, left, row2Y, modelH, t.bodyStroke, p.label, 0.96, 0.11, t.bodyWeight);
 
 	if (extra) {
 		const sepGap = 0.18 * u;
@@ -533,7 +539,7 @@ function drawWorkspaceZone(
 		const extraStart = extra.liveDot ? modelEndX + 0.38 * u : modelEndX + sepGap * 2;
 		const extraBudget = row2RightLimit - extraStart;
 		if (extraBudget >= 1.2 * u) {
-			const extraFit = canvas.truncateText(extra.text, extraBudget, t.metaH, 0.12);
+			const extraFit = canvas.truncateText(extra.text, extraBudget, t.metaH, 0.12, t.metaWeight);
 			if (extraFit) {
 				const extraY = row2Base - t.metaH;
 				if (extra.liveDot) {
@@ -544,14 +550,14 @@ function drawWorkspaceZone(
 				} else {
 					canvas.fillCircle(modelEndX + sepGap, extraY + t.metaH * 0.5, dotR, p.dim, 0.65);
 				}
-				canvas.drawText(extraFit, extraStart, extraY, t.metaH, t.metaStroke, extra.color, 0.94, 0.12);
+				canvas.drawText(extraFit, extraStart, extraY, t.metaH, t.metaStroke, extra.color, 0.94, 0.12, t.metaWeight);
 			}
 		}
 	}
 
 	if (showThink) {
 		const thinkColor = ws.thinkingTone ? rgbOf(theme.colors[ws.thinkingTone]) : p.accent;
-		canvas.drawTextRight(thinkStr, right, row2Base - thinkH, thinkH, t.bodyStroke, thinkColor, 0.98, 0.11);
+		canvas.drawTextRight(thinkStr, right, row2Base - thinkH, thinkH, t.bodyStroke, thinkColor, 0.98, 0.11, t.bodyWeight);
 	}
 }
 
