@@ -73,6 +73,7 @@ let
         && lib.any (prefix: lib.hasPrefix prefix path) [
           ".agents/skills/"
           ".cursor/skills/"
+          ".pi/agent/agents/"
           ".pi/agent/extensions/"
           ".pi/agent/skills/"
           ".pi/agent/themes/"

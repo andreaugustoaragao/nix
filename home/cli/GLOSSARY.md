@@ -20,6 +20,14 @@ _Avoid_: custom skill, agent prompt
 An upstream skill fetched from `mattpocock/skills` in `home/cli/pocock.nix` (with `tdd`/`teach` renamed to `pocock-tdd`/`pocock-teach`) and exposed explicit-only alongside Portable Skills.
 _Avoid_: Matt skill, grill skill
 
+**Agent Profile**:
+A reusable role definition specifying a subagent's system prompt, tool allowlist, and optional model/thinking defaults.
+_Avoid_: subagent template, agent preset, persona
+
+**Subagent Run**:
+A single isolated execution of a delegated task—either from an **Agent Profile** or an ad-hoc invocation—with its own context window, live activity stream, and return payload.
+_Avoid_: child agent, sub-task, worker process
+
 ## Automated Browsers
 
 **Agent Browser**:

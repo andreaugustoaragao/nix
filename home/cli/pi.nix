@@ -690,9 +690,17 @@ let
     home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
     home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
+    home.file.".pi/agent/extensions/subagent".source = ./pi-extensions/subagent;
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {
       source = piElevateExtension;
     };
+
+    # Nix-managed Agent Profiles (individual symlinks keep ~/.pi/agent/agents writable
+    # for optional user-local profiles alongside managed roles).
+    home.file.".pi/agent/agents/scout.md".source = ./pi-agents/scout.md;
+    home.file.".pi/agent/agents/reviewer.md".source = ./pi-agents/reviewer.md;
+    home.file.".pi/agent/agents/researcher.md".source = ./pi-agents/researcher.md;
+    home.file.".pi/agent/agents/worker.md".source = ./pi-agents/worker.md;
 
     # Directory-style `web_fetch` and `web_search` extensions, both forked
     # from oh-my-pi. They register the canonical tool names; the older
@@ -740,16 +748,19 @@ let
       offer concrete scope instead (files touched, comparable prior work,
       decision points, unknowns).
 
-      # Pi subagents (`pi -p`)
+      # Pi subagents
 
-      `pi -p` buffers stdout until the final turn finishes. Slow reasoning models
-      such as `litellm/gemini-4-carbon` often spend several minutes across
-      multi-turn reviews, so a silent bash timeout is not an extension hang:
-      - Pass an explicit bash `timeout` of at least `600` seconds for multi-file
-        `gemini-4-carbon` reviews (or pair `--thinking low`/`medium` with a bounded
-        read/search scope when you need faster turnaround).
-      - Use `--mode json` when you need live per-turn progress or want to diagnose
-        whether a subagent is still making tool calls vs. stalled.
+      Use the built-in `subagent` tool instead of shelling out to `pi -p` via
+      `bash`. It streams live progress in the dock above the editor (press
+      `Alt+A` or run `/subagents` to inspect full tool timelines and cancel
+      individual runs) and supports single, parallel (`tasks`, up to 8 tasks /
+      4 concurrent), and sequential (`chain` with `{previous}`) modes:
+      - Named Agent Profiles: `scout` (read-only codebase recon), `reviewer`
+        (read-only diff/architecture review), `researcher` (web/docs/NixOS),
+        `worker` (full coding tools), or omit `agent` for an ad-hoc run.
+      - Slow reasoning models such as `litellm/gemini-4-carbon` inherit a 600s
+        default per-run timeout (overridable via `timeoutSec`); pair with
+        `thinking: "low"` or `"medium"` and a bounded scope for faster reviews.
     ''
     + lib.optionalString isLinux (import ./browser-instructions.nix);
 

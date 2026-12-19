@@ -1240,6 +1240,7 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/gpg-unlock/gpg-unlock.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/web-and-docs.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/subagent/subagent.test.ts
                 touch "$out"
               '';
           omp-elevate =
