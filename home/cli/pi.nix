@@ -108,7 +108,7 @@ let
   # under ./pi-extensions/web-fetch/compat/ remaps the omp internal
   # surface onto local primitives, including spawning `pi-rs html2md` in
   # place of bundling turndown.
-  webFetchOmpExtension = pkgs.callPackage ./pi-extensions/web-fetch { };
+  webFetchOmpExtension = pkgs.callPackage ./pi-extensions/web-fetch { inherit piRs; };
 
   # Directory-style pi extension that forks oh-my-pi's multi-provider
   # web_search chain. Active providers: Anthropic (api-key, restored
@@ -536,6 +536,7 @@ let
     "mcp-nixos.ts" = ./pi-extensions/mcp-nixos.ts;
     "minimal-ui.ts" = ./pi-extensions/minimal-ui.ts;
     "pi-rs-rewrite.ts" = piRsRewriteExtension;
+    "throughput.ts" = ./pi-extensions/throughput.ts;
     "tool-ergonomics.ts" = ./pi-extensions/tool-ergonomics.ts;
   };
   enabledSources =
@@ -639,9 +640,7 @@ let
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
 
-    # Footer status-bar throughput metric: live ~tok/s estimate while the
-    # assistant streams, replaced by the exact usage.output rate on completion.
-    home.file.".pi/agent/extensions/throughput.ts".source = ./pi-extensions/throughput.ts;
+    # Footer status-bar / UI directory extensions.
     home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {

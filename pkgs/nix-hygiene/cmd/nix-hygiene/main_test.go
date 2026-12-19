@@ -317,3 +317,28 @@ func TestCatchesInlineTylerUserscript(t *testing.T) {
 		t.Fatalf("expected [no-inline-tyler-userscript] in errors, got:\n%s", joined)
 	}
 }
+
+func TestCatchesDirectPiSingleTsExtension(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	// Directory extensions and tsconfig.json remain allowed via home.file.
+	writeFixture(t, root, "home/cli/pi.nix", `{ ... }: {
+  home.file.".pi/agent/extensions/tsconfig.json".source = "ok";
+  home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
+}
+`)
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected directory extensions and tsconfig.json to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Deploying a single .ts extension directly bypasses managedSources and must fail.
+	writeFixture(t, root, "home/cli/pi.nix", `{ ... }: {
+  home.file.".pi/agent/extensions/bypass.ts".source = ./pi-extensions/bypass.ts;
+}
+`)
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "home/cli/pi.nix:2: [pi-extension-managed-sources]") {
+		t.Fatalf("expected [pi-extension-managed-sources] in errors, got:\n%s", joined)
+	}
+}

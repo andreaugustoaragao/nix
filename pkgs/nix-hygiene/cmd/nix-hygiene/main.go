@@ -23,8 +23,9 @@ var (
 	inlinePythonRe         = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
 	xdphCustomPickerLineRe   = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
 	xdphStablePickerPathRe   = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
-	writeShellScriptBinRe    = regexp.MustCompile(`\bwriteShellScriptBin\b`)
-	inlineUserscriptHeaderRe = regexp.MustCompile(`//\s*==UserScript==`)
+	writeShellScriptBinRe      = regexp.MustCompile(`\bwriteShellScriptBin\b`)
+	inlineUserscriptHeaderRe   = regexp.MustCompile(`//\s*==UserScript==`)
+	directPiSingleTsExtRe      = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -143,6 +144,12 @@ func checkNixFiles(root string) []string {
 			if rel == "home/desktop/tyler.nix" && inlineUserscriptHeaderRe.MatchString(raw) {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-inline-tyler-userscript] Source Tyler userscripts from `inputs.tyler.packages.<system>.userscripts` (or an external file) instead of inlining `// ==UserScript==` inside `home/desktop/tyler.nix`.",
+					rel, lineno,
+				))
+			}
+			if rel == "home/cli/pi.nix" && directPiSingleTsExtRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [pi-extension-managed-sources] Deploy single-file Pi `.ts` extensions via `managedSources` (`piManagedExtensions`) instead of direct `home.file.\".pi/agent/extensions/*.ts\"` so they are `tsc`-checked and binary-pinned.",
 					rel, lineno,
 				))
 			}

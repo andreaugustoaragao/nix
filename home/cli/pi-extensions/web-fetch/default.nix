@@ -3,7 +3,12 @@
 # (linkedom + @types/node) once at Nix evaluation, then exposes the
 # directory as a derivation that home-manager symlinks into
 # ~/.pi/agent/extensions/web-fetch/.
-{ lib, buildNpmPackage, ... }:
+{
+  lib,
+  buildNpmPackage,
+  piRs ? null,
+  ...
+}:
 buildNpmPackage {
   pname = "pi-extension-web-fetch";
   version = "0.1.0";
@@ -36,6 +41,10 @@ buildNpmPackage {
     # Drop the package-lock — it's not needed at runtime and just adds
     # noise in the home-manager-files symlink target.
     rm -f $out/package-lock.json
+    ${lib.optionalString (piRs != null) ''
+      substituteInPlace $out/compat/html2md.ts \
+        --replace-fail '___PI_RS_BIN___' '${piRs}/bin/pi-rs'
+    ''}
     runHook postInstall
   '';
 

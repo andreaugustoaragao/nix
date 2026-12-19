@@ -3,12 +3,20 @@
  * binding of the same name. Shells out to `pi-rs html2md`, which wraps
  * the same `html-to-markdown-rs` Rust crate omp's napi binding uses.
  *
- * `pi-rs` is installed via `home.packages` in `home/cli/pi.nix`, so it is
- * always on $PATH for the user running pi.
+ * The binary path is pinned to `/nix/store/.../bin/pi-rs` by
+ * `home/cli/pi-extensions/web-fetch/default.nix`, with `PI_RS_BIN` / PATH
+ * fallback for direct source testing.
  */
 
 import { spawn } from "node:child_process";
 import { Buffer } from "node:buffer";
+
+const PI_RS_PINNED = "___PI_RS_BIN___";
+
+function resolvePiRsBin(): string {
+  if (process.env.PI_RS_BIN) return process.env.PI_RS_BIN;
+  return PI_RS_PINNED.startsWith("/") ? PI_RS_PINNED : "pi-rs";
+}
 
 export interface HtmlToMarkdownOptions {
   /** Strip nav/forms/headers/footers (default true to match omp). */
@@ -28,7 +36,7 @@ export async function htmlToMarkdown(
   if (options.skipImages) args.push("--skip-images");
 
   return new Promise<string>((resolve, reject) => {
-    const child = spawn("pi-rs", args, {
+    const child = spawn(resolvePiRsBin(), args, {
       stdio: ["pipe", "pipe", "pipe"],
       signal: options.signal,
     });
