@@ -662,21 +662,16 @@ let
     # Master cycle list for Ctrl+P / Shift+Ctrl+P. Seeded into
     # ~/.pi/agent/settings.json -> enabledModels by
     # home/services/pi-models.nix on the first activation that finds
-    # the field unset. Activation maintains the full WebAI wildcard; other
-    # provider scopes remain editable through pi's /scoped-models UI.
+    # the field unset. Activation maintains the full WebAI wildcard and
+    # strips retired direct `anthropic/*` entries; other provider scopes
+    # remain editable through pi's /scoped-models UI.
     #
-    # Provider/id qualification is mandatory here: `claude-opus-4-7`
-    # exists both as a built-in Anthropic model AND as a route on the
-    # corporate LiteLLM gateway, so we have to be explicit about which
-    # path each cycle slot takes. Anthropic models go direct via
-    # ANTHROPIC_API_KEY (fish-exported from /run/secrets); the LiteLLM
-    # wildcard includes the complete shared WebAI catalog. The local wildcard
-    # selects Qwen3.6 on the workstation and Bonsai 2 on VM hosts using mac-work.
-    services.piModels.enabledModels = [
-      "anthropic/claude-opus-4-7"
-    ]
-    ++ lib.optionals (!personalOnly && (!isServer || isCloudAgent)) [ "litellm/*" ]
-    ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
+    # The LiteLLM wildcard includes the complete shared WebAI catalog.
+    # The local wildcard selects Qwen3.6 on the workstation and Bonsai 2
+    # on VM hosts using mac-work.
+    services.piModels.enabledModels =
+      lib.optionals (!personalOnly && (!isServer || isCloudAgent)) [ "litellm/*" ]
+      ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
 
     services.piModels.defaultModel = lib.mkIf (
       !personalOnly && (!isServer || isCloudAgent)
@@ -703,6 +698,17 @@ let
       Never estimate time, hours, effort, or duration. If asked, refuse and
       offer concrete scope instead (files touched, comparable prior work,
       decision points, unknowns).
+
+      # Pi subagents (`pi -p`)
+
+      `pi -p` buffers stdout until the final turn finishes. Slow reasoning models
+      such as `litellm/gemini-4-carbon` often spend several minutes across
+      multi-turn reviews, so a silent bash timeout is not an extension hang:
+      - Pass an explicit bash `timeout` of at least `600` seconds for multi-file
+        `gemini-4-carbon` reviews (or pair `--thinking low`/`medium` with a bounded
+        read/search scope when you need faster turnaround).
+      - Use `--mode json` when you need live per-turn progress or want to diagnose
+        whether a subagent is still making tool calls vs. stalled.
     ''
     + lib.optionalString isLinux (import ./browser-instructions.nix);
 

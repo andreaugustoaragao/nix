@@ -22,6 +22,9 @@ KNOWN_PRIOR_LOCAL_SEED_LISTS = {
         (("anthropic/claude-opus-4-7", "litellm/*"), ()),
         (("anthropic/claude-opus-4-7",), ("litellm/*",)),
         (("anthropic/claude-opus-4-7",), ()),
+        (("litellm/*",), ()),
+        ((), ("litellm/*",)),
+        ((), ()),
     )
 }
 
@@ -134,6 +137,13 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
             for x in enabled
         ]
     managed_scopes, uncertain_scopes = [], []
+    if (
+        not any(model_of(x).startswith("anthropic/") for x in desired["enabledModels"])
+        and isinstance(settings.get("enabledModels"), list)
+    ):
+        settings["enabledModels"] = [
+            x for x in settings["enabledModels"] if not model_of(x).startswith("anthropic/")
+        ]
     if "litellm/*" in desired["enabledModels"] and isinstance(settings.get("enabledModels"), list):
         settings["enabledModels"] = [x for x in settings["enabledModels"] if not model_of(x).startswith("litellm/")] + ["litellm/*"]
         managed_scopes.append("litellm/*")

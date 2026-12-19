@@ -103,12 +103,11 @@ in
         selector). Written only on activations that find the field
         unset in settings.json. When this list contains litellm/*, activation
         keeps the full WebAI scope enabled and preserves other provider scopes.
-        Otherwise subsequent edits via pi's /scoped-models UI survive rebuilds.
+        Retired `anthropic/*` entries are stripped when absent from this list;
+        otherwise subsequent edits via pi's /scoped-models UI survive rebuilds.
 
         Use qualified `provider/id` patterns to be unambiguous when
-        the same model id exists on multiple providers (e.g.,
-        `anthropic/claude-opus-4-7` vs the corporate gateway's
-        `claude-opus-4-7`).
+        the same model id exists on multiple providers.
       '';
     };
 
@@ -183,6 +182,7 @@ in
     lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
         --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/pi-models.sha256"} \
+        --store ${./pi-models-configure.py} \
         --store ${modelsTemplate} \
         --store ${knownLegacy} \
         ${secretFlags} \

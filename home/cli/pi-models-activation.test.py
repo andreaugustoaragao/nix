@@ -37,8 +37,7 @@ def desired(local=False, cloud=False):
     return dict(providers={**({'llama-cpp': LOCAL_PROVIDER} if local else {}),
                            **({'litellm': CLOUD_PROVIDER} if cloud else {})},
                 defaultModel=CLOUD if cloud else None,
-                enabledModels=(['anthropic/claude-opus-4-7'] + (['litellm/*'] if cloud else [])
-                               + ([LOCAL] if local else [])) if local or cloud else [],
+                enabledModels=(['litellm/*'] if cloud else []) + ([LOCAL] if local else []),
                 modelThinkingLevels={CLOUD: 'high'} if cloud else {})
 
 
@@ -108,7 +107,7 @@ class Reconciliation(unittest.TestCase):
         models, settings, receipt, stderr = self.f.run(desired())
         self.assertIsNone(models)
         self.assertEqual(settings, dict(defaultProvider='llama-cpp', defaultModel='user-model',
-                                       enabledModels=['anthropic/claude-opus-4-7']))
+                                       enabledModels=[]))
         self.assertEqual(receipt['managedScopes'], [])
         self.assertEqual(stderr, '')
 
@@ -191,7 +190,7 @@ class Reconciliation(unittest.TestCase):
                     self.assertEqual(stderr, '')
                 models, settings, receipt, stderr = f.run(desired(cloud=True))
                 self.assertEqual(models, {'providers': {'litellm': CLOUD_PROVIDER}})
-                self.assertEqual(settings['enabledModels'], ['anthropic/claude-opus-4-7', 'litellm/*'])
+                self.assertEqual(settings['enabledModels'], ['litellm/*'])
                 self.assertNotIn(LOCAL, receipt['managedScopes'])
                 self.assertEqual(stderr, '')
 
@@ -214,6 +213,31 @@ class Reconciliation(unittest.TestCase):
                 self.assertEqual(receipt['unestablishedScopes'], [LOCAL])
                 self.assertIn('preserving unestablished scope', stderr)
                 self.assertEqual(f.receipt.stat().st_mode & 0o777, 0o600)
+
+    def test_11_retires_anthropic_scopes(self):
+        self.f.seed(
+            {'litellm': CLOUD_PROVIDER, 'llama-cpp': LOCAL_PROVIDER},
+            {
+                'enabledModels': [
+                    'anthropic/claude-opus-4-7',
+                    LOCAL,
+                    'anthropic/claude-opus-4-8',
+                    dict(model='anthropic/claude-sonnet-4-5', thinkingLevel='high'),
+                    'custom/model',
+                    'litellm/*',
+                ],
+                'theme': 'user',
+            },
+        )
+        for run in range(2):
+            models, settings, receipt, stderr = self.f.run(desired(local=True, cloud=True))
+            self.assertEqual(models, {'providers': desired(local=True, cloud=True)['providers']})
+            self.assertEqual(settings['enabledModels'], [LOCAL, 'custom/model', 'litellm/*'])
+            self.assertEqual(settings['theme'], 'user')
+            if run == 0:
+                self.assertIn('recording unestablished scope', stderr)
+            else:
+                self.assertEqual(stderr, '')
 
 
 if __name__ == '__main__':

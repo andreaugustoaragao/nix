@@ -203,6 +203,17 @@ assert lib.assertMsg
 assert lib.assertMsg (
   same cloudProviders && same (home: home.services.piModels.defaultModel)
 ) "VM, workstation and worker must share cloud models and defaults.";
+assert lib.assertMsg (lib.all
+  (
+    home:
+    let
+      inherit (home.services.piModels) defaultModel enabledModels;
+    in
+    (defaultModel == null || !(lib.hasPrefix "anthropic/" defaultModel))
+    && lib.all (scope: !(lib.hasPrefix "anthropic/" scope)) enabledModels
+  )
+  (homes ++ [ darwinHome ])
+) "Pi model scopes and defaults must not reference retired anthropic/* entries.";
 assert lib.assertMsg (lib.all (
   home:
   home.services.piModels.defaultModel == "litellm/gemini-4-neon"

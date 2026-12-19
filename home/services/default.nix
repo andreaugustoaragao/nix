@@ -27,11 +27,8 @@
     # litellm secrets provisioned).
     ./pi-models.nix
 
-    # LiteLLM gateway provider (gpt-5.5, gpt-5.4, gemini-2.5-pro,
-    # gemini-2.5-flash). Anthropic traffic deliberately stays off this
-    # provider — see home/cli/pi.nix for the cycle composition
-    # rationale. Degrades gracefully if /run/secrets/litellm_*
-    # is missing.
+    # Corporate LiteLLM / WebAI gateway provider (`litellm-models.json`).
+    # Degrades gracefully if /run/secrets/litellm_* is missing.
   ]
   ++ lib.optionals (!personalOnly && !isServer) [ ./litellm.nix ]
   ++ lib.optionals (!isDarwinHost && !isServer) [
