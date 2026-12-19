@@ -835,3 +835,34 @@ test("real Pi loadExtensions loads subagent directory extension with zero spawns
 		syncBuiltinESMExports();
 	}
 });
+
+test("guardrail: every Pi extension tool using TUI overlays or widgets is listed in EXCLUDED_CHILD_TOOLS", () => {
+	const extensionsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+	const excluded = new Set<string>(types.EXCLUDED_CHILD_TOOLS);
+	const discoveredInteractiveTools: string[] = [];
+
+	const scanDir = (dir: string) => {
+		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (entry.name === "node_modules" || entry.name === "lib") continue;
+				scanDir(full);
+				continue;
+			}
+			if (!entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) continue;
+			const src = fs.readFileSync(full, "utf8");
+			if (!/\bui\.(custom|setWidget)(?:<[^>]*>)?\s*\(/.test(src)) continue;
+			for (const match of src.matchAll(/\bregisterTool(?:<[^>]*>)?\s*\(\s*\{[\s\S]{0,240}?\bname\s*:\s*["']([^"']+)["']/g)) {
+				const toolName = match[1]!;
+				discoveredInteractiveTools.push(toolName);
+				assert.ok(
+					excluded.has(toolName),
+					`Interactive TUI tool "${toolName}" in ${path.relative(extensionsRoot, full)} must be listed in EXCLUDED_CHILD_TOOLS`,
+				);
+			}
+		}
+	};
+
+	scanDir(extensionsRoot);
+	assert.deepEqual(discoveredInteractiveTools.sort(), ["elevate", "gpg_unlock", "subagent", "work_plan"]);
+});
