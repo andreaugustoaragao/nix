@@ -750,6 +750,98 @@ test("extension renders unified 2-row HUD, tracks live theme switches, handles c
 	handlers.get("session_shutdown")?.({}, ctx);
 });
 
+test("safeHudColumns reserves integer CSI 16 t quantization margin and CSI 14 t refines exact sub-pixel cell size", () => {
+	assert.deepEqual(extensionMod.parseWindowPixelSizeReport("\x1b[4;1155;2005t"), {
+		widthPx: 2005,
+		heightPx: 1155,
+	});
+	assert.equal(extensionMod.parseWindowPixelSizeReport("hello"), undefined);
+	assert.equal(extensionMod.parseWindowPixelSizeReport("\x1b[4;0;2005t"), undefined);
+
+	// Without CSI 14 t, reserve quantization margin so integer CSI 16 t cannot crop the right edge.
+	const safe150 = extensionMod.safeHudColumns(150, { widthPx: 14, heightPx: 33 }, false);
+	assert.ok(safe150 >= 140 && safe150 <= 144, `expected safe150 in [140, 144], got ${safe150}`);
+	// With CSI 14 t exact fractional cell dimensions, fill the full column budget flush.
+	assert.equal(extensionMod.safeHudColumns(150, { widthPx: 13.367, heightPx: 33 }, true), 150);
+
+	// Live extension CSI 14 t flow: consumes report, updates cell dimensions, and emits full c=150,r=2.
+	const handlers = new Map<string, (...args: unknown[]) => unknown>();
+	let inputListener: ((data: string) => { consume?: boolean } | undefined) | undefined;
+	let installedFactory:
+		| ((tui: unknown, theme: Theme, data: unknown) => {
+				render(w: number): string[];
+				dispose?(): void;
+		  })
+		| undefined;
+	const pi = {
+		on: (event: string, fn: (...args: unknown[]) => unknown) => handlers.set(event, fn),
+		registerCommand: () => {},
+		appendEntry: () => {},
+		getSettings: () => ({ compaction: { enabled: true }, terminal: { showImages: true }, images: { blockImages: false } }),
+		getThinkingLevel: () => "high",
+	};
+	extensionMod.default(pi as never);
+
+	const ctx = {
+		mode: "tui",
+		model: sampleModel,
+		getContextUsage: () => ({ tokens: 93_600, contextWindow: 200_000, percent: 46.8 }),
+		sessionManager: {
+			getCwd: () => process.cwd(),
+			getSessionId: () => "s-csi14",
+			getLeafId: () => "l-csi14",
+			getSessionName: () => undefined,
+			getEntries: () => [],
+		},
+		ui: {
+			setFooter: (factory: typeof installedFactory) => {
+				installedFactory = factory;
+			},
+			notify: () => {},
+			onTerminalInput: (fn: typeof inputListener) => {
+				inputListener = fn;
+				return () => {
+					inputListener = undefined;
+				};
+			},
+		},
+	};
+	const footerData = {
+		getGitBranch: () => "main",
+		onBranchChange: () => () => {},
+		getExtensionStatuses: () => new Map(),
+		getAvailableProviderCount: () => 1,
+	};
+
+	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+	setCellDimensions({ widthPx: 14, heightPx: 33 });
+	handlers.get("session_start")?.({}, ctx);
+	const writes: string[] = [];
+	let renders = 0;
+	const hud = installedFactory!(
+		{ requestRender: () => renders++, terminal: { columns: 150, rows: 35, write: (s: string) => writes.push(s) } },
+		makeTheme("gruvbox-dark"),
+		footerData,
+	);
+	assert.deepEqual(writes, ["\x1b[14t"]);
+
+	// Before CSI 14 t reply, HUD uses conservative column count (< 150) to prevent right-edge cropping.
+	const beforeSeq = hud.render(150)[0]!;
+	const beforeCols = Number.parseInt(/,c=(\d+),/.exec(beforeSeq)?.[1] ?? "0", 10);
+	assert.ok(beforeCols >= 140 && beforeCols <= 144, `expected conservative c in [140, 144], got ${beforeCols}`);
+
+	// Once CSI 14 t replies with exact pixel area (2005x1155 -> 13.367x33), HUD fills full c=150 flush.
+	assert.deepEqual(inputListener?.("\x1b[4;1155;2005t"), { consume: true });
+	assert.equal(renders, 1);
+	const afterSeq = hud.render(150)[0]!;
+	assert.match(afterSeq, /,c=150,r=2,/);
+	assert.equal(inputListener?.("normal-key"), undefined);
+
+	hud.dispose?.();
+	assert.equal(inputListener, undefined);
+	setCellDimensions({ widthPx: 10, heightPx: 20 });
+});
+
 test("extractStreamCost, extractHeaderCost, and persisted cost entries", () => {
 	assert.equal(extractStreamCost({ usage: { cost: 0.0042 } }), 0.0042);
 	assert.equal(extractStreamCost({ response: { usage: { cost: 0.000066 } } }), 0.000066);

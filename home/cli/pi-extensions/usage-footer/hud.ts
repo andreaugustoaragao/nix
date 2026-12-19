@@ -570,8 +570,8 @@ export function renderHudCanvas(
 ): RenderedHudCanvas | undefined {
 	if (cols < 12) return undefined;
 	const rows = 2;
-	const nativeW = Math.max(64, cols * cell.widthPx);
-	const nativeH = Math.max(24, rows * cell.heightPx);
+	const nativeW = Math.max(64, Math.round(cols * cell.widthPx));
+	const nativeH = Math.max(24, Math.round(rows * cell.heightPx));
 	// 2x supersample standard-DPI terminals up to 240 cols (4800px) so ultrawides stay sharp.
 	const ss = nativeH < 84 && nativeW * 2 <= 4800 ? 2 : 1;
 	const widthPx = nativeW * ss;

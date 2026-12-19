@@ -18,9 +18,11 @@ import {
 	getCellDimensions,
 	hyperlink,
 	renderImage,
+	setCellDimensions,
 	stripTerminalSequences,
 	truncateToWidth,
 	visibleWidth,
+	type CellDimensions,
 	type TUI,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
@@ -51,6 +53,35 @@ import {
 } from "./telemetry.ts";
 
 export type FooterMode = "hud" | "text" | "native";
+
+/**
+ * Compute the safe column budget for the Kitty HUD image.
+ *
+ * When `exact` is true (sub-pixel cell dimensions derived from `CSI 14 t`),
+ * the PNG matches the terminal's true GPU grid and fills `width` columns flush.
+ * Otherwise, integer `CSI 16 t` rounding (up to ±0.5 px per axis on fractional-DPI
+ * displays) can make a height-fitted `r=2` image 3–5% wider than `width` columns;
+ * reserving that quantization margin prevents right-edge cropping without distorting
+ * the aspect ratio.
+ */
+export function safeHudColumns(width: number, cell: CellDimensions, exact: boolean): number {
+	if (exact || width < 20) return width;
+	const w = Math.max(4, cell.widthPx);
+	const h = Math.max(8, cell.heightPx);
+	const worstRatio = ((w - 0.5) / (h + 0.5)) / (w / h);
+	const factor = Math.max(0.94, Math.min(0.96, worstRatio));
+	return Math.max(12, Math.floor(width * factor));
+}
+
+/** Parse a `CSI 14 t` window pixel dimension reply (`ESC [ 4 ; heightPx ; widthPx t`). */
+export function parseWindowPixelSizeReport(data: string): { widthPx: number; heightPx: number } | undefined {
+	const match = data.match(/^\x1b\[4;(\d+);(\d+)t$/);
+	if (!match) return undefined;
+	const heightPx = Number.parseInt(match[1]!, 10);
+	const widthPx = Number.parseInt(match[2]!, 10);
+	if (widthPx <= 0 || heightPx <= 0) return undefined;
+	return { widthPx, heightPx };
+}
 
 const CHARS_PER_TOKEN = 4;
 const STREAM_THROTTLE_MS = 250;
@@ -445,8 +476,49 @@ export default function (pi: ExtensionAPI) {
 			let lastViewportWidth = 0;
 			let lastViewportRows = 0;
 			let lastCellQueryAt = 0;
+			let exactCell: CellDimensions | undefined;
 
-			// Re-query terminal cell pixel dimensions (CSI 16 t) on resize / font-size
+			// Query exact sub-pixel cell aspect via CSI 14 t (window pixel area / grid size)
+			// alongside CSI 16 t so fractional-DPI terminals (e.g. 1.5x Wayland) never crop
+			// the right edge of the Kitty HUD due to integer cell-size rounding.
+			const hasTermInput = typeof ctx.ui.onTerminalInput === "function";
+			const unsubTermInput = hasTermInput
+				? ctx.ui.onTerminalInput((input: string) => {
+						const report = parseWindowPixelSizeReport(input);
+						if (!report) return undefined;
+						const termCols = tui.terminal?.columns ?? lastViewportWidth;
+						const termRows = tui.terminal?.rows ?? lastViewportRows;
+						if (termCols > 0 && termRows > 0) {
+							const cur = getCellDimensions();
+							const exactW = report.widthPx / termCols;
+							const exactH = report.heightPx / termRows;
+							if (
+								exactW >= 4 &&
+								exactW <= 64 &&
+								exactH >= 8 &&
+								exactH <= 128 &&
+								exactW >= cur.widthPx * 0.6 &&
+								exactW <= cur.widthPx * 1.6 &&
+								exactH >= cur.heightPx * 0.6 &&
+								exactH <= cur.heightPx * 1.6
+							) {
+								exactCell = { widthPx: exactW, heightPx: exactH };
+								setCellDimensions(exactCell);
+								hudCache = undefined;
+								tui.requestRender();
+							}
+						}
+						return { consume: true };
+					})
+				: undefined;
+
+			const queryWindowPixelSize = () => {
+				if (mode !== "hud" || !canUseKittyImages() || !hasTermInput) return;
+				const writer = tui.terminal?.write;
+				if (typeof writer === "function") writer.call(tui.terminal, "\x1b[14t");
+			};
+
+			// Re-query terminal cell pixel dimensions (CSI 16 t + CSI 14 t) on resize / font-size
 			// zoom because pi-tui only sends the query once on startup.
 			const refreshCellSize = () => {
 				if (mode !== "hud" || !canUseKittyImages()) return;
@@ -455,9 +527,10 @@ export default function (pi: ExtensionAPI) {
 				const now = Date.now();
 				if (now - lastCellQueryAt < CELL_QUERY_THROTTLE_MS) return;
 				lastCellQueryAt = now;
-				writer.call(tui.terminal, "\x1b[16t");
+				writer.call(tui.terminal, hasTermInput ? "\x1b[16t\x1b[14t" : "\x1b[16t");
 			};
 			process.stdout.on("resize", refreshCellSize);
+			queryWindowPixelSize();
 
 			const getCachedMetrics = (currentCtx: ExtensionContext) => {
 				const session = currentCtx.sessionManager;
@@ -487,6 +560,7 @@ export default function (pi: ExtensionAPI) {
 			return {
 				dispose() {
 					unsubBranch();
+					unsubTermInput?.();
 					process.stdout.off("resize", refreshCellSize);
 					if (activeTui === tui) {
 						activeTui = undefined;
@@ -533,14 +607,19 @@ export default function (pi: ExtensionAPI) {
 					lastViewportRows = termRows;
 
 					const cell = getCellDimensions();
-					const cacheKey = snapshotCacheKey(width, cell, snapshot);
+					const hasExactCell =
+						exactCell !== undefined &&
+						Math.abs(cell.widthPx - exactCell.widthPx) < 1e-4 &&
+						Math.abs(cell.heightPx - exactCell.heightPx) < 1e-4;
+					const hudCols = safeHudColumns(width, cell, hasExactCell);
+					const cacheKey = snapshotCacheKey(hudCols, cell, snapshot);
 					if (
 						!hudCache ||
 						hudCache.key !== cacheKey ||
 						hudCache.colors !== theme.colors ||
 						hudCache.appearance !== theme.appearance
 					) {
-						const rendered = renderHudCanvas(width, cell, theme, snapshot);
+						const rendered = renderHudCanvas(hudCols, cell, theme, snapshot);
 						const image =
 							rendered &&
 							renderImage(rendered.pngBase64, rendered, {
