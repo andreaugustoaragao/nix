@@ -754,7 +754,9 @@ let
       `bash`. It streams live progress in the dock above the editor (press
       `Alt+A` or run `/subagents` to inspect full tool timelines and cancel
       individual runs) and supports single, parallel (`tasks`, up to 8 tasks /
-      4 concurrent), and sequential (`chain` with `{previous}`) modes:
+      4 concurrent), sequential (`chain` with `{previous}`), and async
+      (`background: true`, managed via `action: "status" | "wait" | "cancel"`)
+      modes:
       - Named Agent Profiles: `scout` (read-only codebase recon), `reviewer`
         (read-only diff/architecture review), `researcher` (web/docs/NixOS),
         `worker` (full coding tools), or omit `agent` for an ad-hoc run.

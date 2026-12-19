@@ -9,6 +9,7 @@ import { formatReadLineRange } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 
 export const DOCK_WIDGET_KEY = "subagent:dock:v1";
+export const BG_RESULT_MESSAGE_TYPE = "subagent:bg:v1";
 export const COST_ENTRY_TYPE = "usage-footer:cost:v1";
 export const DEPTH_ENV_VAR = "PI_SUBAGENT_DEPTH";
 
@@ -90,6 +91,7 @@ export interface SubagentRunSummary {
 	model?: string;
 	thinking?: ThinkingLevel;
 	mcp: boolean;
+	background?: boolean;
 	step?: number;
 	status: RunStatus;
 	startedAt: number;
@@ -119,6 +121,8 @@ export interface LiveSubagentRun extends SubagentRunSummary {
 export interface SubagentDetails {
 	mode: RunMode;
 	runs: SubagentRunSummary[];
+	background?: boolean;
+	action?: "status" | "wait" | "cancel";
 }
 
 export function emptyUsage(): UsageStats {
@@ -322,6 +326,7 @@ export function toRunSummary(run: LiveSubagentRun | SubagentRunSummary, textCap 
 		model: run.model,
 		thinking: run.thinking,
 		mcp: run.mcp,
+		background: run.background,
 		step: run.step,
 		status: run.status,
 		startedAt: run.startedAt,

@@ -54,8 +54,9 @@ export function statusGlyph(status: RunStatus, frameIndex = 0): { glyph: string;
 	}
 }
 
-export function displayRunName(run: Pick<LiveSubagentRun, "agent" | "label">): string {
-	return run.label ? `${run.agent}:${run.label}` : run.agent;
+export function displayRunName(run: Pick<LiveSubagentRun, "agent" | "label" | "background">): string {
+	const base = run.label ? `${run.agent}:${run.label}` : run.agent;
+	return run.background ? `${base}[bg]` : base;
 }
 
 function padRight(text: string, width: number): string {

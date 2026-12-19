@@ -32,6 +32,7 @@ import {
 	startDemoBatch,
 } from "./ui.ts";
 import {
+	BG_RESULT_MESSAGE_TYPE,
 	COST_ENTRY_TYPE,
 	DEFAULT_TIMEOUT_SEC,
 	DOCK_WIDGET_KEY,
@@ -132,6 +133,23 @@ const SubagentParamsSchema = Type.Object({
 			description: "Chain mode: run steps sequentially; `{previous}` in a step's task is replaced with the prior step's output.",
 		}),
 	),
+	background: Type.Optional(
+		Type.Boolean({
+			description:
+				"Run asynchronously in the background and return run ID(s) immediately; completion results are delivered automatically as a follow-up message (or wait explicitly via `action: 'wait'`).",
+		}),
+	),
+	action: Type.Optional(
+		StringEnum(["status", "wait", "cancel"] as const, {
+			description:
+				"Manage background Subagent Runs: 'status' lists runs, 'wait' blocks until target runIds (or all active background runs) finish, 'cancel' aborts target runIds (or all active runs).",
+		}),
+	),
+	runIds: Type.Optional(
+		Type.Array(Type.Integer({ minimum: 1 }), {
+			description: "Run IDs to target with `action` ('status' | 'wait' | 'cancel'). Omit to target all active background runs.",
+		}),
+	),
 	agentScope: Type.Optional(
 		StringEnum(["both", "user", "project"] as const, {
 			description: "Where to discover Agent Profiles: 'both' (default, user + trusted project), 'user', or 'project'.",
@@ -161,6 +179,8 @@ export class SubagentStore {
 	private runs: LiveSubagentRun[] = [];
 	private nextId = 1;
 	private readonly listeners = new Set<() => void>();
+	private readonly backgroundPromises = new Map<number, Promise<void>>();
+	private readonly collectedRunIds = new Set<number>();
 	private stopDemo: (() => void) | undefined;
 
 	allocateId(): number {
@@ -182,12 +202,45 @@ export class SubagentStore {
 		this.notify();
 	}
 
+	trackBackground(ids: readonly number[], promise: Promise<void>): void {
+		const tracked = promise.finally(() => {
+			for (const id of ids) this.backgroundPromises.delete(id);
+		});
+		for (const id of ids) {
+			this.backgroundPromises.set(id, tracked);
+		}
+	}
+
+	getBackgroundPromise(id: number): Promise<void> | undefined {
+		return this.backgroundPromises.get(id);
+	}
+
+	markCollected(ids: readonly number[]): void {
+		for (const id of ids) this.collectedRunIds.add(id);
+	}
+
+	unmarkCollected(ids: readonly number[]): void {
+		for (const id of ids) this.collectedRunIds.delete(id);
+	}
+
+	isCollected(id: number): boolean {
+		return this.collectedRunIds.has(id);
+	}
+
+	getById(id: number): LiveSubagentRun | undefined {
+		return this.runs.find((r) => r.id === id);
+	}
+
 	getAll(): readonly LiveSubagentRun[] {
 		return this.runs;
 	}
 
 	getActive(): readonly LiveSubagentRun[] {
 		return this.runs.filter((r) => !isTerminalStatus(r.status));
+	}
+
+	getActiveBackground(): readonly LiveSubagentRun[] {
+		return this.runs.filter((r) => r.background && !isTerminalStatus(r.status));
 	}
 
 	cancelRun(id: number): boolean {
@@ -239,28 +292,41 @@ export class SubagentStore {
 	reconstructFromBranch(entries: readonly SessionEntry[]): void {
 		// Preserve any currently active live runs; replace settled history with branch entries.
 		const active = this.runs.filter((r) => !isTerminalStatus(r.status) && !r.demo);
-		const restored: LiveSubagentRun[] = [];
+		const byId = new Map<number, LiveSubagentRun>();
 		let maxId = 0;
 
-		for (const entry of entries) {
-			if (entry.type !== "message") continue;
-			const msg = entry.message as { role?: string; toolName?: string; details?: unknown };
-			if (msg.role !== "toolResult" || msg.toolName !== "subagent") continue;
-			const details = msg.details as Partial<SubagentDetails> | undefined;
-			if (!details || !Array.isArray(details.runs)) continue;
+		const ingestDetails = (rawDetails: unknown) => {
+			const details = rawDetails as Partial<SubagentDetails> | undefined;
+			if (!details || !Array.isArray(details.runs)) return;
 			for (const raw of details.runs) {
 				if (!raw || typeof raw !== "object" || typeof raw.id !== "number") continue;
 				const summary = raw as SubagentRunSummary;
-				restored.push(summaryToLiveRun(summary));
+				// Later entries (e.g. background completion message) supersede earlier launch stubs.
+				byId.set(summary.id, summaryToLiveRun(summary));
 				if (summary.id > maxId) maxId = summary.id;
+			}
+		};
+
+		for (const entry of entries) {
+			if (entry.type === "message") {
+				const msg = entry.message as { role?: string; toolName?: string; details?: unknown };
+				if (msg.role === "toolResult" && msg.toolName === "subagent") {
+					ingestDetails(msg.details);
+				}
+			} else if (entry.type === "custom_message") {
+				const custom = entry as { customType?: string; details?: unknown };
+				if (custom.customType === BG_RESULT_MESSAGE_TYPE) {
+					ingestDetails(custom.details);
+				}
 			}
 		}
 
 		for (const run of active) {
+			byId.set(run.id, run);
 			if (run.id > maxId) maxId = run.id;
 		}
 
-		this.runs = [...restored, ...active];
+		this.runs = Array.from(byId.values()).sort((a, b) => a.id - b.id);
 		this.nextId = Math.max(this.nextId, maxId + 1);
 		this.notify();
 	}
@@ -314,6 +380,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 		let inspectorOpen = false;
 		let closeInspector: (() => void) | undefined;
 		let latestCtx: ExtensionContext | undefined;
+		let shuttingDown = false;
 
 		const stopDockTick = () => {
 			if (dockTick) {
@@ -404,6 +471,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 		store.subscribe(() => syncDock());
 
 		pi.on("session_start", (_event, ctx) => {
+			shuttingDown = false;
 			latestCtx = ctx;
 			store.reconstructFromBranch(ctx.sessionManager.getBranch());
 			syncDock(ctx);
@@ -416,6 +484,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 		});
 
 		pi.on("session_shutdown", (_event, ctx) => {
+			shuttingDown = true;
 			stopDockTick();
 			closeInspector?.();
 			store.cancelAll();
@@ -426,6 +495,15 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			dockRedraw = undefined;
 			latestCtx = undefined;
 		});
+
+		if (typeof pi.registerMessageRenderer === "function") {
+			pi.registerMessageRenderer<SubagentDetails>(BG_RESULT_MESSAGE_TYPE, (message, { expanded }, theme) => {
+				const fallback = typeof message.content === "string" ? message.content : "Background subagent finished";
+				const runs = message.details?.runs ?? [];
+				const isError = runs.length > 0 && runs.every((r) => r.status !== "done");
+				return renderSubagentResult(message.details, fallback, expanded, isError, theme, 1);
+			});
+		}
 
 		pi.registerShortcut("alt+a", {
 			description: "Open Subagent Inspector overlay",
@@ -540,6 +618,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			taskText: string,
 			ctx: ExtensionContext,
 			step?: number,
+			background = false,
 		): { run: LiveSubagentRun; spec: ResolvedRunSpec } => {
 			const { item, effectiveCwd, profile, untrustedCwd } = prepared;
 			const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
@@ -572,6 +651,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				model,
 				thinking,
 				mcp,
+				background: background || undefined,
 				step,
 				status: "queued",
 				phase: "queued",
@@ -618,36 +698,89 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			}
 		};
 
+		const deliverBackgroundResult = (mode: RunMode, runs: readonly LiveSubagentRun[], text: string) => {
+			if (shuttingDown) return;
+			// Skip follow-up delivery if the parent already awaited/collected these runs via `action: "wait"`.
+			const allCollected =
+				mode === "chain"
+					? runs.some((r) => store.isCollected(r.id))
+					: runs.every((r) => store.isCollected(r.id));
+			if (allCollected) return;
+			pi.sendMessage(
+				{
+					customType: BG_RESULT_MESSAGE_TYPE,
+					content: text,
+					display: true,
+					details: { mode, runs: runs.map((r) => toRunSummary(r)), background: true } satisfies SubagentDetails,
+				},
+				{ triggerTurn: true, deliverAs: "followUp" },
+			);
+		};
+
+		const formatBatchResult = (mode: RunMode, runs: readonly LiveSubagentRun[], totalExpected = runs.length): {
+			text: string;
+			isError: boolean;
+		} => {
+			if (mode === "single") {
+				const run = runs[0]!;
+				return { text: formatRunOutputForParent(run), isError: run.status !== "done" };
+			}
+			if (mode === "parallel") {
+				const doneCount = runs.filter((r) => r.status === "done").length;
+				const summaryHeader = `Parallel subagents finished: ${doneCount}/${runs.length} succeeded.`;
+				const sections = runs.map((run, idx) =>
+					formatRunOutputForParent(
+						run,
+						`=== [${idx + 1}/${runs.length}] #${run.id} ${run.agent}${run.label ? ` (${run.label})` : ""} [${run.status}] ===`,
+					),
+				);
+				return {
+					text: `${summaryHeader}\n\n${sections.join("\n\n")}`,
+					isError: doneCount === 0,
+				};
+			}
+			const lastRun = runs[runs.length - 1]!;
+			const failed = lastRun.status !== "done" || runs.length < totalExpected;
+			return {
+				text: failed
+					? `Chain stopped at step ${runs.length}/${totalExpected} (#${lastRun.id} ${lastRun.agent}): ${lastRun.errorMessage ?? lastRun.status}\n\n${formatRunOutputForParent(lastRun)}`
+					: formatRunOutputForParent(lastRun),
+				isError: failed,
+			};
+		};
+
 		pi.registerTool<typeof SubagentParamsSchema, SubagentDetails>({
 			name: "subagent",
 			label: "Subagent",
 			description:
 				"Delegate work to isolated Pi subagents (separate context windows) with live progress visualization. " +
 				"Supports three mutually exclusive modes: single (`task`), parallel fan-out (`tasks`, up to 8 tasks / 4 concurrent), " +
-				"and sequential chain (`chain`, replacing `{previous}` with the prior step's output). " +
+				"and sequential chain (`chain`, replacing `{previous}` with the prior step's output), plus optional `background: true` " +
+				"(returns run IDs immediately and delivers results automatically as a follow-up message) and management via `action` ('status' | 'wait' | 'cancel'). " +
 				"Target a named Agent Profile (`scout`, `reviewer`, `researcher`, `worker`, or project `.pi/agents/*.md`) " +
 				"or omit `agent` for an ad-hoc Subagent Run with optional `model`, `thinking`, `tools`, `systemPrompt`, `cwd`, `mcp`, and `timeoutSec` overrides.",
 			promptSnippet:
-				"Delegate tasks to isolated subagents (single, parallel fan-out, or chain) with live progress dock & inspector (Alt+A)",
+				"Delegate tasks to isolated subagents (single, parallel, chain; sync or background) with live progress dock & inspector (Alt+A)",
 			promptGuidelines: [
 				"Use `subagent` instead of shelling out to `pi -p` via `bash`. Use `scout` for codebase recon, `reviewer` for diffs/reviews, `researcher` for web/docs/NixOS lookups, `worker` for isolated implementation, or omit `agent` for ad-hoc tasks.",
-				"Batch independent read-only investigations with `tasks` (parallel mode) to save wall-clock time.",
+				"Batch independent read-only investigations with `tasks` (parallel mode) to save wall-clock time. Use `background: true` when you want to continue other work while long reviews or research run, and `action: 'status' | 'wait' | 'cancel'` to manage them.",
 			],
 			parameters: SubagentParamsSchema,
 			async execute(_toolCallId, params, signal, onUpdate, ctx) {
 				latestCtx = ctx;
 
+				const hasAction = typeof params.action === "string" && params.action.length > 0;
 				const hasSingle = typeof params.task === "string" && params.task.trim().length > 0;
 				const hasParallel = Array.isArray(params.tasks) && params.tasks.length > 0;
 				const hasChain = Array.isArray(params.chain) && params.chain.length > 0;
-				const modeCount = Number(hasSingle) + Number(hasParallel) + Number(hasChain);
+				const modeCount = Number(hasAction) + Number(hasSingle) + Number(hasParallel) + Number(hasChain);
 
 				if (modeCount !== 1) {
 					return {
 						content: [
 							{
 								type: "text",
-								text: "Invalid subagent call: provide exactly one of `task` (single), `tasks` (parallel), or `chain` (sequential).",
+								text: "Invalid subagent call: provide exactly one of `task` (single), `tasks` (parallel), `chain` (sequential), or `action` ('status' | 'wait' | 'cancel').",
 							},
 						],
 						details: { mode: "single", runs: [] },
@@ -655,7 +788,116 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 					};
 				}
 
+				// Background management actions: status | wait | cancel
+				if (hasAction) {
+					const action = params.action as "status" | "wait" | "cancel";
+					const ids = params.runIds;
+					const resolveTargets = (): LiveSubagentRun[] => {
+						if (ids && ids.length > 0) {
+							return ids
+								.map((id) => store.getById(id))
+								.filter((r): r is LiveSubagentRun => Boolean(r));
+						}
+						return action === "status" ? [...store.getAll()] : [...store.getActiveBackground()];
+					};
+
+					if (action === "status") {
+						const targets = resolveTargets();
+						if (targets.length === 0) {
+							return {
+								content: [{ type: "text", text: "No matching Subagent Runs." }],
+								details: { mode: "parallel", runs: [], action },
+							};
+						}
+						const lines = targets.map(
+							(r) =>
+								`#${r.id} ${r.agent}${r.label ? `:${r.label}` : ""}${r.background ? " [bg]" : ""} [${r.status}] — ${r.currentAction} (${r.usage.turns}t, ${r.toolCount} tools)`,
+						);
+						return {
+							content: [{ type: "text", text: lines.join("\n") }],
+							details: { mode: targets.length === 1 ? "single" : "parallel", runs: targets.map((r) => toRunSummary(r)), action },
+						};
+					}
+
+					if (action === "cancel") {
+						const targets = ids && ids.length > 0 ? resolveTargets() : [...store.getActive()];
+						let cancelled = 0;
+						for (const run of targets) {
+							if (store.cancelRun(run.id)) cancelled++;
+						}
+						return {
+							content: [
+								{
+									type: "text",
+									text:
+										cancelled > 0
+											? `Cancelled ${cancelled} active subagent run${cancelled === 1 ? "" : "s"}.`
+											: "No matching active subagent runs to cancel.",
+								},
+							],
+							details: { mode: targets.length === 1 ? "single" : "parallel", runs: targets.map((r) => toRunSummary(r)), action },
+						};
+					}
+
+					// action === "wait"
+					const targets = resolveTargets();
+					if (targets.length === 0) {
+						return {
+							content: [{ type: "text", text: "No matching background subagent runs to wait for." }],
+							details: { mode: "parallel", runs: [], action },
+						};
+					}
+					const targetIds = targets.map((r) => r.id);
+					const pending = Array.from(
+						new Set(
+							targets
+								.map((r) => store.getBackgroundPromise(r.id))
+								.filter((p): p is Promise<void> => Boolean(p)),
+						),
+					);
+					// Claim collection BEFORE awaiting so completion callbacks don't fire a duplicate follow-up message.
+					store.markCollected(targetIds);
+					if (pending.length > 0) {
+						const waitAll = Promise.all(pending);
+						if (signal) {
+							if (signal.aborted) {
+								store.unmarkCollected(targets.filter((r) => !isTerminalStatus(r.status)).map((r) => r.id));
+								return {
+									content: [{ type: "text", text: "Wait interrupted (background runs continue running)." }],
+									details: { mode: targets.length === 1 ? "single" : "parallel", runs: targets.map((r) => toRunSummary(r)), action },
+								};
+							}
+							await new Promise<void>((resolve) => {
+								const onAbort = () => resolve();
+								signal.addEventListener("abort", onAbort, { once: true });
+								void waitAll.finally(() => {
+									signal.removeEventListener("abort", onAbort);
+									resolve();
+								});
+							});
+							if (signal.aborted) {
+								store.unmarkCollected(targets.filter((r) => !isTerminalStatus(r.status)).map((r) => r.id));
+								return {
+									content: [{ type: "text", text: "Wait interrupted (background runs continue running)." }],
+									details: { mode: targets.length === 1 ? "single" : "parallel", runs: targets.map((r) => toRunSummary(r)), action },
+								};
+							}
+						} else {
+							await waitAll;
+						}
+					}
+
+					const waitMode: RunMode = targets.length === 1 ? "single" : "parallel";
+					const formatted = formatBatchResult(waitMode, targets);
+					return {
+						content: [{ type: "text", text: formatted.text }],
+						details: { mode: waitMode, runs: targets.map((r) => toRunSummary(r)), background: true, action },
+						isError: formatted.isError,
+					};
+				}
+
 				const mode: RunMode = hasSingle ? "single" : hasParallel ? "parallel" : "chain";
+				const isBackground = params.background === true;
 				const rawItems: TaskItem[] = hasSingle
 					? [
 							{
@@ -718,6 +960,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 
 				const emitPartial = (runs: readonly LiveSubagentRun[]) => {
 					store.notify();
+					if (isBackground) return;
 					onUpdate?.({
 						content: [
 							{
@@ -732,64 +975,154 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				};
 
 				if (mode === "single") {
-					const { run, spec } = buildRunAndSpec(prepared[0]!, prepared[0]!.item.task, ctx);
+					const { run, spec } = buildRunAndSpec(prepared[0]!, prepared[0]!.item.task, ctx, undefined, isBackground);
 					store.add(run);
-					await executeChild(run, spec, {
-						signal,
-						env: options.env,
-						onEvent: () => emitPartial([run]),
-					});
-					recordRunCost(run);
-					store.notify();
+
+					const runJob = async () => {
+						await executeChild(run, spec, {
+							signal: isBackground ? undefined : signal,
+							env: options.env,
+							onEvent: () => emitPartial([run]),
+						});
+						recordRunCost(run);
+						store.notify();
+						if (isBackground) {
+							const formatted = formatBatchResult("single", [run]);
+							deliverBackgroundResult(
+								"single",
+								[run],
+								`Background subagent #${run.id} (${run.agent}) finished [${run.status}]:\n\n${formatted.text}`,
+							);
+						}
+					};
+
+					if (isBackground) {
+						const promise = runJob();
+						store.trackBackground([run.id], promise);
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Started background subagent #${run.id} (${run.agent}${run.label ? `:${run.label}` : ""}). Watch live in the dock / Alt+A; results will arrive automatically on completion (or call subagent with action='wait', runIds=[${run.id}]).`,
+								},
+							],
+							details: { mode, runs: [toRunSummary(run)], background: true },
+						};
+					}
+
+					await runJob();
+					const formatted = formatBatchResult("single", [run]);
 					return {
-						content: [{ type: "text", text: formatRunOutputForParent(run) }],
+						content: [{ type: "text", text: formatted.text }],
 						details: { mode, runs: [toRunSummary(run)] },
-						isError: run.status !== "done",
+						isError: formatted.isError,
 					};
 				}
 
 				if (mode === "parallel") {
-					const entries = prepared.map((p) => buildRunAndSpec(p, p.item.task, ctx));
+					const entries = prepared.map((p) => buildRunAndSpec(p, p.item.task, ctx, undefined, isBackground));
 					const runs = entries.map((e) => e.run);
 					for (const run of runs) store.add(run);
 					emitPartial(runs);
 
-					await mapWithConcurrency(entries, MAX_CONCURRENCY, async ({ run, spec }) => {
-						await executeChild(run, spec, {
-							signal,
-							env: options.env,
-							onEvent: () => emitPartial(runs),
+					const runJob = async () => {
+						await mapWithConcurrency(entries, MAX_CONCURRENCY, async ({ run, spec }) => {
+							await executeChild(run, spec, {
+								signal: isBackground ? undefined : signal,
+								env: options.env,
+								onEvent: () => emitPartial(runs),
+							});
+							recordRunCost(run);
+							store.notify();
+							return run;
 						});
-						recordRunCost(run);
-						store.notify();
-						return run;
-					});
+						if (isBackground) {
+							const formatted = formatBatchResult("parallel", runs);
+							deliverBackgroundResult("parallel", runs, formatted.text);
+						}
+					};
 
-					const doneCount = runs.filter((r) => r.status === "done").length;
-					const summaryHeader = `Parallel subagents finished: ${doneCount}/${runs.length} succeeded.`;
-					const sections = runs.map((run, idx) =>
-						formatRunOutputForParent(
-							run,
-							`=== [${idx + 1}/${runs.length}] #${run.id} ${run.agent}${run.label ? ` (${run.label})` : ""} [${run.status}] ===`,
-						),
-					);
+					if (isBackground) {
+						const ids = runs.map((r) => r.id);
+						const promise = runJob();
+						store.trackBackground(ids, promise);
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Started ${runs.length} background subagents (${runs.map((r) => `#${r.id} ${r.agent}`).join(", ")}). Watch live in the dock / Alt+A; results will arrive automatically on completion (or call subagent with action='wait', runIds=[${ids.join(", ")}]).`,
+								},
+							],
+							details: { mode, runs: runs.map((r) => toRunSummary(r)), background: true },
+						};
+					}
+
+					await runJob();
+					const formatted = formatBatchResult("parallel", runs);
 					return {
-						content: [{ type: "text", text: `${summaryHeader}\n\n${sections.join("\n\n")}` }],
+						content: [{ type: "text", text: formatted.text }],
 						details: { mode, runs: runs.map((r) => toRunSummary(r)) },
-						// Preserve partial parallel results without failing the whole tool call unless ALL runs failed.
-						isError: doneCount === 0,
+						isError: formatted.isError,
 					};
 				}
 
 				// Chain mode (sequential, fail-fast on first non-done step)
+				if (isBackground) {
+					// Pre-allocate step 1 run immediately so the dock & return payload have a concrete handle.
+					const first = buildRunAndSpec(prepared[0]!, prepared[0]!.item.task, ctx, 1, true);
+					const completedRuns: LiveSubagentRun[] = [first.run];
+					store.add(first.run);
+
+					const runChainBg = async () => {
+						let previousOutput = "";
+						for (let i = 0; i < prepared.length; i++) {
+							const current =
+								i === 0
+									? first
+									: buildRunAndSpec(
+											prepared[i]!,
+											substitutePrevious(prepared[i]!.item.task, previousOutput),
+											ctx,
+											i + 1,
+											true,
+										);
+							if (i > 0) {
+								completedRuns.push(current.run);
+								store.add(current.run);
+							}
+							await executeChild(current.run, current.spec, {
+								env: options.env,
+								onEvent: () => store.notify(),
+							});
+							recordRunCost(current.run);
+							store.notify();
+							if (current.run.status !== "done") break;
+							previousOutput = current.run.finalText.trim();
+						}
+						const formatted = formatBatchResult("chain", completedRuns, prepared.length);
+						deliverBackgroundResult("chain", completedRuns, formatted.text);
+					};
+
+					const promise = runChainBg();
+					store.trackBackground([first.run.id], promise);
+					return {
+						content: [
+							{
+								type: "text",
+								text: `Started background subagent chain (${prepared.length} steps, starting at #${first.run.id} ${first.run.agent}). Watch live in the dock / Alt+A; results will arrive automatically on completion (or call subagent with action='wait', runIds=[${first.run.id}]).`,
+							},
+						],
+						details: { mode, runs: [toRunSummary(first.run)], background: true },
+					};
+				}
+
 				const completedRuns: LiveSubagentRun[] = [];
 				let previousOutput = "";
-				let chainFailed = false;
 
 				for (let i = 0; i < prepared.length; i++) {
 					const p = prepared[i]!;
 					const stepTask = substitutePrevious(p.item.task, previousOutput);
-					const { run, spec } = buildRunAndSpec(p, stepTask, ctx, i + 1);
+					const { run, spec } = buildRunAndSpec(p, stepTask, ctx, i + 1, false);
 					completedRuns.push(run);
 					store.add(run);
 					emitPartial(completedRuns);
@@ -803,32 +1136,29 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 					store.notify();
 
 					if (run.status !== "done") {
-						chainFailed = true;
 						break;
 					}
 					previousOutput = run.finalText.trim();
 				}
 
-				const lastRun = completedRuns[completedRuns.length - 1]!;
-				const text = chainFailed
-					? `Chain stopped at step ${completedRuns.length}/${prepared.length} (#${lastRun.id} ${lastRun.agent}): ${lastRun.errorMessage ?? lastRun.status}\n\n${formatRunOutputForParent(lastRun)}`
-					: formatRunOutputForParent(lastRun);
-
+				const formatted = formatBatchResult("chain", completedRuns, prepared.length);
 				return {
-					content: [{ type: "text", text }],
+					content: [{ type: "text", text: formatted.text }],
 					details: { mode, runs: completedRuns.map((r) => toRunSummary(r)) },
-					isError: chainFailed,
+					isError: formatted.isError,
 				};
 			},
 			renderShell: "self",
 			renderCall(args, theme, ctx) {
 				// While the live dock is mounted above the editor, keep the transcript quiet.
 				if (dockMounted && !ctx.expanded) return { render: () => [], invalidate() {} };
-				const label = Array.isArray(args.tasks)
-					? `Subagent · parallel (${args.tasks.length})`
-					: Array.isArray(args.chain)
-						? `Subagent · chain (${args.chain.length})`
-						: `Subagent · ${args.agent ?? "adhoc"}`;
+				const label = args.action
+					? `Subagent · ${args.action}`
+					: Array.isArray(args.tasks)
+						? `Subagent · parallel (${args.tasks.length})${args.background ? " [bg]" : ""}`
+						: Array.isArray(args.chain)
+							? `Subagent · chain (${args.chain.length})${args.background ? " [bg]" : ""}`
+							: `Subagent · ${args.agent ?? "adhoc"}${args.background ? " [bg]" : ""}`;
 				return new Text(theme.fg("muted", label), ctx.outputPad, 0);
 			},
 			renderResult(result, options, theme, ctx) {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import cp from "node:child_process";
 import * as fs from "node:fs";
-import { registerHooks } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const modules = process.env.PI_EXTENSION_NODE_MODULES;
 if (modules) {
@@ -650,4 +651,187 @@ test("extension enforces depth-1 skip, parallel partial results, chain fail-fast
 	]);
 	assert.equal(store.getAll().length, 2);
 	assert.equal(store.getAll()[0]!.id, parRes.details.runs[0]!.id);
+});
+
+test("background mode launches async runs, delivers follow-up messages, and supports status/wait/cancel", async () => {
+	let toolDef: any;
+	const sentMessages: { message: any; options: any }[] = [];
+	const resolvers = new Map<number, () => void>();
+	let msgRendererRegistered = false;
+
+	const fakeApi: any = {
+		registerTool: (def: any) => {
+			toolDef = def;
+		},
+		registerCommand: () => {},
+		registerShortcut: () => {},
+		registerMessageRenderer: (type: string) => {
+			if (type === types.BG_RESULT_MESSAGE_TYPE) msgRendererRegistered = true;
+		},
+		on: () => {},
+		appendEntry: () => {},
+		sendMessage: (message: any, options: any) => sentMessages.push({ message, options }),
+		getThinkingLevel: () => "medium",
+	};
+
+	const fakeCtx: any = {
+		cwd: process.cwd(),
+		mode: "tui",
+		hasUI: true,
+		model: { provider: "litellm", id: "gemini-4-neon" },
+		isProjectTrusted: () => true,
+		sessionManager: { getBranch: () => [] },
+		ui: {
+			setWidget: () => {},
+			confirm: async () => true,
+			notify: () => {},
+			custom: async () => {},
+		},
+	};
+
+	const extension = extMod.createSubagentExtension({
+		env: {},
+		runProcess: async (run, spec) => {
+			run.status = "running";
+			run.phase = "thinking";
+			let aborted = false;
+			await new Promise<void>((resolve) => {
+				run.cancel = () => {
+					aborted = true;
+					resolve();
+				};
+				resolvers.set(run.id, resolve);
+			});
+			run.cancel = undefined;
+			run.endedAt = Date.now();
+			if (aborted) {
+				run.status = "aborted";
+				run.phase = "aborted";
+				run.errorMessage = "Cancelled";
+			} else {
+				run.status = "done";
+				run.phase = "done";
+				run.finalText = `bg-done:${spec.task}`;
+			}
+			return run;
+		},
+	});
+	extension(fakeApi);
+	assert.equal(msgRendererRegistered, true);
+
+	// 1. Background run delivers follow-up message automatically when not waited on
+	const launch1 = await toolDef.execute(
+		"bg-1",
+		{ task: "auto-deliver", background: true },
+		undefined,
+		undefined,
+		fakeCtx,
+	);
+	assert.equal(launch1.isError, undefined);
+	const id1 = launch1.details.runs[0].id;
+	assert.equal(launch1.details.background, true);
+
+	const status1 = await toolDef.execute("bg-status", { action: "status", runIds: [id1] }, undefined, undefined, fakeCtx);
+	assert.match(status1.content[0].text, /\[bg\] \[running\]/);
+
+	resolvers.get(id1)!();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(sentMessages.length, 1);
+	assert.equal(sentMessages[0]!.message.customType, types.BG_RESULT_MESSAGE_TYPE);
+	assert.equal(sentMessages[0]!.options.deliverAs, "followUp");
+	assert.equal(sentMessages[0]!.options.triggerTurn, true);
+	assert.match(sentMessages[0]!.message.content, /bg-done:auto-deliver/);
+
+	// 2. Background run awaited via action="wait" returns directly and suppresses duplicate follow-up
+	const launch2 = await toolDef.execute(
+		"bg-2",
+		{ task: "waited-task", background: true },
+		undefined,
+		undefined,
+		fakeCtx,
+	);
+	const id2 = launch2.details.runs[0].id;
+	const waitPromise = toolDef.execute("bg-wait", { action: "wait", runIds: [id2] }, undefined, undefined, fakeCtx);
+	setTimeout(() => resolvers.get(id2)!(), 15);
+	const waitRes = await waitPromise;
+	assert.equal(waitRes.isError, false);
+	assert.match(waitRes.content[0].text, /bg-done:waited-task/);
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(sentMessages.length, 1, "waited background run must not emit duplicate follow-up message");
+
+	// 3. Background run cancelled via action="cancel"
+	const launch3 = await toolDef.execute(
+		"bg-3",
+		{ task: "to-cancel", background: true },
+		undefined,
+		undefined,
+		fakeCtx,
+	);
+	const id3 = launch3.details.runs[0].id;
+	const cancelRes = await toolDef.execute("bg-cancel", { action: "cancel", runIds: [id3] }, undefined, undefined, fakeCtx);
+	assert.match(cancelRes.content[0].text, /Cancelled 1 active/);
+
+	// 4. Branch reconstruction deduplicates launch stub against custom_message completion
+	const store = new extMod.SubagentStore();
+	store.reconstructFromBranch([
+		{
+			type: "message",
+			id: "m1",
+			parentId: null,
+			timestamp: new Date().toISOString(),
+			message: {
+				role: "toolResult",
+				toolCallId: "bg-1",
+				toolName: "subagent",
+				content: [{ type: "text", text: "started" }],
+				details: launch1.details,
+				isError: false,
+				timestamp: Date.now(),
+			},
+		} as any,
+		{
+			type: "custom_message",
+			id: "m2",
+			parentId: "m1",
+			timestamp: new Date().toISOString(),
+			customType: types.BG_RESULT_MESSAGE_TYPE,
+			content: "finished",
+			display: true,
+			details: sentMessages[0]!.message.details,
+		} as any,
+	]);
+	assert.equal(store.getAll().length, 1);
+	assert.equal(store.getAll()[0]!.status, "done");
+	assert.equal(store.getAll()[0]!.finalText, "bg-done:auto-deliver");
+});
+
+test("real Pi loadExtensions loads subagent directory extension with zero spawns and registers tool/command/shortcut", async (t) => {
+	if (!modules) {
+		t.skip("PI_EXTENSION_NODE_MODULES not set");
+		return;
+	}
+	let spawns = 0;
+	const originalSpawn = cp.spawn;
+	(cp as any).spawn = () => {
+		spawns++;
+		throw new Error("Factory load must not spawn children");
+	};
+	syncBuiltinESMExports();
+	try {
+		const { loadExtensions } = await import(
+			pathToFileURL(path.join(modules, "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js")).href
+		);
+		const entryPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "index.ts");
+		const result = await loadExtensions([entryPath], process.cwd());
+		assert.deepEqual(result.errors, []);
+		assert.equal(result.extensions.length, 1);
+		const ext = result.extensions[0]!;
+		assert.equal(ext.tools.has("subagent"), true);
+		assert.equal(ext.commands.has("subagents"), true);
+		assert.equal(ext.shortcuts.has("alt+a"), true);
+		assert.equal(spawns, 0);
+	} finally {
+		(cp as any).spawn = originalSpawn;
+		syncBuiltinESMExports();
+	}
 });
