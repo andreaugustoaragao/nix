@@ -1168,6 +1168,8 @@
                     pkgs.nodejs_26
                     pkgs.typescript
                     pkgs.python3
+                    pkgs.gnupg
+                    pkgs.git
                   ];
                   PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
                   PI_MANAGED_EXTENSIONS = piManagedExtensions;
@@ -1232,6 +1234,7 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/gpg-unlock/gpg-unlock.test.ts
                 touch "$out"
               '';
           omp-elevate =
@@ -1299,6 +1302,19 @@
                   }
                 ''}
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/elevate/elevate.test.ts
+                touch "$out"
+              '';
+          omp-gpg-unlock =
+            pkgs.runCommand "check-omp-gpg-unlock"
+              {
+                nativeBuildInputs = [
+                  pkgs.nodejs_26
+                  pkgs.gnupg
+                  pkgs.git
+                ];
+              }
+              ''
+                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/gpg-unlock/gpg-unlock.test.ts
                 touch "$out"
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;

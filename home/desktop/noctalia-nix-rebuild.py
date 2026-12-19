@@ -11,9 +11,11 @@ import re
 import selectors
 import subprocess
 import sys
+import time
 
 UNIT = "noctalia-nix-rebuild.service"
 RUNNING = {"starting", "building", "applying"}
+TERMINAL_FAILURE_PHASES = {"failed", "interrupted", "cancelled"}
 
 
 class TimestampLog:
@@ -256,26 +258,66 @@ class Rebuilder:
             "log_viewer", "--log", self.log_file, "--status", self.state_file,
         ).returncode
 
+    def wait(self, timeout=1800.0, interval=2.0, sleep_fn=time.sleep, monotonic_fn=time.monotonic):
+        if interval <= 0:
+            raise ValueError("Wait interval must be positive.")
+        if timeout < 0:
+            raise ValueError("Wait timeout must not be negative.")
+        deadline = monotonic_fn() + timeout if timeout > 0 else None
+        while True:
+            state = self.status()
+            if not state.get("busy"):
+                failed = bool(state.get("error")) or state.get("phase") in TERMINAL_FAILURE_PHASES
+                return state, (1 if failed else 0)
+            if deadline is not None:
+                remaining = deadline - monotonic_fn()
+                if remaining <= 0:
+                    return {**state, "timed_out": True}, 124
+                sleep_fn(min(interval, remaining))
+            else:
+                sleep_fn(interval)
+
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
     parser.add_argument("--allow-clean", action="store_true", help="Allow building and activating even when the Nix checkout is clean.")
-    parser.add_argument("action", choices=("status", "start", "run", "log"))
+    parser.add_argument("--wait", action="store_true", help="With start, block until the rebuild job finishes and print final status JSON.")
+    parser.add_argument("--timeout", type=float, default=1800.0, help="Maximum seconds to wait for completion (0 disables timeout; default 1800).")
+    parser.add_argument("--interval", type=float, default=2.0, help="Polling interval in seconds while waiting (default 2.0).")
+    parser.add_argument("action", choices=("status", "start", "run", "wait", "log"))
     args = parser.parse_args()
+    rebuilder = None
     try:
         rebuilder = Rebuilder(json.loads(Path(args.config).read_text()), args.config)
         if args.action == "status":
             print(json.dumps(rebuilder.status()))
         elif args.action == "start":
-            print(json.dumps(rebuilder.start(allow_clean=args.allow_clean)))
+            result = rebuilder.start(allow_clean=args.allow_clean)
+            if args.wait and result.get("busy"):
+                final_state, code = rebuilder.wait(timeout=args.timeout, interval=args.interval)
+                print(json.dumps({**final_state, "started": result.get("started", False)}))
+                return code
+            print(json.dumps(result))
         elif args.action == "run":
             return rebuilder.run(allow_clean=args.allow_clean)
+        elif args.action == "wait":
+            state, code = rebuilder.wait(timeout=args.timeout, interval=args.interval)
+            print(json.dumps(state))
+            return code
         else:
             return rebuilder.show_log()
         return 0
     except BlockingIOError:
+        if args.action == "start" and args.wait and rebuilder is not None:
+            try:
+                final_state, code = rebuilder.wait(timeout=args.timeout, interval=args.interval)
+                print(json.dumps({**final_state, "started": False}))
+                return code
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
         print(json.dumps({"started": False, "busy": True}))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

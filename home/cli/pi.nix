@@ -25,6 +25,14 @@ let
     substituteInPlace "$out/runner.ts" \
       --replace-fail __PI_ELEVATE_ASKPASS__ "${lib.getExe piElevateAskpass}"
   '';
+  piGpgUnlockExtension = pkgs.runCommand "pi-gpg-unlock-extension" { } ''
+    cp -r ${./pi-extensions/gpg-unlock} "$out"
+    chmod -R u+w "$out"
+    substituteInPlace "$out/runner.ts" \
+      --replace-fail __PI_GPG_BIN__ "${pkgs.gnupg}/bin/gpg" \
+      --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
+      --replace-fail __PI_GIT_BIN__ "${lib.getExe pkgs.git}"
+  '';
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   localModels = config.services.piModels.providers.llama-cpp.models or [ ];
   localModel = if localModels == [ ] then "" else "llama-cpp/${(builtins.head localModels).id}";
@@ -649,6 +657,7 @@ let
     # Footer status-bar / UI directory extensions.
     home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
+    home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {
       source = piElevateExtension;
     };

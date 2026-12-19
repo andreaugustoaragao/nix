@@ -52,6 +52,11 @@ panel widget triggers rebuilds only while Git is dirty; CLI callers activating
 a clean checkout (for instance, right after committing verified changes) can
 pass `noctalia-nix-rebuild start --allow-clean` (`--allow-clean` is forwarded to
 the background `run` invocation).
+Callers waiting for completion from a shell or agent should run
+`noctalia-nix-rebuild wait` (or `noctalia-nix-rebuild start --wait`), which
+blocks until the unit finishes and prints the final status JSON (exit `0` on
+`done`/`idle`, `1` on `failed`/`interrupted`/`cancelled`, `124` on `--timeout`)
+instead of polling `status` in a `sleep` loop.
 
 The helper builds as the logged-in user:
 

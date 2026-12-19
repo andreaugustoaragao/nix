@@ -81,6 +81,8 @@ let
           ".omp/agent/themes/"
           ".omp/agent/AGENTS.md"
           ".omp/agent/RULES.md"
+          ".omp/agent/rules/"
+          ".omp/agent/extensions/gpg-unlock"
         ]
       ) home.home.file
     );

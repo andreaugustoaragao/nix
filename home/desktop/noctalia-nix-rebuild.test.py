@@ -3,6 +3,7 @@
 from datetime import datetime
 import importlib.util
 import io
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -433,6 +434,68 @@ assert(widgets[1].text == "Building" and widgets[2].text == "Building")
         script = self.base / "widget.test.luau"
         script.write_text(script_body + assertions)
         subprocess.run([LUAU, str(script)], check=True)
+
+    def test_wait_transitions_and_cli_start_wait(self):
+        states = [
+            {"phase": "building", "busy": True, "dirty": True, "error": None},
+            {"phase": "applying", "busy": True, "dirty": True, "error": None},
+            {"phase": "done", "busy": False, "dirty": True, "error": None, "system": SYSTEM},
+        ]
+        sleeps = []
+        clock = [100.0]
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            clock[0] += dt
+
+        with patch.object(self.runner, "status", side_effect=states):
+            final_state, code = self.runner.wait(
+                timeout=30.0, interval=2.0, sleep_fn=fake_sleep, monotonic_fn=lambda: clock[0],
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(final_state["phase"], "done")
+        self.assertEqual(sleeps, [2.0, 2.0])
+
+        for fail_phase in ("failed", "interrupted", "cancelled"):
+            with patch.object(
+                self.runner, "status", return_value={"phase": fail_phase, "busy": False, "dirty": True, "error": None},
+            ):
+                final_state, code = self.runner.wait(timeout=10.0, interval=1.0)
+                self.assertEqual(code, 1)
+                self.assertEqual(final_state["phase"], fail_phase)
+
+        clock[0] = 0.0
+        with patch.object(
+            self.runner, "status", return_value={"phase": "building", "busy": True, "dirty": True, "error": None},
+        ):
+            final_state, code = self.runner.wait(
+                timeout=3.0, interval=2.0, sleep_fn=fake_sleep, monotonic_fn=lambda: clock[0],
+            )
+        self.assertEqual(code, 124)
+        self.assertTrue(final_state["timed_out"])
+
+        cfg_path = self.base / "config.json"
+        cfg_path.write_text(json.dumps(self.config))
+        out = io.StringIO()
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "state")}), \
+             patch.object(sys, "argv", ["noctalia-nix-rebuild", "--config", str(cfg_path), "start", "--wait", "--interval", "0.5"]), \
+             patch.object(backend.Rebuilder, "start", return_value={"started": True, "busy": True}), \
+             patch.object(backend.Rebuilder, "wait", return_value=({"phase": "done", "busy": False, "system": SYSTEM}, 0)), \
+             patch("sys.stdout", out):
+            rc = backend.main()
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertTrue(payload["started"])
+        self.assertEqual(payload["phase"], "done")
+
+        out2 = io.StringIO()
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.base / "state")}), \
+             patch.object(sys, "argv", ["noctalia-nix-rebuild", "--config", str(cfg_path), "wait", "--timeout", "10"]), \
+             patch.object(backend.Rebuilder, "wait", return_value=({"phase": "cancelled", "busy": False}, 1)), \
+             patch("sys.stdout", out2):
+            rc2 = backend.main()
+        self.assertEqual(rc2, 1)
+        self.assertEqual(json.loads(out2.getvalue())["phase"], "cancelled")
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):

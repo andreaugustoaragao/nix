@@ -17,6 +17,14 @@ let
     substituteInPlace "$out/runner.ts" \
       --replace-fail __PI_ELEVATE_ASKPASS__ "${lib.getExe piElevateAskpass}"
   '';
+  ompGpgUnlockExtension = pkgs.runCommand "omp-gpg-unlock-extension" { } ''
+    cp -r ${./omp-extensions/gpg-unlock} "$out"
+    chmod -R u+w "$out"
+    substituteInPlace "$out/runner.ts" \
+      --replace-fail __PI_GPG_BIN__ "${pkgs.gnupg}/bin/gpg" \
+      --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
+      --replace-fail __PI_GIT_BIN__ "${lib.getExe pkgs.git}"
+  '';
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
 
   gruvboxTheme =
@@ -173,6 +181,12 @@ let
     bashInterceptor.enabled = true;
     bash.gitGuard = true;
     advisor.enabled = true;
+    toolInterceptor.enabled = true;
+    ttsr = {
+      enabled = true;
+      repeatMode = "after-gap";
+      repeatGap = 8;
+    };
     task.perCallModel = "on";
     task.isolation.enabled = true;
     task.agentModelOverrides = {
@@ -277,9 +291,11 @@ in
         - Never estimate time, hours, effort, or duration. If asked, refuse and offer concrete scope instead (files touched, decision points, unknowns).
         - Keep `~` clean: create personal projects under `~/projects/personal`, work projects under `~/projects/work`, and disposable scratch files in `/tmp`.
         - Never commit or push unless explicitly asked.
-        - Prefer OMP's native tools (`read` for static URLs, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) over external duplicates.
+        - Prefer OMP's native tools (`read` for files/directories/static URLs/`ssh://`, `glob`, `grep`, `edit`, `write`, `web_search`) and `bash` Tool Commands (`lsp`, `ast_grep`, `ast_edit`, `github`) over external duplicates.
       ''
       + lib.optionalString isLinux (import ./browser-instructions.nix);
+      ".omp/agent/extensions/gpg-unlock".source = ompGpgUnlockExtension;
+      ".omp/agent/rules".source = ./omp-rules;
       ".omp/agent/lsp.json".text = builtins.toJSON {
         servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";
       };

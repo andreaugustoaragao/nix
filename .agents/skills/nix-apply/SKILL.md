@@ -7,14 +7,14 @@ description: Apply this Nix repository's configuration to the current NixOS or m
 
 Select the activation flow for the current OS and host harness:
 
-- **Linux inside an interactive Pi TUI (when the `elevate` tool is available):**
-  prefer in-Pi activation — build the host closure strictly unprivileged as the
+- **Linux inside an interactive Pi or OMP TUI (when the `elevate` tool is available):**
+  prefer in-session activation — build the host closure strictly unprivileged as the
   normal user, verify `tmp.mount` parity, and activate that exact immutable
   closure via the `elevate` tool (`nixos-rebuild switch --store-path <closure>
-  --no-reexec`). Users can also invoke `/nix-apply` directly in Pi. No external
-  Polkit window steals focus, and it works over SSH/Rex/Herdr as well as local
-  Wayland.
-- **Linux outside Pi or when `elevate` is unavailable (`noctalia-nix-rebuild`):**
+  --no-reexec`). Users can also invoke `/nix-apply` directly in Pi or OMP. No
+  external Polkit window steals focus, and it works over SSH/Rex/Herdr as well as
+  local Wayland.
+- **Linux outside Pi/OMP or when `elevate` is unavailable (`noctalia-nix-rebuild`):**
   builds as the normal user, then uses Polkit (`pkexec --disable-internal-agent`)
   to activate the exact built closure via a transient `systemd --user` unit.
 - **macOS / nix-darwin (`Darwin`):** `darwin-nix-rebuild` — builds as the normal
@@ -83,14 +83,14 @@ does not authorize a rebuild. This workflow targets the local desktop host
      launchctl managername  # must print Aqua
      ```
 
-4. Run `<helper> start` once (or `<helper> start --allow-clean` when activating a
-   clean checkout after committing verified changes). Read the returned
-   `started` and `busy` fields, then check status. Without `--allow-clean`, the
-   helper refuses to start when Git is clean; never make dummy edits just to
-   dirty the working tree — pass `--allow-clean` (supported by both
-   `noctalia-nix-rebuild` and `darwin-nix-rebuild`) or report the clean status
-   if no clean-checkout activation was intended.
-
+4. Run `noctalia-nix-rebuild start --wait` (or `<helper> start --allow-clean`
+   when activating a clean checkout after committing verified changes, or
+   `noctalia-nix-rebuild wait` to join an already-busy job). Read the returned
+   `started` and `busy` fields. Without `--allow-clean`, the helper refuses to
+   start when Git is clean; never make dummy edits just to dirty the working
+   tree — pass `--allow-clean` (supported by both `noctalia-nix-rebuild` and
+   `darwin-nix-rebuild`) or report the clean status if no clean-checkout
+   activation was intended.
 Use the helper's installed configuration and entry point. If it is missing
 (e.g. before the first activation that installs it), points at another
 checkout, or lacks a working GUI authentication session, identify that specific
