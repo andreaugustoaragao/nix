@@ -291,6 +291,16 @@ in
         default = 50;
         description = "Maximum tool-calling turns per prompt.";
       };
+      max_generation_attempts = lib.mkOption {
+        type = lib.types.ints.between 0 4294967295;
+        default = 0;
+        description = "Generation attempts per built-in prompt, including retries and Continue (0 disables).";
+      };
+      max_elapsed_secs = lib.mkOption {
+        type = lib.types.ints.between 0 4294967295;
+        default = 0;
+        description = "Local wall-clock budget in seconds per built-in prompt, including waits (0 disables).";
+      };
       request_timeout_secs = lib.mkOption {
         type = lib.types.ints.between 5 600;
         default = 90;
@@ -489,6 +499,8 @@ in
             eval_js
             blind_vault_login
             max_steps
+            max_generation_attempts
+            max_elapsed_secs
             request_timeout_secs
             include_screenshots
             persist_history
