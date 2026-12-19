@@ -490,6 +490,20 @@ let
     )
   );
 
+  # Pi extension: `code_search` tool. Backed by `pi-rs grep`.
+  codeSearchExtension = pkgs.writeText "code-search.ts" (
+    builtins.replaceStrings [ "___PI_RS_BIN___" ] [ "${piRs}/bin/pi-rs" ] (
+      builtins.readFile ./pi-extensions/code-search.ts
+    )
+  );
+
+  # Pi extension: `code_summary` tool. Backed by `pi-rs summary`.
+  codeSummaryExtension = pkgs.writeText "code-summary.ts" (
+    builtins.replaceStrings [ "___PI_RS_BIN___" ] [ "${piRs}/bin/pi-rs" ] (
+      builtins.readFile ./pi-extensions/code-summary.ts
+    )
+  );
+
   # Pi extension: bash-command rewrite hook for pi-rs token compression.
   # Sits on the `tool_call` event; for every Bash tool invocation, calls
   # `pi-rs rewrite` and mutates `event.input.command` if a rule fires.
@@ -512,6 +526,8 @@ let
   managedSources = {
     "ast-edit.ts" = astEditExtension;
     "ast-grep.ts" = astGrepExtension;
+    "code-search.ts" = codeSearchExtension;
+    "code-summary.ts" = codeSummaryExtension;
     "codemode-ui.ts" = ./pi-extensions/codemode-ui.ts;
     "context7.ts" = context7Extension;
     "lib/lifecycle.ts" = ./pi-extensions/lib/lifecycle.ts;
@@ -622,12 +638,6 @@ let
 
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
-
-    # pi-rs-backed primitives. These are thin TS shells that spawn the
-    # `pi-rs <subcommand>` binary installed via `home.packages` above.
-    home.file.".pi/agent/extensions/code-search.ts".source = ./pi-extensions/code-search.ts;
-    home.file.".pi/agent/extensions/code-summary.ts".source = ./pi-extensions/code-summary.ts;
-    home.file.".pi/agent/extensions/code-hash.ts".source = ./pi-extensions/code-hash.ts;
 
     # Footer status-bar throughput metric: live ~tok/s estimate while the
     # assistant streams, replaced by the exact usage.output rate on completion.

@@ -1,9 +1,7 @@
 //! Rewrite oracle: maps shell commands to their pi-rs-compressed equivalents.
 //!
-//! Consumed by `pi-rs rewrite "<cmd>"` (the agent-facing API) and by
-//! `pi-rs hook cursor` (the protocol-specific adapter). Per-agent
-//! shim scripts and the pi TS extension all funnel through the same
-//! [`rewrite()`] function.
+//! Consumed by `pi-rs rewrite "<cmd>"` (the Pi `tool_call` extension API).
+//! The Pi TS extension funnels bash commands through [`rewrite()`].
 //!
 //! Behavior (aggressive, but pipeline-safe):
 //!
@@ -170,7 +168,8 @@ pub fn contains_shell_operator(command: &str) -> bool {
             b'\'' => in_single = true,
             b'"' => in_double = true,
             b'|' | b'&' | b';' | b'<' | b'>' | b'`' | b'(' | b')' | b'$' | b'*' | b'?' | b'['
-            | b']' | b'{' | b'}' | b'~' | b'#' | b'\n' | b'\r' => return true,
+            | b']' | b'{' | b'}' | b'~' | b'\n' | b'\r' => return true,
+            b'#' if i == 0 || bytes[i - 1].is_ascii_whitespace() => return true,
             _ => {}
         }
         i += 1;

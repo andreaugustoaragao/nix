@@ -1,4 +1,4 @@
-# pi-rs 0.3
+# pi-rs 0.4
 
 A local Rust toolbox for compact command output and Pi coding tools. The
 compression wrappers originated in RTK v0.40; the AST support originated in
@@ -84,14 +84,12 @@ signals are represented as shell statuses `128 + signal`.
 
 ## Build and verify
 
-The root `rust-toolchain.toml` pins Rust 1.99.0. The flake's `rust-toolchain`
+The root `rust-toolchain.toml` pins Rust 1.100.1. The flake's `rust-toolchain`
 package and development packages use the same rust-overlay toolchain as pi-rs.
-All 78 direct crates were checked against stable registry releases on 2026-10-09.
-The lockfile also updates transitive dependencies to current compatible releases.
-Current upstream packages still require older major lines of getrandom, syn,
-r-efi, redox_syscall, wasi and windows-link; the implementation report records
-the exact dependents and version requirements. The three local grammar
-manifest patches and their unchanged parsers are documented in NOTICE.
+Direct and transitive crates in `Cargo.lock` are kept current against stable
+registry releases; `tree-sitter-sequel` 0.3.13 uses the upstream crate directly,
+leaving two local grammar manifest patches (`tree-sitter-clojure` and
+`tree-sitter-just`) documented in NOTICE.
 
 ```sh
 nix build .#rust-toolchain .#pi-rs

@@ -30,7 +30,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "pi-rs";
-  version = "0.3.0";
+  version = "0.4.0";
 
   src = builtins.path {
     name = "pi-rs-source";

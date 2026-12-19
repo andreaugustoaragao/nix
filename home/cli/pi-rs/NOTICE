@@ -61,25 +61,20 @@ current ast-grep/Tree-sitter stack without changing either parser. The
 original manifests and source revision metadata are preserved for review.
 
 The yanked tree-sitter-perl-next package is replaced by the maintained
-ts-parser-perl 2.0 grammar from https://github.com/tree-sitter-perl/tree-sitter-perl.
+ts-parser-perl grammar from https://github.com/tree-sitter-perl/tree-sitter-perl.
 
-vendor/tree-sitter-sequel is crates.io tree-sitter-sequel 0.3.11,
-source revision metadata 7b51ecda191d36b92f5a90a8d1bc3faef1c7b8b8 (marked
-"dirty" by the publisher). Its parser and scanner are byte-identical to the
-published crate. Only the normalized manifest changes cc from ~1.2.1 to 1.6.
-The upstream MIT LICENSE was recovered from that revision because the
-published crate omitted it. Cargo.toml.orig and .cargo_vcs_info.json are retained.
+Update, pi-rs 0.4.0 (2026-12-19)
+--------------------------------
 
-All 78 direct registry dependencies were checked against current stable
-crates.io releases on 2026-10-09. Cargo.lock records the resolved versions,
-including cc 1.6.0. A separate version-by-version audit of all 232 locked
-registry entries found six required older major lines: getrandom 0.2.17
-(const-random-macro), syn 2.0.119 (phf_macros/tracing-attributes), r-efi 6.0.0
-(getrandom/UEFI), redox_syscall 0.5.18 (parking_lot_core/Redox), wasi
-0.11.1+wasi-snapshot-preview1 (getrandom/WASI), and windows-link 0.2.1
-(parking_lot_core/windows-sys/Windows). These are current compatible releases
-within upstream constraints; newer majors also coexist where required. Rust 1.99.0 (2026-10-01 stable) is pinned in the root
-rust-toolchain.toml and provided by rust-overlay to development and builds.
+Updated to Rust 1.100.1 (`rust-version = "1.100"`) and refreshed Cargo.lock and
+direct crates (`ast-grep-core` 0.51, `html-to-markdown-rs` 4.1, `tree-sitter`
+0.27.3, `tree-sitter-sequel` 0.3.13 upstream — retiring the local
+`vendor/tree-sitter-sequel` patch — plus updated C#, CMake, Dart, Erlang, Perl,
+PowerShell, Scala, `flate2`, `sha2`, `toml`, `clap`, `ignore`, and `rayon`).
+Added parallel `.git`-safe search, glob/files-only/`--no-hash` flags, JSON AST
+rewrite rules (`--ops-json`/`--ops-stdin`), mixed-language `ast-edit`, atomic
+writes, truncation across `ast-grep`/`ast-edit`/`hash`, `go`/`nix` wrappers,
+and retired the unused `hook` subcommand.
 
 Comparison-driven changes, pi-rs 0.3.0
 --------------------------------------

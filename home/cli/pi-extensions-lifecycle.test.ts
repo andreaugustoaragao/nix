@@ -2144,8 +2144,8 @@ test("actual ast_edit consumer returns native errors and preserves pre-abort wit
   const f = await fixture();
   try {
     const edit = await fixtureImport(pathToFileURL(join(sourceRoot, "ast-edit-extension.ts")).href), harness = await runnerFor(edit.default, f.dir);
-    const result = await toolCall("ast_edit", { ops: [{ pat: "x=>y", out: "z" }], paths: [f.dir] }, harness.tools);
-    assert.equal(result.isError, true); assert.match(JSON.stringify(result), /separator/);
+    const result = await toolCall("ast_edit", { ops: [{ pat: "", out: "z" }], paths: [f.dir] }, harness.tools);
+    assert.equal(result.isError, true); assert.match(JSON.stringify(result), /non-empty/);
     const controller = new AbortController(); controller.abort();
     const aborted = await toolCall("ast_edit", { ops: [{ pat: "x", out: "z" }], paths: [f.dir] }, harness.tools, controller.signal);
     assert.equal(aborted.isError, true);

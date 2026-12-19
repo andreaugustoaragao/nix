@@ -12,7 +12,10 @@ use std::{
 
 use clap::Args as ClapArgs;
 
-use crate::hashline::format_hash_lines;
+use crate::{
+    compress::tee::{TruncateRequest, truncate_with_tee},
+    hashline::format_hash_lines,
+};
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
@@ -31,6 +34,10 @@ pub struct Args {
     pub start: Option<u32>,
     #[arg(long)]
     pub end: Option<u32>,
+
+    /// Emit full output without byte-budget truncation.
+    #[arg(long)]
+    pub full: bool,
 }
 
 pub fn run(args: Args) -> anyhow::Result<()> {
@@ -67,9 +74,21 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         }
     };
 
-    let out = format_hash_lines(&sliced, anchor_start);
-    let mut buf = out.into_bytes();
-    buf.push(b'\n');
-    crate::proto::write_stdout(&buf)?;
+    let mut out = format_hash_lines(&sliced, anchor_start);
+    out.push('\n');
+    let final_out = if args.full {
+        out
+    } else {
+        truncate_with_tee(TruncateRequest {
+            content: &out,
+            original: None,
+            head_lines: 2,
+            tail_lines: 1,
+            tee_dir: None,
+            max_bytes: None,
+        })?
+        .content
+    };
+    crate::proto::write_stdout_str(&final_out)?;
     Ok(())
 }

@@ -28,6 +28,9 @@ pub struct Args {
     /// Emit the structured Pi extension protocol instead of plain text.
     #[arg(long)]
     pub json: bool,
+    /// Omit 2-char hashline prefixes (emit `LINE|TEXT` instead of `LINE+HASH|TEXT`).
+    #[arg(long)]
+    pub no_hash: bool,
     /// File to summarize.
     pub path: PathBuf,
 
@@ -94,8 +97,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let mut rendered = render_summary(&path_str, &result);
-    rendered.content =
+    let rendered = render_summary(&path_str, &result, args.no_hash);
+    let truncated =
         crate::compress::tee::truncate_with_tee(crate::compress::tee::TruncateRequest {
             content: &rendered.content,
             original: None,
@@ -103,14 +106,13 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             tail_lines: 1,
             tee_dir: None,
             max_bytes: None,
-        })?
-        .content;
+        })?;
     if !args.json {
-        crate::proto::write_stdout_str(&rendered.content)?;
+        crate::proto::write_stdout_str(&truncated.content)?;
         return Ok(());
     }
     proto::emit(
-        &rendered.content,
+        &truncated.content,
         json!({
             "path": path_str,
             "language": result.language,
@@ -119,6 +121,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             "totalLines": result.total_lines,
             "elidedSpans": rendered.elided_spans,
             "elidedLines": rendered.elided_lines,
+            "truncated": truncated.truncated,
+            "recoveryPath": truncated.tee_path,
         }),
     )
 }
@@ -129,7 +133,11 @@ struct Rendered {
     elided_lines: u32,
 }
 
-fn render_summary(path: &str, summary: &pi_ast::summary::SummaryResult) -> Rendered {
+fn render_summary(
+    path: &str,
+    summary: &pi_ast::summary::SummaryResult,
+    no_hash: bool,
+) -> Rendered {
     // Each segment is either a `kept` run (verbatim text we'll anchor line by
     // line) or an `elided` span. We emit anchored kept lines and a single
     // `...` elision marker per elided segment, then attach a recovery
@@ -145,7 +153,9 @@ fn render_summary(path: &str, summary: &pi_ast::summary::SummaryResult) -> Rende
                 if let Some(text) = &segment.text {
                     for (n, line) in (segment.start_line..).zip(text.split('\n')) {
                         out.push_str(&n.to_string());
-                        out.push_str(compute_line_hash(line));
+                        if !no_hash {
+                            out.push_str(compute_line_hash(line));
+                        }
                         out.push('|');
                         out.push_str(line);
                         out.push('\n');
@@ -166,10 +176,16 @@ fn render_summary(path: &str, summary: &pi_ast::summary::SummaryResult) -> Rende
     }
 
     if elided_spans > 0 {
-        let quoted_path = shell_words::quote(path);
-        out.push_str(&format!(
-            "\n[{elided_lines} lines across {elided_spans} elided regions; use pi-rs read {quoted_path} --full or --from N --lines N for verbatim source]\n"
-        ));
+        if no_hash {
+            out.push_str(&format!(
+                "\n[{elided_lines} lines across {elided_spans} elided regions; use `read` with `offset`/`limit` for verbatim source]\n"
+            ));
+        } else {
+            let quoted_path = shell_words::quote(path);
+            out.push_str(&format!(
+                "\n[{elided_lines} lines across {elided_spans} elided regions; use pi-rs read {quoted_path} --full or --from N --lines N for verbatim source]\n"
+            ));
+        }
     }
 
     Rendered {

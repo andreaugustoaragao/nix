@@ -1171,6 +1171,7 @@
                   ];
                   PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
                   PI_MANAGED_EXTENSIONS = piManagedExtensions;
+                  PI_RS_BIN = "${self.packages.${system}.pi-rs}/bin/pi-rs";
                 }
                 // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
                   PI_ELEVATE_ASKPASS_BIN = "${pkgs.callPackage ./pkgs/pi-elevate { }}/bin/pi-elevate-askpass";
@@ -1220,12 +1221,13 @@
                   assert.deepEqual(result.errors, []);
                   assert.equal(result.extensions.length, names.length);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["ast_edit", "ast_grep", "context7", "lsp", "nixos"]);
+                  assert.deepEqual(tools, ["ast_edit", "ast_grep", "code_search", "code_summary", "context7", "lsp", "nixos"]);
                   assert.equal(spawns, 0);
                   console.log(JSON.stringify({ check: "A3b", bundle, loaded: names, registered: tools, spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/pi-rs-tools.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tool-ergonomics.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts

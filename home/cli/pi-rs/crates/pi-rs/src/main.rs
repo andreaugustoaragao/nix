@@ -67,9 +67,6 @@ enum Command {
     AstEdit(cmd::ast::AstEditArgs),
     /// Apply the rewrite oracle to a shell command string.
     Rewrite(cmd::rewrite::RewriteArgs),
-    /// AI-agent bash hook protocol adapter (cursor).
-    Hook(cmd::hook::HookArgs),
-
     // External-tool wrappers.
     /// Compact `git` (status, diff, log, show; passthrough otherwise).
     #[command(disable_help_flag = true)]
@@ -77,6 +74,12 @@ enum Command {
     /// Compact `cargo` (test/build/check/clippy/run; passthrough otherwise).
     #[command(disable_help_flag = true)]
     Cargo(cmd::filters::cargo::CargoArgs),
+    /// Compact `go` (test/build/vet; passthrough otherwise).
+    #[command(disable_help_flag = true)]
+    Go(cmd::filters::go::GoArgs),
+    /// Compact `nix` (build / flake check progress; passthrough otherwise).
+    #[command(disable_help_flag = true)]
+    Nix(cmd::filters::nix::NixArgs),
     /// Compact `gh` (GitHub CLI; passthrough with truncation).
     #[command(disable_help_flag = true)]
     Gh(cmd::filters::gh::GhArgs),
@@ -138,6 +141,8 @@ fn run() -> anyhow::Result<()> {
         let (program, args) = match &cli.command {
             Command::Git(a) => ("git", &a.args),
             Command::Cargo(a) => ("cargo", &a.args),
+            Command::Go(a) => ("go", &a.args),
+            Command::Nix(a) => ("nix", &a.args),
             Command::Gh(a) => ("gh", &a.args),
             Command::Npm(a) => ("npm", &a.args),
             Command::Pnpm(a) => ("pnpm", &a.args),
@@ -165,9 +170,10 @@ fn run() -> anyhow::Result<()> {
         Command::AstGrep(args) => cmd::ast::grep_run(args),
         Command::AstEdit(args) => cmd::ast::edit_run(args),
         Command::Rewrite(args) => cmd::rewrite::run(args),
-        Command::Hook(args) => cmd::hook::run(args),
         Command::Git(args) => cmd::filters::git::run(args),
         Command::Cargo(args) => cmd::filters::cargo::run(args),
+        Command::Go(args) => cmd::filters::go::run(args),
+        Command::Nix(args) => cmd::filters::nix::run(args),
         Command::Gh(args) => cmd::filters::gh::run(args),
         Command::Npm(args) => cmd::filters::npm::run(args),
         Command::Pnpm(args) => cmd::filters::pnpm::run(args),

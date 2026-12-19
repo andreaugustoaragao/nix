@@ -840,3 +840,175 @@ fn find_skips_unreadable_subdirectories() {
     let shown = String::from_utf8_lossy(&out.stdout);
     assert!(shown.contains("found.txt"), "stdout={shown}");
 }
+
+#[test]
+fn grep_skips_git_supports_globs_files_only_and_no_hash() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join(".git")).unwrap();
+    fs::write(tmp.path().join(".git/HEAD"), "needle in git\n").unwrap();
+    fs::write(tmp.path().join(".hidden.ts"), "needle in hidden\n").unwrap();
+    fs::write(tmp.path().join("app.ts"), "const x = 'needle';\n").unwrap();
+    fs::write(tmp.path().join("app.test.ts"), "const y = 'needle';\n").unwrap();
+    fs::write(tmp.path().join("readme.md"), "needle in md\n").unwrap();
+
+    // Default walk skips .git and hidden files; globs filter include + exclude.
+    let out = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "needle",
+                "-p",
+                ".",
+                "-g",
+                "*.ts",
+                "-g",
+                "!*.test.ts",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(val["details"]["matchCount"], 1);
+    assert_eq!(val["details"]["files"], serde_json::json!(["./app.ts"]));
+    assert_eq!(
+        val["details"]["matches"][0]["line"],
+        serde_json::json!(1)
+    );
+    let content = val["content"].as_str().unwrap();
+    assert!(content.contains("*1|const x = 'needle';"), "content={content}");
+    assert!(!content.contains(".git"));
+    assert!(!content.contains(".hidden.ts"));
+
+    // --files-only lists matching files with counts and no line bodies.
+    let files_only = stdout(
+        pi(tmp.path())
+            .args(["grep", "--json", "--files-only", "-e", "needle", "-p", "."])
+            .output()
+            .unwrap(),
+    );
+    let fval: serde_json::Value = serde_json::from_str(&files_only).unwrap();
+    assert_eq!(fval["details"]["filesOnly"], true);
+    assert_eq!(fval["details"]["fileCount"], 3);
+    assert_eq!(fval["details"]["matches"], serde_json::json!([]));
+    assert!(!fval["content"].as_str().unwrap().contains("const x"));
+}
+
+#[test]
+fn ast_edit_json_ops_handles_arrow_functions_and_mixed_languages() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("fn.ts"), "const add = (x) => x + 1;\n").unwrap();
+    fs::write(tmp.path().join("note.nix"), "{ a = 1; }\n").unwrap();
+    fs::create_dir_all(tmp.path().join(".git")).unwrap();
+    fs::write(tmp.path().join(".git/old.ts"), "const keep = (x) => x;\n").unwrap();
+
+    let ops = r#"[{"pat":"const $F = ($X) => $Y","out":"function $F($X) { return $Y; }"}]"#;
+    let out = stdout(
+        pi(tmp.path())
+            .args([
+                "ast-edit",
+                "--ops-json",
+                ops,
+                "-p",
+                ".",
+                "-p",
+                "missing.ts",
+                "--apply",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(val["details"]["applied"], true);
+    assert_eq!(val["details"]["totalReplacements"], 1);
+    assert_eq!(val["details"]["filesTouched"], 1);
+    assert_eq!(val["details"]["missingPaths"], serde_json::json!(["missing.ts"]));
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("fn.ts")).unwrap(),
+        "function add(x) { return x + 1; }\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tmp.path().join(".git/old.ts")).unwrap(),
+        "const keep = (x) => x;\n"
+    );
+}
+
+#[test]
+fn ast_grep_multi_pattern_and_truncation() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("sample.ts"),
+        "console.log(1);\nconsole.warn(2);\n",
+    )
+    .unwrap();
+    let out = stdout(
+        pi(tmp.path())
+            .args([
+                "ast-grep",
+                "-e",
+                "console.log($A)",
+                "-e",
+                "console.warn($A)",
+                "-p",
+                "sample.ts",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(val["details"]["totalMatches"], 2);
+    assert_eq!(val["details"]["truncated"], false);
+}
+
+#[test]
+fn hash_truncates_under_budget_and_summary_supports_no_hash() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let big: String = (1..=300)
+        .map(|i| format!("line-{i:04}: payload payload payload payload\n"))
+        .collect();
+    fs::write(tmp.path().join("big.txt"), &big).unwrap();
+    let truncated = stdout(
+        pi(tmp.path())
+            .args(["--max-output-bytes", "600", "hash", "big.txt"])
+            .output()
+            .unwrap(),
+    );
+    assert!(truncated.len() <= 600, "len={}", truncated.len());
+    assert!(truncated.contains("full output:"), "out={truncated}");
+
+    fs::write(
+        tmp.path().join("demo.ts"),
+        "export function greet(name: string) {\n  const a = 1;\n  const b = 2;\n  const c = 3;\n  return name + a + b + c;\n}\n",
+    )
+    .unwrap();
+    let sum = stdout(
+        pi(tmp.path())
+            .args(["summary", "--json", "--no-hash", "--unfold-until-lines", "0", "demo.ts"])
+            .output()
+            .unwrap(),
+    );
+    let sval: serde_json::Value = serde_json::from_str(&sum).unwrap();
+    assert!(sval["content"].as_str().unwrap().starts_with("1|export function greet"));
+    assert_eq!(sval["details"]["truncated"], false);
+}
+
+#[test]
+fn rewrite_routes_go_and_nix() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let go_rw = stdout(pi(tmp.path()).args(["rewrite", "go test ./..."]).output().unwrap());
+    assert_eq!(go_rw.trim(), "pi-rs go test ./...");
+    let nix_rw = stdout(
+        pi(tmp.path())
+            .args(["rewrite", "nix build --no-link .#pi-rs"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(nix_rw.trim(), "pi-rs nix build --no-link '.#pi-rs'");
+}

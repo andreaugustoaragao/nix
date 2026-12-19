@@ -19,10 +19,12 @@ pub mod docker;
 pub mod find;
 pub mod gh;
 pub mod git;
+pub mod go;
 pub mod json;
 pub mod kubectl;
 pub mod log;
 pub mod ls;
+pub mod nix;
 pub mod npm;
 pub mod pnpm;
 pub mod pytest;
@@ -118,6 +120,8 @@ pub fn run_filtered(
     let stripped = strip_progress(combined);
     let specific = match program {
         "cargo" => cargo::summarize(&stripped),
+        "go" => go::summarize(&stripped),
+        "nix" => nix::summarize(&stripped),
         "pytest"
             if !args
                 .iter()
@@ -161,6 +165,8 @@ pub fn streaming_command(program: &str, args: &[&str]) -> bool {
                 || (has(&["get"]) && has(&["-w", "--watch-only"]))
         }
         "cargo" => has(&["run", "watch", "--nocapture"]),
+        "go" => has(&["run"]),
+        "nix" => has(&["develop", "shell", "repl", "run", "log"]),
         "pytest" => has(&["--pdb", "--trace", "-s", "--capture=no"]),
         "npm" | "pnpm" | "yarn" => watch || has(&["dev", "start", "serve", "watch"]),
         _ => false,

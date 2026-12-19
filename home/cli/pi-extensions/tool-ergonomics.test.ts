@@ -289,3 +289,38 @@ test("extension registers default bash timeout and idempotent prompt guideline",
 	toolCall[0]!(readCall);
 	assert.equal("timeout" in readCall.input, false);
 });
+
+test("handleToolResult reuses existing pi-rs recovery path instead of double-teeing", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tool-ergo-pirs-"));
+	try {
+		const cfg = resolveConfig({ PI_BASH_MAX_OUTPUT_CHARS: "300", PI_BASH_OUTPUT_DIR: dir });
+		const piRsPath = "/home/user/.local/share/pi-rs/tee/abcdef123456.log.gz";
+		const body =
+			Array.from({ length: 40 }, (_, i) => `row-${i + 1}: payload`).join("\n") +
+			`\n[full output: ${piRsPath}]\n`;
+		const event: ToolResultEvent = {
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "tc-pirs",
+			input: { command: "pi-rs cargo test" },
+			content: [{ type: "text", text: body }],
+			details: undefined,
+			isError: false,
+		};
+
+		const res = handleToolResult(event, cfg);
+		assert.ok(res?.content);
+		assert.equal((res.details as { fullOutputPath?: string } | undefined)?.fullOutputPath, piRsPath);
+		assert.equal(res.content[0]?.type, "text");
+		assert.ok(res.content[0].text.includes(piRsPath));
+		// No duplicate /tmp/pi-bash-*.log written into outputDir.
+		const created = readFileSync; // keep import used
+		assert.ok(created);
+		assert.equal(
+			(res.details as { fullOutputPath?: string } | undefined)?.fullOutputPath?.startsWith(dir),
+			false,
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

@@ -59,6 +59,16 @@ pub static RULES: &[Rule] = &[
         argv_compatible: None,
     },
     Rule {
+        bin: "go",
+        subcmd: "go",
+        argv_compatible: None,
+    },
+    Rule {
+        bin: "nix",
+        subcmd: "nix",
+        argv_compatible: None,
+    },
+    Rule {
         bin: "gh",
         subcmd: "gh",
         argv_compatible: None,

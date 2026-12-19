@@ -18,20 +18,21 @@
 //!   `build_matcher()` does before regex compile.
 
 use std::{
-    collections::BTreeMap,
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
 };
 
 use clap::Args as ClapArgs;
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{
     BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
 };
 use ignore::WalkBuilder;
+use rayon::prelude::*;
 use serde_json::json;
 
 use crate::{hashline::compute_line_hash, proto};
@@ -48,9 +49,23 @@ pub struct Args {
     #[arg(long = "path", short = 'p', required = true, num_args = 1.., action = clap::ArgAction::Append)]
     pub paths: Vec<String>,
 
-    /// Emit the Pi extension envelope and hashline anchors.
+    /// Optional glob filters (repeatable). Prefix with `!` to exclude
+    /// matching files (e.g. `-g '*.ts' -g '!*.test.ts'`). Bare globs without
+    /// `/` match at any directory depth.
+    #[arg(long = "glob", short = 'g', action = clap::ArgAction::Append)]
+    pub globs: Vec<String>,
+
+    /// Emit only matching file paths and match counts (no line bodies).
+    #[arg(long, short = 'l')]
+    pub files_only: bool,
+
+    /// Emit the Pi extension envelope.
     #[arg(long)]
     pub json: bool,
+
+    /// Omit 2-char hashline prefixes in `--json` mode (emit `*LINE|TEXT` / ` LINE|TEXT`).
+    #[arg(long)]
+    pub no_hash: bool,
 
     /// Match the pattern literally.
     #[arg(short = 'F', long)]
@@ -68,8 +83,9 @@ pub struct Args {
     #[arg(long)]
     pub no_gitignore: bool,
 
-    /// Include hidden files / directories.
-    #[arg(long, default_value_t = true)]
+    /// Include hidden files / directories (`.git` is still skipped during
+    /// directory walks).
+    #[arg(long, default_value_t = false)]
     pub hidden: bool,
 
     /// Context lines before each match.
@@ -123,22 +139,23 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 .build(&retry)
         })?;
 
-    let mut builder = SearcherBuilder::new();
-    builder
-        .binary_detection(BinaryDetection::quit(b'\x00'))
-        .multi_line(multiline)
-        .before_context(0)
-        .after_context(0);
-    let mut searcher = builder.build();
+    let glob_filter = GlobFilter::compile(&args.globs)?;
 
-    // Collect all (path, file_matches) for each input path. Single-file and
-    // multi-file have different per-file caps and grouping behavior.
-    let mut all: Vec<FileHits> = Vec::new();
-    let mut files_searched: u32 = 0;
+    // Collect candidate files first so directory traversal respects `.gitignore`
+    // and skips `.git/`, then search files in parallel via rayon.
+    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
-    let before = args.context.unwrap_or(args.context_before) as usize;
-    let after = args.context.unwrap_or(args.context_after) as usize;
+    let before = if args.files_only {
+        0
+    } else {
+        args.context.unwrap_or(args.context_before) as usize
+    };
+    let after = if args.files_only {
+        0
+    } else {
+        args.context.unwrap_or(args.context_after) as usize
+    };
 
     for path_str in &args.paths {
         let p = PathBuf::from(path_str);
@@ -151,17 +168,9 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             if !seen.insert(fs::canonicalize(&p)?) {
                 continue;
             }
-            files_searched += 1;
-            let hits = search_file(
-                &mut searcher,
-                &matcher,
-                &p,
-                p.display().to_string(),
-                before,
-                after,
-            )?;
-            if !hits.matches.is_empty() {
-                all.push(hits);
+            let display = p.display().to_string();
+            if glob_filter.matches(&display) {
+                candidates.push((p, display));
             }
         } else if md.is_dir() {
             let walker = WalkBuilder::new(&p)
@@ -169,6 +178,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 .git_ignore(!args.no_gitignore)
                 .git_exclude(!args.no_gitignore)
                 .git_global(!args.no_gitignore)
+                .filter_entry(|entry| entry.file_name() != ".git")
                 .build();
             for entry in walker {
                 let entry = match entry {
@@ -181,23 +191,56 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                     continue;
                 }
-                let abs = entry.path();
-                if !seen.insert(fs::canonicalize(abs)?) {
+                let abs = entry.into_path();
+                let Ok(canon) = fs::canonicalize(&abs) else {
+                    continue;
+                };
+                if !seen.insert(canon) {
                     continue;
                 }
-                files_searched += 1;
-                let rel = abs.display().to_string();
-                let hits = match search_file(&mut searcher, &matcher, abs, rel, before, after) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        missing.push(format!("{}: {e}", abs.display()));
-                        continue;
-                    }
-                };
-                if !hits.matches.is_empty() {
-                    all.push(hits);
+                let display = abs.display().to_string();
+                let rel_for_glob = abs
+                    .strip_prefix(&p)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| display.replace('\\', "/"));
+                if glob_filter.matches(&rel_for_glob) {
+                    candidates.push((abs, display));
                 }
             }
+        }
+    }
+
+    let files_searched = candidates.len() as u32;
+    let search_results: Vec<Result<Option<FileHits>, String>> = candidates
+        .par_iter()
+        .map(|(abs, display)| {
+            let mut searcher = SearcherBuilder::new()
+                .binary_detection(BinaryDetection::quit(b'\x00'))
+                .multi_line(multiline)
+                .before_context(0)
+                .after_context(0)
+                .build();
+            match search_file(
+                &mut searcher,
+                &matcher,
+                abs,
+                display.clone(),
+                before,
+                after,
+            ) {
+                Ok(hits) if !hits.matches.is_empty() => Ok(Some(hits)),
+                Ok(_) => Ok(None),
+                Err(e) => Err(format!("{}: {e}", abs.display())),
+            }
+        })
+        .collect();
+
+    let mut all: Vec<FileHits> = Vec::new();
+    for res in search_results {
+        match res {
+            Ok(Some(hits)) => all.push(hits),
+            Ok(None) => {}
+            Err(err) => missing.push(err),
         }
     }
 
@@ -210,16 +253,38 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         .per_file_cap
         .unwrap_or(if single_file_mode { 200 } else { 20 }) as usize;
 
-    // Apply per-file caps and skip.
-    let (visible_groups, total_matches, file_match_counts, limit_reached) =
-        collate(all, per_file_cap, args.skip as usize, args.limit as usize);
+    let (visible_groups, total_matches, file_match_counts, limit_reached) = if args.files_only {
+        collate_files_only(all, args.skip as usize, args.limit as usize)
+    } else {
+        collate(all, per_file_cap, args.skip as usize, args.limit as usize)
+    };
 
-    let full = format_output_with_notes(&visible_groups, single_file_mode, &missing, args.json, 0);
+    let format_mode = if args.files_only {
+        FormatMode::FilesOnly
+    } else if args.json {
+        if args.no_hash {
+            FormatMode::PlainLineBar
+        } else {
+            FormatMode::Hashline
+        }
+    } else {
+        FormatMode::PlainColon
+    };
+
+    let full = format_output_with_notes(
+        &visible_groups,
+        single_file_mode,
+        &missing,
+        format_mode,
+        &file_match_counts,
+        0,
+    );
     let mut content = format_output_with_notes(
         &visible_groups,
         single_file_mode,
         &missing,
-        args.json,
+        format_mode,
+        &file_match_counts,
         args.max_columns as usize,
     );
     if !visible_groups.is_empty() && !missing.is_empty() {
@@ -229,13 +294,31 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         ));
     }
     let file_count = visible_groups.len();
-    let match_count: u32 = visible_groups.iter().map(|g| g.matches.len() as u32).sum();
+    let match_count: u32 = if args.files_only {
+        visible_groups
+            .iter()
+            .filter_map(|g| file_match_counts.get(&g.relative_path).copied())
+            .sum()
+    } else {
+        visible_groups.iter().map(|g| g.matches.len() as u32).sum()
+    };
 
-    let next = args.skip as usize + match_count as usize;
+    let next = if args.files_only {
+        args.skip as usize + file_count
+    } else {
+        args.skip as usize + match_count as usize
+    };
     let note = if limit_reached {
-        format!(
-            "\n[showing {match_count} of {total_matches} matches; continue with --skip {next}]\n"
-        )
+        if args.files_only {
+            format!(
+                "\n[showing {file_count} of {} matching files; continue with --skip {next}]\n",
+                file_match_counts.len()
+            )
+        } else {
+            format!(
+                "\n[showing {match_count} of {total_matches} matches; continue with --skip {next}]\n"
+            )
+        }
     } else {
         String::new()
     };
@@ -253,18 +336,36 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         crate::proto::write_stdout_str(&result.content)?;
         return Ok(());
     }
+    let structured_matches: Vec<serde_json::Value> = if args.files_only {
+        Vec::new()
+    } else {
+        visible_groups
+            .iter()
+            .flat_map(|g| {
+                g.matches.iter().map(|m| {
+                    json!({
+                        "path": g.relative_path,
+                        "line": m.line_number,
+                        "text": m.line,
+                    })
+                })
+            })
+            .collect()
+    };
     proto::emit(
         &result.content,
         json!({
             "recoveryPath": result.tee_path,
             "truncated": result.truncated,
             "pattern": args.pattern,
+            "filesOnly": args.files_only,
             "matchCount": match_count,
             "totalMatches": total_matches,
             "fileCount": file_count,
             "filesSearched": files_searched,
             "files": visible_groups.iter().map(|g| &g.relative_path).collect::<Vec<_>>(),
             "fileMatches": file_match_counts,
+            "matches": structured_matches,
             "limitReached": limit_reached,
             "missingPaths": missing,
         }),
@@ -307,23 +408,25 @@ fn search_file(
     searcher
         .search_slice(matcher, &buf, &mut collector)
         .map_err(|e| anyhow::anyhow!("search failed: {e}"))?;
-    let source = String::from_utf8_lossy(&buf);
-    let lines: Vec<_> = source.lines().collect();
-    for m in &mut collector.matches {
-        let i = m.line_number.saturating_sub(1) as usize;
-        let end = i + m.line.lines().count().max(1);
-        m.context_before = (i.saturating_sub(before)..i)
-            .map(|n| ContextLine {
-                line_number: n as u64 + 1,
-                line: lines[n].into(),
-            })
-            .collect();
-        m.context_after = (end..end.saturating_add(after).min(lines.len()))
-            .map(|n| ContextLine {
-                line_number: n as u64 + 1,
-                line: lines[n].into(),
-            })
-            .collect();
+    if !collector.matches.is_empty() && (before > 0 || after > 0) {
+        let source = String::from_utf8_lossy(&buf);
+        let lines: Vec<_> = source.lines().collect();
+        for m in &mut collector.matches {
+            let i = m.line_number.saturating_sub(1) as usize;
+            let end = i + m.line.lines().count().max(1);
+            m.context_before = (i.saturating_sub(before)..i)
+                .map(|n| ContextLine {
+                    line_number: n as u64 + 1,
+                    line: lines[n].into(),
+                })
+                .collect();
+            m.context_after = (end..end.saturating_add(after).min(lines.len()))
+                .map(|n| ContextLine {
+                    line_number: n as u64 + 1,
+                    line: lines[n].into(),
+                })
+                .collect();
+        }
     }
     Ok(FileHits {
         relative_path: relative,
@@ -455,11 +558,100 @@ fn collate(
     )
 }
 
+#[derive(Clone, Copy)]
+enum FormatMode {
+    PlainColon,
+    Hashline,
+    PlainLineBar,
+    FilesOnly,
+}
+
+struct GlobFilter {
+    includes: Option<GlobSet>,
+    excludes: Option<GlobSet>,
+}
+
+impl GlobFilter {
+    fn compile(patterns: &[String]) -> anyhow::Result<Self> {
+        let mut inc = GlobSetBuilder::new();
+        let mut exc = GlobSetBuilder::new();
+        let mut has_inc = false;
+        let mut has_exc = false;
+        for raw in patterns {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (is_exclude, pat) = match trimmed.strip_prefix('!') {
+                Some(rest) => (true, rest.trim()),
+                None => (false, trimmed),
+            };
+            if pat.is_empty() {
+                continue;
+            }
+            let builder = if is_exclude {
+                has_exc = true;
+                &mut exc
+            } else {
+                has_inc = true;
+                &mut inc
+            };
+            builder.add(Glob::new(pat)?);
+            if !pat.contains('/') {
+                builder.add(Glob::new(&format!("**/{pat}"))?);
+            }
+        }
+        Ok(Self {
+            includes: if has_inc { Some(inc.build()?) } else { None },
+            excludes: if has_exc { Some(exc.build()?) } else { None },
+        })
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        let normalized = path.trim_start_matches("./");
+        if let Some(exc) = &self.excludes
+            && exc.is_match(normalized)
+        {
+            return false;
+        }
+        if let Some(inc) = &self.includes {
+            return inc.is_match(normalized);
+        }
+        true
+    }
+}
+
+fn collate_files_only(
+    mut all: Vec<FileHits>,
+    skip: usize,
+    limit: usize,
+) -> (Vec<FileHits>, u32, BTreeMap<String, u32>, bool) {
+    all.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    let total_matches = all.iter().map(|f| f.matches.len() as u32).sum();
+    let total_files = all.len();
+    let counts = all
+        .iter()
+        .map(|f| (f.relative_path.clone(), f.matches.len() as u32))
+        .collect();
+    let visible: Vec<FileHits> = all
+        .into_iter()
+        .skip(skip)
+        .take(limit)
+        .map(|f| FileHits {
+            relative_path: f.relative_path,
+            matches: Vec::new(),
+        })
+        .collect();
+    let more = skip.saturating_add(visible.len()) < total_files;
+    (visible, total_matches, counts, more)
+}
+
 fn format_output_with_notes(
     groups: &[FileHits],
     single_file_mode: bool,
     missing: &[String],
-    anchors: bool,
+    mode: FormatMode,
+    file_counts: &BTreeMap<String, u32>,
     width: usize,
 ) -> String {
     if groups.is_empty() {
@@ -468,6 +660,22 @@ fn format_output_with_notes(
         } else {
             format!("No matches found. Skipped paths: {}\n", missing.join(", "))
         };
+    }
+    if matches!(mode, FormatMode::FilesOnly) {
+        let mut out = String::new();
+        for group in groups {
+            let count = file_counts
+                .get(&group.relative_path)
+                .copied()
+                .unwrap_or(0);
+            out.push_str(&format!(
+                "{} ({} match{})\n",
+                group.relative_path,
+                count,
+                if count == 1 { "" } else { "es" }
+            ));
+        }
+        return out;
     }
     let mut out = String::new();
     let mut clipped = false;
@@ -491,14 +699,24 @@ fn format_output_with_notes(
                 truncate(raw.to_string(), width)
             };
             clipped |= truncated;
-            if anchors {
-                out.push_str(&format!(
-                    "{}{n}{}|{line}\n",
-                    if matched { '*' } else { ' ' },
-                    compute_line_hash(raw)
-                ));
-            } else {
-                out.push_str(&format!("{n}{}{line}\n", if matched { ':' } else { '-' }));
+            match mode {
+                FormatMode::Hashline => {
+                    out.push_str(&format!(
+                        "{}{n}{}|{line}\n",
+                        if matched { '*' } else { ' ' },
+                        compute_line_hash(raw)
+                    ));
+                }
+                FormatMode::PlainLineBar => {
+                    out.push_str(&format!(
+                        "{}{n}|{line}\n",
+                        if matched { '*' } else { ' ' }
+                    ));
+                }
+                FormatMode::PlainColon => {
+                    out.push_str(&format!("{n}{}{line}\n", if matched { ':' } else { '-' }));
+                }
+                FormatMode::FilesOnly => {}
             }
         }
     }

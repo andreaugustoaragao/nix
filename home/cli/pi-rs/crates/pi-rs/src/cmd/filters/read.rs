@@ -162,6 +162,7 @@ pub fn run(args: ReadArgs) -> anyhow::Result<()> {
                 unfold_limit_lines: None,
                 strict: false,
                 json: args.json,
+                no_hash: false,
             })
         }
         Level::Raw => {

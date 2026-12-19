@@ -1,31 +1,31 @@
 //! `pi-rs ast-grep` and `pi-rs ast-edit` — structural search and rewrite
-//! across files / directories, hashline-anchored output.
+//! across files / directories.
 //!
 //! Architectural notes:
 //!
 //! - The vendored `pi_ast::ops` module exposes the primitives (language
-//!   resolution, pattern compilation, match collection, rewrite
-//!   application).
-//! - File discovery uses `ignore::WalkBuilder` (mirrors `grep.rs` and matches
-//!   omp's `fs_cache` walker behavior modulo the in-process LRU).
-//! - Output is JSON via `proto::emit`, identical in shape to omp's
-//!   `AstFindResult` / `AstReplaceResult` so the TS extension can deserialize
-//!   directly. The `content` field carries the model-facing text.
-//!
-//! Behavior parity with omp (`crates/pi-natives/src/ast.rs`):
-//!
-//! - Single pattern per search (omp accepts a `patterns` list; we
-//!   currently take one — the orchestrator iterates if needed).
-//! - Glob filter applied AFTER discovery, matched against the relative path.
-//! - Language inferred per-file from extension when `--lang` is omitted.
-//! - For ast-edit, an explicit `--lang` is required when discovery resolves
-//!   to multiple languages (no auto-coercion across languages).
-//! - Per-replacement and per-file caps enforced.
-//! - Dry-run by default; `--apply` writes to disk via `pi_ast::ops::apply_edits`.
+//!   resolution, pattern compilation with wrapped fallback, match collection,
+//!   rewrite application).
+//! - File discovery uses `ignore::WalkBuilder`, respects `.gitignore`, skips
+//!   `.git/` unconditionally, skips hidden files by default (`--hidden` opts
+//!   in), deduplicates canonical paths, and reports missing paths explicitly.
+//! - `ast-grep` supports multiple `--pattern` flags and scans candidate files
+//!   in parallel via `rayon`.
+//! - `ast-edit` accepts structured JSON rules via `--ops-json` or `--ops-stdin`
+//!   (avoiding `=>` delimiter collisions on JS/TS arrow functions, Rust match
+//!   arms, and PHP arrays) as well as legacy `--op pat=>out`. It handles
+//!   mixed-language directories by parsing each file in its own language and
+//!   applying rules that compile for that language, and writes atomically via
+//!   same-directory temp-file + rename.
+//! - Both commands route rendered output through `truncate_with_tee` so large
+//!   match/preview payloads respect the output byte budget with full recovery.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use ast_grep_core::{MatchStrictness, matcher::Pattern, source::Edit, tree_sitter::LanguageExt};
@@ -36,22 +36,27 @@ use pi_ast::{
     SupportLang,
     ops::{self as shared_ops},
 };
-use serde::Serialize;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::proto;
+use crate::{
+    compress::tee::{TruncateRequest, truncate_with_tee},
+    proto,
+};
 
 const DEFAULT_FIND_LIMIT: u32 = 50;
 const DEFAULT_MAX_FILES: u32 = 1000;
 const DEFAULT_MAX_REPLACEMENTS: u32 = u32::MAX;
+static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // ─── ast-grep ──────────────────────────────────────────────────────────────
 
 #[derive(ClapArgs, Debug)]
 pub struct AstGrepArgs {
-    /// Structural pattern (ast-grep syntax).
-    #[arg(long, short = 'e')]
-    pub pattern: String,
+    /// Structural pattern(s) in ast-grep syntax. Repeat for multiple patterns.
+    #[arg(long = "pattern", short = 'e', required = true, num_args = 1.., action = clap::ArgAction::Append)]
+    pub patterns: Vec<String>,
     /// One or more files / directories. Repeat the flag for multiple targets.
     #[arg(long = "path", short = 'p', required = true, num_args = 1.., action = clap::ArgAction::Append)]
     pub paths: Vec<String>,
@@ -76,6 +81,9 @@ pub struct AstGrepArgs {
     /// Include captured meta-variable bindings for every match.
     #[arg(long, default_value_t = false)]
     pub include_meta: bool,
+    /// Include hidden files / directories (`.git` is always skipped).
+    #[arg(long, default_value_t = false)]
+    pub hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -99,8 +107,13 @@ struct AstFindMatch {
 }
 
 pub fn grep_run(args: AstGrepArgs) -> anyhow::Result<()> {
-    let pattern = args.pattern.trim();
-    if pattern.is_empty() {
+    let patterns: Vec<&str> = args
+        .patterns
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if patterns.is_empty() {
         anyhow::bail!("Pattern must not be empty");
     }
     let strictness = parse_strictness(&args.strictness)?;
@@ -110,12 +123,12 @@ pub fn grep_run(args: AstGrepArgs) -> anyhow::Result<()> {
         .map(str::trim)
         .filter(|v| !v.is_empty());
 
-    let candidates = collect_candidates(&args.paths, args.glob.as_deref(), explicit_lang)?;
+    let (candidates, missing_paths) =
+        collect_candidates(&args.paths, args.glob.as_deref(), explicit_lang, args.hidden)?;
     let files_searched = candidates.len() as u32;
 
-    // Compile patterns per language present in the candidate set. We dedupe
-    // by canonical name (SupportLang is not Ord).
-    let mut patterns_by_lang: HashMap<String, Pattern> = HashMap::new();
+    // Compile each pattern per language present in the candidate set.
+    let mut patterns_by_lang: HashMap<String, Vec<Pattern>> = HashMap::new();
     let mut parse_errors: Vec<String> = Vec::new();
     {
         let mut needed_langs: BTreeMap<&'static str, SupportLang> = BTreeMap::new();
@@ -124,72 +137,103 @@ pub fn grep_run(args: AstGrepArgs) -> anyhow::Result<()> {
                 needed_langs.entry(lang.canonical_name()).or_insert(lang);
             }
         }
-        for (_key, lang) in needed_langs {
-            let key = lang.canonical_name().to_string();
-            match shared_ops::compile_pattern(pattern, args.selector.as_deref(), &strictness, lang)
-            {
-                Ok(p) => {
-                    patterns_by_lang.insert(key, p);
+        let multi_lang = needed_langs.len() > 1 && explicit_lang.is_none();
+        for pat in &patterns {
+            let mut compiled_anywhere = false;
+            let mut per_lang_errors: Vec<String> = Vec::new();
+            for lang in needed_langs.values() {
+                let key = lang.canonical_name().to_string();
+                match shared_ops::compile_pattern(
+                    pat,
+                    args.selector.as_deref(),
+                    &strictness,
+                    *lang,
+                ) {
+                    Ok(p) => {
+                        compiled_anywhere = true;
+                        patterns_by_lang.entry(key).or_default().push(p);
+                    }
+                    Err(e) => {
+                        per_lang_errors.push(format!("{pat} ({key}): {e}"));
+                    }
                 }
-                Err(e) => {
-                    parse_errors.push(format!("{pattern}: {key}: {e}"));
-                }
+            }
+            if !multi_lang || !compiled_anywhere {
+                parse_errors.extend(per_lang_errors);
             }
         }
     }
+
+    let per_file: Vec<(Vec<AstFindMatch>, Vec<String>)> = candidates
+        .par_iter()
+        .map(|cand| {
+            let Some(lang) = cand.language else {
+                return (Vec::new(), Vec::new());
+            };
+            let lang_key = lang.canonical_name();
+            let Some(compiled_list) = patterns_by_lang.get(lang_key) else {
+                return (Vec::new(), Vec::new());
+            };
+            let source = match fs::read_to_string(&cand.absolute_path) {
+                Ok(s) => s,
+                Err(err) => {
+                    return (
+                        Vec::new(),
+                        vec![format!("{}: {err}", cand.display_path)],
+                    );
+                }
+            };
+            let mut errs = Vec::new();
+            let ast = lang.ast_grep(&source);
+            if ast.root().dfs().any(|node| node.is_error()) {
+                errs.push(format!(
+                    "{}: parse error (syntax tree contains error nodes)",
+                    cand.display_path
+                ));
+            }
+            let mut matches = Vec::new();
+            let mut seen_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for compiled in compiled_list {
+                for matched in ast.root().find_all(compiled.clone()) {
+                    let range = matched.range();
+                    if !seen_spans.insert((range.start, range.end)) {
+                        continue;
+                    }
+                    let start = matched.start_pos();
+                    let end = matched.end_pos();
+                    let meta_variables = if args.include_meta {
+                        Some(HashMap::<String, String>::from(matched.get_env().clone()))
+                    } else {
+                        None
+                    };
+                    matches.push(AstFindMatch {
+                        path: cand.display_path.clone(),
+                        text: matched.text().into_owned(),
+                        byte_start: to_u32(range.start),
+                        byte_end: to_u32(range.end),
+                        start_line: to_u32(start.line() + 1),
+                        start_column: to_u32(start.column(matched.get_node()) + 1),
+                        end_line: to_u32(end.line() + 1),
+                        end_column: to_u32(end.column(matched.get_node()) + 1),
+                        meta_variables,
+                    });
+                }
+            }
+            (matches, errs)
+        })
+        .collect();
 
     let mut all_matches: Vec<AstFindMatch> = Vec::new();
-    let mut total_matches: u32 = 0;
     let mut files_with_matches: BTreeSet<String> = BTreeSet::new();
-    for cand in &candidates {
-        let lang = match cand.language {
-            Some(l) => l,
-            None => continue,
-        };
-        let lang_key = lang.canonical_name().to_string();
-        let compiled = match patterns_by_lang.get(&lang_key) {
-            Some(p) => p,
-            None => continue, // compile error captured above
-        };
-        let source = match std::fs::read_to_string(&cand.absolute_path) {
-            Ok(s) => s,
-            Err(err) => {
-                parse_errors.push(format!("{pattern}: {}: {err}", cand.display_path));
-                continue;
-            }
-        };
-        let ast = lang.ast_grep(&source);
-        if ast.root().dfs().any(|node| node.is_error()) {
-            parse_errors.push(format!(
-                "{}: parse error (syntax tree contains error nodes)",
-                cand.display_path
-            ));
+    for (matches, errs) in per_file {
+        for m in matches {
+            files_with_matches.insert(m.path.clone());
+            all_matches.push(m);
         }
-        for matched in ast.root().find_all(compiled.clone()) {
-            total_matches = total_matches.saturating_add(1);
-            let range = matched.range();
-            let start = matched.start_pos();
-            let end = matched.end_pos();
-            let meta_variables = if args.include_meta {
-                Some(HashMap::<String, String>::from(matched.get_env().clone()))
-            } else {
-                None
-            };
-            all_matches.push(AstFindMatch {
-                path: cand.display_path.clone(),
-                text: matched.text().into_owned(),
-                byte_start: to_u32(range.start),
-                byte_end: to_u32(range.end),
-                start_line: to_u32(start.line() + 1),
-                start_column: to_u32(start.column(matched.get_node()) + 1),
-                end_line: to_u32(end.line() + 1),
-                end_column: to_u32(end.column(matched.get_node()) + 1),
-                meta_variables,
-            });
-            files_with_matches.insert(cand.display_path.clone());
-        }
+        parse_errors.extend(errs);
     }
 
+    let total_matches = to_u32(all_matches.len());
     all_matches.sort_by(|a, b| {
         a.path
             .cmp(&b.path)
@@ -210,20 +254,37 @@ pub fn grep_run(args: AstGrepArgs) -> anyhow::Result<()> {
         *file_match_counts.entry(m.path.clone()).or_insert(0) += 1;
     }
 
-    let content = format_grep_text(&page, &file_match_counts, &parse_errors, limit_reached);
+    let raw_content = format_grep_text(
+        &page,
+        &file_match_counts,
+        &parse_errors,
+        &missing_paths,
+        limit_reached,
+    );
+    let truncated = truncate_with_tee(TruncateRequest {
+        content: &raw_content,
+        original: None,
+        head_lines: 2,
+        tail_lines: 1,
+        tee_dir: None,
+        max_bytes: None,
+    })?;
     let serialized: Vec<Value> = page
         .iter()
         .map(|m| serde_json::to_value(m).unwrap())
         .collect();
 
     proto::emit(
-        &content,
+        &truncated.content,
         json!({
             "matches": serialized,
             "totalMatches": total_matches,
             "filesWithMatches": files_with_matches.len() as u32,
             "filesSearched": files_searched,
             "limitReached": limit_reached,
+            "truncated": truncated.truncated,
+            "recoveryPath": truncated.tee_path,
+            "missingPaths": missing_paths,
             "parseErrors": if parse_errors.is_empty() { Value::Null } else { json!(parse_errors) },
         }),
     )
@@ -233,10 +294,17 @@ fn format_grep_text(
     matches: &[AstFindMatch],
     file_counts: &BTreeMap<String, u32>,
     parse_errors: &[String],
+    missing_paths: &[String],
     limit_reached: bool,
 ) -> String {
     if matches.is_empty() {
         let mut out = String::from("No matches found");
+        if !missing_paths.is_empty() {
+            out.push_str(&format!(
+                ".\nSkipped missing paths: {}",
+                missing_paths.join(", ")
+            ));
+        }
         if !parse_errors.is_empty() {
             out.push_str(".\nParse issues:\n");
             for e in parse_errors.iter().take(20) {
@@ -289,6 +357,12 @@ fn format_grep_text(
     if limit_reached {
         out.push_str("\nResult limit reached; narrow paths or raise --limit.\n");
     }
+    if !missing_paths.is_empty() {
+        out.push_str(&format!(
+            "\nSkipped missing paths: {}\n",
+            missing_paths.join(", ")
+        ));
+    }
     if !parse_errors.is_empty() {
         out.push_str("\nParse issues:\n");
         for e in parse_errors.iter().take(20) {
@@ -304,29 +378,48 @@ fn format_grep_text(
 }
 
 fn truncate_for_display(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.replace('\n', "\\n")
+    let single_line: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = single_line.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
     } else {
-        let mut out: String = text.chars().take(max - 1).collect();
-        out.push('…');
-        out.replace('\n', "\\n")
+        head
     }
 }
 
 // ─── ast-edit ──────────────────────────────────────────────────────────────
 
+#[derive(Deserialize, Debug)]
+struct JsonOpRule {
+    pat: String,
+    out: String,
+}
+
 #[derive(ClapArgs, Debug)]
 pub struct AstEditArgs {
     /// Rewrite rule in the form `pat=>out`. Repeat for multiple rules.
-    #[arg(long = "op", required = true, num_args = 1.., action = clap::ArgAction::Append)]
+    /// For patterns containing `=>`, use `--ops-json` or `--ops-stdin`.
+    #[arg(long = "op", num_args = 1.., action = clap::ArgAction::Append)]
     pub ops: Vec<String>,
+    /// Rewrite rules as a JSON array of `{"pat": "...", "out": "..."}` objects.
+    #[arg(long = "ops-json")]
+    pub ops_json: Option<String>,
+    /// Read rewrite rules as a JSON array of `{"pat": "...", "out": "..."}` from stdin.
+    #[arg(long = "ops-stdin", default_value_t = false)]
+    pub ops_stdin: bool,
     /// One or more files / directories. Repeat the flag for multiple targets.
     #[arg(long = "path", short = 'p', required = true, num_args = 1.., action = clap::ArgAction::Append)]
     pub paths: Vec<String>,
     /// Optional glob filter (relative to each search root).
     #[arg(long)]
     pub glob: Option<String>,
-    /// Language override. Required when the search resolves to multiple languages.
+    /// Language override. When omitted, each file is parsed in its own inferred language.
     #[arg(long)]
     pub lang: Option<String>,
     /// Rule selector for contextual ast-grep patterns.
@@ -347,6 +440,9 @@ pub struct AstEditArgs {
     /// Treat any parse error as fatal (default: collect and continue).
     #[arg(long, default_value_t = false)]
     pub fail_on_parse_error: bool,
+    /// Include hidden files / directories (`.git` is always skipped).
+    #[arg(long, default_value_t = false)]
+    pub hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -377,9 +473,9 @@ struct AstReplaceFileChange {
 }
 
 pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
-    let rewrites = parse_op_rules(&args.ops)?;
+    let rewrites = collect_edit_rules(&args)?;
     if rewrites.is_empty() {
-        anyhow::bail!("`--op` is required (at least one `pat=>out` rule)");
+        anyhow::bail!("At least one rewrite rule is required (`--op`, `--ops-json`, or `--ops-stdin`)");
     }
     let strictness = parse_strictness(&args.strictness)?;
     let dry_run = !args.apply;
@@ -391,45 +487,90 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
         .map(str::trim)
         .filter(|v| !v.is_empty());
 
-    let candidates = collect_candidates(&args.paths, args.glob.as_deref(), explicit_lang)?;
+    let (candidates, missing_paths) =
+        collect_candidates(&args.paths, args.glob.as_deref(), explicit_lang, args.hidden)?;
     let files_searched = candidates.len() as u32;
 
-    // Determine the working language. For ast-edit, omp requires a single
-    // language across all candidates when `--lang` is omitted: pattern
-    // compilation is language-specific and a multi-language pass would need
-    // per-file recompilation (slow + ambiguous).
-    let effective_lang = if let Some(l) = explicit_lang {
-        shared_ops::resolve_supported_lang(l).map_err(|e| anyhow::anyhow!("{e}"))?
+    // Compile rules per language present in the candidate set (matching OMP's
+    // mixed-language ast_edit behavior). When `--lang` is given, compile only
+    // for that language.
+    let mut needed_langs: BTreeMap<&'static str, SupportLang> = BTreeMap::new();
+    if let Some(l) = explicit_lang {
+        let resolved = shared_ops::resolve_supported_lang(l).map_err(|e| anyhow::anyhow!("{e}"))?;
+        needed_langs.insert(resolved.canonical_name(), resolved);
     } else {
-        infer_single_lang(&candidates)?
-    };
-
-    let mut parse_errors: Vec<String> = Vec::new();
-    let mut compiled_rules: Vec<(String, String, Pattern)> = Vec::new();
-    for (pat, out) in &rewrites {
-        match shared_ops::compile_pattern(
-            pat,
-            args.selector.as_deref(),
-            &strictness,
-            effective_lang,
-        ) {
-            Ok(c) => compiled_rules.push((pat.clone(), out.clone(), c)),
-            Err(e) => {
-                if args.fail_on_parse_error {
-                    anyhow::bail!("{}", e);
-                }
-                parse_errors.push(format!("{pat}: {e}"));
+        for c in &candidates {
+            if let Some(lang) = c.language {
+                needed_langs.entry(lang.canonical_name()).or_insert(lang);
             }
         }
     }
-    if compiled_rules.is_empty() {
-        let content = if parse_errors.is_empty() {
-            "No valid rewrite rules"
+
+    let mut parse_errors: Vec<String> = Vec::new();
+    let mut compiled_by_lang: HashMap<String, Vec<(String, String, Pattern)>> = HashMap::new();
+    let multi_lang = needed_langs.len() > 1 && explicit_lang.is_none();
+
+    for (pat, out) in &rewrites {
+        let mut compiled_anywhere = false;
+        let mut per_lang_errors: Vec<String> = Vec::new();
+        for lang in needed_langs.values() {
+            let key = lang.canonical_name().to_string();
+            match shared_ops::compile_pattern(pat, args.selector.as_deref(), &strictness, *lang) {
+                Ok(c) => {
+                    compiled_anywhere = true;
+                    compiled_by_lang
+                        .entry(key)
+                        .or_default()
+                        .push((pat.clone(), out.clone(), c));
+                }
+                Err(e) => {
+                    if args.fail_on_parse_error && !multi_lang {
+                        anyhow::bail!("{}", e);
+                    }
+                    per_lang_errors.push(format!("{pat} ({key}): {e}"));
+                }
+            }
+        }
+        if !compiled_anywhere {
+            if args.fail_on_parse_error && !needed_langs.is_empty() {
+                anyhow::bail!(
+                    "{}",
+                    per_lang_errors
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| format!("{pat}: failed to compile"))
+                );
+            }
+            parse_errors.extend(per_lang_errors);
+        } else if !multi_lang {
+            parse_errors.extend(per_lang_errors);
+        }
+    }
+
+    if compiled_by_lang.is_empty() {
+        let mut content = if needed_langs.is_empty() {
+            "No replacements made".to_string()
+        } else if parse_errors.is_empty() {
+            "No valid rewrite rules".to_string()
         } else {
-            "All rewrite rules failed to compile"
+            "All rewrite rules failed to compile".to_string()
         };
+        if !missing_paths.is_empty() {
+            content.push_str(&format!(
+                "\nSkipped missing paths: {}",
+                missing_paths.join(", ")
+            ));
+        }
+        if !parse_errors.is_empty() {
+            content.push_str("\nParse issues:\n");
+            for e in parse_errors.iter().take(20) {
+                content.push_str("  - ");
+                content.push_str(e);
+                content.push('\n');
+            }
+        }
         return proto::emit(
-            content,
+            &content,
             json!({
                 "changes": [],
                 "fileChanges": [],
@@ -438,6 +579,9 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
                 "filesSearched": files_searched,
                 "applied": !dry_run,
                 "limitReached": false,
+                "truncated": false,
+                "recoveryPath": Value::Null,
+                "missingPaths": missing_paths,
                 "parseErrors": if parse_errors.is_empty() { Value::Null } else { json!(parse_errors) },
             }),
         );
@@ -449,13 +593,13 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
     let mut limit_reached = false;
 
     'files: for cand in &candidates {
-        // Skip files of a different language than the working language when
-        // `--lang` was omitted (collect_candidates already filtered by
-        // extension, but a mixed-language inference would have failed above).
-        if cand.language.is_some() && cand.language != Some(effective_lang) {
+        let Some(effective_lang) = cand.language else {
             continue;
-        }
-        let source = match std::fs::read_to_string(&cand.absolute_path) {
+        };
+        let Some(compiled_rules) = compiled_by_lang.get(effective_lang.canonical_name()) else {
+            continue;
+        };
+        let source = match fs::read_to_string(&cand.absolute_path) {
             Ok(s) => s,
             Err(err) => {
                 if args.fail_on_parse_error {
@@ -479,7 +623,7 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
         }
         let mut file_changes: Vec<(AstReplaceChange, Edit<String>)> = Vec::new();
         let mut reached_max = false;
-        'rules: for (_pat, out, compiled) in &compiled_rules {
+        'rules: for (_pat, out, compiled) in compiled_rules {
             for matched in ast.root().find_all(compiled.clone()) {
                 if changes.len() + file_changes.len() >= max_replacements as usize {
                     limit_reached = true;
@@ -538,7 +682,7 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
             let written = shared_ops::apply_edits(&source, &edits)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", cand.display_path))?;
             if written != source {
-                std::fs::write(&cand.absolute_path, written).map_err(|err| {
+                write_atomic(&cand.absolute_path, written.as_bytes()).map_err(|err| {
                     anyhow::anyhow!("Failed to write {}: {err}", cand.display_path)
                 })?;
             }
@@ -556,13 +700,22 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
         .map(|(path, count)| AstReplaceFileChange { path, count })
         .collect();
 
-    let content = format_edit_text(
+    let raw_content = format_edit_text(
         &changes,
         &file_changes,
         !dry_run,
         limit_reached,
+        &missing_paths,
         &parse_errors,
     );
+    let truncated = truncate_with_tee(TruncateRequest {
+        content: &raw_content,
+        original: None,
+        head_lines: 2,
+        tail_lines: 1,
+        tee_dir: None,
+        max_bytes: None,
+    })?;
     let serialized_changes: Vec<Value> = changes
         .iter()
         .map(|c| serde_json::to_value(c).unwrap())
@@ -573,7 +726,7 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
         .collect();
 
     proto::emit(
-        &content,
+        &truncated.content,
         json!({
             "changes": serialized_changes,
             "fileChanges": serialized_file_changes,
@@ -582,9 +735,42 @@ pub fn edit_run(args: AstEditArgs) -> anyhow::Result<()> {
             "filesSearched": files_searched,
             "applied": !dry_run,
             "limitReached": limit_reached,
+            "truncated": truncated.truncated,
+            "recoveryPath": truncated.tee_path,
+            "missingPaths": missing_paths,
             "parseErrors": if parse_errors.is_empty() { Value::Null } else { json!(parse_errors) },
         }),
     )
+}
+
+fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let perms = fs::metadata(target).ok().map(|m| m.permissions());
+    let pid = std::process::id();
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ast-edit");
+    let tmp_path = parent.join(format!(".{file_name}.pi-rs-tmp-{pid}-{seq}"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Some(p) = perms {
+        let _ = fs::set_permissions(&tmp_path, p);
+    }
+    if let Err(err) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn format_edit_text(
@@ -592,10 +778,17 @@ fn format_edit_text(
     file_changes: &[AstReplaceFileChange],
     applied: bool,
     limit_reached: bool,
+    missing_paths: &[String],
     parse_errors: &[String],
 ) -> String {
     if changes.is_empty() {
         let mut out = String::from("No replacements made");
+        if !missing_paths.is_empty() {
+            out.push_str(&format!(
+                "\nSkipped missing paths: {}",
+                missing_paths.join(", ")
+            ));
+        }
         if !parse_errors.is_empty() {
             out.push_str("\nParse issues:\n");
             for e in parse_errors.iter().take(20) {
@@ -653,6 +846,12 @@ fn format_edit_text(
     if limit_reached {
         out.push_str("\nLimit reached; narrow paths or raise --max-replacements / --max-files.\n");
     }
+    if !missing_paths.is_empty() {
+        out.push_str(&format!(
+            "\nSkipped missing paths: {}\n",
+            missing_paths.join(", ")
+        ));
+    }
     if !parse_errors.is_empty() {
         out.push_str("\nParse issues:\n");
         for e in parse_errors.iter().take(20) {
@@ -679,17 +878,28 @@ fn collect_candidates(
     paths: &[String],
     glob: Option<&str>,
     explicit_lang: Option<&str>,
-) -> anyhow::Result<Vec<Candidate>> {
+    hidden: bool,
+) -> anyhow::Result<(Vec<Candidate>, Vec<String>)> {
     let glob_set = compile_globset(glob)?;
     let mut out: Vec<Candidate> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
 
     for path_str in paths {
         let root = PathBuf::from(path_str);
-        let md = match std::fs::metadata(&root) {
+        let md = match fs::metadata(&root) {
             Ok(m) => m,
-            Err(_) => continue,
+            Err(_) => {
+                missing.push(path_str.clone());
+                continue;
+            }
         };
         if md.is_file() {
+            if let Ok(canon) = fs::canonicalize(&root)
+                && !seen.insert(canon)
+            {
+                continue;
+            }
             if let Some(c) = make_candidate(&root, &root, explicit_lang, glob_set.as_ref())? {
                 out.push(c);
             }
@@ -699,16 +909,22 @@ fn collect_candidates(
             continue;
         }
         let walker = WalkBuilder::new(&root)
-            .hidden(false)
+            .hidden(!hidden)
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true)
+            .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         for entry in walker.filter_map(|e| e.ok()) {
             if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }
             let abs = entry.into_path();
+            if let Ok(canon) = fs::canonicalize(&abs)
+                && !seen.insert(canon)
+            {
+                continue;
+            }
             if let Some(c) = make_candidate(&abs, &root, explicit_lang, glob_set.as_ref())? {
                 out.push(c);
             }
@@ -716,7 +932,7 @@ fn collect_candidates(
     }
 
     out.sort_by(|a, b| a.display_path.cmp(&b.display_path));
-    Ok(out)
+    Ok((out, missing))
 }
 
 fn make_candidate(
@@ -728,17 +944,25 @@ fn make_candidate(
     if !shared_ops::is_supported_file(abs, explicit_lang) {
         return Ok(None);
     }
-    // When the caller passed a single file (base == abs), strip_prefix gives
-    // the empty path; fall back to the file's basename for display.
+    // When the caller passed a single file (base == abs), preserve the input
+    // path (instead of stripping to basename) so multi-file edits keep exact
+    // paths; fall back to basename only if empty.
     let rel = abs.strip_prefix(base).unwrap_or(abs);
     let display = if rel.as_os_str().is_empty() {
-        abs.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| abs.to_string_lossy().into_owned())
+        abs.to_string_lossy().replace('\\', "/")
+    } else if base != Path::new(".") && base != Path::new("") {
+        let joined = base.join(rel);
+        joined.to_string_lossy().replace('\\', "/")
     } else {
         rel.to_string_lossy().replace('\\', "/")
     };
+    let glob_target = if rel.as_os_str().is_empty() {
+        display.as_str()
+    } else {
+        &rel.to_string_lossy().replace('\\', "/")
+    };
     if let Some(g) = glob_set
+        && !g.is_match(glob_target)
         && !g.is_match(&display)
     {
         return Ok(None);
@@ -755,48 +979,22 @@ fn make_candidate(
     }))
 }
 
-fn infer_single_lang(candidates: &[Candidate]) -> anyhow::Result<SupportLang> {
-    let mut langs: BTreeSet<&'static str> = BTreeSet::new();
-    let mut first: Option<SupportLang> = None;
-    for c in candidates {
-        if let Some(l) = c.language
-            && langs.insert(l.canonical_name())
-            && first.is_none()
-        {
-            first = Some(l);
-        }
-    }
-    match langs.len() {
-        0 => anyhow::bail!(
-            "`--lang` is required for ast-edit when no candidate files have a recognizable extension"
-        ),
-        1 => Ok(first.expect("non-empty inferred set")),
-        _ => anyhow::bail!(
-            "`--lang` is required for ast-edit when path/glob resolves to multiple languages: {}",
-            langs.into_iter().collect::<Vec<_>>().join(", ")
-        ),
-    }
-}
-
 fn compile_globset(glob: Option<&str>) -> anyhow::Result<Option<GlobSet>> {
-    let g = match glob {
-        Some(s) if !s.trim().is_empty() => s.trim(),
-        _ => return Ok(None),
+    let Some(raw) = glob.map(str::trim).filter(|g| !g.is_empty()) else {
+        return Ok(None);
     };
     let mut builder = GlobSetBuilder::new();
-    let compiled = Glob::new(g).map_err(|e| anyhow::anyhow!("invalid glob `{g}`: {e}"))?;
-    builder.add(compiled);
-    let set = builder
-        .build()
-        .map_err(|e| anyhow::anyhow!("globset build: {e}"))?;
-    Ok(Some(set))
+    builder.add(Glob::new(raw)?);
+    if !raw.contains('/') {
+        builder.add(Glob::new(&format!("**/{raw}"))?);
+    }
+    Ok(Some(builder.build()?))
 }
 
 fn parse_strictness(value: &str) -> anyhow::Result<MatchStrictness> {
-    let v = value.trim().to_ascii_lowercase();
-    Ok(match v.as_str() {
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
         "cst" => MatchStrictness::Cst,
-        "smart" | "" => MatchStrictness::Smart,
+        "smart" => MatchStrictness::Smart,
         "ast" => MatchStrictness::Ast,
         "relaxed" => MatchStrictness::Relaxed,
         "signature" => MatchStrictness::Signature,
@@ -805,6 +1003,40 @@ fn parse_strictness(value: &str) -> anyhow::Result<MatchStrictness> {
             "Unknown strictness `{other}` (cst, smart, ast, relaxed, signature, template)"
         ),
     })
+}
+
+fn collect_edit_rules(args: &AstEditArgs) -> anyhow::Result<Vec<(String, String)>> {
+    let mut pairs = parse_op_rules(&args.ops)?;
+    let mut seen: BTreeSet<String> = pairs.iter().map(|(p, _)| p.clone()).collect();
+    if let Some(raw_json) = &args.ops_json {
+        append_json_rules(raw_json, &mut pairs, &mut seen)?;
+    }
+    if args.ops_stdin {
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf)?;
+        append_json_rules(&buf, &mut pairs, &mut seen)?;
+    }
+    Ok(pairs)
+}
+
+fn append_json_rules(
+    raw_json: &str,
+    out: &mut Vec<(String, String)>,
+    seen: &mut BTreeSet<String>,
+) -> anyhow::Result<()> {
+    let rules: Vec<JsonOpRule> = serde_json::from_str(raw_json)
+        .map_err(|e| anyhow::anyhow!("Invalid JSON rewrite rules: {e}"))?;
+    for rule in rules {
+        let pat = rule.pat.trim().to_string();
+        if pat.is_empty() {
+            anyhow::bail!("Rewrite rule `pat` must be non-empty");
+        }
+        if !seen.insert(pat.clone()) {
+            anyhow::bail!("Duplicate rewrite pattern: {pat}");
+        }
+        out.push((pat, rule.out));
+    }
+    Ok(())
 }
 
 fn parse_op_rules(ops: &[String]) -> anyhow::Result<Vec<(String, String)>> {
@@ -861,6 +1093,17 @@ mod tests {
     }
 
     #[test]
+    fn json_op_rules_allow_arrow_functions() {
+        let raw = r#"[{"pat":"const $F = ($X) => $Y","out":"function $F($X) { return $Y; }"}]"#;
+        let mut pairs = Vec::new();
+        let mut seen = BTreeSet::new();
+        append_json_rules(raw, &mut pairs, &mut seen).expect("json ops should parse");
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, "const $F = ($X) => $Y");
+        assert_eq!(pairs[0].1, "function $F($X) { return $Y; }");
+    }
+
+    #[test]
     fn strictness_aliases() {
         assert!(matches!(
             parse_strictness("smart").unwrap(),
@@ -871,5 +1114,37 @@ mod tests {
             MatchStrictness::Ast
         ));
         assert!(parse_strictness("brainfuck").is_err());
+    }
+
+    #[test]
+    fn collect_candidates_skips_git_and_tracks_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        fs::write(tmp.path().join(".git/sample.ts"), "console.log(1)\n").unwrap();
+        fs::write(tmp.path().join("app.ts"), "console.log(2)\n").unwrap();
+        let (cands, missing) = collect_candidates(
+            &[
+                tmp.path().to_string_lossy().into_owned(),
+                tmp.path().join("nope.ts").to_string_lossy().into_owned(),
+            ],
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(cands.len(), 1);
+        assert!(cands[0].display_path.ends_with("app.ts"));
+        assert_eq!(missing.len(), 1);
+    }
+
+    #[test]
+    fn write_atomic_replaces_content_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("target.ts");
+        fs::write(&path, "old").unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        let entries: Vec<_> = fs::read_dir(tmp.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1);
     }
 }

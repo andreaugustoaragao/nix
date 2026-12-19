@@ -39,6 +39,15 @@ const LARGE_LOG_SLICE_BYTES = 64 * 1024;
 const BASH_STATUS_PATTERN =
 	/(?:^|\n\n)(Command (?:exited with code \d+|timed out after [\s\S]+|aborted|terminated without an exit code))$/;
 
+// Reuse an existing pi-rs recovery log path instead of writing a duplicate
+// /tmp/pi-bash-*.log copy when pi-rs already archived the full command output.
+const PI_RS_RECOVERY_PATH_PATTERN = /(?:^|\n)(?:\[full output: |  \.\.\. \[\d+ bytes elided — full output: )([^\]]+)\]/;
+
+export function extractPiRsRecoveryPath(text: string): string | undefined {
+	const match = text.match(PI_RS_RECOVERY_PATH_PATTERN);
+	return match?.[1]?.trim() || undefined;
+}
+
 export interface ToolErgonomicsConfig {
 	defaultBashTimeoutS: number;
 	maxBashOutputChars: number;
@@ -310,10 +319,12 @@ export function handleToolResult(
 			const collapsed = collapseCarriageReturns(body);
 			if (collapsed.length > config.maxBashOutputChars) {
 				const existingPath =
-					typeof event.details?.fullOutputPath === "string" ? event.details.fullOutputPath : undefined;
+					typeof event.details?.fullOutputPath === "string"
+						? event.details.fullOutputPath
+						: extractPiRsRecoveryPath(collapsed);
 				const fullPath = existingPath ?? saveFullOutput(collapsed, config.outputDir);
 				nextBody = truncateMiddle(collapsed, config.maxBashOutputChars, fullPath).text;
-				if (fullPath && fullPath !== existingPath) {
+				if (fullPath && fullPath !== event.details?.fullOutputPath) {
 					nextDetails = { ...(event.details ?? {}), fullOutputPath: fullPath };
 				}
 			} else {

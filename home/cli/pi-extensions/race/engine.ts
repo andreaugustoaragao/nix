@@ -476,7 +476,7 @@ export function normalizeToolPath(rawPath: string, cwd: string): string {
   return resolve(cwd, stripped);
 }
 
-const READ_LIKE_TOOLS = new Set(["read", "code_summary", "code_hash"]);
+const READ_LIKE_TOOLS = new Set(["read", "code_summary"]);
 const FAILURE_SCAN_TOOLS = new Set([
   "bash",
   "powershell",
@@ -639,8 +639,7 @@ function baseReusePrior(toolName: string, ageTurns: number): number {
     toolName === "code_search" ||
     toolName === "ast_grep" ||
     toolName === "web_search" ||
-    toolName === "code_summary" ||
-    toolName === "code_hash"
+    toolName === "code_summary"
   ) {
     prior = 0.03;
   } else if (toolName === "write" || toolName === "edit" || toolName === "ast_edit") {

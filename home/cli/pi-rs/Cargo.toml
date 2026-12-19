@@ -9,15 +9,14 @@ resolver = "3"
 [patch.crates-io]
 tree-sitter-clojure = { path = "vendor/tree-sitter-clojure" }
 tree-sitter-just = { path = "vendor/tree-sitter-just" }
-tree-sitter-sequel = { path = "vendor/tree-sitter-sequel" }
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 authors = ["aragao"]
 repository = "https://github.com/aragao/nix"
-rust-version = "1.99"
+rust-version = "1.100"
 
 [workspace.dependencies]
 # Vendored locally.
@@ -30,8 +29,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "1.1"
 dirs = "7"
-flate2 = "1.1.10"
-sha2 = "0.11.0"
+flate2 = "1.1.11"
+sha2 = "0.11.3"
 shell-words = "1"
 
 # Dev / test helpers.
@@ -51,7 +50,7 @@ xxhash-rust = { version = "0.8", features = ["xxh32"] }
 rayon = "1"
 
 # AST.
-ast-grep-core = "0.50"
+ast-grep-core = "0.51"
 tree-sitter = "0.27"
 phf = { version = "0.14", features = ["macros"] }
 
@@ -59,16 +58,16 @@ phf = { version = "0.14", features = ["macros"] }
 tree-sitter-astro = { version = "0.1.1", package = "tree-sitter-astro-next" }
 tree-sitter-bash = "0.25"
 tree-sitter-c = "0.24"
-tree-sitter-c-sharp = "0.23"
+tree-sitter-c-sharp = "0.25"
 tree-sitter-clojure = "0.1"
-tree-sitter-cmake = "0.7.5"
+tree-sitter-cmake = "0.7.6"
 tree-sitter-cpp = "0.23"
 tree-sitter-css = "0.25"
-tree-sitter-dart = "0.2"
+tree-sitter-dart = "0.3"
 tree-sitter-diff = "0.1"
 tree-sitter-dockerfile = { version = "0.2.0", package = "tree-sitter-dockerfile-updated" }
 tree-sitter-elixir = "0.3"
-tree-sitter-erlang = "0.21"
+tree-sitter-erlang = "0.23"
 tree-sitter-go = "0.25"
 tree-sitter-graphql = "0.3"
 tree-sitter-haskell = "0.24"
@@ -88,9 +87,9 @@ tree-sitter-nix = "0.3"
 tree-sitter-objc = "3.0"
 tree-sitter-ocaml = "0.26"
 tree-sitter-odin = "1.3"
-tree-sitter-perl = { version = "2.0", package = "ts-parser-perl" }
+tree-sitter-perl = { version = "2.1", package = "ts-parser-perl" }
 tree-sitter-php = "0.25"
-tree-sitter-powershell = "0.26.4"
+tree-sitter-powershell = "0.26.6"
 tree-sitter-proto = "0.6"
 tree-sitter-python = "0.25"
 tree-sitter-r = "1.3"
@@ -99,7 +98,7 @@ tree-sitter-ruby = "0.23"
 tree-sitter-rust = "0.24"
 tree-sitter-scala = "0.26"
 tree-sitter-solidity = "1.2"
-tree-sitter-sql = { version = "0.3.11", package = "tree-sitter-sequel" }
+tree-sitter-sql = { version = "0.3.13", package = "tree-sitter-sequel" }
 tree-sitter-starlark = "1.3"
 tree-sitter-svelte = { version = "0.1.1", package = "tree-sitter-svelte-next" }
 tree-sitter-swift = "0.7"
@@ -113,7 +112,7 @@ tree-sitter-yaml = "0.7"
 tree-sitter-zig = "1.1"
 
 # HTML / Markdown.
-html-to-markdown-rs = { version = "3.17", default-features = false }
+html-to-markdown-rs = { version = "4.1", default-features = false }
 
 [profile.release]
 opt-level = 3
