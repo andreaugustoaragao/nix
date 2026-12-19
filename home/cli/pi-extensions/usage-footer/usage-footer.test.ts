@@ -319,6 +319,42 @@ test("TrueType font rasterizer renders smooth analytic anti-aliased glyphs and f
 	const second = family.medium.rasterizeGlyph("9".codePointAt(0)!, 20);
 	assert.strictEqual(first, second);
 
+	// OpenType GSUB `tnum` (tabular numerals): every digit 0-9 shares an identical advance width
+	// so fast-changing live metrics (tok/s, cost, timers) never jitter horizontally.
+	for (const face of [family.regular, family.medium, family.semibold]) {
+		const zeroAdv = face.getAdvancePx("0".codePointAt(0)!, 24);
+		for (const d of "123456789") {
+			const adv = face.getAdvancePx(d.codePointAt(0)!, 24);
+			assert.ok(
+				Math.abs(adv - zeroAdv) < 1e-6,
+				`${face.id}: digit "${d}" advance (${adv}) differs from "0" (${zeroAdv})`,
+			);
+		}
+		assert.ok(
+			Math.abs(face.measureText("11.1", 24) - face.measureText("88.8", 24)) < 1e-6,
+			`${face.id}: tabular figures should produce identical widths for "11.1" vs "88.8"`,
+		);
+		assert.ok(
+			Math.abs(face.measureText("$0.111", 24) - face.measureText("$9.888", 24)) < 1e-6,
+			`${face.id}: tabular figures should produce identical widths for "$0.111" vs "$9.888"`,
+		);
+	}
+
+	// OpenType GPOS PairPos kerning tightens classic diagonal/overhang pairs.
+	for (const [left, right] of [
+		["V", "A"],
+		["T", "o"],
+		["A", "v"],
+	] as const) {
+		const lGid = family.semibold.getGlyphId(left.codePointAt(0)!);
+		const rGid = family.semibold.getGlyphId(right.codePointAt(0)!);
+		const kUnits = family.semibold.getKerningUnits(lGid, rGid);
+		assert.ok(kUnits < 0, `expected negative GPOS kerning for "${left}${right}", got ${kUnits}`);
+		const pairW: number = family.semibold.measureText(left + right, 24);
+		const sumW: number = family.semibold.measureText(left, 24) + family.semibold.measureText(right, 24);
+		assert.ok(pairW < sumW, `expected "${left}${right}" (${pairW}) < "${left}"+"${right}" (${sumW})`);
+	}
+
 	// Graceful fallback to vector stroke renderer when no font directory exists.
 	const prevDir = process.env.PI_HUD_FONT_DIR;
 	try {

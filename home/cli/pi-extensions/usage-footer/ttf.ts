@@ -4,7 +4,8 @@
  *
  * Supports static `.ttf` files and `.ttc` TrueType Collections (`ttcf`),
  * simple and compound glyphs, `cmap` format 4 & 12, `hmtx` metrics,
- * `OS/2` cap-height anchoring, and `kern` format 0 kerning pairs.
+ * `OS/2` cap-height anchoring, `GSUB` `tnum` tabular numerals, and
+ * `GPOS` PairPos (Format 1 & 2, Extension Type 9) + `kern` Format 0 kerning.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -44,6 +45,25 @@ export interface RasterizedGlyph {
 	alpha: Uint8Array;
 }
 
+interface PairPosSubtable {
+	format: 1 | 2;
+	offset: number;
+	coverageOffset: number;
+	valueFormat1: number;
+	valueFormat2: number;
+	val1Size: number;
+	val2Size: number;
+	val1XAdvOff: number; // -1 if XAdvance bit not present
+	classDef1Offset: number;
+	classDef2Offset: number;
+	class1Count: number;
+	class2Count: number;
+}
+
+interface GposKernLookup {
+	subtables: PairPosSubtable[];
+}
+
 const MAX_CACHE_ENTRIES = 2048;
 const CURVE_FLATNESS_PX = 0.12;
 
@@ -64,8 +84,11 @@ export class TrueTypeFont {
 	private readonly cmapFmt4Offset: number;
 	private readonly cmapFmt12Offset: number;
 	private readonly kernPairs: Map<number, number>;
+	private readonly gposKernLookups: GposKernLookup[];
+	private readonly tnumSubst: Map<number, number>;
 
 	private readonly cmapCache = new Map<number, number>();
+	private readonly kernCache = new Map<number, number>();
 	private readonly glyphCache = new Map<number, DecodedGlyph>();
 	private readonly bitmapCache = new Map<string, RasterizedGlyph>();
 
@@ -126,9 +149,11 @@ export class TrueTypeFont {
 		this.capHeightUnits = cap > 0 ? cap : Math.round(this.ascentUnits * 0.72);
 
 		this.kernPairs = parseKernTable(buf, tables.get("kern")?.offset);
+		this.gposKernLookups = parseGposKernLookups(buf, tables.get("GPOS")?.offset);
+		this.tnumSubst = parseGsubSingleFeature(buf, tables.get("GSUB")?.offset, "tnum");
 	}
 
-	/** Map a Unicode code point to a glyph ID (`0` if missing). */
+	/** Map a Unicode code point to a glyph ID (`0` if missing), applying `tnum` tabular numerals when available. */
 	getGlyphId(codePoint: number): number {
 		const cached = this.cmapCache.get(codePoint);
 		if (cached !== undefined) return cached;
@@ -140,6 +165,11 @@ export class TrueTypeFont {
 		if (gid === 0 && codePoint <= 0xffff && this.cmapFmt4Offset > 0) {
 			gid = lookupCmapFormat4(this.buf, this.cmapFmt4Offset, codePoint);
 		}
+		// Apply OpenType `tnum` (tabular figures) substitution for ASCII digits so live telemetry never jitters.
+		if (gid !== 0 && codePoint >= 0x30 && codePoint <= 0x39) {
+			const sub = this.tnumSubst.get(gid);
+			if (sub !== undefined && sub !== 0) gid = sub;
+		}
 		this.cmapCache.set(codePoint, gid);
 		return gid;
 	}
@@ -148,12 +178,32 @@ export class TrueTypeFont {
 		return codePoint === 0x20 || this.getGlyphId(codePoint) !== 0;
 	}
 
+	/** Horizontal kerning adjustment in font units between two glyph IDs (`GPOS` PairPos + `kern` fallback). */
+	getKerningUnits(leftGid: number, rightGid: number): number {
+		if (leftGid === 0 || rightGid === 0) return 0;
+		if (this.gposKernLookups.length === 0 && this.kernPairs.size === 0) return 0;
+		const key = (leftGid << 16) | rightGid;
+		const cached = this.kernCache.get(key);
+		if (cached !== undefined) return cached;
+
+		let delta = 0;
+		if (this.gposKernLookups.length > 0) {
+			delta = evalGposKernLookups(this.buf, this.gposKernLookups, leftGid, rightGid);
+		} else {
+			delta = this.kernPairs.get(key) ?? 0;
+		}
+		if (this.kernCache.size >= MAX_CACHE_ENTRIES) {
+			this.kernCache.clear();
+		}
+		this.kernCache.set(key, delta);
+		return delta;
+	}
+
 	/** Horizontal kerning adjustment in pixels between two glyph IDs. */
 	getKerningPx(leftGid: number, rightGid: number, capHeightPx: number): number {
-		if (this.kernPairs.size === 0 || leftGid === 0 || rightGid === 0) return 0;
-		const kernUnits = this.kernPairs.get((leftGid << 16) | rightGid);
-		if (!kernUnits) return 0;
-		return (kernUnits * capHeightPx) / this.capHeightUnits;
+		const units = this.getKerningUnits(leftGid, rightGid);
+		if (units === 0) return 0;
+		return (units * capHeightPx) / this.capHeightUnits;
 	}
 
 	/** Horizontal advance width of a single code point at `capHeightPx`. */
@@ -176,9 +226,9 @@ export class TrueTypeFont {
 			const gid = this.getGlyphId(cp);
 			if (count > 0) {
 				total += trackPx;
-				if (this.kernPairs.size > 0 && prevGid && gid) {
-					const k = this.kernPairs.get((prevGid << 16) | gid);
-					if (k) total += k * scale;
+				if (prevGid && gid) {
+					const k = this.getKerningUnits(prevGid, gid);
+					if (k !== 0) total += k * scale;
 				}
 			}
 			total += this.readAdvanceUnits(gid) * scale;
@@ -565,6 +615,268 @@ function parseKernTable(buf: Buffer, kernOffset: number | undefined): Map<number
 		off += len;
 	}
 	return map;
+}
+
+function popcount16(v: number): number {
+	let x = v & 0xffff;
+	let c = 0;
+	while (x) {
+		x &= x - 1;
+		c++;
+	}
+	return c;
+}
+
+function collectFeatureLookupIndices(buf: Buffer, tableOffset: number, featureTag: string): number[] {
+	const featListOff = tableOffset + buf.readUInt16BE(tableOffset + 6);
+	const featCount = buf.readUInt16BE(featListOff);
+	const seen = new Set<number>();
+	for (let i = 0; i < featCount; i++) {
+		const recOff = featListOff + 2 + i * 6;
+		if (buf.toString("ascii", recOff, recOff + 4) !== featureTag) continue;
+		const featOff = featListOff + buf.readUInt16BE(recOff + 4);
+		const lookupCount = buf.readUInt16BE(featOff + 2);
+		for (let j = 0; j < lookupCount; j++) {
+			seen.add(buf.readUInt16BE(featOff + 4 + j * 2));
+		}
+	}
+	return [...seen].sort((a, b) => a - b);
+}
+
+function readCoverageGlyphs(buf: Buffer, covOff: number): number[] {
+	const format = buf.readUInt16BE(covOff);
+	const out: number[] = [];
+	if (format === 1) {
+		const count = buf.readUInt16BE(covOff + 2);
+		for (let i = 0; i < count; i++) out.push(buf.readUInt16BE(covOff + 4 + i * 2));
+	} else if (format === 2) {
+		const rangeCount = buf.readUInt16BE(covOff + 2);
+		for (let i = 0; i < rangeCount; i++) {
+			const ro = covOff + 4 + i * 6;
+			const start = buf.readUInt16BE(ro);
+			const end = buf.readUInt16BE(ro + 2);
+			for (let g = start; g <= end; g++) out.push(g);
+		}
+	}
+	return out;
+}
+
+function lookupCoverageIndex(buf: Buffer, covOff: number, gid: number): number {
+	const format = buf.readUInt16BE(covOff);
+	if (format === 1) {
+		const count = buf.readUInt16BE(covOff + 2);
+		let lo = 0;
+		let hi = count - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			const g = buf.readUInt16BE(covOff + 4 + mid * 2);
+			if (gid < g) hi = mid - 1;
+			else if (gid > g) lo = mid + 1;
+			else return mid;
+		}
+		return -1;
+	}
+	if (format === 2) {
+		const count = buf.readUInt16BE(covOff + 2);
+		let lo = 0;
+		let hi = count - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			const ro = covOff + 4 + mid * 6;
+			const start = buf.readUInt16BE(ro);
+			const end = buf.readUInt16BE(ro + 2);
+			if (gid < start) hi = mid - 1;
+			else if (gid > end) lo = mid + 1;
+			else return buf.readUInt16BE(ro + 4) + (gid - start);
+		}
+	}
+	return -1;
+}
+
+function lookupClassDef(buf: Buffer, classDefOff: number, gid: number): number {
+	const format = buf.readUInt16BE(classDefOff);
+	if (format === 1) {
+		const start = buf.readUInt16BE(classDefOff + 2);
+		const count = buf.readUInt16BE(classDefOff + 4);
+		if (gid < start || gid >= start + count) return 0;
+		return buf.readUInt16BE(classDefOff + 6 + (gid - start) * 2);
+	}
+	if (format === 2) {
+		const count = buf.readUInt16BE(classDefOff + 2);
+		let lo = 0;
+		let hi = count - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >>> 1;
+			const ro = classDefOff + 4 + mid * 6;
+			const start = buf.readUInt16BE(ro);
+			const end = buf.readUInt16BE(ro + 2);
+			if (gid < start) hi = mid - 1;
+			else if (gid > end) lo = mid + 1;
+			else return buf.readUInt16BE(ro + 4);
+		}
+	}
+	return 0;
+}
+
+/** Parse OpenType `GSUB` SingleSubst (Type 1 / Extension Type 7) for a named feature such as `tnum`. */
+function parseGsubSingleFeature(buf: Buffer, gsubOffset: number | undefined, featureTag: string): Map<number, number> {
+	const map = new Map<number, number>();
+	if (gsubOffset === undefined) return map;
+	const lookupIndices = collectFeatureLookupIndices(buf, gsubOffset, featureTag);
+	if (lookupIndices.length === 0) return map;
+	const lookupListOff = gsubOffset + buf.readUInt16BE(gsubOffset + 8);
+
+	for (const li of lookupIndices) {
+		const lo = lookupListOff + buf.readUInt16BE(lookupListOff + 2 + li * 2);
+		const ltype = buf.readUInt16BE(lo);
+		const subCount = buf.readUInt16BE(lo + 4);
+		for (let s = 0; s < subCount; s++) {
+			let so = lo + buf.readUInt16BE(lo + 6 + s * 2);
+			let realType = ltype;
+			if (ltype === 7) {
+				realType = buf.readUInt16BE(so + 2);
+				so += buf.readUInt32BE(so + 4);
+			}
+			if (realType !== 1) continue;
+			const fmt = buf.readUInt16BE(so);
+			const covOff = so + buf.readUInt16BE(so + 2);
+			const glyphs = readCoverageGlyphs(buf, covOff);
+			if (fmt === 1) {
+				const delta = buf.readInt16BE(so + 4);
+				for (const g of glyphs) {
+					if (!map.has(g)) map.set(g, (g + delta) & 0xffff);
+				}
+			} else if (fmt === 2) {
+				const subGlyphCount = buf.readUInt16BE(so + 4);
+				const limit = Math.min(glyphs.length, subGlyphCount);
+				for (let i = 0; i < limit; i++) {
+					const g = glyphs[i]!;
+					if (!map.has(g)) map.set(g, buf.readUInt16BE(so + 6 + i * 2));
+				}
+			}
+		}
+	}
+	return map;
+}
+
+/** Parse OpenType `GPOS` `kern` PairPos (Type 2 / Extension Type 9) lookup descriptors for lazy pair queries. */
+function parseGposKernLookups(buf: Buffer, gposOffset: number | undefined): GposKernLookup[] {
+	if (gposOffset === undefined) return [];
+	const lookupIndices = collectFeatureLookupIndices(buf, gposOffset, "kern");
+	if (lookupIndices.length === 0) return [];
+	const lookupListOff = gposOffset + buf.readUInt16BE(gposOffset + 8);
+	const lookups: GposKernLookup[] = [];
+
+	for (const li of lookupIndices) {
+		const lo = lookupListOff + buf.readUInt16BE(lookupListOff + 2 + li * 2);
+		const ltype = buf.readUInt16BE(lo);
+		const subCount = buf.readUInt16BE(lo + 4);
+		const subtables: PairPosSubtable[] = [];
+
+		for (let s = 0; s < subCount; s++) {
+			let so = lo + buf.readUInt16BE(lo + 6 + s * 2);
+			let realType = ltype;
+			if (ltype === 9) {
+				realType = buf.readUInt16BE(so + 2);
+				so += buf.readUInt32BE(so + 4);
+			}
+			if (realType !== 2) continue;
+			const fmt = buf.readUInt16BE(so);
+			if (fmt !== 1 && fmt !== 2) continue;
+			const coverageOffset = so + buf.readUInt16BE(so + 2);
+			const valueFormat1 = buf.readUInt16BE(so + 4);
+			const valueFormat2 = buf.readUInt16BE(so + 6);
+			const val1XAdvOff = (valueFormat1 & 0x0004) !== 0 ? popcount16(valueFormat1 & 0x0003) * 2 : -1;
+			if (val1XAdvOff < 0) continue; // Only horizontal XAdvance kerning affects advance width.
+			const val1Size = popcount16(valueFormat1) * 2;
+			const val2Size = popcount16(valueFormat2) * 2;
+
+			if (fmt === 1) {
+				subtables.push({
+					format: 1,
+					offset: so,
+					coverageOffset,
+					valueFormat1,
+					valueFormat2,
+					val1Size,
+					val2Size,
+					val1XAdvOff,
+					classDef1Offset: 0,
+					classDef2Offset: 0,
+					class1Count: 0,
+					class2Count: 0,
+				});
+			} else {
+				subtables.push({
+					format: 2,
+					offset: so,
+					coverageOffset,
+					valueFormat1,
+					valueFormat2,
+					val1Size,
+					val2Size,
+					val1XAdvOff,
+					classDef1Offset: so + buf.readUInt16BE(so + 8),
+					classDef2Offset: so + buf.readUInt16BE(so + 10),
+					class1Count: buf.readUInt16BE(so + 12),
+					class2Count: buf.readUInt16BE(so + 14),
+				});
+			}
+		}
+		if (subtables.length > 0) lookups.push({ subtables });
+	}
+	return lookups;
+}
+
+function evalGposKernLookups(
+	buf: Buffer,
+	lookups: readonly GposKernLookup[],
+	leftGid: number,
+	rightGid: number,
+): number {
+	let total = 0;
+	for (let li = 0; li < lookups.length; li++) {
+		const subs = lookups[li]!.subtables;
+		for (let si = 0; si < subs.length; si++) {
+			const sub = subs[si]!;
+			const covIdx = lookupCoverageIndex(buf, sub.coverageOffset, leftGid);
+			if (covIdx < 0) continue;
+
+			if (sub.format === 1) {
+				const pairSetCount = buf.readUInt16BE(sub.offset + 8);
+				if (covIdx >= pairSetCount) continue;
+				const pairSetOff = sub.offset + buf.readUInt16BE(sub.offset + 10 + covIdx * 2);
+				const pairCount = buf.readUInt16BE(pairSetOff);
+				const recSize = 2 + sub.val1Size + sub.val2Size;
+				let lo = 0;
+				let hi = pairCount - 1;
+				let matched = false;
+				while (lo <= hi) {
+					const mid = (lo + hi) >>> 1;
+					const ro = pairSetOff + 2 + mid * recSize;
+					const secondGid = buf.readUInt16BE(ro);
+					if (rightGid < secondGid) hi = mid - 1;
+					else if (rightGid > secondGid) lo = mid + 1;
+					else {
+						total += buf.readInt16BE(ro + 2 + sub.val1XAdvOff);
+						matched = true;
+						break;
+					}
+				}
+				if (matched) break;
+			} else {
+				const c1 = lookupClassDef(buf, sub.classDef1Offset, leftGid);
+				const c2 = lookupClassDef(buf, sub.classDef2Offset, rightGid);
+				if (c1 < sub.class1Count && c2 < sub.class2Count) {
+					const cellSize = sub.val1Size + sub.val2Size;
+					const cellOff = sub.offset + 16 + (c1 * sub.class2Count + c2) * cellSize;
+					total += buf.readInt16BE(cellOff + sub.val1XAdvOff);
+					break;
+				}
+			}
+		}
+	}
+	return total;
 }
 
 /** Expand a TrueType contour (with implicit midpoints) into flattened screen-space edges. */
