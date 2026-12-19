@@ -21,9 +21,14 @@ LOCAL_PROVIDER = dict(
                  contextWindow=262144, maxTokens=8192, reasoning=False, cost=COST,
                  samplingParams=dict(chat_template_kwargs=dict(enable_thinking=False)))])
 CATALOG = json.loads((ROOT / 'home/services/litellm-models.json').read_text())
+ROUTE_METADATA = {
+    'gemini-4-neon': dict(cost=dict(input=3.0, output=15.0, cacheRead=0.15, cacheWrite=0.0), promptCache=dict(short=300)),
+    'gpt-6.2-sol': dict(cost=dict(input=2.0, output=10.0, cacheRead=0.1, cacheWrite=2.5), promptCache=dict(short=300)),
+    'gpt-6.2-astra': dict(promptCache=dict(short=300)),
+}
 CLOUD_PROVIDER = dict(baseUrl='@@LITELLM_BASE_URL@@', api='openai-completions',
                       apiKey='!cat /run/secrets/litellm_api_key', compat=dict(supportsDeveloperRole=False),
-                      models=[dict(m, cost=COST) for m in CATALOG['models']])
+                      models=[{**m, 'cost': COST, **ROUTE_METADATA.get(m['id'], {})} for m in CATALOG['models']])
 
 
 def digest(value):
@@ -38,7 +43,7 @@ def desired(local=False, cloud=False):
                            **({'litellm': CLOUD_PROVIDER} if cloud else {})},
                 defaultModel=CLOUD if cloud else None,
                 enabledModels=(['litellm/*'] if cloud else []) + ([LOCAL] if local else []),
-                modelThinkingLevels={CLOUD: 'high'} if cloud else {})
+                modelThinkingLevels={CLOUD: 'medium'} if cloud else {})
 
 
 class Fixture:
@@ -120,7 +125,7 @@ class Reconciliation(unittest.TestCase):
         actual, settings, receipt, stderr = self.f.run(desired())
         self.assertEqual(actual, models)
         self.assertEqual(self.f.settings.read_bytes(), before)
-        self.assertEqual(settings['modelThinkingLevels'], {CLOUD: 'high'})
+        self.assertEqual(settings['modelThinkingLevels'], {CLOUD: 'medium'})
         self.assertEqual(receipt['providers'], {})
         self.assertIn('user-modified provider', stderr)
 
@@ -134,7 +139,7 @@ class Reconciliation(unittest.TestCase):
         self.assertNotIn(LOCAL, settings['enabledModels'])
         self.assertIn('litellm/*', settings['enabledModels'])
         self.assertEqual(settings['defaultProvider'], 'litellm')
-        self.assertEqual(settings['modelThinkingLevels'], {CLOUD: 'high'})
+        self.assertEqual(settings['modelThinkingLevels'], {CLOUD: 'medium'})
         self.assertEqual(receipt['managedScopes'], [])
         self.assertIn('litellm', stderr)
 
@@ -161,17 +166,17 @@ class Reconciliation(unittest.TestCase):
     def test_08_field_overrides_objects_and_qwen_ordering(self):
         rich = dict(model=QWEN, thinkingLevel='low')
         self.f.seed({'llama-cpp': LOCAL_PROVIDER}, {'enabledModels': [rich, 'custom/*'],
-                                                 'modelThinkingLevels': {CLOUD: 'medium'}})
+                                                 'modelThinkingLevels': {CLOUD: 'high'}})
         self.f.run(desired(local=True, cloud=True))
         settings = json.loads(self.f.settings.read_text())
         self.assertEqual(settings['enabledModels'][0], dict(model=LOCAL, thinkingLevel='low'))
-        self.assertEqual(settings['modelThinkingLevels'][CLOUD], 'medium')
+        self.assertEqual(settings['modelThinkingLevels'][CLOUD], 'high')
         settings['defaultProvider'], settings['defaultModel'] = 'custom', 'own'
         self.f.settings.write_text(json.dumps(settings))
         models, actual, receipt, stderr = self.f.run(desired())
         self.assertIsNone(models)
         self.assertEqual(actual, dict(enabledModels=[dict(model=LOCAL, thinkingLevel='low'), 'custom/*'],
-                                      defaultProvider='custom', defaultModel='own', modelThinkingLevels={CLOUD: 'medium'}))
+                                      defaultProvider='custom', defaultModel='own', modelThinkingLevels={CLOUD: 'high'}))
         self.assertEqual(receipt['unestablishedThinkingKeys'], [CLOUD])
         self.assertEqual(stderr, '')
 

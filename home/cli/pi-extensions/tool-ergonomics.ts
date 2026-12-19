@@ -32,7 +32,7 @@ import {
 
 const DEFAULT_BASH_TIMEOUT_S = 300;
 const DEFAULT_BASH_MAX_OUTPUT_CHARS = 16_000;
-const DEFAULT_EDIT_DIFF_MAX_CHARS = 3_000;
+const DEFAULT_EDIT_DIFF_MAX_CHARS = 1_200;
 const MAX_IN_MEMORY_LOG_BYTES = 2 * 1024 * 1024;
 const LARGE_LOG_SLICE_BYTES = 64 * 1024;
 
@@ -101,6 +101,15 @@ function countLines(text: string): number {
 	return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
+function formatRecoveryHint(fullPath: string, totalLines?: number): string {
+	const prefix =
+		totalLines !== undefined ? ` Full output (${totalLines} lines): ${fullPath}.` : ` Full output: ${fullPath}.`;
+	if (fullPath.endsWith(".gz")) {
+		return `${prefix} Search with pi-rs read ${fullPath} --grep PATTERN -C 2 or --from LINE --lines N.`;
+	}
+	return `${prefix} Search with rg -n PATTERN ${fullPath} or read with offset/limit.`;
+}
+
 /**
  * Truncate `text` to approximately `limit` chars, preserving 1/3 head and 2/3
  * tail aligned on line boundaries, with an omission marker in the middle.
@@ -143,9 +152,7 @@ export function truncateMiddle(
 		totalLines - tailLines + (tail.startsWith("\n") || text[tailStart - 1] === "\n" ? 0 : 1),
 	);
 	const omittedChars = tailStart - headEnd;
-	const where = fullPath
-		? ` Full output (${totalLines} lines): ${fullPath}. Search with rg -n PATTERN ${fullPath} or read with offset/limit.`
-		: "";
+	const where = fullPath ? formatRecoveryHint(fullPath, totalLines) : "";
 	const leadingNl = head.endsWith("\n") || head === "" ? "" : "\n";
 	const marker = `${leadingNl}[... ${omittedChars} chars omitted (lines ${firstOmitted}-${lastOmitted} of ${totalLines}).${where} ...]\n`;
 	return { text: head + marker + tail, truncated: true };
@@ -201,7 +208,7 @@ export function truncateMiddleFromFile(
 		if (firstNl !== -1 && firstNl <= tailBudget / 2) tailSlice = tailSlice.slice(firstNl + 1);
 
 		const leadingNl = headSlice.endsWith("\n") || headSlice === "" ? "" : "\n";
-		const marker = `${leadingNl}[... middle omitted from large output (${size} bytes). Full output: ${filePath}. Search with rg -n PATTERN ${filePath} or read with offset/limit. ...]\n`;
+		const marker = `${leadingNl}[... middle omitted from large output (${size} bytes).${formatRecoveryHint(filePath)} ...]\n`;
 		return { text: headSlice + marker + tailSlice, truncated: true };
 	} catch {
 		return undefined;
@@ -345,20 +352,50 @@ export function handleToolResult(
 	return undefined;
 }
 
+const DEFAULT_BASH_RG_RULE = "- Use bash for file operations like ls, rg, find";
+const CODE_SEARCH_REPLACEMENT_RULE =
+	"- Use bash for shell commands and ls/find; use code_search instead of bash rg/grep for repository text searches";
+const CODEMODE_GUIDELINE =
+	"In codemode scripts, filter/slice results before returning (avoid returning raw tools.read/tools.bash arrays); never batch tools.edit in Promise.all; `process` is unavailable in the sandbox.";
+
 export default function toolErgonomics(pi: ExtensionAPI) {
 	const config = resolveConfig();
 
-	if (config.defaultBashTimeoutS > 0) {
-		pi.on("before_agent_start", (event) => {
-			const guidelines = event.systemPromptOptions.promptGuidelines;
+	pi.on("before_agent_start", (event) => {
+		const guidelines = event.systemPromptOptions.promptGuidelines;
+		if (config.defaultBashTimeoutS > 0) {
 			const marker = "bash commands default to a";
 			if (!guidelines.some((g) => g.includes(marker))) {
 				guidelines.push(
 					`Uncapped bash commands default to a ${config.defaultBashTimeoutS}s timeout; pass an explicit timeout (seconds) for longer builds or tests.`,
 				);
 			}
-		});
+		}
+		const selected = event.systemPromptOptions.selectedTools;
+		if ((!selected || selected.includes("codemode")) && !guidelines.some((g) => g.includes("In codemode scripts"))) {
+			guidelines.push(CODEMODE_GUIDELINE);
+		}
+		// Replace Pi's built-in "Use bash for file operations like ls, rg, find"
+		// bullet when code_search is active so <rules> does not steer models away
+		// from code_search.
+		if (
+			selected?.includes("code_search") &&
+			!selected.includes("grep") &&
+			event.systemPromptOptions.sections &&
+			!event.systemPromptOptions.sections.rules &&
+			typeof event.systemPrompt === "string"
+		) {
+			const match = /<rules>\n([\s\S]*?)\n<\/rules>/.exec(event.systemPrompt);
+			if (match?.[1]?.includes(DEFAULT_BASH_RG_RULE)) {
+				event.systemPromptOptions.sections.rules = match[1].replace(
+					DEFAULT_BASH_RG_RULE,
+					CODE_SEARCH_REPLACEMENT_RULE,
+				);
+			}
+		}
+	});
 
+	if (config.defaultBashTimeoutS > 0) {
 		pi.on("tool_call", (event) => {
 			if (!isToolCallEventType("bash", event)) return;
 			if (event.input.timeout === undefined) {

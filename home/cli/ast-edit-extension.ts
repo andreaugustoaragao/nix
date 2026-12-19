@@ -184,6 +184,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "ast_edit",
     label: "AST Edit",
+    exposure: "deferred",
     description:
       "Structural code rewrite via tree-sitter ast-grep patterns. Pass one or more `{ pat, out }` " +
       "rules (any syntax including `=>` arrow functions or match arms is supported). Mixed-language " +

@@ -20,6 +20,43 @@ interface ProviderMeta {
 	load: () => Promise<SearchProvider>;
 }
 
+type ProviderCtor = new () => SearchProvider;
+
+function instantiateProvider(mod: unknown, exportName: string): SearchProvider {
+	const rec = mod as Record<string, unknown> | undefined;
+	const def = rec?.default as Record<string, unknown> | undefined;
+	const Ctor = (rec?.[exportName] ?? def?.[exportName]) as ProviderCtor | undefined;
+	if (typeof Ctor !== "function") {
+		throw new Error(`Search provider export ${exportName} is not a constructor`);
+	}
+	return new Ctor();
+}
+
+const PROVIDER_ENV_VARS = [
+	"ANTHROPIC_API_KEY",
+	"TAVILY_API_KEY",
+	"PERPLEXITY_API_KEY",
+	"PERPLEXITY_COOKIES",
+	"BRAVE_API_KEY",
+	"JINA_API_KEY",
+	"KIMI_API_KEY",
+	"MOONSHOT_API_KEY",
+	"ZAI_API_KEY",
+	"GLM_API_KEY",
+	"KAGI_API_KEY",
+	"SYNTHETIC_API_KEY",
+	"SYNTHETIC_KEY",
+	"SEARXNG_ENDPOINT",
+] as const;
+
+/** Cheap startup check: true iff at least one search provider env var is set. */
+export function hasConfiguredSearchProvider(env: NodeJS.ProcessEnv = process.env): boolean {
+	return PROVIDER_ENV_VARS.some((key) => {
+		const value = env[key];
+		return typeof value === "string" && value.trim().length > 0;
+	});
+}
+
 /** Lazy factories. Each `load()` dynamic-imports its provider module on first call.
  *
  * Subset shipped in this fork: Anthropic (api-key auth, restored locally,
@@ -32,52 +69,52 @@ const PROVIDER_META: Partial<Record<SearchProviderId, ProviderMeta>> = {
 	anthropic: {
 		id: "anthropic",
 		label: "Anthropic",
-		load: async () => new (await import("./providers/anthropic")).AnthropicProvider(),
+		load: async () => instantiateProvider(await import("./providers/anthropic"), "AnthropicProvider"),
 	},
 	brave: {
 		id: "brave",
 		label: "Brave",
-		load: async () => new (await import("./providers/brave")).BraveProvider(),
+		load: async () => instantiateProvider(await import("./providers/brave"), "BraveProvider"),
 	},
 	jina: {
 		id: "jina",
 		label: "Jina",
-		load: async () => new (await import("./providers/jina")).JinaProvider(),
+		load: async () => instantiateProvider(await import("./providers/jina"), "JinaProvider"),
 	},
 	perplexity: {
 		id: "perplexity",
 		label: "Perplexity",
-		load: async () => new (await import("./providers/perplexity")).PerplexityProvider(),
+		load: async () => instantiateProvider(await import("./providers/perplexity"), "PerplexityProvider"),
 	},
 	kimi: {
 		id: "kimi",
 		label: "Kimi",
-		load: async () => new (await import("./providers/kimi")).KimiProvider(),
+		load: async () => instantiateProvider(await import("./providers/kimi"), "KimiProvider"),
 	},
 	zai: {
 		id: "zai",
 		label: "Z.AI",
-		load: async () => new (await import("./providers/zai")).ZaiProvider(),
+		load: async () => instantiateProvider(await import("./providers/zai"), "ZaiProvider"),
 	},
 	tavily: {
 		id: "tavily",
 		label: "Tavily",
-		load: async () => new (await import("./providers/tavily")).TavilyProvider(),
+		load: async () => instantiateProvider(await import("./providers/tavily"), "TavilyProvider"),
 	},
 	kagi: {
 		id: "kagi",
 		label: "Kagi",
-		load: async () => new (await import("./providers/kagi")).KagiProvider(),
+		load: async () => instantiateProvider(await import("./providers/kagi"), "KagiProvider"),
 	},
 	synthetic: {
 		id: "synthetic",
 		label: "Synthetic",
-		load: async () => new (await import("./providers/synthetic")).SyntheticProvider(),
+		load: async () => instantiateProvider(await import("./providers/synthetic"), "SyntheticProvider"),
 	},
 	searxng: {
 		id: "searxng",
 		label: "SearXNG",
-		load: async () => new (await import("./providers/searxng")).SearXNGProvider(),
+		load: async () => instantiateProvider(await import("./providers/searxng"), "SearXNGProvider"),
 	},
 };
 

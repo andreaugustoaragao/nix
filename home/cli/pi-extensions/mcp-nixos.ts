@@ -137,6 +137,14 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "nixos",
     label: "NixOS / nixpkgs lookup",
+    exposure: "deferred",
+    promptSnippet: "Search NixOS/nixpkgs/Home Manager packages, options, and version history via mcp-nixos",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     description:
       "Query real, current NixOS/nixpkgs data via the mcp-nixos server " +
       "instead of relying on training data (which hallucinates package " +

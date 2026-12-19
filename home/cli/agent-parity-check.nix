@@ -219,14 +219,14 @@ assert lib.assertMsg (lib.all
 assert lib.assertMsg (lib.all (
   home:
   home.services.piModels.defaultModel == "litellm/gemini-4-neon"
-  && home.services.piModels.modelThinkingLevels."litellm/gemini-4-neon" == "high"
+  && home.services.piModels.modelThinkingLevels."litellm/gemini-4-neon" == "medium"
   &&
     lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"
       home.home.file.".pi/agent/extensions/lsp.ts".source
   &&
     home.home.file.".pi/agent/extensions/lib/lifecycle.ts".source
     == "${home.my.agentHarness.piManagedExtensions}/lib/lifecycle.ts"
-) homes) "Full Pi uses the high-thinking WebAI default and one co-located lifecycle bundle.";
+) homes) "Full Pi uses the medium-thinking WebAI default and one co-located lifecycle bundle.";
 assert lib.assertMsg (
   normalize vmHome.xdg.configFile."herdr-app/layouts/main-flat.json".source
   == normalize workstationHome.xdg.configFile."herdr-app/layouts/main-flat.json".source

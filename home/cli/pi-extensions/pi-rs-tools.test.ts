@@ -74,6 +74,11 @@ test("pi-rs extensions declare Pi 1.10 metadata (promptSnippet, promptGuidelines
 	assert.equal(tools[2]!.annotations?.readOnlyHint, true);
 	assert.equal(tools[3]!.annotations?.readOnlyHint, false);
 	assert.equal(tools[3]!.annotations?.destructiveHint, true);
+	// Hot primitives stay direct; cold AST tools defer to tool_search + codemode.
+	assert.equal(tools[0]!.exposure, undefined);
+	assert.equal(tools[1]!.exposure, undefined);
+	assert.equal(tools[2]!.exposure, "deferred");
+	assert.equal(tools[3]!.exposure, "deferred");
 });
 
 test("code_search, code_summary, ast_grep, and ast_edit respect ctx.cwd, @-paths, structuredContent, and isError", async () => {
@@ -169,15 +174,19 @@ test("code_search, code_summary, ast_grep, and ast_edit respect ctx.cwd, @-paths
 	}
 });
 
-test("pi-rewrite-extension fast-path skips pipelines, non-rules, and nested codemode calls", async () => {
+test("pi-rewrite-extension fast-path handles compound segments and skips pipelines, non-rules, and nested codemode calls", async () => {
 	assert.equal(shouldAttemptRewrite("git status"), true);
 	assert.equal(shouldAttemptRewrite("go test ./..."), true);
 	assert.equal(shouldAttemptRewrite("nix build --no-link .#pi-rs"), true);
-	assert.equal(shouldAttemptRewrite("git status && git diff"), false);
+	assert.equal(shouldAttemptRewrite("git status && git diff"), true);
+	assert.equal(shouldAttemptRewrite("cd /tmp && cargo test --workspace 2>&1"), true);
+	assert.equal(shouldAttemptRewrite("RUSTFLAGS='-D warnings' cargo test --workspace"), true);
+	assert.equal(shouldAttemptRewrite("nix build --no-link \\\n  .#pi-rs"), true);
 	assert.equal(shouldAttemptRewrite("git log | head"), false);
 	assert.equal(shouldAttemptRewrite("rg foo src/"), false);
 	assert.equal(shouldAttemptRewrite("/usr/bin/git status"), false);
 	assert.equal(shouldAttemptRewrite("git status # trailing comment"), false);
+	assert.equal(shouldAttemptRewrite("for i in 1 2; do git status; done"), false);
 
 	const handlers: Array<(e: any) => Promise<void> | void> = [];
 	piRewriteExt({
@@ -198,13 +207,13 @@ test("pi-rewrite-extension fast-path skips pipelines, non-rules, and nested code
 	await handlers[0]!(nested);
 	assert.equal(nested.input.command, "git status");
 
-	// Top-level matching call rewrites cleanly.
+	// Top-level matching call rewrites cleanly (including compound chains).
 	const top = {
 		type: "tool_call",
 		toolName: "bash",
 		toolCallId: "b1",
-		input: { command: "go test ./..." },
+		input: { command: "cd /tmp && go test ./..." },
 	};
 	await handlers[0]!(top);
-	assert.equal(top.input.command, "pi-rs go test ./...");
+	assert.equal(top.input.command, "cd /tmp && pi-rs go test ./...");
 });

@@ -1,0 +1,553 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+type TokenSummary struct {
+	Input       int64   `json:"input"`
+	Output      int64   `json:"output"`
+	CacheRead   int64   `json:"cacheRead"`
+	CacheWrite  int64   `json:"cacheWrite"`
+	CacheHitPct float64 `json:"cacheHitPct"`
+}
+
+type ToolStat struct {
+	Name       string  `json:"name"`
+	Calls      int     `json:"calls"`
+	Errors     int     `json:"errors"`
+	ErrorPct   float64 `json:"errorPct"`
+	TotalChars int64   `json:"totalChars"`
+	AvgChars   int64   `json:"avgChars"`
+	P90Chars   int64   `json:"p90Chars"`
+	MaxChars   int64   `json:"maxChars"`
+}
+
+type BashSummary struct {
+	Calls               int `json:"calls"`
+	RewritableByPiRs    int `json:"rewritableByPiRs"`
+	ErgoTruncations     int `json:"ergoTruncations"`
+	PiRsRecoveryEmitted int `json:"piRsRecoveryEmitted"`
+	RecoveryRecalled    int `json:"recoveryRecalled"`
+	TempBashLogs        int `json:"tempBashLogs"`
+	Timeouts            int `json:"timeouts"`
+}
+
+type CodemodeSummary struct {
+	Calls       int     `json:"calls"`
+	Truncations int     `json:"truncations"`
+	TotalChars  int64   `json:"totalChars"`
+	SharePct    float64 `json:"sharePct"`
+}
+
+type LargeOutput struct {
+	Chars   int64  `json:"chars"`
+	Tool    string `json:"tool"`
+	Session string `json:"session"`
+	Summary string `json:"summary"`
+}
+
+type Report struct {
+	Days               int            `json:"days"`
+	Sessions           int            `json:"sessions"`
+	TotalJSONLBytes    int64          `json:"totalJsonlBytes"`
+	Turns              int            `json:"turns"`
+	Compactions        int            `json:"compactions"`
+	TotalCostUSD       float64        `json:"totalCostUsd"`
+	Tokens             TokenSummary   `json:"tokens"`
+	StopReasons        map[string]int `json:"stopReasons"`
+	AssistantErrors    int            `json:"assistantErrors"`
+	Tools              []ToolStat     `json:"tools"`
+	Bash               BashSummary    `json:"bash"`
+	Codemode           CodemodeSummary `json:"codemode"`
+	EditDiffsInjected  int            `json:"editDiffsInjected"`
+	EditDiffChars      int64          `json:"editDiffChars"`
+	LatestSystemPrompt map[string]int `json:"latestSystemPrompt"`
+	LargestOutputs     []LargeOutput  `json:"largestOutputs"`
+}
+
+type rawEntry struct {
+	Type       string          `json:"type"`
+	CustomType string          `json:"customType"`
+	Data       json.RawMessage `json:"data"`
+	Message    json.RawMessage `json:"message"`
+}
+
+type costData struct {
+	Cost float64 `json:"cost"`
+}
+
+type rawMessage struct {
+	Role         string                     `json:"role"`
+	StopReason   string                     `json:"stopReason"`
+	ErrorMessage string                     `json:"errorMessage"`
+	ToolCallID   string                     `json:"toolCallId"`
+	ToolName     string                     `json:"toolName"`
+	IsError      bool                       `json:"isError"`
+	Sections     map[string]json.RawMessage `json:"sections"`
+	Usage        *rawUsage                  `json:"usage"`
+	Content      json.RawMessage            `json:"content"`
+}
+
+type rawUsage struct {
+	Input      int64    `json:"input"`
+	Output     int64    `json:"output"`
+	CacheRead  int64    `json:"cacheRead"`
+	CacheWrite int64    `json:"cacheWrite"`
+	Cost       *rawCost `json:"cost"`
+}
+
+type rawCost struct {
+	Total float64 `json:"total"`
+}
+
+type contentBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type callMeta struct {
+	Name string
+	Args map[string]any
+}
+
+type auditOptions struct {
+	SessionsDir string
+	Days        int
+	Top         int
+	PiRsBin     string
+	Now         time.Time
+}
+
+func probePiRsRewrite(piRsBin, cmd string) bool {
+	if piRsBin == "" || strings.TrimSpace(cmd) == "" {
+		return false
+	}
+	c := exec.Command(piRsBin, "rewrite", "--", cmd)
+	out, err := c.Output()
+	if err != nil {
+		return false
+	}
+	rewritten := strings.TrimSpace(string(out))
+	return rewritten != "" && rewritten != strings.TrimSpace(cmd)
+}
+
+func summarizeArgs(tool string, args map[string]any) string {
+	if args == nil {
+		return ""
+	}
+	var s string
+	switch tool {
+	case "bash":
+		s, _ = args["command"].(string)
+	case "read", "edit", "write", "code_summary":
+		s, _ = args["path"].(string)
+	case "web_fetch":
+		s, _ = args["url"].(string)
+	case "web_search":
+		s, _ = args["query"].(string)
+	case "codemode":
+		s, _ = args["code"].(string)
+	default:
+		b, _ := json.Marshal(args)
+		s = string(b)
+	}
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > 100 {
+		return s[:100] + "..."
+	}
+	return s
+}
+
+func runAudit(opts auditOptions) (*Report, error) {
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
+	}
+	var cutoff time.Time
+	if opts.Days > 0 {
+		cutoff = opts.Now.Add(-time.Duration(opts.Days) * 24 * time.Hour)
+	}
+
+	var resolvedPiRs string
+	if opts.PiRsBin != "" {
+		if p, err := exec.LookPath(opts.PiRsBin); err == nil {
+			resolvedPiRs = p
+		}
+	}
+
+	type sessionFile struct {
+		path  string
+		mtime time.Time
+		size  int64
+	}
+	var files []sessionFile
+	err := filepath.WalkDir(opts.SessionsDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if !cutoff.IsZero() && info.ModTime().Before(cutoff) {
+			return nil
+		}
+		files = append(files, sessionFile{path: path, mtime: info.ModTime(), size: info.Size()})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mtime.Before(files[j].mtime) })
+
+	rep := &Report{
+		Days:               opts.Days,
+		Sessions:           len(files),
+		StopReasons:        make(map[string]int),
+		LatestSystemPrompt: make(map[string]int),
+	}
+
+	type toolAccum struct {
+		calls  int
+		errors int
+		sizes  []int64
+		total  int64
+	}
+	toolsMap := make(map[string]*toolAccum)
+	getTool := func(name string) *toolAccum {
+		if name == "" {
+			name = "unknown"
+		}
+		a, ok := toolsMap[name]
+		if !ok {
+			a = &toolAccum{}
+			toolsMap[name] = a
+		}
+		return a
+	}
+
+	var allOutputs []LargeOutput
+	var totalToolChars int64
+
+	for _, sf := range files {
+		rep.TotalJSONLBytes += sf.size
+		sessName := filepath.Base(sf.path)
+		if len(sessName) > 19 {
+			sessName = sessName[:19]
+		}
+		f, err := os.Open(sf.path)
+		if err != nil {
+			return nil, err
+		}
+		callMap := make(map[string]callMeta)
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var entry rawEntry
+			if err := json.Unmarshal(line, &entry); err != nil {
+				continue
+			}
+			switch entry.Type {
+			case "compaction":
+				rep.Compactions++
+			case "custom":
+				if entry.CustomType == "usage-footer:cost:v1" {
+					var cd costData
+					if json.Unmarshal(entry.Data, &cd) == nil && cd.Cost > 0 {
+						rep.TotalCostUSD += cd.Cost
+					}
+				}
+			case "message":
+				var msg rawMessage
+				if json.Unmarshal(entry.Message, &msg) != nil {
+					continue
+				}
+				switch msg.Role {
+				case "system":
+					if len(msg.Sections) > 1 {
+						secs := make(map[string]int, len(msg.Sections))
+						for k, raw := range msg.Sections {
+							var str string
+							if json.Unmarshal(raw, &str) == nil {
+								secs[k] = len(str)
+							} else {
+								secs[k] = len(raw)
+							}
+						}
+						rep.LatestSystemPrompt = secs
+					}
+				case "assistant":
+					rep.Turns++
+					if msg.StopReason != "" {
+						rep.StopReasons[msg.StopReason]++
+					}
+					if msg.ErrorMessage != "" {
+						rep.AssistantErrors++
+					}
+					if msg.Usage != nil {
+						rep.Tokens.Input += msg.Usage.Input
+						rep.Tokens.Output += msg.Usage.Output
+						rep.Tokens.CacheRead += msg.Usage.CacheRead
+						rep.Tokens.CacheWrite += msg.Usage.CacheWrite
+						if msg.Usage.Cost != nil && msg.Usage.Cost.Total > 0 {
+							rep.TotalCostUSD += msg.Usage.Cost.Total
+						}
+					}
+					var blocks []contentBlock
+					if json.Unmarshal(msg.Content, &blocks) == nil {
+						for _, blk := range blocks {
+							if blk.Type != "toolCall" {
+								continue
+							}
+							var args map[string]any
+							_ = json.Unmarshal(blk.Arguments, &args)
+							callMap[blk.ID] = callMeta{Name: blk.Name, Args: args}
+							getTool(blk.Name).calls++
+							if blk.Name == "read" && args != nil {
+								if p, ok := args["path"].(string); ok && strings.Contains(p, "/pi-rs/tee/") {
+									rep.Bash.RecoveryRecalled++
+								}
+							}
+						}
+					}
+				case "toolResult":
+					cm := callMap[msg.ToolCallID]
+					tname := msg.ToolName
+					if tname == "" {
+						tname = cm.Name
+					}
+					ta := getTool(tname)
+					if msg.IsError {
+						ta.errors++
+					}
+					var blocks []contentBlock
+					var textBuf strings.Builder
+					if json.Unmarshal(msg.Content, &blocks) == nil {
+						for i, blk := range blocks {
+							if blk.Type == "text" {
+								if i > 0 && textBuf.Len() > 0 {
+									textBuf.WriteByte('\n')
+								}
+								textBuf.WriteString(blk.Text)
+							}
+						}
+					}
+					text := textBuf.String()
+					n := int64(len(text))
+					ta.total += n
+					ta.sizes = append(ta.sizes, n)
+					totalToolChars += n
+					if n > 0 {
+						allOutputs = append(allOutputs, LargeOutput{
+							Chars:   n,
+							Tool:    tname,
+							Session: sessName,
+							Summary: summarizeArgs(tname, cm.Args),
+						})
+					}
+
+					switch tname {
+					case "bash":
+						rep.Bash.Calls++
+						cmd, _ := cm.Args["command"].(string)
+						if probePiRsRewrite(resolvedPiRs, cmd) {
+							rep.Bash.RewritableByPiRs++
+						}
+						if strings.Contains(text, "chars omitted (lines ") || strings.Contains(text, "middle omitted from large output") {
+							rep.Bash.ErgoTruncations++
+						}
+						if strings.Contains(text, "full output:") && strings.Contains(text, "/pi-rs/tee/") {
+							rep.Bash.PiRsRecoveryEmitted++
+						}
+						if strings.Contains(cmd, "/pi-rs/tee/") || strings.Contains(cmd, "pi-rs recall") {
+							rep.Bash.RecoveryRecalled++
+						}
+						if strings.Contains(text, "/tmp/pi-bash-") {
+							rep.Bash.TempBashLogs++
+						}
+						if strings.Contains(text, "timed out after") {
+							rep.Bash.Timeouts++
+						}
+					case "codemode":
+						rep.Codemode.Calls++
+						rep.Codemode.TotalChars += n
+						if strings.Contains(text, "truncated output") || strings.Contains(text, "/tmp/pi-codemode-") {
+							rep.Codemode.Truncations++
+						}
+					case "edit":
+						if idx := strings.Index(text, "Changed lines (- old, + new):"); idx >= 0 {
+							rep.EditDiffsInjected++
+							rep.EditDiffChars += int64(len(text) - idx)
+						}
+					}
+				}
+			}
+		}
+		_ = f.Close()
+	}
+
+	promptTotal := rep.Tokens.Input + rep.Tokens.CacheRead + rep.Tokens.CacheWrite
+	if promptTotal > 0 {
+		rep.Tokens.CacheHitPct = float64(rep.Tokens.CacheRead) * 100 / float64(promptTotal)
+	}
+	if totalToolChars > 0 {
+		rep.Codemode.SharePct = float64(rep.Codemode.TotalChars) * 100 / float64(totalToolChars)
+	}
+
+	for name, a := range toolsMap {
+		sort.Slice(a.sizes, func(i, j int) bool { return a.sizes[i] < a.sizes[j] })
+		var avg, p90, mx int64
+		if len(a.sizes) > 0 {
+			avg = a.total / int64(len(a.sizes))
+			p90 = a.sizes[int(float64(len(a.sizes))*0.9)%len(a.sizes)]
+			if idx := int(float64(len(a.sizes)-1) * 0.9); idx >= 0 && idx < len(a.sizes) {
+				p90 = a.sizes[idx]
+			}
+			mx = a.sizes[len(a.sizes)-1]
+		}
+		var errPct float64
+		if a.calls > 0 {
+			errPct = float64(a.errors) * 100 / float64(a.calls)
+		}
+		rep.Tools = append(rep.Tools, ToolStat{
+			Name:       name,
+			Calls:      a.calls,
+			Errors:     a.errors,
+			ErrorPct:   errPct,
+			TotalChars: a.total,
+			AvgChars:   avg,
+			P90Chars:   p90,
+			MaxChars:   mx,
+		})
+	}
+	sort.Slice(rep.Tools, func(i, j int) bool {
+		if rep.Tools[i].Calls != rep.Tools[j].Calls {
+			return rep.Tools[i].Calls > rep.Tools[j].Calls
+		}
+		return rep.Tools[i].Name < rep.Tools[j].Name
+	})
+
+	sort.Slice(allOutputs, func(i, j int) bool { return allOutputs[i].Chars > allOutputs[j].Chars })
+	if opts.Top > 0 && len(allOutputs) > opts.Top {
+		allOutputs = allOutputs[:opts.Top]
+	}
+	rep.LargestOutputs = allOutputs
+	return rep, nil
+}
+
+func renderText(w io.Writer, r *Report) {
+	window := "all-time"
+	if r.Days > 0 {
+		window = fmt.Sprintf("last %d days", r.Days)
+	}
+	fmt.Fprintf(w, "Pi usage audit (%s): %d sessions (%.2f MB), %d turns, %d compactions, $%.2f\n",
+		window, r.Sessions, float64(r.TotalJSONLBytes)/1e6, r.Turns, r.Compactions, r.TotalCostUSD)
+	fmt.Fprintf(w, "Tokens: in=%.2fM out=%.2fM cacheRead=%.2fM cacheWrite=%.2fM (cacheHit=%.1f%%)\n",
+		float64(r.Tokens.Input)/1e6, float64(r.Tokens.Output)/1e6,
+		float64(r.Tokens.CacheRead)/1e6, float64(r.Tokens.CacheWrite)/1e6, r.Tokens.CacheHitPct)
+
+	if len(r.Tools) > 0 {
+		fmt.Fprintln(w, "\nTools:")
+		fmt.Fprintf(w, "  %-24s %6s %5s %6s %9s %7s %7s %7s\n",
+			"Name", "Calls", "Errs", "Err%", "TotalKB", "AvgCh", "P90Ch", "MaxCh")
+		for _, t := range r.Tools {
+			fmt.Fprintf(w, "  %-24s %6d %5d %5.1f%% %8.1fK %7d %7d %7d\n",
+				t.Name, t.Calls, t.Errors, t.ErrorPct, float64(t.TotalChars)/1024, t.AvgChars, t.P90Chars, t.MaxChars)
+		}
+	}
+
+	var rewritePct float64
+	if r.Bash.Calls > 0 {
+		rewritePct = float64(r.Bash.RewritableByPiRs) * 100 / float64(r.Bash.Calls)
+	}
+	fmt.Fprintf(w, "\nBash & pi-rs: calls=%d rewritable=%d (%.1f%%) ergoTrunc=%d piRsTee=%d recalled=%d tmpLogs=%d timeouts=%d\n",
+		r.Bash.Calls, r.Bash.RewritableByPiRs, rewritePct,
+		r.Bash.ErgoTruncations, r.Bash.PiRsRecoveryEmitted, r.Bash.RecoveryRecalled,
+		r.Bash.TempBashLogs, r.Bash.Timeouts)
+	fmt.Fprintf(w, "Codemode: calls=%d truncated=%d output=%.1f KB (%.1f%% of all tool output)\n",
+		r.Codemode.Calls, r.Codemode.Truncations, float64(r.Codemode.TotalChars)/1024, r.Codemode.SharePct)
+	fmt.Fprintf(w, "Edit diffs injected: %d (%.1f KB)\n", r.EditDiffsInjected, float64(r.EditDiffChars)/1024)
+
+	if len(r.LatestSystemPrompt) > 0 {
+		type kv struct {
+			k string
+			v int
+		}
+		var secs []kv
+		total := 0
+		for k, v := range r.LatestSystemPrompt {
+			secs = append(secs, kv{k, v})
+			total += v
+		}
+		sort.Slice(secs, func(i, j int) bool { return secs[i].v > secs[j].v })
+		fmt.Fprintf(w, "\nLatest system prompt: %d chars (~%d tok)\n", total, total/4)
+		for _, s := range secs {
+			fmt.Fprintf(w, "  %-20s %6d chars (~%d tok)\n", s.k, s.v, s.v/4)
+		}
+	}
+
+	if len(r.LargestOutputs) > 0 {
+		fmt.Fprintln(w, "\nLargest tool outputs:")
+		for _, o := range r.LargestOutputs {
+			fmt.Fprintf(w, "  %7d ch | %-12s | %s | %s\n", o.Chars, o.Tool, o.Session, o.Summary)
+		}
+	}
+}
+
+func main() {
+	home, _ := os.UserHomeDir()
+	defaultDir := filepath.Join(home, ".pi", "agent", "sessions")
+
+	sessionsDir := flag.String("sessions-dir", defaultDir, "Directory containing Pi session JSONL logs")
+	days := flag.Int("days", 30, "Lookback window in days (<=0 for all sessions)")
+	top := flag.Int("top", 10, "Number of largest tool outputs to list")
+	piRsBin := flag.String("pi-rs-bin", "pi-rs", "pi-rs binary for rewrite-coverage probing (empty to disable)")
+	asJSON := flag.Bool("json", false, "Emit JSON report")
+	flag.Parse()
+
+	rep, err := runAudit(auditOptions{
+		SessionsDir: *sessionsDir,
+		Days:        *days,
+		Top:         *top,
+		PiRsBin:     *piRsBin,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
+		os.Exit(1)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	renderText(os.Stdout, rep)
+}

@@ -105,6 +105,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "ast_grep",
     label: "AST Grep",
+    exposure: "deferred",
     description:
       "Parallel structural code search via tree-sitter ast-grep patterns. " +
       "Understands real syntax structure regardless of whitespace or formatting. " +

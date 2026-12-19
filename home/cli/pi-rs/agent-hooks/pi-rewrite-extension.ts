@@ -41,29 +41,125 @@ const REWRITABLE_BINS = new Set([
   "ls",
 ]);
 
-/**
- * Cheap in-process pre-filter so non-rewritable commands, pipelines, and
- * compound chains never pay a subprocess spawn.
- */
-export function shouldAttemptRewrite(command: string): boolean {
-  const trimmed = command.trim();
-  if (!trimmed || trimmed.includes("\n") || trimmed.includes("\r")) return false;
-  const firstToken = trimmed.split(/\s+/, 1)[0] ?? "";
-  // Explicit path invocations (/usr/bin/git, ./script) are always passthrough.
+const CONTROL_KEYWORDS = new Set([
+  "if",
+  "then",
+  "elif",
+  "else",
+  "fi",
+  "for",
+  "select",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "function",
+  "coproc",
+]);
+
+function collapseLineContinuations(command: string): string {
+  if (!command.includes("\n") && !command.includes("\r")) return command;
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      if (command[i + 1] === "\n") {
+        i++;
+        continue;
+      }
+      if (command[i + 1] === "\r" && command[i + 2] === "\n") {
+        i += 2;
+        continue;
+      }
+      if (i + 1 < command.length) {
+        out += ch + command[i + 1]!;
+        i++;
+        continue;
+      }
+    }
+    if (ch === '"') inDouble = !inDouble;
+    else if (ch === "'" && !inDouble) inSingle = true;
+    out += ch;
+  }
+  return out;
+}
+
+function isSegmentCandidate(segment: string): boolean {
+  let trimmed = segment.trim();
+  if (!trimmed) return false;
+  if (/\s2>&1$/.test(trimmed)) {
+    trimmed = trimmed.slice(0, -4).trimEnd();
+  }
+  if (!trimmed) return false;
+
+  // Skip leading POSIX NAME=VALUE env assignments.
+  let pos = 0;
+  while (pos < trimmed.length) {
+    let i = pos;
+    let eq = -1;
+    let inSingle = false;
+    let inDouble = false;
+    let unsafe = false;
+    while (i < trimmed.length) {
+      const ch = trimmed[i]!;
+      if (inSingle) {
+        if (ch === "'") inSingle = false;
+        i++;
+        continue;
+      }
+      if (inDouble) {
+        if (ch === "\\" && i + 1 < trimmed.length) {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') inDouble = false;
+        else if (ch === "`" || ch === "$") unsafe = true;
+        i++;
+        continue;
+      }
+      if (/\s/.test(ch)) break;
+      if (ch === "\\" && i + 1 < trimmed.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = true;
+      else if (ch === '"') inDouble = true;
+      else if (ch === "=" && eq === -1) eq = i;
+      else if ("|&;<>`()$".includes(ch)) unsafe = true;
+      i++;
+    }
+    if (eq === -1 || inSingle || inDouble || unsafe) break;
+    const name = trimmed.slice(pos, eq);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) break;
+    pos = i;
+    while (pos < trimmed.length && /\s/.test(trimmed[pos]!)) pos++;
+  }
+
+  const core = trimmed.slice(pos);
+  if (!core) return false;
+  const firstToken = core.split(/\s+/, 1)[0] ?? "";
   if (!firstToken || firstToken.includes("/") || firstToken.includes("=")) return false;
   if (!REWRITABLE_BINS.has(firstToken)) return false;
 
-  // Quick unquoted shell-operator check mirroring rewrite::contains_shell_operator.
   let inSingle = false;
   let inDouble = false;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
+  for (let i = 0; i < core.length; i++) {
+    const ch = core[i]!;
     if (inSingle) {
       if (ch === "'") inSingle = false;
       continue;
     }
     if (inDouble) {
-      if (ch === "\\" && i + 1 < trimmed.length) {
+      if (ch === "\\" && i + 1 < core.length) {
         i++;
         continue;
       }
@@ -71,7 +167,7 @@ export function shouldAttemptRewrite(command: string): boolean {
       else if (ch === "`" || ch === "$") return false;
       continue;
     }
-    if (ch === "\\" && i + 1 < trimmed.length) {
+    if (ch === "\\" && i + 1 < core.length) {
       i++;
       continue;
     }
@@ -84,9 +180,95 @@ export function shouldAttemptRewrite(command: string): boolean {
       continue;
     }
     if ("|&;<>`()$*?[]{}~".includes(ch)) return false;
-    if (ch === "#" && (i === 0 || /\s/.test(trimmed[i - 1]!))) return false;
+    if (ch === "#" && (i === 0 || /\s/.test(core[i - 1]!))) return false;
   }
   return !inSingle && !inDouble;
+}
+
+/**
+ * Cheap in-process pre-filter mirroring `rewrite::rewrite_with_rules` so
+ * non-rewritable commands, pipelines, comments, and control-flow scripts never
+ * pay a subprocess spawn while compound `&&`/`||`/`;`, `cd && ...`, env
+ * prefixes, trailing `2>&1`, and `\` line continuations still route to pi-rs.
+ */
+export function shouldAttemptRewrite(command: string): boolean {
+  const normalized = collapseLineContinuations(command).trim();
+  if (!normalized || normalized.includes("\n") || normalized.includes("\r")) return false;
+
+  const segments: string[] = [];
+  let segStart = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let parenDepth = 0;
+  let braceDepth = 0;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i]!;
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\" && i + 1 < normalized.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < normalized.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(normalized[i - 1]!))) return false;
+    if (ch === "(") {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth === 0) return false;
+      parenDepth--;
+      continue;
+    }
+    if (ch === "{" && (i === 0 || /\s/.test(normalized[i - 1]!))) {
+      braceDepth++;
+      continue;
+    }
+    if (ch === "}" && braceDepth > 0) {
+      braceDepth--;
+      continue;
+    }
+    if (parenDepth === 0 && braceDepth === 0) {
+      if (ch === ";") {
+        if (normalized[i + 1] === ";") return false;
+        segments.push(normalized.slice(segStart, i));
+        segStart = i + 1;
+        continue;
+      }
+      if ((ch === "&" && normalized[i + 1] === "&") || (ch === "|" && normalized[i + 1] === "|")) {
+        segments.push(normalized.slice(segStart, i));
+        i++;
+        segStart = i + 1;
+        continue;
+      }
+    }
+  }
+  if (inSingle || inDouble || parenDepth !== 0 || braceDepth !== 0) return false;
+  segments.push(normalized.slice(segStart));
+
+  for (const seg of segments) {
+    const first = seg.trimStart().split(/\s+/, 1)[0] ?? "";
+    if (CONTROL_KEYWORDS.has(first)) return false;
+  }
+  return segments.some(isSegmentCandidate);
 }
 
 export default function (pi: ExtensionAPI) {

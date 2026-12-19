@@ -166,7 +166,10 @@ pub fn streaming_command(program: &str, args: &[&str]) -> bool {
         }
         "cargo" => has(&["run", "watch", "--nocapture"]),
         "go" => has(&["run"]),
-        "nix" => has(&["develop", "shell", "repl", "run", "log"]),
+        "nix" => {
+            has(&["develop", "shell", "repl", "log"])
+                || (has(&["run"]) && !nix::is_flake_check_run(args))
+        }
         "pytest" => has(&["--pdb", "--trace", "-s", "--capture=no"]),
         "npm" | "pnpm" | "yarn" => watch || has(&["dev", "start", "serve", "watch"]),
         _ => false,

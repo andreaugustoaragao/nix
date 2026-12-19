@@ -1011,4 +1011,49 @@ fn rewrite_routes_go_and_nix() {
             .unwrap(),
     );
     assert_eq!(nix_rw.trim(), "pi-rs nix build --no-link '.#pi-rs'");
+    let compound = stdout(
+        pi(tmp.path())
+            .args([
+                "rewrite",
+                "--",
+                "cd /tmp && RUSTFLAGS='-D warnings' cargo test --workspace 2>&1 && cargo clippy --workspace",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        compound.trim(),
+        "cd /tmp && RUSTFLAGS='-D warnings' pi-rs cargo test --workspace 2>&1 && pi-rs cargo clippy --workspace"
+    );
+}
+
+#[test]
+fn grep_json_skips_tee_when_only_line_width_is_clipped() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let long_line = format!("const needle = \"{}\";\n", "x".repeat(4000));
+    fs::write(tmp.path().join("minified.js"), &long_line).unwrap();
+    let out = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "needle",
+                "-p",
+                "minified.js",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(val["details"]["matchCount"], 1);
+    assert_eq!(val["details"]["truncated"], false);
+    assert!(val["details"]["recoveryPath"].is_null());
+    let tee_dir = tmp.path().join("data/pi-rs/tee");
+    assert!(
+        !tee_dir.exists() || fs::read_dir(&tee_dir).unwrap().count() == 0,
+        "grep --json must not write tee files on line-width clipping"
+    );
 }

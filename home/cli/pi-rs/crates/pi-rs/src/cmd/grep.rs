@@ -324,9 +324,12 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     };
     content.push_str(&note);
     let full = full + &note;
+    // In Pi extension (--json) mode, code_search already returns file/line
+    // coordinates and --skip pagination; do not store huge raw minified lines
+    // in the tee cache merely because --max-columns clipped display width.
     let result = crate::compress::tee::truncate_with_tee(crate::compress::tee::TruncateRequest {
         content: &content,
-        original: Some(&full),
+        original: if args.json { None } else { Some(&full) },
         head_lines: 2,
         tail_lines: 1,
         tee_dir: None,

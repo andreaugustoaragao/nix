@@ -26,6 +26,7 @@ import { Type } from "typebox";
 import {
   getSearchProvider,
   getSearchProviderLabel,
+  hasConfiguredSearchProvider,
   resolveProviderChain,
   type SearchParams,
   type SearchProvider,
@@ -101,9 +102,21 @@ async function pickProviders(
 }
 
 export default function (pi: ExtensionAPI) {
+  // Skip registering a dead tool when no search provider credential/endpoint is
+  // configured in the environment so models do not spend schema tokens or turns
+  // on guaranteed no_providers failures.
+  if (!hasConfiguredSearchProvider()) return;
+
   pi.registerTool({
     name: "web_search",
     label: "Web Search",
+    promptSnippet: "Search the web via configured search providers",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     description:
       "Search the web via a multi-provider fallback chain (Anthropic, " +
       "Tavily, Perplexity, Brave, Jina, Kimi, Z.AI, Kagi, Synthetic, " +
@@ -148,6 +161,7 @@ export default function (pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: `web_search: ${msg}` }],
           details: { error: msg },
+          isError: true,
         };
       }
 
@@ -165,6 +179,7 @@ export default function (pi: ExtensionAPI) {
             },
           ],
           details: { error: "no_providers" },
+          isError: true,
         };
       }
 
@@ -215,6 +230,7 @@ export default function (pi: ExtensionAPI) {
           tried,
           error: baseMessage,
         },
+        isError: true,
       };
     },
   });

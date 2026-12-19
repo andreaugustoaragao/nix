@@ -516,6 +516,7 @@
           nix-flake-check = pkgs.callPackage ./pkgs/nix-flake-check.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           pi-race-bench = pkgs.callPackage ./pkgs/pi-race-bench.nix { };
+          pi-usage-audit = pkgs.callPackage ./pkgs/pi-usage-audit { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           vault-checkpoint = pkgs.callPackage ./pkgs/vault-checkpoint.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
@@ -1173,6 +1174,9 @@
                   ];
                   PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
                   PI_MANAGED_EXTENSIONS = piManagedExtensions;
+                  PI_WEB_FETCH_EXTENSION = pkgs.callPackage ./home/cli/pi-extensions/web-fetch {
+                    piRs = self.packages.${system}.pi-rs;
+                  };
                   PI_RS_BIN = "${self.packages.${system}.pi-rs}/bin/pi-rs";
                 }
                 // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -1235,6 +1239,7 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/gpg-unlock/gpg-unlock.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/web-and-docs.test.ts
                 touch "$out"
               '';
           omp-elevate =
@@ -1318,6 +1323,7 @@
                 touch "$out"
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;
+          pi-usage-audit = self.packages.${system}.pi-usage-audit;
           agent-host-context = pkgs.runCommand "check-agent-host-context" { } ''
             ${pkgs.python3}/bin/python3 ${self.outPath}/home/cli/agent-host-context.test.py
             touch "$out"

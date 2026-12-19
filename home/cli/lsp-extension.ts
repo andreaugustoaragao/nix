@@ -1369,6 +1369,14 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "lsp",
     label: "LSP",
+    exposure: "deferred",
+    promptSnippet: "Query language servers (diagnostics, hover, definitions, references, symbols, rename, code actions)",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     description:
       "Query a language server. Single `action` parameter selects the operation; " +
       "other parameters are optional depending on the action. Position-bearing " +

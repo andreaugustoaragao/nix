@@ -18,6 +18,7 @@ let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
   piRs = pkgs.callPackage ./pi-rs { };
+  piUsageAudit = pkgs.callPackage ../../pkgs/pi-usage-audit { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
   piElevateExtension = pkgs.runCommand "pi-elevate-extension" { } ''
     cp -r ${./pi-extensions/elevate} "$out"
@@ -285,6 +286,14 @@ let
       pi.registerTool({
         name: "context7",
         label: "Context7 Documentation",
+        exposure: "deferred",
+        promptSnippet: "Resolve library IDs and fetch up-to-date docs/examples from Context7",
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
         description:
           "Fetch up-to-date, version-specific library documentation and " +
           "code examples from Context7. Solves the problem of AI assistants " +
@@ -351,6 +360,7 @@ let
                       "Example: libraryName='React', query='How to use useEffect'.",
                   }],
                   details: { tool: params.tool, error: "missing_library_name" },
+                  isError: true,
                 };
               }
               const maxResults = params.maxResults ?? 10;
@@ -376,6 +386,7 @@ let
                         "\n\nError: " + msg,
                     }],
                     details: { tool: params.tool, error: "auth_required" },
+                    isError: true,
                   };
                 }
                 return {
@@ -384,6 +395,7 @@ let
                     text: "Context7 search failed: " + msg,
                   }],
                   details: { tool: params.tool, error: "api_error", message: msg },
+                  isError: true,
                 };
               }
 
@@ -407,6 +419,7 @@ let
                       "pass its ID here. Example: libraryId='/vercel/next.js'.",
                   }],
                   details: { tool: params.tool, error: "missing_library_id" },
+                  isError: true,
                 };
               }
               const path =
@@ -431,6 +444,7 @@ let
                         "\n\nError: " + msg,
                     }],
                     details: { tool: params.tool, error: "auth_required" },
+                    isError: true,
                   };
                 }
                 return {
@@ -439,6 +453,7 @@ let
                     text: "Context7 docs lookup failed: " + msg,
                   }],
                   details: { tool: params.tool, error: "api_error", message: msg },
+                  isError: true,
                 };
               }
 
@@ -459,6 +474,7 @@ let
                   text: "Unknown tool: " + params.tool,
                 }],
                 details: { tool: params.tool, error: "unknown_tool" },
+                isError: true,
               };
             }
           } finally {
@@ -591,12 +607,18 @@ let
     # https://pi.dev/api/latest-version on launch; PI_SKIP_VERSION_CHECK makes
     # checkForNewPiVersion() a no-op (see pi-coding-agent dist/utils/version-
     # check.js). Updates still happen manually via `pi update` / Nix rebuilds.
-    home.sessionVariables.PI_SKIP_VERSION_CHECK = "1";
+    # Align pi-rs output budget with tool-ergonomics's 16,000-char bash cap so
+    # 16–32 KB outputs are not double-truncated into /tmp/pi-bash-*.log.
+    home.sessionVariables = {
+      PI_SKIP_VERSION_CHECK = "1";
+      PI_RS_MAX_OUTPUT_BYTES = "16000";
+    };
 
     home.packages = [
       pi
       piTask
       piRs # PATH backend for the code-* extensions
+      piUsageAudit
     ]
     ++ lib.optional isLinux piElevateAskpass;
 
@@ -638,9 +660,19 @@ let
               | ($source == "npm:@burneikis/pi-vim"
                  or ($source | startswith("npm:@burneikis/pi-vim@"))
                  or ($source | test("^/nix/store/[a-z0-9]{32}-pi-vim-[^/]+/share/pi-vim$")));
+            def with_tool_search:
+              if (. | type) != "array" or (. | length) == 0 then
+                ["+tool_search"]
+              elif all(.[]; (type == "string") and (startswith("+") or startswith("-"))) then
+                if any(.[]; . == "+tool_search" or . == "-tool_search") then . else . + ["+tool_search"] end
+              else
+                if any(.[]; . == "tool_search") then . else . + ["tool_search"] end
+              end;
             .packages = ([ (.packages // [])[] | select(managed_vim | not) ] + [$pkg] | unique)
             | .defaultProjectTrust = "always"
             | .quietStartup = true
+            | .defaultTools = ((.defaultTools // []) | with_tool_search)
+            | .notices = ((.notices // {}) + { cacheMisses: true, reasoningDrops: true })
             ${lib.optionalString appearance.isGruvbox ''| .theme = "gruvbox-light/gruvbox-dark"''}
           ' \
         > "$target.tmp"
@@ -675,9 +707,9 @@ let
     # strips retired direct `anthropic/*` entries; other provider scopes
     # remain editable through pi's /scoped-models UI.
     #
-    # The LiteLLM wildcard includes the complete shared WebAI catalog.
-    # The local wildcard selects Qwen3.6 on the workstation and Bonsai 2
-    # on VM hosts using mac-work.
+    # Direct Anthropic API key decryption was retired (fd912a2), so keep
+    # only active provider wildcards in the cycle. The local wildcard selects
+    # Qwen4 on the workstation and Bonsai 2 on VM hosts using mac-work.
     services.piModels.enabledModels =
       lib.optionals (!personalOnly && (!isServer || isCloudAgent)) [ "litellm/*" ]
       ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
@@ -687,7 +719,7 @@ let
     ) "litellm/gemini-4-neon";
 
     services.piModels.modelThinkingLevels = lib.mkIf (!personalOnly && (!isServer || isCloudAgent)) {
-      "litellm/gemini-4-neon" = "high";
+      "litellm/gemini-4-neon" = "medium";
     };
     assertions = [
       {

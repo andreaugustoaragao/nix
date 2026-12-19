@@ -248,6 +248,13 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "elevate",
 		label: "Elevate (root)",
+		promptSnippet: "Run a single reviewed command as root on Linux with in-Pi PAM authentication",
+		annotations: {
+			readOnlyHint: false,
+			destructiveHint: true,
+			idempotentHint: false,
+			openWorldHint: false,
+		},
 		description:
 			"Run a single command as root on Linux after explicit human review and in-Pi PAM authentication. Pass exact argv (no implicit shell) and a concise reason. Never pass passwords in arguments or chat.",
 		parameters: elevateSchema,

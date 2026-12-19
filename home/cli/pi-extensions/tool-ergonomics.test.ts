@@ -265,10 +265,24 @@ test("extension registers default bash timeout and idempotent prompt guideline",
 	const beforeStart = handlers.get("before_agent_start") ?? [];
 	assert.equal(beforeStart.length, 1);
 	const guidelines: string[] = [];
-	beforeStart[0]!({ systemPromptOptions: { promptGuidelines: guidelines } });
-	beforeStart[0]!({ systemPromptOptions: { promptGuidelines: guidelines } });
-	assert.equal(guidelines.length, 1);
+	const sections: Record<string, string> = {};
+	const fakeEvent = {
+		systemPromptOptions: {
+			promptGuidelines: guidelines,
+			selectedTools: ["read", "bash", "code_search", "codemode"],
+			sections,
+		},
+		get systemPrompt() {
+			return `<rules>\n- Use bash for file operations like ls, rg, find\n${guidelines.map((g) => `- ${g}`).join("\n")}\n</rules>`;
+		},
+	};
+	beforeStart[0]!(fakeEvent);
+	beforeStart[0]!(fakeEvent);
+	assert.equal(guidelines.length, 2);
 	assert.match(guidelines[0]!, /300s timeout/);
+	assert.match(guidelines[1]!, /In codemode scripts/);
+	assert.ok(sections.rules?.includes("use code_search instead of bash rg/grep"));
+	assert.ok(!sections.rules?.includes("like ls, rg, find"));
 
 	const toolCall = handlers.get("tool_call") ?? [];
 	assert.equal(toolCall.length, 1);
@@ -313,6 +327,8 @@ test("handleToolResult reuses existing pi-rs recovery path instead of double-tee
 		assert.equal((res.details as { fullOutputPath?: string } | undefined)?.fullOutputPath, piRsPath);
 		assert.equal(res.content[0]?.type, "text");
 		assert.ok(res.content[0].text.includes(piRsPath));
+		assert.match(res.content[0].text, /pi-rs read .*\.log\.gz --grep PATTERN/);
+		assert.ok(!res.content[0].text.includes("rg -n PATTERN"));
 		// No duplicate /tmp/pi-bash-*.log written into outputDir.
 		const created = readFileSync; // keep import used
 		assert.ok(created);

@@ -261,6 +261,13 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "web_fetch",
     label: "Web Fetch",
+    promptSnippet: "Fetch a URL as clean Markdown (78 site-specific handlers + pi-rs html2md)",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     description:
       "Fetch a URL and return its contents as clean Markdown. Dispatches " +
       "to 78 site-specific handlers (arxiv, github, npm, pypi, crates.io, " +
@@ -304,12 +311,14 @@ export default function (pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: `Invalid URL: ${params.url}` }],
           details: { url: params.url, error: "invalid_url" },
+          isError: true,
         };
       }
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         return {
           content: [{ type: "text", text: `Unsupported protocol: ${parsed.protocol}` }],
           details: { url, error: "bad_protocol" },
+          isError: true,
         };
       }
 
@@ -343,6 +352,7 @@ export default function (pi: ExtensionAPI) {
         return {
           content: [{ type: "text", text: `Fetch failed: ${msg}` }],
           details: { url, error: msg },
+          isError: true,
         };
       }
 
