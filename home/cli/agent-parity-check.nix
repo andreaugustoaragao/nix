@@ -3,9 +3,11 @@
   vmHome,
   workstationHome,
   workerHome,
+  darwinHome,
 }:
 let
   inherit (pkgs) lib;
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
   homes = [
     vmHome
     workstationHome
@@ -14,13 +16,43 @@ let
   skills = builtins.attrNames (
     lib.filterAttrs (_: kind: kind == "directory") (builtins.readDir ./portable-skills)
   );
-  roots = [
-    ".agents/skills"
-    ".cursor/skills"
+  inherit (explicitSkill) roots;
+  # Tool-routing skills that agents should discover and load automatically.
+  # Every other skill under ~/.agents/skills and ~/.cursor/skills must be
+  # explicit-only (disable-model-invocation: true, allow_implicit_invocation: false).
+  ambientSkills = [
+    "chat-send"
+    "email-send"
+    "gws"
+    "herdr-core"
+    "rex"
+    "terminal-host"
+    "tyler-browser"
+    "vault-companion"
   ];
+  workstationSkillEntries = lib.mapAttrsToList (path: file: "${path}=${file.source}") (
+    lib.filterAttrs (
+      path: _: lib.any (root: lib.hasPrefix "${root}/" path) roots
+    ) workstationHome.home.file
+  );
+  hasPackage = home: pname: findPackage home pname != null;
+  hasMcpNixosOnce =
+    home:
+    (lib.count (p: (p.name or "") == "mcp-nixos" || (p.pname or "") == "mcp-nixos") home.home.packages)
+    == 1;
+  darwinCodex = codexTemplate darwinHome;
+  hasTylerText = text: builtins.match ".*([Tt]yler|tyler_help|tyler_vault).*" text != null;
+  hasPiRsText = text: builtins.match ".*pi-rs.*" text != null;
   hasPortableSkills =
     home:
-    lib.all (root: lib.all (name: builtins.hasAttr "${root}/${name}" home.home.file) skills) roots;
+    lib.all (
+      name:
+      let
+        sources = map (root: home.home.file."${root}/${name}".source or null) roots;
+        source = builtins.head sources;
+      in
+      source != null && lib.all (other: other == source) sources
+    ) skills;
   normalize =
     value:
     lib.concatStrings (
@@ -104,7 +136,7 @@ let
     ];
 in
 assert lib.assertMsg (lib.all hasPortableSkills homes)
-  "Every development host and worker must install all shared portable skills.";
+  "Every development host and worker must mirror the same portable skill sources into both discovery roots.";
 assert lib.assertMsg (same managedFiles)
   "VM, workstation and worker must have identical managed skills, instructions and Pi extensions.";
 assert lib.assertMsg
@@ -148,9 +180,26 @@ assert lib.assertMsg (
 ) "Only the worker retains the exact legacy Codex provider for migrated session resumes.";
 assert lib.assertMsg (same codex)
   "VM, workstation and worker must share Codex defaults, MCP and hooks.";
-assert lib.assertMsg (same (
-  home: home.my.agentHarness.cursorHooks
-)) "VM, workstation and worker must share Cursor hooks.";
+assert lib.assertMsg (lib.all (
+  home:
+  hasMcpNixosOnce home
+  && (codexTemplate home).mcp_servers.nixos.command == lib.getExe home.my.agentHarness.mcpNixos
+) homes) "All parity hosts must install and use one CA-aware mcp-nixos launcher.";
+assert lib.assertMsg
+  (
+    same (home: home.my.agentHarness.cursorHooks)
+    && lib.all (home: home.my.agentHarness.cursorHooks.hooks == { }) (homes ++ [ darwinHome ])
+    && lib.all (
+      home:
+      !(hasPiRsText home.home.file.".codex/AGENTS.md".text)
+      && !(hasPiRsText home.home.file.".omp/agent/RULES.md".text)
+      && (
+        !(home.home.file ? ".grok/rules/nix-code-tools.md")
+        || !(hasPiRsText home.home.file.".grok/rules/nix-code-tools.md".text)
+      )
+    ) (homes ++ [ darwinHome ])
+  )
+  "pi-rs hooks and instructions must stay scoped strictly to Pi (omitted from Codex, Cursor, Grok Build, and OMP).";
 assert lib.assertMsg (
   same cloudProviders && same (home: home.services.piModels.defaultModel)
 ) "VM, workstation and worker must share cloud models and defaults.";
@@ -192,10 +241,10 @@ assert lib.assertMsg
     home:
     builtins.hasAttr ".agents/skills/pocock" home.home.file
     && builtins.hasAttr ".agents/skills/pstack" home.home.file
+    && builtins.hasAttr ".agents/skills/rex" home.home.file
+    && builtins.hasAttr ".cursor/skills/rex" home.home.file
     && builtins.hasAttr ".agents/skills/graphify" home.home.file
     && builtins.hasAttr ".cursor/skills/graphify" home.home.file
-    && builtins.hasAttr ".agents/skills/frontend-design" home.home.file
-    && builtins.hasAttr ".cursor/skills/frontend-design" home.home.file
     && builtins.hasAttr ".agents/skills/unslop-ui" home.home.file
     && builtins.hasAttr ".cursor/skills/unslop-ui" home.home.file
     && builtins.hasAttr ".agents/skills/inference-optimisation" home.home.file
@@ -210,7 +259,7 @@ assert lib.assertMsg
     && builtins.hasAttr ".cursor/skills/pocock-tdd" home.home.file
     && builtins.hasAttr ".cursor/skills/pocock-teach" home.home.file
   ) homes)
-  "VM, workstation and worker must install Pocock, pstack, graphify, frontend-design, unslop-ui, inference-optimisation, and modern-web-guidance skills.";
+  "VM, workstation and worker must install Pocock, pstack, Rex, graphify, unslop-ui, inference-optimisation, and modern-web-guidance skills.";
 assert lib.assertMsg
   (
     lib.all (
@@ -230,6 +279,50 @@ assert lib.assertMsg
     && !(builtins.hasAttr ".cursor/skills/avaya-infinity-video" workerHome.home.file)
   )
   "Desktop hosts must install avaya-infinity-video with all runtime wrappers; worker omits both skill and runtime.";
+assert lib.assertMsg
+  (
+    !(darwinCodex.mcp_servers ? tyler)
+    && !(darwinHome.my.agentHarness.ompMcp ? tyler)
+    && !(darwinHome.my.agentHarness.cursorMcp ? tyler)
+    && !(darwinHome.home.activation ? tylerBrowserMcp)
+    && lib.all (path: !(darwinHome.home.file ? ${path})) [
+      ".local/bin/tyler-browser-mcp"
+      ".local/bin/tyler-vault-mcp"
+      ".agents/skills/tyler-browser"
+      ".cursor/skills/tyler-browser"
+      ".agents/skills/gws"
+      ".cursor/skills/gws"
+      ".agents/skills/email-send"
+      ".cursor/skills/email-send"
+      ".agents/skills/chat-send"
+      ".pi/agent/extensions/elevate"
+      ".pi/agent/skills/explore-frontend/SKILL.md"
+    ]
+    && lib.all (pname: !(hasPackage darwinHome pname)) [
+      "tyler"
+      "tyler-browser-mcp"
+      "tyler-vault-pair"
+      "pi-elevate-askpass"
+    ]
+    && !(hasTylerText darwinHome.home.file.".codex/AGENTS.md".text)
+    && !(hasTylerText darwinHome.home.file.".pi/agent/AGENTS.md".text)
+    && !(hasTylerText darwinHome.home.file.".omp/agent/RULES.md".text)
+    && hasPortableSkills darwinHome
+    && hasMcpNixosOnce darwinHome
+    && darwinCodex.mcp_servers.nixos.command == lib.getExe darwinHome.my.agentHarness.mcpNixos
+    && darwinHome.my.agentHarness.ompMcp.nixos.command == lib.getExe darwinHome.my.agentHarness.mcpNixos
+    && (darwinHome.home.file ? ".local/bin/omp")
+    && (darwinHome.home.file ? ".local/bin/pi")
+    && (darwinHome.home.file ? ".local/bin/pi-task")
+  )
+  "mac-work must omit Linux-only Tyler, elevate, and GWS broker wiring while keeping shared cross-platform skills and launchers.";
 pkgs.runCommand "check-agent-harness-parity" { } ''
+  ${explicitSkill.checkCmd} \
+    ${
+      lib.concatMapStringsSep " \\\n    " (
+        name: "--allow-ambient ${lib.escapeShellArg name}"
+      ) ambientSkills
+    } \
+    ${lib.concatMapStringsSep " \\\n    " lib.escapeShellArg workstationSkillEntries}
   touch "$out"
 ''

@@ -5,21 +5,17 @@
   ...
 }:
 let
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
   directories = lib.filterAttrs (_: kind: kind == "directory") (builtins.readDir ./portable-skills);
   sources = lib.mapAttrs (
     name: _:
-    let
+    explicitSkill.build {
+      inherit name;
       src = builtins.path {
         name = "${name}-skill-src";
         path = ./portable-skills + "/${name}";
       };
-    in
-    pkgs.runCommand "${name}-skill" { } ''
-      cp -r ${src} "$out"
-      chmod -R u+w "$out"
-      ${lib.getExe python} ${./make-explicit-skill.py} "$out"
-    ''
+    }
   ) directories;
   retireBackup = pkgs.writeShellScript "retire-portable-skill-backup" ''
     set -eu
@@ -37,23 +33,11 @@ let
       esac
     fi
   '';
-  roots = [
-    ".agents/skills"
-    ".cursor/skills"
-  ];
+  inherit (explicitSkill) roots;
 in
 {
-  home.file = lib.listToAttrs (
-    lib.concatMap (
-      root:
-      lib.mapAttrsToList (name: source: {
-        name = "${root}/${name}";
-        value = {
-          inherit source;
-          force = true;
-        };
-      }) sources
-    ) roots
+  home.file = lib.mkMerge (
+    lib.mapAttrsToList (name: source: explicitSkill.files name source { force = true; }) sources
   );
 
   # Preserve pre-Nix copies before Home Manager adopts these exact names.

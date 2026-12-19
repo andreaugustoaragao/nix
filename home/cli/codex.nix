@@ -25,12 +25,6 @@ let
   codeLsp = pkgs.callPackage ../../pkgs/codex-lsp.nix {
     inherit (unstable-pkgs) go gopls;
   };
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
-  frontendDesignSkill = pkgs.runCommand "frontend-design-skill" { } ''
-    cp -r ${./codex-skills/frontend-design} "$out"
-    chmod -R u+w "$out"
-    ${lib.getExe python} ${./make-explicit-skill.py} "$out"
-  '';
   # Lifecycle hooks inherit the Codex process environment; they do not
   # receive shell_environment_policy.set in codex-cli 0.153.4. Set the
   # adapter identity only in this launcher, never in home.sessionVariables
@@ -100,7 +94,7 @@ let
     ''}
 
     [mcp_servers.nixos]
-    command = "${lib.getExe pkgs.mcp-nixos}"
+    command = "${lib.getExe config.my.agentHarness.mcpNixos}"
     startup_timeout_sec = 15
     tool_timeout_sec = 60
 
@@ -200,8 +194,8 @@ in
   # warning at every invocation. On macOS codex uses Seatbelt/sandbox-exec
   # directly, so bubblewrap is irrelevant (and unbuildable).
   home.packages = [
+    agents.codex
     codeLsp
-    pkgs.mcp-nixos
   ]
   ++ lib.optionals isLinux [
     pkgs.bubblewrap
@@ -218,8 +212,7 @@ in
   # /nix/store symlink). That's appropriate since its contents now
   # depend on a runtime-decrypted value.
   # Codex reads this file globally, independently of project instructions.
-  home.file.".codex/AGENTS.md".text = builtins.readFile ./pi-rs/agent-hooks/codex-rules.md + ''
-
+  home.file.".codex/AGENTS.md".text = ''
     # Code intelligence
 
     Use the lsp tools for definitions, references, types, symbol outlines and
@@ -239,12 +232,8 @@ in
     and changes that do not depend on an uncertain external API. Use
     openaiDeveloperDocs for Codex/OpenAI behavior and configuration.
 
-    ${import ./browser-instructions.nix}
+    ${lib.optionalString isLinux (import ./browser-instructions.nix)}
   '';
-
-  # User-level explicit-only frontend-design skill across OMP, Codex, and Cursor.
-  home.file.".agents/skills/frontend-design".source = frontendDesignSkill;
-  home.file.".cursor/skills/frontend-design".source = frontendDesignSkill;
 
   # The managed launcher preserves terminal context around the pinned binary.
   home.file.".local/bin/codex".source = codexLauncher;

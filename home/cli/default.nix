@@ -32,18 +32,14 @@ in
     ./carapace.nix
     ./pay-respects.nix
     ./git.nix
-    ./repo-sync.nix
     ./fastfetch.nix
     ./btop.nix
     ./nvim-lazyvim.nix
     ./development.nix
     ./rust.nix
     ./agents.nix
-    ./omp.nix
     ./docker.nix
     ./fzf.nix
-    # pi-opus.nix retired — Opus is now one stop in the Ctrl+P cycle
-    # managed by home/services/pi-models.nix + home/cli/pi.nix.
     # Cross-platform programs.ssh — defines the github-personal /
     # github-work host aliases that point at sops-decrypted identity
     # files. Loaded on Linux and macOS; agent/askpass wiring stays
@@ -338,14 +334,7 @@ in
         # Snacks.image Mermaid renderer (`mmdc`, pulls a second Chromium).
         mermaid-cli
       ]
-    )
-    ++ lib.optionals (hostName == "workstation" || hostName == "mac-work") [
-      unstable-pkgs.antigravity-cli
-      unstable-pkgs.antigravity-acp
-    ]
-    ++ lib.optionals (hostName == "workstation") [
-      unstable-pkgs.muse-code
-    ];
+    );
 
   xdg.configFile."cliamp/config.toml" = lib.mkIf (isLinux && !isBuildWorker && !isCloudAgent) {
     text = ''

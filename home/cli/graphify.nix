@@ -6,19 +6,15 @@
 }:
 
 let
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
   graphify = unstable-pkgs.callPackage ../../pkgs/graphify.nix { };
-  graphifySkill = pkgs.runCommand "graphify-skill" { } ''
-    cp -r ${./graphify} "$out"
-    chmod -R u+w "$out"
-    ${lib.getExe python} ${./make-explicit-skill.py} "$out"
-  '';
+  graphifySkill = explicitSkill.build {
+    name = "graphify";
+    src = ./graphify;
+  };
 in
 {
   home.packages = [ graphify ];
 
-  home.file = {
-    ".agents/skills/graphify".source = graphifySkill;
-    ".cursor/skills/graphify".source = graphifySkill;
-  };
+  home.file = explicitSkill.files "graphify" graphifySkill { };
 }

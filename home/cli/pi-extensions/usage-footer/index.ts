@@ -1,10 +1,6 @@
 /**
- * Kitty Graphics Protocol telemetry status bar for Pi.
- *
- * Combines a crisp native-text workspace/model/git header line with a full-width,
- * HiDPI anti-aliased Kitty Graphics Protocol telemetry deck (context arc gauge +
- * composition bar, cache hit area sparkline + dollar savings, live tok/s equalizer
- * + TTFT, and session cost + tool activity matrix).
+ * Pi workspace status bar: unified 2-row transparent Kitty Open Ribbon HUD
+ * with Unicode/ANSI fallback and theme-reactive rendering.
  */
 
 import type {
@@ -13,6 +9,7 @@ import type {
 	ExtensionContext,
 	ReadonlyFooterDataProvider,
 	Theme,
+	ThemeAppearance,
 	ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -33,9 +30,10 @@ import { pathToFileURL } from "node:url";
 import {
 	renderHudCanvas,
 	renderTextTelemetry,
-	type CardId,
-	type HudCardHit,
 	type HudSnapshot,
+	type MetricHit,
+	type MetricId,
+	type WorkspaceInfo,
 } from "./hud.ts";
 import {
 	AsyncGitStatusProbe,
@@ -52,11 +50,12 @@ import {
 	type SessionMetrics,
 } from "./telemetry.ts";
 
-export type FooterMode = "rich" | "compact" | "text" | "native";
+export type FooterMode = "hud" | "text" | "native";
 
 const CHARS_PER_TOKEN = 4;
 const STREAM_THROTTLE_MS = 250;
-const TOOL_TICK_MS = 500;
+const TOOL_TICK_MS = 1000;
+const CELL_QUERY_THROTTLE_MS = 150;
 const GAP = " · ";
 
 function clean(text: string): string {
@@ -81,6 +80,8 @@ function thinkingColor(level: string): ThemeColor {
 			return "thinkingHigh";
 		case "xhigh":
 			return "thinkingXhigh";
+		case "max":
+			return "thinkingMax";
 		default:
 			return "thinkingOff";
 	}
@@ -92,9 +93,8 @@ function formatGitDelta(git: GitStatusSummary | undefined, theme: Theme): string
 	if (git.staged > 0) parts.push(theme.fg("success", `+${git.staged}`));
 	if (git.modified > 0) parts.push(theme.fg("warning", `~${git.modified}`));
 	if (git.untracked > 0) parts.push(theme.fg("muted", `?${git.untracked}`));
-	if (git.ahead > 0) parts.push(theme.fg("mdLinkUrl", `↑${git.ahead}`));
+	if (git.ahead > 0) parts.push(theme.fg("mdLink", `↑${git.ahead}`));
 	if (git.behind > 0) parts.push(theme.fg("warning", `↓${git.behind}`));
-	if (parts.length === 0) return theme.fg("dim", "✓");
 	return parts.join(" ");
 }
 
@@ -106,7 +106,8 @@ function formatDetails(
 	git: GitStatusSummary | undefined,
 	manualCompact: boolean,
 	thinkingLevel: string,
-	focus?: CardId,
+	pendingCostUsd: number,
+	focus?: MetricId,
 ): string {
 	const session = ctx.sessionManager;
 	const cwd = session.getCwd();
@@ -158,7 +159,8 @@ function formatDetails(
 		const active = live.activeTools.length
 			? ` · running: ${live.activeTools.map((t) => t.name).join(", ")}`
 			: "";
-		const costSummary = metrics.cost > 0 ? formatCost(metrics.cost) : `${formatTokens(metrics.totalTokens)} total tok`;
+		const cost = metrics.cost + pendingCostUsd;
+		const costSummary = cost > 0 ? formatCost(cost) : `${formatTokens(metrics.totalTokens)} total tok`;
 		lines.push(
 			`Session: ${costSummary} · ↑${formatTokens(metrics.input)} uncached in · ↓${formatTokens(metrics.output)} out · ${metrics.turns} turns · ${metrics.toolCalls} tools${metrics.toolErrors ? ` (${metrics.toolErrors} errors)` : ""}${elapsed}${active}`,
 		);
@@ -216,8 +218,54 @@ function formatDetails(
 	return lines.join("\n");
 }
 
+function snapshotCacheKey(
+	width: number,
+	cell: { widthPx: number; heightPx: number },
+	snap: HudSnapshot,
+): string {
+	const activeTool = snap.live.activeTools[0];
+	const elapsedLabel = activeTool
+		? `${activeTool.name}:${formatDuration(Math.max(0, snap.nowMs - activeTool.startedAt))}`
+		: snap.metrics.startedAtMs !== undefined
+			? formatDuration(Math.max(1000, snap.nowMs - snap.metrics.startedAtMs))
+			: "";
+	return JSON.stringify([
+		width,
+		cell,
+		snap.workspace,
+		snap.contextPercent === null ? null : Math.round(snap.contextPercent * 10),
+		snap.contextTokens,
+		snap.contextWindow,
+		snap.manualCompact,
+		snap.usingSubscription,
+		snap.pendingCostUsd,
+		snap.metrics.cost,
+		snap.metrics.totalTokens,
+		snap.metrics.input,
+		snap.metrics.output,
+		snap.metrics.cacheRead,
+		snap.metrics.cacheWrite,
+		snap.metrics.cacheSavingsUsd,
+		snap.metrics.latestCacheHit,
+		snap.metrics.overallCacheHit,
+		snap.metrics.recentCacheHits,
+		snap.metrics.latestPrompt,
+		snap.metrics.turns,
+		snap.metrics.compactions,
+		snap.metrics.toolCalls,
+		snap.metrics.toolErrors,
+		snap.live.streaming,
+		snap.live.phase,
+		snap.live.liveTokPerSec === undefined ? null : Math.round(snap.live.liveTokPerSec),
+		snap.live.lastTokPerSec === undefined ? null : Math.round(snap.live.lastTokPerSec * 10),
+		snap.live.lastTtftMs,
+		snap.live.recentRates,
+		elapsedLabel,
+	]);
+}
+
 export default function (pi: ExtensionAPI) {
-	let mode: FooterMode = "rich";
+	let mode: FooterMode = "hud";
 	let latestCtx: ExtensionContext | undefined;
 	let footerData: ReadonlyFooterDataProvider | undefined;
 	let activeTui: TUI | undefined;
@@ -279,63 +327,15 @@ export default function (pi: ExtensionAPI) {
 		return getCapabilities().images === "kitty";
 	}
 
-	function effectiveMode(): FooterMode {
-		if (mode === "native" || mode === "text") return mode;
-		return canUseKittyImages() ? mode : "text";
-	}
-
-	function cycleMode(ctx: ExtensionContext) {
-		const order: FooterMode[] = canUseKittyImages() ? ["rich", "compact", "text"] : ["text", "native"];
-		const idx = order.indexOf(mode);
-		mode = order[(idx + 1) % order.length]!;
-		install(ctx);
-	}
-
-	function renderHeaderLine(
+	function buildWorkspaceInfo(
 		width: number,
-		theme: Theme,
 		ctx: ExtensionContext,
 		data: ReadonlyFooterDataProvider,
-		activeMode: FooterMode,
-	): { line: string; modeButton?: { startCol: number; endCol: number } } {
+	): WorkspaceInfo {
 		const cwd = ctx.sessionManager.getCwd();
-		const folderRaw = clean(cwd === homedir() ? "~" : basename(cwd) || cwd) || "?";
-		const branch = clean(data.getGitBranch() ?? "");
-		const sessionName = clean(ctx.sessionManager.getSessionName() ?? "");
-		const wire = theme.fg("borderMuted", GAP);
-
-		// Mode chip on far right (clickable in fullscreen)
-		let modeChip = "";
-		let modeChipWidth = 0;
-		if (width >= 64) {
-			const chipLabel = activeMode === "rich" ? "HUD" : activeMode === "compact" ? "2R" : "TXT";
-			modeChip = theme.fg("dim", `[${chipLabel}]`);
-			modeChipWidth = visibleWidth(modeChip);
-		}
-
-		// Right side segments: live phase, model, thinking level, extra extension statuses
-		const rightParts: string[] = [];
-		const activeTool = live.activeTools[0];
-		if (activeTool && width >= 92) {
-			rightParts.push(theme.style(`⚙ ${clean(activeTool.name)}`, { fg: "accent", bold: true }));
-		} else if (live.streaming && width >= 92) {
-			rightParts.push(
-				theme.style(live.phase === "thinking" ? "◉ thinking" : "◉ streaming", { fg: "accent", bold: true }),
-			);
-		}
-
-		// Surface non-throughput extension statuses (e.g. RACE) cleanly
-		const extraStatuses: string[] = [];
-		for (const [key, rawText] of data.getExtensionStatuses()) {
-			if (key === "throughput") continue;
-			const cleaned = clean(rawText);
-			if (cleaned) extraStatuses.push(cleaned);
-		}
-		if (extraStatuses.length > 0 && width >= 72) {
-			const badge = fit(extraStatuses[0]!, Math.min(30, Math.floor(width * 0.25)));
-			rightParts.push(theme.fg("accent", badge));
-		}
-
+		const folder = clean(cwd === homedir() ? "~" : basename(cwd) || cwd) || "?";
+		const branch = clean(data.getGitBranch() ?? "") || undefined;
+		const sessionName = clean(ctx.sessionManager.getSessionName() ?? "") || undefined;
 		const model = ctx.model;
 		const modelLabel = clean(
 			model
@@ -344,68 +344,59 @@ export default function (pi: ExtensionAPI) {
 					: model.id
 				: "No model",
 		);
-		const modelBudget = Math.max(8, Math.min(40, Math.floor(width * 0.36)));
-		rightParts.push(theme.style(fit(modelLabel, modelBudget), { fg: "text", bold: true }));
+		const level = pi.getThinkingLevel();
+		const thinkingLevel = model?.reasoning && level !== "off" ? level : undefined;
+		const activeTool = live.activeTools[0];
+		const extensionStatus = [...data.getExtensionStatuses()].find(([key, value]) => key !== "throughput" && clean(value));
+		const statusText = activeTool ? clean(activeTool.name) : clean(extensionStatus?.[1] ?? "");
+		return {
+			folder,
+			branch,
+			git: gitProbe.get(),
+			sessionName,
+			modelLabel,
+			thinkingLevel,
+			thinkingTone: thinkingLevel ? thinkingColor(thinkingLevel) : undefined,
+			status: statusText ? { text: statusText, active: Boolean(activeTool) } : undefined,
+		};
+	}
 
-		if (model?.reasoning) {
-			const level = pi.getThinkingLevel();
-			rightParts.push(theme.style(`◈ ${level}`, { fg: thinkingColor(level), bold: level === "high" || level === "xhigh" }));
+	function renderTextHeaderLine(
+		width: number,
+		theme: Theme,
+		ctx: ExtensionContext,
+		ws: WorkspaceInfo,
+	): string {
+		const cwd = ctx.sessionManager.getCwd();
+		const gap = theme.fg("borderMuted", GAP);
+		const modelBudget = width < 10 ? 0 : Math.min(48, Math.floor(width * 0.44));
+		let right = theme.fg("muted", fit(ws.modelLabel, modelBudget));
+		if (ws.thinkingLevel && ws.thinkingTone && width >= 42) {
+			right += gap + theme.fg(ws.thinkingTone, ws.thinkingLevel);
+		}
+		if (ws.status && width >= 80) {
+			right = theme.fg(ws.status.active ? "accent" : "muted", fit(ws.status.text, Math.min(30, Math.floor(width / 5)))) + gap + right;
 		}
 
-		if (modeChip) rightParts.push(modeChip);
-
-		// Assemble right side while respecting terminal width
-		let rightText = "";
-		for (const part of rightParts) {
-			const candidate = rightText ? rightText + wire + part : part;
-			if (visibleWidth(candidate) <= Math.max(12, width - 12) || !rightText) {
-				rightText = candidate;
+		const rightWidth = visibleWidth(right);
+		const leftBudget = rightWidth ? Math.max(0, width - rightWidth - 2) : width;
+		const folderText = theme.fg("text", fit(ws.folder, Math.min(leftBudget, 32)));
+		let left = getCapabilities().hyperlinks ? hyperlink(folderText, pathToFileURL(cwd).href) : folderText;
+		const addLeft = (text: string, separator: string) => {
+			if (text && visibleWidth(left + separator + text) <= leftBudget) left += separator + text;
+		};
+		if (ws.branch) {
+			const branchBudget = Math.min(32, leftBudget - visibleWidth(left) - GAP.length);
+			if (branchBudget >= 4) {
+				addLeft(theme.fg("muted", fit(ws.branch, branchBudget)), gap);
+				addLeft(formatGitDelta(ws.git, theme), " ");
 			}
 		}
-		if (visibleWidth(rightText) > width) {
-			rightText = fit(rightText, width);
-		}
-		const rightWidth = visibleWidth(rightText);
-
-		// Left side: clickable folder + git branch + git delta + session name
-		const leftBudget = Math.max(0, width - rightWidth - 2);
-		let leftText = "";
-		if (leftBudget >= 4) {
-			const folderMax = Math.min(24, leftBudget);
-			const folderFitted = fit(folderRaw, folderMax);
-			const styledFolder = theme.style(folderFitted, { fg: "accent", bold: true });
-			leftText = getCapabilities().hyperlinks
-				? hyperlink(styledFolder, pathToFileURL(cwd).href)
-				: styledFolder;
-
-			if (branch) {
-				const remaining = leftBudget - visibleWidth(leftText) - GAP.length;
-				if (remaining >= 5) {
-					const branchFitted = fit(branch, Math.min(28, remaining));
-					leftText += wire + theme.fg("mdLink", `⎇ ${branchFitted}`);
-				}
-			}
-
-			const gitDelta = formatGitDelta(gitProbe.get(), theme);
-			if (gitDelta && visibleWidth(leftText) + 1 + visibleWidth(gitDelta) <= leftBudget) {
-				leftText += " " + gitDelta;
-			}
-
-			if (sessionName) {
-				const remaining = leftBudget - visibleWidth(leftText) - GAP.length;
-				if (remaining >= 6) {
-					leftText += wire + theme.fg("muted", fit(sessionName, Math.min(24, remaining)));
-				}
-			}
-		}
-
-		const pad = Math.max(0, width - visibleWidth(leftText) - rightWidth);
-		const line = leftText + " ".repeat(pad) + rightText;
-		const modeButton =
-			modeChipWidth > 0 && rightWidth <= width
-				? { startCol: width - modeChipWidth, endCol: width }
-				: undefined;
-		return { line, modeButton };
+		if (ws.sessionName && width >= 80) addLeft(theme.fg("dim", fit(ws.sessionName, 24)), gap);
+		const line = rightWidth
+			? left + " ".repeat(Math.max(0, width - rightWidth - visibleWidth(left))) + right
+			: left;
+		return truncateToWidth(line, width, "…");
 	}
 
 	function install(ctx: ExtensionContext) {
@@ -443,13 +434,30 @@ export default function (pi: ExtensionAPI) {
 				| {
 						key: string;
 						colors: Theme["colors"];
+						appearance: ThemeAppearance;
 						sequence: string | undefined;
 						rows: number;
-						hits: HudCardHit[];
+						hits: MetricHit[];
 				  }
 				| undefined;
-			let lastModeButton: { startCol: number; endCol: number } | undefined;
-			let lastCardHits: HudCardHit[] = [];
+			let lastHits: MetricHit[] = [];
+			let lastImageRows = 0;
+			let lastViewportWidth = 0;
+			let lastViewportRows = 0;
+			let lastCellQueryAt = 0;
+
+			// Re-query terminal cell pixel dimensions (CSI 16 t) on resize / font-size
+			// zoom because pi-tui only sends the query once on startup.
+			const refreshCellSize = () => {
+				if (mode !== "hud" || !canUseKittyImages()) return;
+				const writer = tui.terminal?.write;
+				if (typeof writer !== "function") return;
+				const now = Date.now();
+				if (now - lastCellQueryAt < CELL_QUERY_THROTTLE_MS) return;
+				lastCellQueryAt = now;
+				writer.call(tui.terminal, "\x1b[16t");
+			};
+			process.stdout.on("resize", refreshCellSize);
 
 			const getCachedMetrics = (currentCtx: ExtensionContext) => {
 				const session = currentCtx.sessionManager;
@@ -479,137 +487,105 @@ export default function (pi: ExtensionAPI) {
 			return {
 				dispose() {
 					unsubBranch();
-					if (activeTui === tui) activeTui = undefined;
-					stopToolTimer();
+					process.stdout.off("resize", refreshCellSize);
+					if (activeTui === tui) {
+						activeTui = undefined;
+						stopToolTimer();
+					}
 				},
 				invalidate() {
 					hudCache = undefined;
 				},
 				render(width: number): string[] {
+					lastHits = [];
+					lastImageRows = 0;
 					if (width < 1) return [];
 					const currentCtx = latestCtx ?? ctx;
 					gitProbe.setCwd(currentCtx.sessionManager.getCwd());
 					const { metrics, context } = getCachedMetrics(currentCtx);
-					const activeMode = effectiveMode();
-					const nowMs = Date.now();
-
-					const header = renderHeaderLine(width, theme, currentCtx, data, activeMode);
-					lastModeButton = header.modeButton;
-
-					const contextWindow = context?.contextWindow ?? currentCtx.model?.contextWindow ?? null;
-					const snap: HudSnapshot = {
+					const workspace = buildWorkspaceInfo(width, currentCtx, data);
+					const usingSubscription = Boolean(
+						currentCtx.model && currentCtx.modelRegistry?.isUsingOAuth?.(currentCtx.model),
+					);
+					const snapshot: HudSnapshot = {
+						workspace,
 						contextPercent: context?.percent ?? null,
 						contextTokens: context?.tokens ?? null,
-						contextWindow,
+						contextWindow: context?.contextWindow ?? currentCtx.model?.contextWindow ?? null,
 						manualCompact: manualCompaction(),
 						metrics,
 						pendingCostUsd: pendingGatewayCost,
 						live,
-						gitStatus: gitProbe.get(),
-						usingSubscription: currentCtx.model?.provider === "kimi-coding",
-						raceActive: data.getExtensionStatuses().has("race"),
-						nowMs,
+						usingSubscription,
+						nowMs: Date.now(),
 					};
+					const textFallback = () => [
+						renderTextHeaderLine(width, theme, currentCtx, workspace),
+						renderTextTelemetry(width, theme, snapshot),
+					];
+					if (mode !== "hud" || !canUseKittyImages() || width < 20) return textFallback();
 
-					if (activeMode === "text" || width < 32) {
-						lastCardHits = [];
-						return [header.line, renderTextTelemetry(width, theme, snap)];
+					const termRows = tui.terminal?.rows ?? 0;
+					if (lastViewportWidth !== 0 && (width !== lastViewportWidth || termRows !== lastViewportRows)) {
+						refreshCellSize();
 					}
+					lastViewportWidth = width;
+					lastViewportRows = termRows;
 
-					const hudRows: 2 | 3 = activeMode === "compact" ? 2 : 3;
 					const cell = getCellDimensions();
-					const pctKey = snap.contextPercent === null ? "n" : Math.round(snap.contextPercent * 2);
-					const rateKey = live.streaming
-						? `s:${Math.round(live.liveTokPerSec ?? 0)}:${live.phase}`
-						: `i:${Math.round((live.lastTokPerSec ?? 0) * 10)}`;
-					const toolKey = live.activeTools.length
-						? live.activeTools.map((t) => `${t.name}:${Math.floor((nowMs - t.startedAt) / 1000)}`).join(",")
-						: `${metrics.toolCalls}/${metrics.toolErrors}`;
-					const elapsedBucket = metrics.startedAtMs ? Math.floor((nowMs - metrics.startedAtMs) / 30_000) : 0;
-					const cacheKey = [
-						width,
-						hudRows,
-						cell.widthPx,
-						cell.heightPx,
-						theme.appearance,
-						pctKey,
-						snap.contextTokens ?? "n",
-						contextWindow ?? "n",
-						snap.manualCompact ? 1 : 0,
-						metrics.compactions,
-						metrics.input,
-						metrics.output,
-						metrics.cacheRead,
-						metrics.cacheWrite,
-						(metrics.cost + pendingGatewayCost).toFixed(4),
-						metrics.recentCacheHits.map((v) => Math.round(v)).join(","),
-						rateKey,
-						live.recentRates.map((v) => Math.round(v)).join(","),
-						live.lastTtftMs ?? "n",
-						toolKey,
-						snap.raceActive ? 1 : 0,
-						elapsedBucket,
-					].join("|");
-
-					if (!hudCache || hudCache.key !== cacheKey || hudCache.colors !== theme.colors) {
-						const rendered = renderHudCanvas(width, hudRows, cell, theme, snap);
-						const image = renderImage(
-							rendered.pngBase64,
-							{ widthPx: rendered.widthPx, heightPx: rendered.heightPx },
-							{
-								maxWidthCells: width,
-								maxHeightCells: hudRows,
+					const cacheKey = snapshotCacheKey(width, cell, snapshot);
+					if (
+						!hudCache ||
+						hudCache.key !== cacheKey ||
+						hudCache.colors !== theme.colors ||
+						hudCache.appearance !== theme.appearance
+					) {
+						const rendered = renderHudCanvas(width, cell, theme, snapshot);
+						const image =
+							rendered &&
+							renderImage(rendered.pngBase64, rendered, {
+								maxWidthCells: rendered.columns,
+								maxHeightCells: rendered.rows,
 								imageId: hudImageId,
 								moveCursor: false,
-							},
-						);
+							});
 						hudCache = {
 							key: cacheKey,
 							colors: theme.colors,
+							appearance: theme.appearance,
 							sequence: image?.sequence,
-							rows: image?.rows ?? hudRows,
-							hits: rendered.hits,
+							rows: image?.rows ?? 0,
+							hits: rendered?.hits ?? [],
 						};
 					}
 
-					if (!hudCache.sequence) {
-						lastCardHits = [];
-						return [header.line, renderTextTelemetry(width, theme, snap)];
-					}
-
-					lastCardHits = hudCache.hits;
-					const lines = [header.line, hudCache.sequence];
-					for (let r = 1; r < hudCache.rows; r++) lines.push("");
-					return lines;
+					if (!hudCache.sequence || hudCache.rows < 1) return textFallback();
+					lastHits = hudCache.hits;
+					lastImageRows = hudCache.rows;
+					return [hudCache.sequence, ...Array<string>(lastImageRows - 1).fill("")];
 				},
 				handleMouse(event: TuiMouseEvent) {
 					if (event.type !== "click" || event.button !== "left") return;
+					if (event.y < 0 || event.y >= lastImageRows) return;
+					const hit = lastHits.find(({ startCol, endCol }) => event.x >= startCol && event.x < endCol);
+					if (!hit) return;
 					const currentCtx = latestCtx ?? ctx;
-					if (event.y === 0 && lastModeButton && event.x >= lastModeButton.startCol && event.x < lastModeButton.endCol) {
-						cycleMode(currentCtx);
-						return { handled: true };
-					}
-					if (event.y >= 1 && lastCardHits.length > 0) {
-						const hit = lastCardHits.find((card) => event.x >= card.startCol && event.x < card.endCol);
-						if (hit) {
-							const { metrics } = getCachedMetrics(currentCtx);
-							currentCtx.ui.notify(
-								formatDetails(
-									currentCtx,
-									data,
-									metrics,
-									live,
-									gitProbe.get(),
-									manualCompaction(),
-									pi.getThinkingLevel(),
-									hit.id,
-								),
-								"info",
-							);
-							return { handled: true };
-						}
-					}
-					return;
+					const { metrics } = getCachedMetrics(currentCtx);
+					currentCtx.ui.notify(
+						formatDetails(
+							currentCtx,
+							data,
+							metrics,
+							live,
+							gitProbe.get(),
+							manualCompaction(),
+							pi.getThinkingLevel(),
+							pendingGatewayCost,
+							hit.id === "workspace" ? undefined : hit.id,
+						),
+						"info",
+					);
+					return { handled: true };
 				},
 			};
 		});
@@ -755,13 +731,8 @@ export default function (pi: ExtensionAPI) {
 	const handleCommand = async (args: string, ctx: ExtensionContext) => {
 		latestCtx = ctx;
 		const next = args.trim().toLowerCase();
-		if (next === "rich" || next === "auto") {
-			mode = "rich";
-			install(ctx);
-			return;
-		}
-		if (next === "compact" || next === "2r") {
-			mode = "compact";
+		if (next === "hud" || next === "ribbon" || next === "open" || next === "auto" || next === "rich" || next === "compact" || next === "v2" || next === "2r") {
+			mode = "hud";
 			install(ctx);
 			return;
 		}
@@ -776,7 +747,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (next && next !== "details") {
-			ctx.ui.notify("Use /status-bar [rich|compact|text|native|details]", "info");
+			ctx.ui.notify("Use /status-bar [hud|text|native|details]", "info");
 			return;
 		}
 
@@ -790,17 +761,18 @@ export default function (pi: ExtensionAPI) {
 				gitProbe.get(),
 				manualCompaction(),
 				pi.getThinkingLevel(),
+				pendingGatewayCost,
 			),
 			"info",
 		);
 	};
 
 	pi.registerCommand("status-bar", {
-		description: "Kitty Graphics telemetry status bar: rich, compact, text, native, or details",
+		description: "Show usage details or switch footer mode (hud, text, native)",
 		handler: handleCommand,
 	});
 	pi.registerCommand("usage-footer", {
-		description: "Alias for /status-bar [rich|compact|text|native|details]",
+		description: "Alias for /status-bar [hud|text|native|details]",
 		handler: handleCommand,
 	});
 }

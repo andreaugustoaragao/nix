@@ -1,6 +1,9 @@
 /**
- * High-density Kitty Graphics Protocol HUD renderer and Unicode/ANSI fallback
- * for the Pi status bar.
+ * Unified 2-row transparent Kitty Graphics Protocol Open Ribbon HUD
+ * and Unicode/ANSI fallback for the Pi status bar.
+ *
+ * Every color is derived strictly from Pi's active `Theme` tokens so the
+ * footer follows Pi's selected theme and the terminal's palette/appearance.
  */
 
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
@@ -15,72 +18,124 @@ import {
 	type SessionMetrics,
 } from "./telemetry.ts";
 
-export type CardId = "context" | "cache" | "throughput" | "session";
+export type MetricId = "workspace" | "context" | "cache" | "throughput" | "session";
 
-export interface HudCardHit {
-	id: CardId;
+export interface MetricHit {
+	id: MetricId;
 	startCol: number;
 	endCol: number;
 }
 
+export interface WorkspaceInfo {
+	folder: string;
+	branch?: string;
+	git?: GitStatusSummary;
+	sessionName?: string;
+	modelLabel: string;
+	thinkingLevel?: string;
+	thinkingTone?: ThemeColor;
+	status?: { text: string; active: boolean };
+}
+
 export interface HudSnapshot {
+	workspace: WorkspaceInfo;
 	contextPercent: number | null;
 	contextTokens: number | null;
 	contextWindow: number | null;
 	manualCompact: boolean;
 	metrics: SessionMetrics;
-	pendingCostUsd?: number;
+	pendingCostUsd: number;
 	live: LiveStreamState;
-	gitStatus: GitStatusSummary | undefined;
-	usingSubscription: boolean;
-	raceActive: boolean;
+	usingSubscription?: boolean;
 	nowMs: number;
 }
 
-interface Palette {
+export interface RenderedHudCanvas {
+	pngBase64: string;
+	widthPx: number;
+	heightPx: number;
+	columns: number;
+	rows: number;
+	hits: MetricHit[];
+}
+
+export interface HudTypography {
+	cellH: number;
+	em: number;
+	heroH: number;
+	bodyH: number;
+	metaH: number;
+	heroStroke: number;
+	bodyStroke: number;
+	metaStroke: number;
+}
+
+/**
+ * Average cap-height / cell-height ratio of monospace terminal fonts
+ * (FiraCode: 0.574, CaskaydiaMono: 0.597, JetBrainsMono: 0.553).
+ * Anchoring HUD text to `em = cellH * TERMINAL_CAP_RATIO` sizes HUD fonts
+ * in direct proportion to the active terminal font size.
+ */
+export const TERMINAL_CAP_RATIO = 0.575;
+
+/** Derive HUD font heights and stroke weights directly from the terminal cell height. */
+export function computeHudTypography(cellHeightPx: number, supersample: number): HudTypography {
+	const cellH = Math.max(12, cellHeightPx) * supersample;
+	const em = cellH * TERMINAL_CAP_RATIO;
+	const heroH = em * 0.98;
+	const bodyH = em * 0.86;
+	const metaH = em * 0.76;
+	return {
+		cellH,
+		em,
+		heroH,
+		bodyH,
+		metaH,
+		heroStroke: Math.max(0.95 * supersample, heroH * 0.132),
+		bodyStroke: Math.max(0.85 * supersample, bodyH * 0.108),
+		metaStroke: Math.max(0.85 * supersample, metaH * 0.112),
+	};
+}
+
+export interface Palette {
 	isLight: boolean;
-	cardTop: RgbColor;
-	cardBot: RgbColor;
-	cardBorder: RgbColor;
-	trackBg: RgbColor;
-	wellBg: RgbColor;
-	sheen: RgbColor;
+	divider: RgbColor;
+	track: RgbColor;
 	text: RgbColor;
 	label: RgbColor;
 	muted: RgbColor;
 	dim: RgbColor;
 	accent: RgbColor;
 	success: RgbColor;
-	teal: RgbColor;
-	blue: RgbColor;
-	mauve: RgbColor;
 	warning: RgbColor;
 	error: RgbColor;
+	blue: RgbColor;
+	teal: RgbColor;
 }
 
-function buildPalette(theme: Theme): Palette {
+/**
+ * Derive every raster color strictly from Pi's live Theme tokens so the
+ * footer automatically tracks Pi themes (dark, light, gruvbox, custom)
+ * and terminal themes (`system` / light-dark auto-switching).
+ */
+export function buildPalette(theme: Theme): Palette {
 	const c = theme.colors;
 	const isLight = theme.appearance === "light";
-	const base = c.toolPendingBg;
 	return {
 		isLight,
-		cardTop: mixRgb(base, c.selectedBg, isLight ? 0.16 : 0.30),
-		cardBot: mixRgb(base, c.selectedBg, isLight ? 0.30 : 0.14),
-		cardBorder: mixRgb(c.borderMuted, base, isLight ? 0.25 : 0.32),
-		trackBg: mixRgb(base, c.borderMuted, isLight ? 0.22 : 0.36),
-		wellBg: mixRgb(base, c.selectedBg, isLight ? 0.06 : 0.10),
-		sheen: isLight ? { r: 255, g: 255, b: 255 } : rgbOf(c.text),
+		divider: rgbOf(c.borderMuted),
+		track: mixRgb(c.borderMuted, c.toolPendingBg, isLight ? 0.34 : 0.44),
 		text: rgbOf(c.text),
-		label: mixRgb(c.muted, c.text, isLight ? 0.58 : 0.52),
+		label: mixRgb(c.muted, c.text, isLight ? 0.36 : 0.32),
 		muted: rgbOf(c.muted),
 		dim: rgbOf(c.dim),
 		accent: rgbOf(c.accent),
 		success: rgbOf(c.success),
-		teal: rgbOf(c.mdLinkUrl),
-		blue: rgbOf(c.mdLink),
-		mauve: rgbOf(c.syntaxNumber),
 		warning: rgbOf(c.warning),
 		error: rgbOf(c.error),
+		// Semantic series tokens that remain distinct across system, dark, light, and gruvbox themes:
+		blue: rgbOf(c.mdLink),
+		teal: rgbOf(c.thinkingMedium),
 	};
 }
 
@@ -105,8 +160,8 @@ function cacheColor(hit: number | undefined, p: Palette): RgbColor {
 	return p.warning;
 }
 
-interface CardRect {
-	id: CardId;
+interface ZoneRect {
+	id: MetricId;
 	x: number;
 	y: number;
 	w: number;
@@ -115,35 +170,54 @@ interface CardRect {
 	endCol: number;
 }
 
-function layoutCards(cols: number, canvasW: number, canvasH: number, s: number): CardRect[] {
-	const specs: { id: CardId; weight: number }[] =
-		cols >= 104
-			? [
-					{ id: "context", weight: 1.22 },
-					{ id: "cache", weight: 1.04 },
-					{ id: "throughput", weight: 0.96 },
-					{ id: "session", weight: 1.00 },
-				]
-			: cols >= 76
-				? [
-						{ id: "context", weight: 1.24 },
-						{ id: "cache", weight: 1.04 },
-						{ id: "throughput", weight: 0.96 },
-					]
-				: cols >= 48
-					? [
-							{ id: "context", weight: 1.22 },
-							{ id: "cache", weight: 1.00 },
-						]
-					: [{ id: "context", weight: 1 }];
+function visibleZones(cols: number): { id: MetricId; weight: number }[] {
+	if (cols >= 104) {
+		return [
+			{ id: "workspace", weight: 1.18 },
+			{ id: "context", weight: 1.16 },
+			{ id: "cache", weight: 0.96 },
+			{ id: "throughput", weight: 0.92 },
+			{ id: "session", weight: 0.92 },
+		];
+	}
+	if (cols >= 78) {
+		return [
+			{ id: "workspace", weight: 1.20 },
+			{ id: "context", weight: 1.18 },
+			{ id: "cache", weight: 0.96 },
+			{ id: "session", weight: 0.94 },
+		];
+	}
+	if (cols >= 52) {
+		return [
+			{ id: "workspace", weight: 1.22 },
+			{ id: "context", weight: 1.18 },
+			{ id: "cache", weight: 0.96 },
+		];
+	}
+	if (cols >= 32) {
+		return [
+			{ id: "workspace", weight: 1.15 },
+			{ id: "context", weight: 1.15 },
+		];
+	}
+	return [{ id: "workspace", weight: 1 }];
+}
 
-	const padX = Math.max(2, Math.round(3 * s));
-	const padY = Math.max(2, Math.round(3 * s));
-	const gap = Math.max(4, Math.round(7 * s));
+function layoutZones(
+	cols: number,
+	canvasW: number,
+	canvasH: number,
+	padX: number,
+	padTop: number,
+	padBottom: number,
+	gap: number,
+): ZoneRect[] {
+	const specs = visibleZones(cols);
 	const availW = canvasW - padX * 2 - gap * (specs.length - 1);
 	const totalWeight = specs.reduce((acc, item) => acc + item.weight, 0);
-	const cardH = canvasH - padY * 2;
-	const rects: CardRect[] = [];
+	const h = canvasH - padTop - padBottom;
+	const rects: ZoneRect[] = [];
 	let curX = padX;
 	for (let i = 0; i < specs.length; i++) {
 		const spec = specs[i]!;
@@ -151,9 +225,9 @@ function layoutCards(cols: number, canvasW: number, canvasH: number, s: number):
 		rects.push({
 			id: spec.id,
 			x: curX,
-			y: padY,
+			y: padTop,
 			w,
-			h: cardH,
+			h,
 			startCol: Math.floor((curX / canvasW) * cols),
 			endCol: Math.ceil(((curX + w) / canvasW) * cols),
 		});
@@ -162,634 +236,626 @@ function layoutCards(cols: number, canvasW: number, canvasH: number, s: number):
 	return rects;
 }
 
-function drawPill(
+/** Horizontal stacked composition bar. */
+function drawCompositionBar(
 	canvas: Canvas,
-	rightX: number,
+	x: number,
 	y: number,
-	text: string,
-	textH: number,
-	strokeW: number,
-	fg: RgbColor,
-	bg: RgbColor,
-	bgAlpha: number,
-	borderColor: RgbColor,
-	s: number,
-	dotColor?: RgbColor,
-): number {
-	const padX = 6.5 * s;
-	const padY = 3.2 * s;
-	const dotSpace = dotColor ? 8.5 * s : 0;
-	const tw = canvas.measureText(text, textH, 0.16);
-	const pillW = tw + padX * 2 + dotSpace;
-	const pillH = textH + padY * 2;
-	const px = rightX - pillW;
-	const py = y - padY;
-	canvas.fillRoundedRect(px, py, pillW, pillH, pillH / 2, bg, bgAlpha);
-	canvas.strokeRoundedRect(px, py, pillW, pillH, pillH / 2, Math.max(1, 1.15 * s), borderColor, 0.72);
-	if (dotColor) {
-		const dcx = px + padX + 2.4 * s;
-		const dcy = py + pillH / 2;
-		canvas.fillGlow(dcx, dcy, 1.5 * s, 5.2 * s, dotColor, 0.55);
-		canvas.fillCircle(dcx, dcy, 2.5 * s, dotColor, 1);
-	}
-	canvas.drawText(text, px + padX + dotSpace, y, textH, strokeW, fg, 1, 0.16);
-	return pillW;
-}
-
-function drawCardChrome(
-	canvas: Canvas,
-	rect: CardRect,
+	w: number,
+	h: number,
+	fillRatio: number,
+	segments: readonly { value: number; color: RgbColor }[],
+	fallbackColor: RgbColor,
 	p: Palette,
-	accent: RgbColor,
-	title: string,
-	s: number,
-	compact: boolean,
-): { innerLeft: number; innerRight: number; headerY: number; bodyTop: number; bodyBottom: number } {
-	const radius = Math.round((compact ? 7 : 9) * s);
-	canvas.fillRoundedRect(rect.x, rect.y, rect.w, rect.h, radius, p.cardTop, 0.96, p.cardBot);
-	canvas.strokeRoundedRect(rect.x, rect.y, rect.w, rect.h, radius, Math.max(1, 1.1 * s), p.cardBorder, 0.85);
-	canvas.drawHorizontalSheen(
-		rect.x + radius,
-		rect.y + Math.max(1, 1.2 * s),
-		Math.max(0, rect.w - radius * 2),
-		p.sheen,
-		p.isLight ? 0.42 : 0.13,
-	);
-
-	// Left status accent pill
-	const barW = Math.max(2.5, Math.round(3.5 * s));
-	const barInsetY = Math.round((compact ? 6 : 9) * s);
-	canvas.fillRoundedRect(
-		rect.x + Math.round(5 * s),
-		rect.y + barInsetY,
-		barW,
-		Math.max(6, rect.h - barInsetY * 2),
-		barW / 2,
-		accent,
-		0.95,
-	);
-
-	const innerLeft = rect.x + Math.round(14.5 * s);
-	const innerRight = rect.x + rect.w - Math.round(11 * s);
-	const headerY = rect.y + Math.round((compact ? 5.5 : 7.5) * s);
-	const titleH = (compact ? 11.2 : 13.2) * s;
-	const titleColor = lerpRgb(p.text, accent, p.isLight ? 0.16 : 0.2);
-	canvas.drawText(title, innerLeft, headerY, titleH, Math.max(1.6, (compact ? 1.9 : 2.25) * s), titleColor, 1, 0.2);
-
-	return {
-		innerLeft,
-		innerRight,
-		headerY,
-		bodyTop: rect.y + Math.round((compact ? 22.5 : 30) * s),
-		bodyBottom: rect.y + rect.h - Math.round((compact ? 5.5 : 7.5) * s),
-	};
-}
-
-function drawContextCard(
-	canvas: Canvas,
-	rect: CardRect,
-	snap: HudSnapshot,
-	p: Palette,
-	s: number,
-	compact: boolean,
+	cellH: number,
 ): void {
-	const pct = snap.contextPercent;
-	const tone = contextColor(pct, p);
-	const box = drawCardChrome(canvas, rect, p, tone, "CONTEXT", s, compact);
-
-	const badgeText =
-		snap.metrics.compactions > 0
-			? `${snap.metrics.compactions}x CMP`
-			: snap.manualCompact
-				? "MANUAL"
-				: "AUTO";
-	const badgeColor = snap.manualCompact ? p.warning : snap.metrics.compactions > 0 ? p.mauve : p.label;
-	drawPill(
-		canvas,
-		box.innerRight,
-		box.headerY + (compact ? 0.5 : 1) * s,
-		badgeText,
-		(compact ? 9.2 : 10.6) * s,
-		Math.max(1.3, 1.75 * s),
-		badgeColor,
-		badgeColor,
-		p.isLight ? 0.16 : 0.18,
-		badgeColor,
-		s,
-	);
-
-	const availW = box.innerRight - box.innerLeft;
-	const availH = box.bodyBottom - box.bodyTop;
-	const showArc = availW >= 120 * s && availH >= 38 * s;
-
-	let rightLeft = box.innerLeft;
-	if (showArc) {
-		const radius = Math.min(availH * 0.48, (compact ? 20 : 28) * s);
-		const thickness = Math.max(3.5, (compact ? 4.8 : 6.4) * s);
-		const cx = box.innerLeft + radius + thickness * 0.6;
-		const cy = box.bodyTop + availH * 0.54;
-		const startRad = 0.75 * Math.PI;
-		const totalSweep = 1.5 * Math.PI;
-
-		// Track
-		canvas.drawArc(cx, cy, radius, thickness, startRad, totalSweep, () => p.trackBg, 0.95);
-
-		// Outer threshold ticks at 70% and 90%
-		for (const [mark, col] of [
-			[0.7, p.warning],
-			[0.9, p.error],
-		] as const) {
-			const ang = startRad + totalSweep * mark;
-			const r1 = radius + thickness * 0.62;
-			const r2 = radius + thickness * 1.12;
-			canvas.drawSegment(
-				cx + Math.cos(ang) * r1,
-				cy + Math.sin(ang) * r1,
-				cx + Math.cos(ang) * r2,
-				cy + Math.sin(ang) * r2,
-				Math.max(1.2, 1.4 * s),
-				col,
-				0.78,
-			);
-		}
-
-		// Active filled arc with smooth health gradient
-		if (pct !== null && pct > 0.2) {
-			const ratio = Math.max(0.01, Math.min(1, pct / 100));
-			const sweep = totalSweep * ratio;
-			canvas.drawArc(
-				cx,
-				cy,
-				radius,
-				thickness,
-				startRad,
-				sweep,
-				(t) => {
-					const pos = t * ratio;
-					if (pos < 0.55) return lerpRgb(p.teal, p.accent, pos / 0.55);
-					if (pos < 0.82) return lerpRgb(p.accent, p.warning, (pos - 0.55) / 0.27);
-					return lerpRgb(p.warning, p.error, (pos - 0.82) / 0.18);
-				},
-				0.98,
-			);
-			const endAng = startRad + sweep;
-			const ex = cx + Math.cos(endAng) * radius;
-			const ey = cy + Math.sin(endAng) * radius;
-			canvas.fillGlow(ex, ey, thickness * 0.4, thickness * 1.9, tone, 0.55);
-			canvas.fillCircle(ex, ey, thickness * 0.42, p.isLight ? tone : p.text, 0.92);
-		}
-
-		// Percentage centered inside arc
-		const pctStr = pct === null ? "?" : `${Math.round(pct)}%`;
-		const pctH = (compact ? 12 : 15.5) * s;
-		canvas.drawTextCentered(pctStr, cx, cy - pctH * 0.46, pctH, Math.max(1.7, 2.3 * s), p.text, 1, 0.1);
-		rightLeft = cx + radius + thickness + Math.round(12 * s);
-	}
-
-	const rightW = box.innerRight - rightLeft;
-	if (rightW < 28 * s) return;
-
-	// Token ratio headline
-	const ratioStr =
-		snap.contextWindow && snap.contextTokens !== null
-			? `${formatTokens(snap.contextTokens)}/${formatTokens(snap.contextWindow)}`
-			: snap.contextWindow
-				? `?/${formatTokens(snap.contextWindow)}`
-				: "—";
-	const heroH = (compact ? 12.2 : 16.5) * s;
-	const heroY = box.bodyTop + (compact ? 0 : 2.5) * s;
-	const ratioW = canvas.drawText(ratioStr, rightLeft, heroY, heroH, Math.max(1.7, 2.35 * s), p.text, 1, 0.13);
-	if (snap.contextWindow && snap.contextTokens !== null) {
-		const freeTokens = Math.max(0, snap.contextWindow - snap.contextTokens);
-		const freeStr = `${formatTokens(freeTokens)} FREE`;
-		const freeH = (compact ? 9.5 : 11.2) * s;
-		const freeW = canvas.measureText(freeStr, freeH, 0.14);
-		if (rightLeft + ratioW + 10 * s + freeW <= box.innerRight) {
-			canvas.drawTextRight(freeStr, box.innerRight, heroY + heroH - freeH - 0.5 * s, freeH, Math.max(1.3, 1.75 * s), p.label, 0.96, 0.14);
-		}
-	}
-
-	// Segmented composition bar (cache read / input+write / output within context)
-	const barH = Math.max(5, Math.round((compact ? 6.5 : 9) * s));
-	const barY = heroY + heroH + (compact ? 5.5 : 10) * s;
-	canvas.fillRoundedRect(rightLeft, barY, rightW, barH, barH / 2, p.trackBg, 0.96);
-
-	const lp = snap.metrics.latestPrompt;
-	const compTotal = lp.cacheRead + lp.input + lp.cacheWrite + lp.output;
-	const fillRatio = pct !== null ? Math.max(0, Math.min(1, pct / 100)) : 0;
-	const fillW = Math.round(rightW * fillRatio);
-	if (fillW >= 3) {
-		if (compTotal > 0) {
-			const segs: { val: number; color: RgbColor }[] = [
-				{ val: lp.cacheRead, color: p.teal },
-				{ val: lp.input + lp.cacheWrite, color: p.blue },
-				{ val: lp.output, color: p.mauve },
-			].filter((seg) => seg.val > 0);
-			let sx = rightLeft;
-			for (let i = 0; i < segs.length; i++) {
-				const seg = segs[i]!;
-				const sw =
-					i === segs.length - 1
-						? Math.max(1, rightLeft + fillW - sx)
-						: Math.max(2, Math.round((fillW * seg.val) / compTotal));
-				if (sw > 0 && sx < rightLeft + fillW) {
-					canvas.fillRoundedRect(sx, barY, Math.min(sw, rightLeft + fillW - sx), barH, barH / 2, seg.color, 0.95);
-					sx += sw + Math.max(1, Math.round(1.5 * s));
-				}
+	if (w < 8 || h < 2) return;
+	const r = h / 2;
+	canvas.fillRoundedRect(x, y, w, h, r, p.track, p.isLight ? 0.65 : 0.72);
+	const clamped = Math.max(0, Math.min(1, fillRatio));
+	const fillW = Math.round(w * clamped);
+	if (fillW < 3) return;
+	const active = segments.filter((seg) => seg.value > 0);
+	const total = active.reduce((acc, seg) => acc + seg.value, 0);
+	if (total > 0) {
+		let sx = x;
+		const segGap = Math.max(1, Math.round(0.045 * cellH));
+		for (let i = 0; i < active.length; i++) {
+			const seg = active[i]!;
+			const sw =
+				i === active.length - 1
+					? Math.max(1, x + fillW - sx)
+					: Math.max(2, Math.round((fillW * seg.value) / total));
+			if (sw > 0 && sx < x + fillW) {
+				canvas.fillRoundedRect(sx, y, Math.min(sw, x + fillW - sx), h, r, seg.color, 0.94);
+				sx += sw + segGap;
 			}
-		} else {
-			canvas.fillRoundedRect(rightLeft, barY, fillW, barH, barH / 2, tone, 0.92);
-		}
-	}
-
-	// Micro legend below composition bar (rich mode)
-	if (!compact && barY + barH + 16 * s <= box.bodyBottom + 6 * s) {
-		const legY = barY + barH + 7 * s;
-		const legH = 10.8 * s;
-		const legStroke = Math.max(1.3, 1.7 * s);
-		const items: { label: string; color: RgbColor }[] =
-			compTotal > 0
-				? [
-						{ label: `C ${formatTokens(lp.cacheRead)}`, color: p.teal },
-						{ label: `I ${formatTokens(lp.input + lp.cacheWrite)}`, color: p.blue },
-						{ label: `O ${formatTokens(lp.output)}`, color: p.mauve },
-					]
-				: [{ label: pct === null ? "NO CONTEXT" : `${pct.toFixed(1)}% USED`, color: tone }];
-		let lx = rightLeft;
-		for (const item of items) {
-			const tw = canvas.measureText(item.label, legH, 0.15);
-			const needed = 9 * s + tw;
-			if (lx + needed > box.innerRight + 2 * s) break;
-			canvas.fillCircle(lx + 3 * s, legY + legH * 0.5, 2.8 * s, item.color, 1);
-			canvas.drawText(item.label, lx + 8.5 * s, legY, legH, legStroke, p.label, 0.98, 0.15);
-			lx += needed + 10 * s;
-		}
-	}
-}
-
-function drawCacheCard(
-	canvas: Canvas,
-	rect: CardRect,
-	snap: HudSnapshot,
-	p: Palette,
-	s: number,
-	compact: boolean,
-): void {
-	const m = snap.metrics;
-	const hit = m.latestCacheHit;
-	const tone = cacheColor(hit, p);
-	const box = drawCardChrome(canvas, rect, p, tone, "CACHE HIT", s, compact);
-
-	// Savings pill (or overall avg pill)
-	if (m.cacheSavingsUsd >= 0.005) {
-		drawPill(
-			canvas,
-			box.innerRight,
-			box.headerY + (compact ? 0.5 : 1) * s,
-			`-${formatCost(m.cacheSavingsUsd)}`,
-			(compact ? 9.2 : 10.6) * s,
-			Math.max(1.3, 1.75 * s),
-			p.success,
-			p.success,
-			p.isLight ? 0.16 : 0.18,
-			p.success,
-			s,
-		);
-	} else if (m.overallCacheHit !== undefined) {
-		drawPill(
-			canvas,
-			box.innerRight,
-			box.headerY + (compact ? 0.5 : 1) * s,
-			`AVG ${Math.round(m.overallCacheHit)}%`,
-			(compact ? 9.2 : 10.6) * s,
-			Math.max(1.3, 1.75 * s),
-			p.label,
-			p.label,
-			0.16,
-			p.label,
-			s,
-		);
-	}
-
-	const heroH = (compact ? 12.2 : 18.5) * s;
-	const heroY = box.bodyTop;
-	const hitStr = hit === undefined ? "—" : `${hit.toFixed(hit >= 99.5 ? 0 : 1)}%`;
-	const heroW = canvas.drawText(hitStr, box.innerLeft, heroY, heroH, Math.max(1.8, 2.6 * s), hit === undefined ? p.dim : tone, 1, 0.12);
-
-	// Right-aligned R/W totals
-	const rwStr = `R ${formatTokens(m.cacheRead)}  W ${formatTokens(m.cacheWrite)}`;
-	const rwH = (compact ? 9.6 : 11.2) * s;
-	const rwW = canvas.measureText(rwStr, rwH, 0.14);
-	if (box.innerLeft + heroW + 8 * s + rwW <= box.innerRight) {
-		canvas.drawTextRight(rwStr, box.innerRight, heroY + heroH - rwH - 0.5 * s, rwH, Math.max(1.3, 1.75 * s), p.label, 0.96, 0.14);
-	}
-
-	// Area sparkline well
-	const chartTop = heroY + heroH + (compact ? 4.5 : 7.5) * s;
-	const chartH = box.bodyBottom - chartTop;
-	const chartW = box.innerRight - box.innerLeft;
-	if (chartH >= 12 * s && chartW >= 24 * s) {
-		canvas.fillRoundedRect(box.innerLeft, chartTop, chartW, chartH, 5 * s, p.wellBg, 0.85);
-		// 80% target dashed reference line
-		const refY = chartTop + chartH - (chartH - 4 * s) * 0.8 - 2 * s;
-		canvas.drawDashedHLine(box.innerLeft + 4 * s, box.innerRight - 4 * s, refY, Math.round(3 * s), Math.round(3 * s), p.dim, 0.42);
-		if (m.recentCacheHits.length > 0) {
-			canvas.drawAreaSparkline(
-				box.innerLeft + 3 * s,
-				chartTop + 2 * s,
-				chartW - 6 * s,
-				chartH - 4 * s,
-				m.recentCacheHits,
-				0,
-				100,
-				tone,
-				tone,
-				p.isLight ? 0.34 : 0.38,
-				0.03,
-				Math.max(1.6, 2.0 * s),
-				true,
-			);
-		} else {
-			const msgH = 10 * s;
-			canvas.drawTextCentered("AWAITING TURNS", box.innerLeft + chartW / 2, chartTop + (chartH - msgH) / 2, msgH, Math.max(1.2, 1.55 * s), p.muted, 0.8, 0.18);
-		}
-	}
-}
-
-function drawThroughputCard(
-	canvas: Canvas,
-	rect: CardRect,
-	snap: HudSnapshot,
-	p: Palette,
-	s: number,
-	compact: boolean,
-): void {
-	const live = snap.live;
-	const activeRate = live.streaming ? live.liveTokPerSec : live.lastTokPerSec;
-	const tone = live.streaming ? p.accent : activeRate ? p.teal : p.dim;
-	const box = drawCardChrome(canvas, rect, p, tone, "THROUGHPUT", s, compact);
-
-	if (live.streaming) {
-		drawPill(
-			canvas,
-			box.innerRight,
-			box.headerY + (compact ? 0.5 : 1) * s,
-			live.phase === "thinking" ? "THINK" : "LIVE",
-			(compact ? 9.2 : 10.6) * s,
-			Math.max(1.3, 1.75 * s),
-			p.accent,
-			p.accent,
-			0.2,
-			p.accent,
-			s,
-			p.accent,
-		);
-	} else if (live.lastTtftMs !== undefined) {
-		drawPill(
-			canvas,
-			box.innerRight,
-			box.headerY + (compact ? 0.5 : 1) * s,
-			`TTFT ${formatDuration(live.lastTtftMs)}`,
-			(compact ? 9.2 : 10.6) * s,
-			Math.max(1.3, 1.75 * s),
-			p.label,
-			p.label,
-			0.16,
-			p.label,
-			s,
-		);
-	}
-
-	const heroH = (compact ? 12.2 : 18.5) * s;
-	const heroY = box.bodyTop;
-	const rateStr =
-		activeRate === undefined
-			? "—"
-			: live.streaming
-				? `~${Math.round(activeRate)}`
-				: activeRate >= 100
-					? `${Math.round(activeRate)}`
-					: activeRate.toFixed(1);
-	const heroW = canvas.drawText(rateStr, box.innerLeft, heroY, heroH, Math.max(1.8, 2.6 * s), activeRate === undefined ? p.dim : live.streaming ? p.accent : p.text, 1, 0.12);
-
-	const unitH = (compact ? 9.6 : 11.4) * s;
-	const unitX = box.innerLeft + heroW + 5 * s;
-	const unitW = canvas.measureText("tok/s", unitH, 0.14);
-	if (unitX + unitW <= box.innerRight) {
-		canvas.drawText("tok/s", unitX, heroY + heroH - unitH - 0.5 * s, unitH, Math.max(1.3, 1.75 * s), p.label, 0.95, 0.14);
-	}
-
-	// Build bar series (recent completed turns + live streaming bar)
-	const bars = live.recentRates.slice();
-	if (live.streaming && live.liveTokPerSec !== undefined) bars.push(live.liveTokPerSec);
-
-	if (bars.length >= 2) {
-		const avg = bars.reduce((a, b) => a + b, 0) / bars.length;
-		const avgStr = `AVG ${Math.round(avg)}`;
-		const avgH = (compact ? 9.4 : 11) * s;
-		const avgW = canvas.measureText(avgStr, avgH, 0.14);
-		if (unitX + unitW + 8 * s + avgW <= box.innerRight) {
-			canvas.drawTextRight(avgStr, box.innerRight, heroY + heroH - avgH - 0.5 * s, avgH, Math.max(1.3, 1.7 * s), p.label, 0.94, 0.14);
-		}
-	}
-
-	// Vertical rounded bar equalizer well
-	const chartTop = heroY + heroH + (compact ? 4.5 : 7.5) * s;
-	const chartH = box.bodyBottom - chartTop;
-	const chartW = box.innerRight - box.innerLeft;
-	if (chartH >= 12 * s && chartW >= 24 * s) {
-		canvas.fillRoundedRect(box.innerLeft, chartTop, chartW, chartH, 5 * s, p.wellBg, 0.85);
-		if (bars.length > 0) {
-			const maxSlots = 18;
-			const shown = bars.slice(-maxSlots);
-			const peak = Math.max(20, ...shown);
-			const avg = shown.reduce((a, b) => a + b, 0) / shown.length;
-			const innerPadX = 5 * s;
-			const innerPadY = 4 * s;
-			const plotW = chartW - innerPadX * 2;
-			const plotH = chartH - innerPadY * 2;
-
-			// Dashed average reference line
-			const avgY = chartTop + chartH - innerPadY - (avg / peak) * plotH;
-			canvas.drawDashedHLine(box.innerLeft + innerPadX, box.innerRight - innerPadX, avgY, Math.round(3 * s), Math.round(3 * s), p.dim, 0.42);
-
-			const gap = Math.max(2, Math.round(2.5 * s));
-			const slotW = (plotW - gap * (maxSlots - 1)) / maxSlots;
-			const barW = Math.max(3, slotW);
-			const offsetSlots = maxSlots - shown.length;
-
-			for (let i = 0; i < shown.length; i++) {
-				const val = shown[i]!;
-				const ratio = Math.max(0.08, Math.min(1, val / peak));
-				const bh = Math.max(3, Math.round(ratio * plotH));
-				const bx = box.innerLeft + innerPadX + (offsetSlots + i) * (slotW + gap);
-				const by = chartTop + chartH - innerPadY - bh;
-				const isLatest = i === shown.length - 1;
-				const barCol =
-					isLatest && live.streaming
-						? p.accent
-						: lerpRgb(p.teal, p.success, ratio);
-				canvas.fillRoundedRect(bx, by, barW, bh, Math.min(barW / 2, 3 * s), barCol, isLatest ? 0.98 : 0.72);
-				if (isLatest && live.streaming) {
-					canvas.fillGlow(bx + barW / 2, by + 2 * s, 1 * s, 6 * s, p.accent, 0.45);
-				}
-			}
-		} else {
-			const msgH = 10 * s;
-			canvas.drawTextCentered("IDLE", box.innerLeft + chartW / 2, chartTop + (chartH - msgH) / 2, msgH, Math.max(1.2, 1.55 * s), p.muted, 0.8, 0.18);
-		}
-	}
-}
-
-function drawSessionCard(
-	canvas: Canvas,
-	rect: CardRect,
-	snap: HudSnapshot,
-	p: Palette,
-	s: number,
-	compact: boolean,
-): void {
-	const m = snap.metrics;
-	const activeTool = snap.live.activeTools[0];
-	const tone = activeTool ? p.accent : m.toolErrors > 0 ? p.warning : p.blue;
-	const box = drawCardChrome(canvas, rect, p, tone, "SESSION", s, compact);
-
-	// Right header pill: active tool, or elapsed time (or error badge in compact mode)
-	if (activeTool) {
-		const toolLabel = `${activeTool.name.slice(0, 8).toUpperCase()} ${formatDuration(Math.max(0, snap.nowMs - activeTool.startedAt))}`;
-		drawPill(canvas, box.innerRight, box.headerY + (compact ? 0.5 : 1) * s, toolLabel, (compact ? 9 : 10.4) * s, Math.max(1.3, 1.75 * s), p.accent, p.accent, 0.2, p.accent, s, p.accent);
-	} else if (compact && m.toolErrors > 0) {
-		drawPill(canvas, box.innerRight, box.headerY + 0.5 * s, `${m.toolErrors} ERR`, 9.2 * s, Math.max(1.3, 1.75 * s), p.error, p.error, 0.18, p.error, s);
-	} else if (m.startedAtMs !== undefined) {
-		const elapsed = formatDuration(Math.max(1000, snap.nowMs - m.startedAtMs));
-		drawPill(canvas, box.innerRight, box.headerY + (compact ? 0.5 : 1) * s, elapsed, (compact ? 9.2 : 10.6) * s, Math.max(1.3, 1.75 * s), p.label, p.label, 0.16, p.label, s);
-	}
-
-	const heroH = (compact ? 12.2 : 18.5) * s;
-	const heroY = box.bodyTop;
-	const totalCost = m.cost + (snap.pendingCostUsd ?? 0);
-	let heroEnd = box.innerLeft;
-	if (totalCost > 0) {
-		heroEnd += canvas.drawText(formatCost(totalCost), box.innerLeft, heroY, heroH, Math.max(1.8, 2.6 * s), p.text, 1, 0.12);
-	} else if (snap.usingSubscription) {
-		heroEnd += canvas.drawText("SUB", box.innerLeft, heroY, heroH, Math.max(1.8, 2.6 * s), p.text, 1, 0.12);
-	} else if (m.totalTokens > 0) {
-		const tokW = canvas.drawText(formatTokens(m.totalTokens), box.innerLeft, heroY, heroH, Math.max(1.8, 2.6 * s), p.text, 1, 0.12);
-		const unitH = (compact ? 9.6 : 11.2) * s;
-		const unitX = box.innerLeft + tokW + 4.5 * s;
-		const unitW = canvas.measureText("tok", unitH, 0.14);
-		heroEnd = unitX;
-		if (unitX + unitW <= box.innerRight) {
-			canvas.drawText("tok", unitX, heroY + heroH - unitH - 0.5 * s, unitH, Math.max(1.3, 1.75 * s), p.label, 0.95, 0.14);
-			heroEnd = unitX + unitW;
 		}
 	} else {
-		heroEnd += canvas.drawText("$0.00", box.innerLeft, heroY, heroH, Math.max(1.8, 2.6 * s), p.dim, 1, 0.12);
+		canvas.fillRoundedRect(x, y, fillW, h, r, fallbackColor, 0.92);
+	}
+}
+
+/** Radial 270° context arc gauge with 70%/90% threshold ticks and centered percentage. */
+function drawContextArc(
+	canvas: Canvas,
+	cx: number,
+	cy: number,
+	radius: number,
+	thickness: number,
+	pct: number | null,
+	tone: RgbColor,
+	p: Palette,
+	t: HudTypography,
+): void {
+	const startRad = 0.75 * Math.PI;
+	const totalSweep = 1.5 * Math.PI;
+
+	canvas.drawArc(cx, cy, radius, thickness, startRad, totalSweep, () => p.track, p.isLight ? 0.70 : 0.78);
+
+	for (const [mark, col] of [
+		[0.7, p.warning],
+		[0.9, p.error],
+	] as const) {
+		const ang = startRad + totalSweep * mark;
+		const r1 = radius + thickness * 0.56;
+		const r2 = radius + thickness * 1.04;
+		canvas.drawSegment(
+			cx + Math.cos(ang) * r1,
+			cy + Math.sin(ang) * r1,
+			cx + Math.cos(ang) * r2,
+			cy + Math.sin(ang) * r2,
+			Math.max(1.1, 0.04 * t.cellH),
+			col,
+			0.78,
+		);
 	}
 
-	const ioStr = `↑${formatTokens(m.input)} ↓${formatTokens(m.output)}`;
-	const ioH = (compact ? 9.6 : 11.2) * s;
-	const ioW = canvas.measureText(ioStr, ioH, 0.14);
-	if (heroEnd + 6 * s + ioW <= box.innerRight) {
-		canvas.drawTextRight(ioStr, box.innerRight, heroY + heroH - ioH - 0.5 * s, ioH, Math.max(1.3, 1.75 * s), p.label, 0.96, 0.14);
+	if (pct !== null && pct > 0.2) {
+		const ratio = Math.max(0.01, Math.min(1, pct / 100));
+		const sweep = totalSweep * ratio;
+		canvas.drawArc(
+			cx,
+			cy,
+			radius,
+			thickness,
+			startRad,
+			sweep,
+			(posT) => {
+				const pos = posT * ratio;
+				if (pos < 0.55) return lerpRgb(p.teal, p.accent, pos / 0.55);
+				if (pos < 0.82) return lerpRgb(p.accent, p.warning, (pos - 0.55) / 0.27);
+				return lerpRgb(p.warning, p.error, (pos - 0.82) / 0.18);
+			},
+			0.98,
+		);
+		const endAng = startRad + sweep;
+		const ex = cx + Math.cos(endAng) * radius;
+		const ey = cy + Math.sin(endAng) * radius;
+		canvas.fillGlow(ex, ey, thickness * 0.35, thickness * 1.55, tone, 0.45);
+		canvas.fillCircle(ex, ey, thickness * 0.38, p.isLight ? tone : p.text, 0.92);
 	}
 
-	// Tool activity matrix + turn/tool counts
-	const matrixTop = heroY + heroH + (compact ? 4.5 : 7.5) * s;
-	const matrixH = compact ? box.bodyBottom - matrixTop : Math.round((box.bodyBottom - matrixTop) * 0.52);
-	const matrixW = box.innerRight - box.innerLeft;
-	if (matrixH >= 9 * s && matrixW >= 24 * s) {
-		canvas.fillRoundedRect(box.innerLeft, matrixTop, matrixW, matrixH, 5 * s, p.wellBg, 0.85);
-		const pills = [
-			...m.recentTools.map((t) => t.status),
-			...snap.live.activeTools.map(() => "running" as const),
-		].slice(-24);
+	const pctStr = pct === null ? "—" : `${Math.round(pct)}%`;
+	const innerLimit = Math.max(4, (radius - thickness * 0.55) * 1.72);
+	const rawPctH = pctStr.length >= 4 ? t.metaH * 0.84 : t.metaH;
+	const rawW = canvas.measureText(pctStr, rawPctH, 0.06);
+	const pctH = rawW > innerLimit ? rawPctH * (innerLimit / rawW) : rawPctH;
+	const pctStroke = Math.max(t.metaStroke, pctH * 0.13);
+	canvas.drawTextCentered(pctStr, cx, cy - pctH * 0.48, pctH, pctStroke, p.text, 1, 0.06);
+}
 
-		const maxSlots = 24;
-		const innerPadX = 5 * s;
-		const innerPadY = Math.max(2, 3 * s);
-		const plotW = matrixW - innerPadX * 2;
-		const capH = Math.max(4, matrixH - innerPadY * 2);
-		const gap = Math.max(1.5, 2.2 * s);
-		const capW = Math.max(2.5, (plotW - gap * (maxSlots - 1)) / maxSlots);
-
-		for (let i = 0; i < maxSlots; i++) {
-			const cx = box.innerLeft + innerPadX + i * (capW + gap);
-			const cy = matrixTop + innerPadY;
-			const status = i < pills.length ? pills[i] : undefined;
-			const col =
-				status === "ok"
-					? p.success
-					: status === "error"
-						? p.error
-						: status === "running"
-							? p.accent
-							: p.trackBg;
-			const alpha = status ? (status === "running" ? 1 : 0.88) : 0.48;
-			canvas.fillRoundedRect(cx, cy, capW, capH, Math.min(capW / 2, 2.5 * s), col, alpha);
-			if (status === "running") {
-				canvas.fillGlow(cx + capW / 2, cy + capH / 2, 1 * s, 5.5 * s, p.accent, 0.5);
-			}
+/** Rounded bar equalizer rendering only real turn samples (no empty placeholder bars). */
+function drawThroughputBars(
+	canvas: Canvas,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	bars: readonly number[],
+	streaming: boolean,
+	p: Palette,
+	t: HudTypography,
+): void {
+	if (w < 14 || h < 8) return;
+	const u = t.cellH;
+	if (bars.length === 0) {
+		canvas.drawDashedHLine(x, x + w, y + h - Math.max(2, 0.07 * u), Math.round(0.09 * u), Math.round(0.11 * u), p.divider, 0.35);
+		if (h >= t.metaH * 1.15) {
+			canvas.drawTextCentered("idle", x + w / 2, y + (h - t.metaH) / 2, t.metaH, t.metaStroke, p.muted, 0.72, 0.14);
 		}
+		return;
 	}
 
-	if (!compact) {
-		const footY = matrixTop + matrixH + 5.5 * s;
-		const footH = 10.6 * s;
-		if (footY + footH <= box.bodyBottom + 5 * s) {
-			const summary = `${m.turns}T · ${m.toolCalls} TOOLS`;
-			canvas.drawText(summary, box.innerLeft, footY, footH, Math.max(1.3, 1.7 * s), p.label, 0.96, 0.15);
-			if (m.toolErrors > 0) {
-				canvas.drawTextRight(`${m.toolErrors} FAIL`, box.innerRight, footY, footH, Math.max(1.3, 1.75 * s), p.error, 1, 0.15);
-			} else if (snap.raceActive) {
-				canvas.drawTextRight("RACE ON", box.innerRight, footY, footH, Math.max(1.3, 1.75 * s), p.accent, 1, 0.15);
-			}
+	const maxSlots = 16;
+	const shown = bars.slice(-maxSlots);
+	const peak = Math.max(20, ...shown);
+	const avg = shown.reduce((a, b) => a + b, 0) / shown.length;
+
+	if (shown.length >= 2) {
+		const avgY = y + h - (avg / peak) * h;
+		canvas.drawDashedHLine(x, x + w, avgY, Math.round(0.09 * u), Math.round(0.09 * u), p.dim, 0.42);
+	}
+
+	const gap = Math.max(2, Math.round(0.07 * u));
+	const slotCount = Math.max(shown.length, 12);
+	const slotW = (w - gap * (slotCount - 1)) / slotCount;
+	const barW = Math.max(2.5, Math.min(slotW, 0.68 * u));
+	const step = barW + gap;
+	const groupW = shown.length * barW + (shown.length - 1) * gap;
+	const startX = x + Math.max(0, w - groupW);
+
+	for (let i = 0; i < shown.length; i++) {
+		const val = shown[i]!;
+		const ratio = Math.max(0.10, Math.min(1, val / peak));
+		const bh = Math.max(3, Math.round(ratio * h));
+		const bx = startX + i * step;
+		const by = y + h - bh;
+		const isLatest = i === shown.length - 1;
+		const col = isLatest && streaming ? p.accent : lerpRgb(p.teal, p.success, ratio);
+		canvas.fillRoundedRect(bx, by, barW, bh, Math.min(barW / 2, 0.07 * u), col, isLatest ? 0.98 : 0.74);
+		if (isLatest && streaming) {
+			canvas.fillGlow(bx + barW / 2, by + 0.06 * u, 0.03 * u, 0.16 * u, p.accent, 0.45);
 		}
 	}
 }
 
-export interface RenderedHudCanvas {
-	pngBase64: string;
-	widthPx: number;
-	heightPx: number;
-	rows: number;
-	hits: HudCardHit[];
+/** Session Input vs Output proportion bar (blue = uncached in, accent = generated out). */
+function drawSessionIoBar(
+	canvas: Canvas,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	m: SessionMetrics,
+	p: Palette,
+	cellH: number,
+): void {
+	const total = m.input + m.output;
+	drawCompositionBar(
+		canvas,
+		x,
+		y,
+		w,
+		h,
+		total > 0 ? 1 : 0,
+		[
+			{ value: m.input, color: p.blue },
+			{ value: m.output, color: p.accent },
+		],
+		p.blue,
+		p,
+		cellH,
+	);
 }
 
-/**
- * Render the full-width Kitty Graphics Protocol HUD canvas at native/HiDPI resolution.
- */
+function sessionHeroLabel(snap: HudSnapshot): { text: string; unit?: string; dim?: boolean } {
+	const totalCost = snap.metrics.cost + snap.pendingCostUsd;
+	if (totalCost > 0) return { text: formatCost(totalCost) };
+	if (snap.usingSubscription) return { text: "SUB" };
+	if (snap.metrics.totalTokens > 0) return { text: formatTokens(snap.metrics.totalTokens), unit: "tok" };
+	return { text: "$0.00", dim: true };
+}
+
+function formatRate(rate: number | undefined, streaming: boolean): string {
+	if (rate === undefined) return "—";
+	if (streaming) return `~${Math.round(rate)}`;
+	return rate >= 100 ? `${Math.round(rate)}` : rate.toFixed(1);
+}
+
+function drawWorkspaceZone(
+	canvas: Canvas,
+	left: number,
+	right: number,
+	top: number,
+	row2Base: number,
+	ws: WorkspaceInfo,
+	theme: Theme,
+	p: Palette,
+	t: HudTypography,
+): void {
+	const u = t.cellH;
+	const availW = right - left;
+	if (availW < 0.7 * u) return;
+
+	const folderH = t.heroH;
+	const branchH = t.bodyH;
+	const deltaH = t.bodyH;
+	const modelH = t.bodyH;
+	const thinkH = t.bodyH;
+	const row1Base = top + folderH;
+
+	const deltaTokens: { text: string; color: RgbColor }[] = [];
+	if (ws.git) {
+		if (ws.git.staged > 0) deltaTokens.push({ text: `+${ws.git.staged}`, color: p.success });
+		if (ws.git.modified > 0) deltaTokens.push({ text: `~${ws.git.modified}`, color: p.warning });
+		if (ws.git.untracked > 0) deltaTokens.push({ text: `?${ws.git.untracked}`, color: p.muted });
+		if (ws.git.ahead > 0) deltaTokens.push({ text: `↑${ws.git.ahead}`, color: p.blue });
+		if (ws.git.behind > 0) deltaTokens.push({ text: `↓${ws.git.behind}`, color: p.warning });
+	}
+	const tokenGap = 0.16 * u;
+	let deltaTotalW = 0;
+	for (let i = 0; i < deltaTokens.length; i++) {
+		deltaTotalW += canvas.measureText(deltaTokens[i]!.text, deltaH, 0.11);
+		if (i > 0) deltaTotalW += tokenGap;
+	}
+	const showDelta = deltaTotalW > 0 && deltaTotalW + 1.6 * u <= availW;
+	const row1LeftMax = showDelta ? right - deltaTotalW - 0.28 * u : right;
+
+	const folderBudget = ws.branch
+		? Math.min(row1LeftMax - left, Math.max(1.5 * u, (row1LeftMax - left) * 0.56))
+		: row1LeftMax - left;
+	const folderFit = canvas.truncateText(ws.folder, folderBudget, folderH, 0.11);
+	const curX = left + canvas.drawText(folderFit, left, top, folderH, t.heroStroke, p.text, 1, 0.11);
+
+	if (ws.branch) {
+		const dotR = Math.max(1.3, 0.045 * u);
+		const dotX = curX + 0.18 * u;
+		const branchX = dotX + 0.18 * u;
+		const branchBudget = row1LeftMax - branchX;
+		if (branchBudget >= 0.7 * u) {
+			const branchFit = canvas.truncateText(ws.branch, branchBudget, branchH, 0.12);
+			if (branchFit) {
+				canvas.fillCircle(dotX, row1Base - branchH * 0.45, dotR, p.muted, 0.72);
+				canvas.drawText(branchFit, branchX, row1Base - branchH, branchH, t.bodyStroke, p.muted, 0.96, 0.12);
+			}
+		}
+	}
+
+	if (showDelta) {
+		let dx = right - deltaTotalW;
+		const dy = row1Base - deltaH;
+		for (let i = 0; i < deltaTokens.length; i++) {
+			const tok = deltaTokens[i]!;
+			dx += canvas.drawText(tok.text, dx, dy, deltaH, t.bodyStroke, tok.color, 0.98, 0.11) + tokenGap;
+		}
+	}
+
+	const row2Y = row2Base - modelH;
+	const thinkStr = ws.thinkingLevel && ws.thinkingLevel !== "off" ? ws.thinkingLevel : "";
+	const thinkW = thinkStr ? canvas.measureText(thinkStr, thinkH, 0.11) : 0;
+	const showThink = thinkW > 0 && thinkW + 1.4 * u <= availW;
+	const row2RightLimit = showThink ? right - thinkW - 0.30 * u : right;
+
+	const extra = ws.status?.text
+		? { text: ws.status.text, color: ws.status.active ? p.accent : p.muted, liveDot: ws.status.active }
+		: ws.sessionName
+			? { text: ws.sessionName, color: p.dim, liveDot: false }
+			: undefined;
+
+	const modelBudget = row2RightLimit - left;
+	const modelFit = canvas.truncateText(ws.modelLabel, modelBudget, modelH, 0.11);
+	const modelEndX = left + canvas.drawText(modelFit, left, row2Y, modelH, t.bodyStroke, p.label, 0.96, 0.11);
+
+	if (extra) {
+		const sepGap = 0.18 * u;
+		const dotR = Math.max(1.3, 0.045 * u);
+		const extraStart = extra.liveDot ? modelEndX + 0.38 * u : modelEndX + sepGap * 2;
+		const extraBudget = row2RightLimit - extraStart;
+		if (extraBudget >= 1.2 * u) {
+			const extraFit = canvas.truncateText(extra.text, extraBudget, t.metaH, 0.12);
+			if (extraFit) {
+				const extraY = row2Base - t.metaH;
+				if (extra.liveDot) {
+					const dcx = modelEndX + 0.20 * u;
+					const dcy = extraY + t.metaH * 0.5;
+					canvas.fillGlow(dcx, dcy, 0.03 * u, 0.12 * u, extra.color, 0.48);
+					canvas.fillCircle(dcx, dcy, Math.max(1.6, 0.055 * u), extra.color, 1);
+				} else {
+					canvas.fillCircle(modelEndX + sepGap, extraY + t.metaH * 0.5, dotR, p.dim, 0.65);
+				}
+				canvas.drawText(extraFit, extraStart, extraY, t.metaH, t.metaStroke, extra.color, 0.94, 0.12);
+			}
+		}
+	}
+
+	if (showThink) {
+		const thinkColor = ws.thinkingTone ? rgbOf(theme.colors[ws.thinkingTone]) : p.accent;
+		canvas.drawTextRight(thinkStr, right, row2Base - thinkH, thinkH, t.bodyStroke, thinkColor, 0.98, 0.11);
+	}
+}
+
+/** Render the unified 2-row transparent Open Ribbon HUD at native/2x HiDPI resolution. */
 export function renderHudCanvas(
 	cols: number,
-	rows: 2 | 3,
 	cell: CellDimensions,
 	theme: Theme,
 	snap: HudSnapshot,
-): RenderedHudCanvas {
+): RenderedHudCanvas | undefined {
+	if (cols < 12) return undefined;
+	const rows = 2;
 	const nativeW = Math.max(64, cols * cell.widthPx);
 	const nativeH = Math.max(24, rows * cell.heightPx);
-	// 2x supersample standard-DPI terminals while capping max width for <3ms PNG encode.
-	const ss = nativeH < 90 && nativeW * 2 <= 3200 ? 2 : 1;
+	// 2x supersample standard-DPI terminals up to 240 cols (4800px) so ultrawides stay sharp.
+	const ss = nativeH < 84 && nativeW * 2 <= 4800 ? 2 : 1;
 	const widthPx = nativeW * ss;
 	const heightPx = nativeH * ss;
-	const compact = rows === 2;
-	const s = heightPx / (compact ? 72 : 108);
+	const t = computeHudTypography(nativeH / rows, ss);
+	const u = t.cellH;
 
 	const canvas = new Canvas(widthPx, heightPx);
-	const palette = buildPalette(theme);
-	const rects = layoutCards(cols, widthPx, heightPx, s);
+	const p = buildPalette(theme);
+
+	// Whisper-thin top rule separating composer from the transparent chart ribbon.
+	const ruleY = Math.max(1, 0.03 * u);
+	const ruleW = Math.max(1, 0.03 * u);
+	canvas.drawSegment(0.06 * u, ruleY, widthPx - 0.06 * u, ruleY, ruleW, p.divider, 0.24);
+
+	const padX = Math.max(3, Math.round(0.14 * u));
+	const padTop = Math.max(3, Math.round(0.11 * u));
+	const padBottom = Math.max(3, Math.round(0.09 * u));
+	const gap = Math.max(10, Math.round(0.52 * u));
+	const rects = layoutZones(cols, widthPx, heightPx, padX, padTop, padBottom, gap);
+	const hasSessionZone = rects.some((r) => r.id === "session");
+
+	// Subtle vertical hairline dividers between open zones.
+	for (let i = 0; i < rects.length - 1; i++) {
+		const a = rects[i]!;
+		const b = rects[i + 1]!;
+		const dx = (a.x + a.w + b.x) / 2;
+		canvas.drawSegment(dx, a.y + 0.08 * u, dx, a.y + a.h - 0.08 * u, ruleW, p.divider, 0.34);
+	}
+
+	const row1Y = padTop;
+	const row1Base = row1Y + t.heroH;
+	const barH = Math.max(4, Math.round(0.20 * u));
+	const barY = Math.round(row1Base + 0.24 * u);
+	const row2Base = heightPx - padBottom - 0.07 * u;
+	const chartTop = row1Base + 0.16 * u;
 
 	for (const rect of rects) {
-		if (rect.id === "context") drawContextCard(canvas, rect, snap, palette, s, compact);
-		else if (rect.id === "cache") drawCacheCard(canvas, rect, snap, palette, s, compact);
-		else if (rect.id === "throughput") drawThroughputCard(canvas, rect, snap, palette, s, compact);
-		else drawSessionCard(canvas, rect, snap, palette, s, compact);
+		const left = rect.x;
+		const right = rect.x + rect.w;
+		const top = rect.y;
+		const bottom = rect.y + rect.h;
+		const availH = bottom - top;
+
+		if (rect.id === "workspace") {
+			const ws =
+				hasSessionZone && snap.workspace.status?.active
+					? { ...snap.workspace, status: undefined }
+					: snap.workspace;
+			drawWorkspaceZone(canvas, left, right, row1Y, row2Base, ws, theme, p, t);
+		} else if (rect.id === "context") {
+			const pct = snap.contextPercent;
+			const tone = contextColor(pct, p);
+			let rightLeft = left;
+
+			if (rect.w >= 4.4 * u && availH >= 1.2 * u) {
+				const thickness = Math.max(2.6, 0.13 * u);
+				const radius = Math.min(availH * 0.41, 0.71 * u);
+				const cx = left + radius + thickness * 0.9;
+				const cy = top + availH * 0.50;
+				drawContextArc(canvas, cx, cy, radius, thickness, pct, tone, p, t);
+				rightLeft = cx + radius + thickness + Math.round(0.32 * u);
+			}
+
+			const rightW = right - rightLeft;
+			if (rightW >= 0.8 * u) {
+				const rawRatio =
+					snap.contextWindow && snap.contextTokens !== null
+						? `${formatTokens(snap.contextTokens)}/${formatTokens(snap.contextWindow)}`
+						: snap.contextWindow
+							? `?/${formatTokens(snap.contextWindow)}`
+							: "ctx —";
+				const ratioStr = canvas.truncateText(rawRatio, rightW, t.heroH, 0.11);
+				const rw = canvas.drawText(ratioStr, rightLeft, row1Y, t.heroH, t.heroStroke, p.text, 1, 0.11);
+				const tagText = snap.manualCompact
+					? "manual"
+					: snap.metrics.compactions > 0
+						? `${snap.metrics.compactions}x cmp`
+						: snap.contextWindow && snap.contextTokens !== null
+							? `${formatTokens(Math.max(0, snap.contextWindow - snap.contextTokens))} free`
+							: "";
+				if (tagText) {
+					if (rightLeft + rw + 0.22 * u + canvas.measureText(tagText, t.metaH, 0.12) <= right) {
+						canvas.drawTextRight(
+							tagText,
+							right,
+							row1Base - t.metaH,
+							t.metaH,
+							t.metaStroke,
+							snap.manualCompact ? p.warning : p.muted,
+							0.95,
+							0.12,
+						);
+					}
+				}
+
+				const lp = snap.metrics.latestPrompt;
+				drawCompositionBar(
+					canvas,
+					rightLeft,
+					barY,
+					rightW,
+					barH,
+					pct !== null ? pct / 100 : 0,
+					[
+						{ value: lp.cacheRead, color: p.success },
+						{ value: lp.input + lp.cacheWrite, color: p.blue },
+						{ value: lp.output, color: p.accent },
+					],
+					tone,
+					p,
+					u,
+				);
+
+				const legY = row2Base - t.metaH;
+				const compTotal = lp.cacheRead + lp.input + lp.cacheWrite + lp.output;
+				if (compTotal > 0 && legY >= barY + barH + 0.08 * u) {
+					const items = [
+						{ label: `C ${formatTokens(lp.cacheRead)}`, color: p.success },
+						{ label: `I ${formatTokens(lp.input + lp.cacheWrite)}`, color: p.blue },
+						{ label: `O ${formatTokens(lp.output)}`, color: p.accent },
+					];
+					let lx = rightLeft;
+					const dotR = Math.max(1.8, 0.065 * u);
+					for (const item of items) {
+						const needed = 0.26 * u + canvas.measureText(item.label, t.metaH, 0.12);
+						if (lx + needed > right + 0.06 * u) break;
+						canvas.fillCircle(lx + dotR, legY + t.metaH * 0.5, dotR, item.color, 0.95);
+						canvas.drawText(item.label, lx + 0.24 * u, legY, t.metaH, t.metaStroke, p.muted, 0.92, 0.12);
+						lx += needed + 0.26 * u;
+					}
+				}
+			}
+		} else if (rect.id === "cache") {
+			const m = snap.metrics;
+			const hit = m.latestCacheHit;
+			const tone = cacheColor(hit, p);
+			const hitStr = hit === undefined ? "—" : `${hit.toFixed(hit >= 99.5 ? 0 : 1)}%`;
+			const labelW = canvas.measureText("cache", t.metaH, 0.12);
+			const hitW = canvas.measureText(hitStr, t.heroH, 0.11);
+			const showLabel = labelW + 0.18 * u + hitW <= right - left;
+			const lw = showLabel
+				? canvas.drawText("cache", left, row1Base - t.metaH, t.metaH, t.metaStroke, p.muted, 0.95, 0.12) + 0.18 * u
+				: 0;
+			const hitFit = canvas.truncateText(hitStr, right - (left + lw), t.heroH, 0.11);
+			const hw = canvas.drawText(hitFit, left + lw, row1Y, t.heroH, t.heroStroke, hit === undefined ? p.dim : tone, 1, 0.11);
+
+			const rightText =
+				m.cacheSavingsUsd >= 0.005
+					? `-${formatCost(m.cacheSavingsUsd)}`
+					: m.cacheRead > 0
+						? `R ${formatTokens(m.cacheRead)}`
+						: "";
+			if (rightText) {
+				if (left + lw + hw + 0.22 * u + canvas.measureText(rightText, t.metaH, 0.12) <= right) {
+					canvas.drawTextRight(
+						rightText,
+						right,
+						row1Base - t.metaH,
+						t.metaH,
+						t.metaStroke,
+						m.cacheSavingsUsd >= 0.005 ? p.success : p.muted,
+						0.96,
+						0.12,
+					);
+				}
+			}
+
+			const chartH = bottom - chartTop;
+			const chartW = right - left;
+			if (chartH >= 0.35 * u && chartW >= 0.6 * u) {
+				const refY = chartTop + chartH - (chartH - 0.10 * u) * 0.8 - 0.05 * u;
+				canvas.drawDashedHLine(left, right, refY, Math.round(0.09 * u), Math.round(0.11 * u), p.divider, 0.34);
+				if (m.recentCacheHits.length > 0) {
+					canvas.drawAreaSparkline(
+						left + 0.03 * u,
+						chartTop + 0.03 * u,
+						chartW - 0.06 * u,
+						chartH - 0.06 * u,
+						m.recentCacheHits,
+						0,
+						100,
+						tone,
+						tone,
+						p.isLight ? 0.28 : 0.32,
+						0.0,
+						Math.max(1.5, 0.055 * u),
+						true,
+					);
+				} else if (chartH >= t.metaH * 1.15) {
+					const awaitingFit = canvas.truncateText("awaiting turns", chartW, t.metaH, 0.12);
+					canvas.drawTextCentered(awaitingFit, left + chartW / 2, chartTop + (chartH - t.metaH) / 2, t.metaH, t.metaStroke, p.dim, 0.75, 0.12);
+				}
+			}
+		} else if (rect.id === "throughput") {
+			const live = snap.live;
+			const activeRate = live.streaming ? live.liveTokPerSec : live.lastTokPerSec;
+			const bars = live.recentRates.slice();
+			if (live.streaming && live.liveTokPerSec !== undefined) bars.push(live.liveTokPerSec);
+
+			const rateStr = formatRate(activeRate, live.streaming);
+			const hw = canvas.drawText(
+				rateStr,
+				left,
+				row1Y,
+				t.heroH,
+				t.heroStroke,
+				activeRate === undefined ? p.dim : live.streaming ? p.accent : p.text,
+				1,
+				0.11,
+			);
+			const ux = left + hw + 0.15 * u;
+			const uw = canvas.measureText("tok/s", t.metaH, 0.12);
+			let leftEnd = left + hw;
+			if (ux + uw <= right) {
+				canvas.drawText("tok/s", ux, row1Base - t.metaH, t.metaH, t.metaStroke, p.muted, 0.95, 0.12);
+				leftEnd = ux + uw;
+			}
+
+			const rightText = live.streaming
+				? live.phase === "thinking"
+					? "thinking"
+					: "live"
+				: live.lastTtftMs !== undefined
+					? `TTFT ${formatDuration(live.lastTtftMs)}`
+					: bars.length >= 2
+						? `avg ${Math.round(bars.reduce((a, b) => a + b, 0) / bars.length)}`
+						: "";
+			if (rightText) {
+				const rw = canvas.measureText(rightText, t.metaH, 0.12);
+				const dotSpace = live.streaming ? 0.22 * u : 0;
+				if (leftEnd + 0.22 * u + rw + dotSpace <= right) {
+					if (live.streaming) {
+						const dcx = right - rw - 0.14 * u;
+						const dcy = row1Base - t.metaH * 0.5;
+						canvas.fillGlow(dcx, dcy, 0.03 * u, 0.12 * u, p.accent, 0.5);
+						canvas.fillCircle(dcx, dcy, Math.max(1.6, 0.055 * u), p.accent, 1);
+					}
+					canvas.drawTextRight(rightText, right, row1Base - t.metaH, t.metaH, t.metaStroke, live.streaming ? p.accent : p.muted, 0.96, 0.12);
+				}
+			}
+
+			drawThroughputBars(canvas, left, chartTop, right - left, bottom - chartTop, bars, live.streaming, p, t);
+		} else {
+			const m = snap.metrics;
+			const activeTool = snap.live.activeTools[0];
+			const hero = sessionHeroLabel(snap);
+			const heroFit = canvas.truncateText(hero.text, right - left, t.heroH, 0.11);
+			let heroEnd = left + canvas.drawText(heroFit, left, row1Y, t.heroH, t.heroStroke, hero.dim ? p.dim : p.text, 1, 0.11);
+			if (hero.unit) {
+				const uw = canvas.measureText(hero.unit, t.metaH, 0.12);
+				if (heroEnd + 0.14 * u + uw <= right) {
+					canvas.drawText(hero.unit, heroEnd + 0.14 * u, row1Base - t.metaH, t.metaH, t.metaStroke, p.muted, 0.95, 0.12);
+					heroEnd += 0.14 * u + uw;
+				}
+			}
+
+			const rightText = activeTool
+				? `${activeTool.name.slice(0, 8)} ${formatDuration(Math.max(0, snap.nowMs - activeTool.startedAt))}`
+				: m.startedAtMs !== undefined
+					? formatDuration(Math.max(1000, snap.nowMs - m.startedAtMs))
+					: "";
+			if (rightText) {
+				if (heroEnd + 0.22 * u + canvas.measureText(rightText, t.metaH, 0.12) <= right) {
+					canvas.drawTextRight(rightText, right, row1Base - t.metaH, t.metaH, t.metaStroke, activeTool ? p.accent : p.muted, 0.96, 0.12);
+				}
+			}
+
+			drawSessionIoBar(canvas, left, barY, right - left, barH, m, p, u);
+
+			const footY = row2Base - t.metaH;
+			if (footY >= barY + barH + 0.08 * u) {
+				const rightFoot = m.toolErrors > 0 ? `${m.toolErrors} err` : `${m.turns}T · ${m.toolCalls}t`;
+				const rColor = m.toolErrors > 0 ? p.error : p.label;
+				const rightFootW = canvas.measureText(rightFoot, t.metaH, 0.12);
+				const ioStr = `↑${formatTokens(m.input)} ↓${formatTokens(m.output)}`;
+				const ioFit = canvas.truncateText(ioStr, right - left, t.metaH, 0.12);
+				const iow = canvas.drawText(ioFit, left, footY, t.metaH, t.metaStroke, p.muted, 0.95, 0.12);
+				if (left + iow + 0.22 * u + rightFootW <= right) {
+					canvas.drawTextRight(rightFoot, right, footY, t.metaH, t.metaStroke, rColor, 0.96, 0.12);
+				}
+			}
+		}
 	}
 
 	return {
 		pngBase64: canvas.toPngBase64(),
 		widthPx,
 		heightPx,
+		columns: cols,
 		rows,
 		hits: rects.map((r) => ({ id: r.id, startCol: r.startCol, endCol: r.endCol })),
 	};
@@ -803,7 +869,7 @@ export function renderTextTelemetry(width: number, theme: Theme, snap: HudSnapsh
 	const barLen = width >= 100 ? 10 : 6;
 	const filled = Math.round((barLen * Math.min(100, Math.max(0, snap.contextPercent ?? 0))) / 100);
 	const bar = theme.fg(tone, "━".repeat(filled)) + theme.fg("borderMuted", "─".repeat(barLen - filled));
-	const ctxPct = snap.contextPercent === null ? "?" : `${Math.round(snap.contextPercent)}%`;
+	const ctxPct = snap.contextPercent === null ? "—" : `${Math.round(snap.contextPercent)}%`;
 	const ctxWindow = snap.contextWindow ? `/${formatTokens(snap.contextWindow)}` : "";
 	const ctxPart =
 		theme.fg("muted", "ctx ") +
@@ -822,8 +888,8 @@ export function renderTextTelemetry(width: number, theme: Theme, snap: HudSnapsh
 			? theme.fg("muted", "cache ") +
 				theme.style(`${m.latestCacheHit.toFixed(0)}%`, { fg: m.latestCacheHit >= 75 ? "success" : "accent", bold: true }) +
 				(spark ? " " + theme.fg("success", spark) : "") +
-				(m.cacheSavingsUsd >= 0.01 ? theme.fg("success", ` -${formatCost(m.cacheSavingsUsd)}`) : "")
-			: theme.fg("dim", "cache —");
+				(m.cacheSavingsUsd >= 0.005 ? theme.fg("success", ` -${formatCost(m.cacheSavingsUsd)}`) : "")
+			: "";
 
 	const rate = snap.live.streaming ? snap.live.liveTokPerSec : snap.live.lastTokPerSec;
 	const speedPart =
@@ -832,19 +898,29 @@ export function renderTextTelemetry(width: number, theme: Theme, snap: HudSnapsh
 					fg: snap.live.streaming ? "accent" : "text",
 					bold: snap.live.streaming,
 				})
-			: "";
+			: snap.live.streaming
+				? theme.fg("accent", snap.live.phase === "thinking" ? "thinking" : "streaming")
+				: "";
 
-	const totalCost = m.cost + (snap.pendingCostUsd ?? 0);
+	const totalCost = m.cost + snap.pendingCostUsd;
+	const costText =
+		totalCost > 0
+			? formatCost(totalCost)
+			: snap.usingSubscription
+				? "SUB"
+				: m.totalTokens > 0
+					? `${formatTokens(m.totalTokens)} tok`
+					: "";
 	const sessionPart =
-		(totalCost > 0
-			? theme.fg("text", formatCost(totalCost)) + " "
-			: m.totalTokens > 0
-				? theme.fg("text", `${formatTokens(m.totalTokens)} tok`) + " "
-				: "") +
-		theme.fg("muted", `↑${formatTokens(m.input)} ↓${formatTokens(m.output)}`) +
-		(m.toolCalls > 0
-			? theme.fg(m.toolErrors > 0 ? "error" : "dim", ` · ${m.toolCalls}t${m.toolErrors > 0 ? `/${m.toolErrors}!` : ""}`)
-			: "");
+		costText || m.toolErrors > 0
+			? [
+					costText ? theme.fg("text", costText) : "",
+					m.input + m.output > 0 ? theme.fg("muted", `↑${formatTokens(m.input)} ↓${formatTokens(m.output)}`) : "",
+					m.toolErrors > 0 ? theme.fg("error", `${m.toolErrors} err`) : "",
+				]
+					.filter(Boolean)
+					.join(" ")
+			: "";
 
 	const parts = [ctxPart, hitPart, speedPart, sessionPart].filter(Boolean);
 	let out = parts[0]!;

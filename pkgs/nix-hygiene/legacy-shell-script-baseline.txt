@@ -9,8 +9,6 @@ flake.nix:2
 home/cli/agent-terminals.nix:1
 home/cli/development.nix:2
 home/cli/herdr-helpers.nix:1
-home/cli/omp.nix:1
-home/cli/pi.nix:1
 home/cli/rust.nix:1
 home/cli/tmux.nix:3
 home/cli/vault-v2-clients.nix:3

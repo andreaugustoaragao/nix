@@ -1,0 +1,291 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+
+const modules = process.env.PI_EXTENSION_NODE_MODULES;
+if (!modules) {
+	throw new Error("PI_EXTENSION_NODE_MODULES must point to the pinned Pi node_modules");
+}
+
+registerHooks({
+	resolve(specifier, context, next) {
+		try {
+			return next(specifier, context);
+		} catch (error) {
+			if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) {
+				throw error;
+			}
+			if (specifier.includes("/dist/")) {
+				return next(pathToFileURL(join(modules, specifier)).href, context);
+			}
+			return next(specifier, {
+				...context,
+				parentURL: pathToFileURL(join(modules, "..", "package.json")).href,
+			});
+		}
+	},
+});
+
+const {
+	default: toolErgonomics,
+	collapseCarriageReturns,
+	formatEditDiffSnippet,
+	handleToolResult,
+	resolveConfig,
+	splitBashStatusSuffix,
+	truncateMiddle,
+	truncateMiddleFromFile,
+} = await import("./tool-ergonomics.ts");
+
+test("collapseCarriageReturns collapses progress bars and preserves CRLF", () => {
+	assert.equal(collapseCarriageReturns("plain\nlines"), "plain\nlines");
+	assert.equal(collapseCarriageReturns("a\r\nb\r\n"), "a\nb\n");
+	assert.equal(collapseCarriageReturns("10%\r50%\r100%\ndone\r"), "100%\ndone");
+	assert.equal(collapseCarriageReturns("\r\r"), "");
+});
+
+test("truncateMiddle keeps 1/3 head and 2/3 tail with line counts and path", () => {
+	const short = "line 1\nline 2\n";
+	assert.deepEqual(truncateMiddle(short, 100), { text: short, truncated: false });
+
+	const lines = Array.from({ length: 200 }, (_, i) => `line-${String(i + 1).padStart(3, "0")}: payload`);
+	const big = `${lines.join("\n")}\n`;
+	const out = truncateMiddle(big, 600, "/tmp/full.log");
+	assert.equal(out.truncated, true);
+	assert.match(out.text, /^line-001: payload/);
+	assert.match(out.text, /line-200: payload\n$/);
+	assert.match(out.text, /Full output \(200 lines\): \/tmp\/full\.log/);
+	assert.ok(!out.text.includes("line-100: payload"));
+});
+
+test("truncateMiddleFromFile recovers progress-bar logs and slices >2MiB files", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tool-ergo-test-"));
+	try {
+		const progressFile = join(dir, "progress.log");
+		writeFileSync(progressFile, `${"downloading 10%\r".repeat(500)}downloading 100%\ndone\n`);
+		const recovered = truncateMiddleFromFile(progressFile, 500);
+		assert.deepEqual(recovered, { text: "downloading 100%\ndone\n", truncated: false });
+
+		const largeFile = join(dir, "large.log");
+		const header = "FIRST_ERROR: boom at line 1\n";
+		const middle = "x".repeat(2 * 1024 * 1024 + 4096) + "\n";
+		const footer = "FINAL_SUMMARY: failed with 1 error\n";
+		writeFileSync(largeFile, header + middle + footer);
+		const sliced = truncateMiddleFromFile(largeFile, 600);
+		assert.ok(sliced);
+		assert.equal(sliced.truncated, true);
+		assert.ok(sliced.text.includes("FIRST_ERROR: boom at line 1"));
+		assert.ok(sliced.text.includes("FINAL_SUMMARY: failed with 1 error"));
+		assert.ok(sliced.text.includes(`Full output: ${largeFile}`));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("splitBashStatusSuffix isolates trailing exit/timeout notes", () => {
+	assert.deepEqual(splitBashStatusSuffix("ok\n"), { body: "ok\n", suffix: "" });
+	assert.deepEqual(splitBashStatusSuffix("err line\n\nCommand exited with code 2"), {
+		body: "err line",
+		suffix: "\n\nCommand exited with code 2",
+	});
+	assert.deepEqual(splitBashStatusSuffix("Command exited with code 1"), {
+		body: "",
+		suffix: "Command exited with code 1",
+	});
+	assert.deepEqual(splitBashStatusSuffix("partial\n\nCommand timed out after 300 seconds"), {
+		body: "partial",
+		suffix: "\n\nCommand timed out after 300 seconds",
+	});
+});
+
+test("formatEditDiffSnippet caps at line boundary", () => {
+	assert.equal(formatEditDiffSnippet("-a\n+b", 100), "-a\n+b");
+	const longDiff = Array.from({ length: 40 }, (_, i) => `+line ${i} ${"x".repeat(20)}`).join("\n");
+	const capped = formatEditDiffSnippet(longDiff, 120);
+	assert.ok(capped.endsWith("[... diff truncated; use read to inspect the rest]"));
+	assert.ok(capped.length < longDiff.length);
+});
+
+test("handleToolResult enriches edit results and skips errors or nested calls", () => {
+	const cfg = resolveConfig({});
+	const baseEvent: ToolResultEvent = {
+		type: "tool_result",
+		toolName: "edit",
+		toolCallId: "tc-1",
+		input: { path: "a.ts", edits: [{ oldText: "a", newText: "b" }] },
+		content: [{ type: "text", text: "Successfully replaced 1 block(s) in a.ts." }],
+		details: { diff: " 1 -const a = 1;\n 1 +const a = 2;", firstChangedLine: 1 },
+		isError: false,
+	};
+
+	const res = handleToolResult(baseEvent, cfg);
+	assert.ok(res?.content);
+	assert.equal(res.content[0]?.type, "text");
+	assert.match(res.content[0].text, /Successfully replaced 1 block\(s\) in a\.ts\./);
+	assert.match(res.content[0].text, /Changed lines \(- old, \+ new\):/);
+	assert.match(res.content[0].text, /\+const a = 2;/);
+
+	assert.equal(handleToolResult({ ...baseEvent, isError: true }, cfg), undefined);
+	assert.equal(handleToolResult({ ...baseEvent, parentToolCallId: "codemode-1" }, cfg), undefined);
+});
+
+test("handleToolResult adds path to read image results and preserves structuredContent", () => {
+	const cfg = resolveConfig({});
+	const structured = { type: "image", data: "abc", mimeType: "image/png", note: "Read image file [image/png]" };
+	const event: ToolResultEvent = {
+		type: "tool_result",
+		toolName: "read",
+		toolCallId: "tc-2",
+		input: { path: "shots/chart.png" },
+		content: [
+			{ type: "text", text: "Read image file [image/png]\n[Image resized]" },
+			{ type: "image", data: "abc", mimeType: "image/png" },
+		],
+		structuredContent: structured,
+		details: undefined,
+		isError: false,
+	};
+
+	const res = handleToolResult(event, cfg);
+	assert.ok(res?.content);
+	assert.equal(res.content[0]?.type, "text");
+	assert.equal(res.content[0].text, "Image shots/chart.png [image/png]\n[Image resized]");
+	assert.deepEqual(res.structuredContent, structured);
+
+	// Non-image read is left untouched.
+	const textRead: ToolResultEvent = {
+		type: "tool_result",
+		toolName: "read",
+		toolCallId: "tc-3",
+		input: { path: "README.md" },
+		content: [{ type: "text", text: "# Hello" }],
+		structuredContent: "# Hello",
+		details: undefined,
+		isError: false,
+	};
+	assert.equal(handleToolResult(textRead, cfg), undefined);
+});
+
+test("handleToolResult collapses \\r, head/tail truncates bash output, and preserves structuredContent", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tool-ergo-bash-"));
+	try {
+		const cfg = resolveConfig({ PI_BASH_MAX_OUTPUT_CHARS: "300", PI_BASH_OUTPUT_DIR: dir });
+		const structured = { output: "raw", truncated: false, exit_code: 1, wall_time_seconds: 0.4 };
+		const body = Array.from({ length: 60 }, (_, i) => `row-${i + 1}: 10%\rrow-${i + 1}: 100%`).join("\n");
+		const event: ToolResultEvent = {
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "tc-4",
+			input: { command: "run" },
+			content: [{ type: "text", text: `${body}\n\nCommand exited with code 1` }],
+			structuredContent: structured,
+			details: undefined,
+			isError: true,
+		};
+
+		const res = handleToolResult(event, cfg);
+		assert.ok(res?.content);
+		assert.equal(res.content[0]?.type, "text");
+		assert.ok(res.content[0].text.startsWith("row-1: 100%"));
+		assert.ok(res.content[0].text.includes("row-60: 100%"));
+		assert.ok(res.content[0].text.endsWith("\n\nCommand exited with code 1"));
+		assert.ok(!res.content[0].text.includes("10%"));
+		assert.deepEqual(res.structuredContent, structured);
+
+		const savedPath = (res.details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
+		assert.ok(savedPath && savedPath.startsWith(dir));
+		const savedContent = readFileSync(savedPath, "utf8");
+		assert.ok(savedContent.includes("row-30: 100%"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("handleToolResult rebuilds head+tail from Pi's pre-truncated fullOutputPath", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tool-ergo-pretrunc-"));
+	try {
+		const fullPath = join(dir, "pi-bash-orig.log");
+		const lines = Array.from({ length: 120 }, (_, i) => `step-${i + 1}: detail`);
+		writeFileSync(fullPath, `${lines.join("\n")}\n`);
+
+		const cfg = resolveConfig({ PI_BASH_MAX_OUTPUT_CHARS: "350" });
+		const event: ToolResultEvent = {
+			type: "tool_result",
+			toolName: "bash",
+			toolCallId: "tc-5",
+			input: { command: "build" },
+			content: [{ type: "text", text: "step-100: detail\n[Showing lines 100-120 of 120]" }],
+			details: {
+				fullOutputPath: fullPath,
+				truncation: {
+					content: "step-100: detail",
+					truncated: true,
+					truncatedBy: "lines",
+					totalLines: 120,
+					totalBytes: 2000,
+					outputLines: 20,
+					outputBytes: 400,
+					lastLinePartial: false,
+					firstLineExceedsLimit: false,
+					maxLines: 20,
+					maxBytes: 50_000,
+				},
+			},
+			isError: false,
+		};
+
+		const res = handleToolResult(event, cfg);
+		assert.ok(res?.content);
+		assert.equal(res.content[0]?.type, "text");
+		assert.ok(res.content[0].text.includes("step-1: detail"));
+		assert.ok(res.content[0].text.includes("step-120: detail"));
+		assert.ok(res.content[0].text.includes(fullPath));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("extension registers default bash timeout and idempotent prompt guideline", () => {
+	const handlers = new Map<string, Array<(event: any) => any>>();
+	const fakePi = {
+		on(event: string, handler: (e: any) => any) {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+	} as unknown as ExtensionAPI;
+
+	toolErgonomics(fakePi);
+
+	const beforeStart = handlers.get("before_agent_start") ?? [];
+	assert.equal(beforeStart.length, 1);
+	const guidelines: string[] = [];
+	beforeStart[0]!({ systemPromptOptions: { promptGuidelines: guidelines } });
+	beforeStart[0]!({ systemPromptOptions: { promptGuidelines: guidelines } });
+	assert.equal(guidelines.length, 1);
+	assert.match(guidelines[0]!, /300s timeout/);
+
+	const toolCall = handlers.get("tool_call") ?? [];
+	assert.equal(toolCall.length, 1);
+	const bashDefault = { type: "tool_call", toolName: "bash", toolCallId: "1", input: { command: "echo hi" } };
+	toolCall[0]!(bashDefault);
+	assert.equal((bashDefault.input as { timeout?: number }).timeout, 300);
+
+	const bashExplicit = {
+		type: "tool_call",
+		toolName: "bash",
+		toolCallId: "2",
+		input: { command: "nix build", timeout: 900 },
+	};
+	toolCall[0]!(bashExplicit);
+	assert.equal(bashExplicit.input.timeout, 900);
+
+	const readCall = { type: "tool_call", toolName: "read", toolCallId: "3", input: { path: "a.txt" } };
+	toolCall[0]!(readCall);
+	assert.equal("timeout" in readCall.input, false);
+});

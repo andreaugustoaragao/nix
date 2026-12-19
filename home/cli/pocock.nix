@@ -5,7 +5,8 @@
 }:
 
 let
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
+  inherit (explicitSkill) python;
   upstream = pkgs.fetchFromGitHub {
     owner = "mattpocock";
     repo = "skills";
@@ -105,7 +106,7 @@ let
     retro_md.write_text(retro_text, encoding="utf-8")
     PY
     # Enforce explicit-only invocation across every Pocock skill for OMP, Cursor, and Codex.
-    ${lib.getExe python} ${./make-explicit-skill.py} "$out"/*
+    ${explicitSkill.enforceCmd} "$out"/*
 
     # Verify the built set matches our declared static skill list exactly.
     built="$(cd "$out" && printf '%s\n' * | LC_ALL=C sort)"

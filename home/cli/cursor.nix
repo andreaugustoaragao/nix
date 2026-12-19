@@ -10,9 +10,6 @@
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   grokEnabled = config.my.agentHarness.grokBuild.enable;
-  # pi-rs token-compression binary + materialized shim scripts.
-  # preToolUse hook routes Shell commands through `pi-rs hook cursor`.
-  piRs = pkgs.callPackage ./pi-rs { };
   agents = pkgs.callPackage ../../pkgs/agent-binaries { };
   codeLsp = pkgs.callPackage ../../pkgs/codex-lsp.nix {
     inherit (unstable-pkgs) go gopls;
@@ -27,9 +24,20 @@ let
     Check source, types and bundled docs before external documentation.
     Use Context7 only when available and unresolved version-specific API
     behavior affects the task; request one focused answer for that version.
-
-    ${builtins.readFile ./pi-rs/agent-hooks/codex-rules.md}
-  '';
+  ''
+  + lib.optionalString isLinux (import ./browser-instructions.nix);
+  managedMcpServers = {
+    lsp = {
+      command = lib.getExe codeLsp;
+      args = [ ];
+    };
+  }
+  // lib.optionalAttrs isLinux {
+    tyler = {
+      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
+      args = [ ];
+    };
+  };
   codeToolsFiles = pkgs.linkFarm "nix-code-tools-files" [
     {
       name = ".cursor-plugin/plugin.json";
@@ -46,18 +54,7 @@ let
       name = "mcp.json";
       path = pkgs.writeText "mcp.json" (
         builtins.toJSON {
-          mcpServers = {
-            lsp = {
-              command = lib.getExe codeLsp;
-              args = [ ];
-            };
-          }
-          // lib.optionalAttrs isLinux {
-            tyler = {
-              command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
-              args = [ ];
-            };
-          };
+          mcpServers = managedMcpServers;
         }
       );
     }
@@ -89,18 +86,7 @@ let
     cli.auto_update = false;
     features.cursor_hook_entries = true;
     plugins.paths = [ "${config.my.agentHarness.pstackPackage}" ];
-    mcp_servers = {
-      lsp = {
-        command = lib.getExe codeLsp;
-        args = [ ];
-      };
-    }
-    // lib.optionalAttrs isLinux {
-      tyler = {
-        command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
-        args = [ ];
-      };
-    };
+    mcp_servers = managedMcpServers;
     sandbox.profile = "off";
     ui = {
       permission_mode = "always-approve";
@@ -108,23 +94,12 @@ let
       vim_mode = true;
     };
   };
-  # Cursor / cursor-agent reads ~/.cursor/hooks.json for hook registration.
-  # The format mirrors Claude Code's hook config in spirit: a list of
-  # event entries, each with a matcher and a command to invoke.
-  #
-  # The `pi-rs hook cursor` adapter writes the agent-expected envelope
-  # (`{"permission":"allow","updated_input":{"command":...}}` on rewrite,
-  # `{}` on passthrough). See home/cli/pi-rs/crates/pi-rs/src/cmd/hook.rs.
+  # Keep managing ~/.cursor/hooks.json with an empty Nix-owned hook set so
+  # agent-json-configure.py retires previously installed pi-rs hooks on
+  # activation without touching external/user hooks.
   hooksData = {
     version = 1;
-    hooks = {
-      preToolUse = [
-        {
-          matcher = "Shell";
-          command = "${piRs}/share/pi-rs/agent-hooks/cursor-rewrite.sh";
-        }
-      ];
-    };
+    hooks = { };
   };
   hooks = pkgs.writeText "cursor-hooks.json" (builtins.toJSON hooksData);
   hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
@@ -183,6 +158,7 @@ let
   '';
 in
 {
+  home.packages = [ (if grokEnabled then grok else agents.cursor-agent) ];
   home.file =
     lib.genAttrs
       (
@@ -201,6 +177,7 @@ in
       ".grok/rules/nix-code-tools.md".text = toolRules;
     };
   my.agentHarness.cursorHooks = hooksData;
+  my.agentHarness.cursorMcp = managedMcpServers;
   home.activation.cursorHooksPrepare =
     lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ]
       (configureHooks "prepare" "--prepare");

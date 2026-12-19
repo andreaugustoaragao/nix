@@ -54,21 +54,10 @@ rustPlatform.buildRustPackage {
   doCheck = true;
   cargoTestFlags = [ "--workspace" ];
 
-  # Materialize the per-agent hook shims under $out/share/pi-rs/agent-hooks/
-  # with the absolute /nix/store path of the pi-rs binary substituted in.
-  # Home-manager modules for cursor/codex/pi reference these.
+  # Copy the Pi rewrite extension template into share/ for reference (the
+  # extension's PI_RS placeholder is substituted by home/cli/pi.nix).
   postInstall = ''
     mkdir -p $out/share/pi-rs/agent-hooks
-
-    substitute ${./agent-hooks/cursor-rewrite.sh.in} \
-      $out/share/pi-rs/agent-hooks/cursor-rewrite.sh \
-      --replace-fail @pi-rs@ $out/bin/pi-rs
-
-    chmod +x $out/share/pi-rs/agent-hooks/*.sh
-
-    # codex-rules.md and the pi extension are copied verbatim (the
-    # extension's PI_RS placeholder is substituted by home/cli/pi.nix).
-    cp ${./agent-hooks/codex-rules.md} $out/share/pi-rs/agent-hooks/codex-rules.md
     cp ${./agent-hooks/pi-rewrite-extension.ts} \
       $out/share/pi-rs/agent-hooks/pi-rewrite-extension.ts
   '';

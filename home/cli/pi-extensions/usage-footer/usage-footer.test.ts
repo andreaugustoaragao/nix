@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { inflateSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 
@@ -38,7 +40,7 @@ const {
 	setCellDimensions,
 	visibleWidth,
 } = await import("@earendil-works/pi-tui");
-const { Canvas } = await import("./canvas.ts");
+const { Canvas, hasGlyph } = await import("./canvas.ts");
 const {
 	COST_ENTRY_TYPE,
 	extractHeaderCost,
@@ -49,66 +51,133 @@ const {
 	measureSession,
 	parseGitPorcelain,
 } = await import("./telemetry.ts");
-const { renderHudCanvas, renderTextTelemetry } = await import("./hud.ts");
+const { buildPalette, computeHudTypography, renderHudCanvas, renderTextTelemetry, TERMINAL_CAP_RATIO } = await import("./hud.ts");
 const extensionMod = await import("./index.ts");
 
-function makeTheme(appearance: "dark" | "light"): Theme {
-	const palette =
-		appearance === "dark"
-			? {
-					accent: "#fabd2f",
-					border: "#928374",
-					borderAccent: "#fabd2f",
-					borderMuted: "#665c54",
-					success: "#b8bb26",
-					error: "#fb4934",
-					warning: "#fe8019",
-					muted: "#bdae93",
-					dim: "#928374",
-					text: "#ebdbb2",
-					selectedBg: "#504945",
-					toolPendingBg: "#1d2021",
-					toolSuccessBg: "#1d2021",
-					mdLink: "#83a598",
-					mdLinkUrl: "#8ec07c",
-					syntaxNumber: "#d3869b",
-					thinkingOff: "#665c54",
-					thinkingMinimal: "#928374",
-					thinkingLow: "#83a598",
-					thinkingMedium: "#8ec07c",
-					thinkingHigh: "#fabd2f",
-					thinkingXhigh: "#fe8019",
-				}
-			: {
-					accent: "#b57614",
-					border: "#928374",
-					borderAccent: "#b57614",
-					borderMuted: "#bdae93",
-					success: "#79740e",
-					error: "#9d0006",
-					warning: "#af3a03",
-					muted: "#665c54",
-					dim: "#7c6f64",
-					text: "#3c3836",
-					selectedBg: "#d5c4a1",
-					toolPendingBg: "#f2e5bc",
-					toolSuccessBg: "#f2e5bc",
-					mdLink: "#076678",
-					mdLinkUrl: "#427b58",
-					syntaxNumber: "#8f3f71",
-					thinkingOff: "#bdae93",
-					thinkingMinimal: "#7c6f64",
-					thinkingLow: "#076678",
-					thinkingMedium: "#427b58",
-					thinkingHigh: "#b57614",
-					thinkingXhigh: "#af3a03",
-				};
+const HERE = dirname(fileURLToPath(import.meta.url));
+type ThemeKind = "gruvbox-dark" | "gruvbox-light" | "system-dark" | "system-light";
 
+const THEME_BG: Record<ThemeKind, string> = {
+	"gruvbox-dark": "#282828",
+	"gruvbox-light": "#fbf1c7",
+	"system-dark": "#181b20",
+	"system-light": "#eff1f5",
+};
+
+function makeTheme(kind: ThemeKind): Theme {
+	const appearance = kind.endsWith("light") ? "light" : "dark";
+	const palettes: Record<ThemeKind, Record<string, string>> = {
+		"gruvbox-dark": {
+			accent: "#fabd2f",
+			border: "#928374",
+			borderAccent: "#fabd2f",
+			borderMuted: "#665c54",
+			success: "#b8bb26",
+			error: "#fb4934",
+			warning: "#fe8019",
+			muted: "#bdae93",
+			dim: "#928374",
+			text: "#ebdbb2",
+			selectedBg: "#504945",
+			toolPendingBg: "#1d2021",
+			toolSuccessBg: "#1d2021",
+			customMessageLabel: "#d3869b",
+			mdLink: "#83a598",
+			mdLinkUrl: "#8ec07c",
+			syntaxNumber: "#d3869b",
+			thinkingOff: "#665c54",
+			thinkingMinimal: "#928374",
+			thinkingLow: "#83a598",
+			thinkingMedium: "#8ec07c",
+			thinkingHigh: "#fabd2f",
+			thinkingXhigh: "#fe8019",
+			thinkingMax: "#fb4934",
+		},
+		"gruvbox-light": {
+			accent: "#b57614",
+			border: "#928374",
+			borderAccent: "#b57614",
+			borderMuted: "#bdae93",
+			success: "#79740e",
+			error: "#9d0006",
+			warning: "#af3a03",
+			muted: "#665c54",
+			dim: "#7c6f64",
+			text: "#3c3836",
+			selectedBg: "#d5c4a1",
+			toolPendingBg: "#f2e5bc",
+			toolSuccessBg: "#f2e5bc",
+			customMessageLabel: "#8f3f71",
+			mdLink: "#076678",
+			mdLinkUrl: "#427b58",
+			syntaxNumber: "#8f3f71",
+			thinkingOff: "#bdae93",
+			thinkingMinimal: "#7c6f64",
+			thinkingLow: "#076678",
+			thinkingMedium: "#427b58",
+			thinkingHigh: "#b57614",
+			thinkingXhigh: "#af3a03",
+			thinkingMax: "#9d0006",
+		},
+		"system-dark": {
+			accent: "#c678dd",
+			border: "#61afef",
+			borderAccent: "#c678dd",
+			borderMuted: "#5c6370",
+			success: "#98c379",
+			error: "#e06c75",
+			warning: "#e5c07b",
+			muted: "#abb2bf",
+			dim: "#7f848e",
+			text: "#e6edf3",
+			selectedBg: "#2c313c",
+			toolPendingBg: "#21252b",
+			toolSuccessBg: "#21252b",
+			customMessageLabel: "#c678dd",
+			mdLink: "#61afef",
+			mdLinkUrl: "#abb2bf",
+			syntaxNumber: "#98c379",
+			thinkingOff: "#5c6370",
+			thinkingMinimal: "#7f848e",
+			thinkingLow: "#61afef",
+			thinkingMedium: "#56b6c2",
+			thinkingHigh: "#c678dd",
+			thinkingXhigh: "#e06c75",
+			thinkingMax: "#e06c75",
+		},
+		"system-light": {
+			accent: "#8839ef",
+			border: "#1e66f5",
+			borderAccent: "#8839ef",
+			borderMuted: "#9ca0b0",
+			success: "#40a02b",
+			error: "#d20f39",
+			warning: "#df8e1d",
+			muted: "#6c6f85",
+			dim: "#8c8fa1",
+			text: "#4c4f69",
+			selectedBg: "#dce0e8",
+			toolPendingBg: "#e6e9ef",
+			toolSuccessBg: "#e6e9ef",
+			customMessageLabel: "#8839ef",
+			mdLink: "#1e66f5",
+			mdLinkUrl: "#6c6f85",
+			syntaxNumber: "#40a02b",
+			thinkingOff: "#9ca0b0",
+			thinkingMinimal: "#8c8fa1",
+			thinkingLow: "#1e66f5",
+			thinkingMedium: "#179299",
+			thinkingHigh: "#8839ef",
+			thinkingXhigh: "#d20f39",
+			thinkingMax: "#d20f39",
+		},
+	};
+	const palette = palettes[kind];
 	const colors = new Proxy(
 		Object.fromEntries(Object.entries(palette).map(([k, v]) => [k, parseColor(v)])),
 		{
 			get(target, prop: string) {
-				return target[prop] ?? parseColor(palette.text);
+				return target[prop] ?? parseColor(palette.text!);
 			},
 		},
 	);
@@ -131,8 +200,16 @@ const sampleModel = {
 	cost: { input: 5, output: 15, cacheRead: 0.5, cacheWrite: 6.25 },
 } as unknown as Model<Api>;
 
-function makeSampleSnapshot() {
+function makeSampleSnapshot(now = 1_760_000_000_000) {
 	return {
+		workspace: {
+			folder: "nix",
+			branch: "main",
+			git: { staged: 16, modified: 40, untracked: 0, ahead: 0, behind: 2, clean: false },
+			modelLabel: "litellm/gemini-4-neon",
+			thinkingLevel: "high",
+			thinkingTone: "thinkingHigh" as const,
+		},
 		contextPercent: 46.8,
 		contextTokens: 93_600,
 		contextWindow: 200_000,
@@ -158,10 +235,8 @@ function makeSampleSnapshot() {
 				{ id: "2", name: "code_search", status: "ok" as const },
 				{ id: "3", name: "bash", status: "error" as const },
 				{ id: "4", name: "edit", status: "ok" as const },
-				{ id: "5", name: "bash", status: "ok" as const },
-				{ id: "6", name: "read", status: "ok" as const },
 			],
-			startedAtMs: Date.now() - 14 * 60_000,
+			startedAtMs: now - 14 * 60_000,
 		},
 		live: {
 			streaming: false,
@@ -173,21 +248,59 @@ function makeSampleSnapshot() {
 			recentRates: [44, 52, 61, 58, 72, 66, 79, 64, 71, 68.4],
 			activeTools: [],
 		},
-		gitStatus: { staged: 2, modified: 3, untracked: 1, ahead: 1, behind: 0, clean: false },
-		usingSubscription: false,
-		raceActive: true,
-		nowMs: Date.now(),
+		pendingCostUsd: 0,
+		nowMs: now,
 	};
 }
 
-test("Canvas encodes valid RGBA PNG with exact dimensions", () => {
+function decodePngPixels(pngBase64: string): Buffer {
+	const png = Buffer.from(pngBase64, "base64");
+	return inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+}
+
+function hexToRgb(hex: string) {
+	return {
+		r: Number.parseInt(hex.slice(1, 3), 16),
+		g: Number.parseInt(hex.slice(3, 5), 16),
+		b: Number.parseInt(hex.slice(5, 7), 16),
+	};
+}
+
+test("Canvas encodes valid RGBA PNG, covers identifier glyphs, and truncates strictly within maxPx", () => {
 	const canvas = new Canvas(160, 48);
-	canvas.fillRoundedRect(4, 4, 152, 40, 8, { r: 40, g: 40, b: 40 }, 1);
-	canvas.drawText("94.2%", 16, 12, 18, 2.2, { r: 250, g: 189, b: 47 }, 1);
+	canvas.fillRoundedRect(4, 4, 152, 40, 8, { r: 40, g: 40, b: 40 }, 0.65);
+	canvas.drawArc(24, 24, 12, 3, 0.75 * Math.PI, 1.2 * Math.PI, () => ({ r: 250, g: 189, b: 47 }));
+	canvas.drawText("94.2%", 48, 12, 18, 2.2, { r: 235, g: 219, b: 178 }, 1);
 	const png = canvas.toPngBuffer();
 	assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 	const dims = getPngDimensions(png.toString("base64"));
 	assert.deepEqual(dims, { widthPx: 160, heightPx: 48 });
+
+	// Every identifier character used by repo names, git branches, models, and telemetry has an explicit glyph
+	const requiredChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_/.:,+%$~·!?()[]@#*…↑↓—× ";
+	for (const ch of requiredChars) {
+		assert.equal(hasGlyph(ch), true, `Missing vector glyph for ${JSON.stringify(ch)}`);
+	}
+
+	const longLabel = "litellm/anthropic-claude-opus-4-7-very-long-branch-name-feature_123";
+	for (const maxPx of [0, 8, 24, 60, 120, 240, 600]) {
+		const fitted = Canvas.truncateText(longLabel, maxPx, 14, 0.13);
+		assert.ok(Canvas.measureText(fitted, 14, 0.13) <= maxPx + 1e-6, `Truncated text overflowed ${maxPx}px: ${fitted}`);
+	}
+});
+
+test("guardrail: hud.ts and index.ts contain zero hardcoded RGB or CSS color literals", () => {
+	const literalPatterns = [
+		/\{\s*r\s*:/,
+		/["']#[\da-fA-F]{3,8}["']/,
+		/\b(?:rgb|rgba|oklch|okhsl)\s*\(/i,
+	];
+	for (const file of ["hud.ts", "index.ts"]) {
+		const source = readFileSync(join(HERE, file), "utf8");
+		for (const pat of literalPatterns) {
+			assert.doesNotMatch(source, pat, `${file} must derive all colors from Theme tokens (matched ${pat})`);
+		}
+	}
 });
 
 test("parseGitPorcelain counts staged, modified, untracked, ahead, and behind", () => {
@@ -252,51 +365,166 @@ test("measureSession aggregates tokens, cache savings, and tool outcomes", () =>
 	assert.equal(formatDuration(1400), "1.4s");
 });
 
-test("renderHudCanvas preserves exact Kitty cell geometry across widths, modes, and themes", () => {
-	const cell = { widthPx: 10, heightPx: 20 };
+test("HUD typography scales proportionally with terminal cell height across font sizes and DPI", () => {
+	const sizes = [
+		{ cellH: 16, ss: 2 },
+		{ cellH: 20, ss: 2 },
+		{ cellH: 24, ss: 2 },
+		{ cellH: 36, ss: 2 },
+		{ cellH: 48, ss: 1 },
+	];
+	for (const { cellH, ss } of sizes) {
+		const t = computeHudTypography(cellH, ss);
+		assert.equal(t.cellH, cellH * ss);
+		assert.ok(Math.abs(t.em / t.cellH - TERMINAL_CAP_RATIO) < 1e-6);
+		// Primary HUD text matches terminal cap height; secondary & caption tiers stay strictly ordered and readable
+		assert.ok(t.heroH >= t.em * 0.9 && t.heroH <= t.em * 1.05);
+		assert.ok(t.bodyH >= t.em * 0.8 && t.bodyH < t.heroH);
+		assert.ok(t.metaH >= t.em * 0.7 && t.metaH < t.bodyH);
+		assert.ok(t.heroStroke >= t.bodyStroke && t.metaStroke >= 0.85 * ss);
+	}
+	// On-screen height (canvas height / ss) scales linearly 1:1 with terminal cell height
+	const small = computeHudTypography(16, 2);
+	const large = computeHudTypography(32, 2);
+	assert.ok(Math.abs(large.heroH / small.heroH - 2) < 1e-6);
+	assert.ok(Math.abs(large.bodyH / small.bodyH - 2) < 1e-6);
+	assert.ok(Math.abs(large.metaH / small.metaH - 2) < 1e-6);
+});
+
+test("Open Ribbon HUD renders deterministically across cell sizes, responsive breakpoints, ultrawides, and themes", () => {
 	const snap = makeSampleSnapshot();
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
-	setCellDimensions(cell);
-	for (const appearance of ["dark", "light"] as const) {
-		const theme = makeTheme(appearance);
-		for (const rows of [2, 3] as const) {
-			for (const [cols, expectedCards] of [
-				[140, 4],
-				[90, 3],
-				[60, 2],
-				[40, 1],
-			] as const) {
-				const rendered = renderHudCanvas(cols, rows, cell, theme, snap);
-				assert.equal(rendered.hits.length, expectedCards);
+
+	// Ultrawide 2x HiDPI sharpness guardrail (180 cols * 10px * 2 = 3600px)
+	const ultra = renderHudCanvas(180, { widthPx: 10, heightPx: 20 }, makeTheme("gruvbox-dark"), snap)!;
+	assert.equal(ultra.widthPx, 3600);
+	assert.equal(ultra.heightPx, 80);
+	assert.equal(ultra.rows, 2);
+	assert.equal(ultra.columns, 180);
+
+	// Byte-identical determinism
+	const ultraRepeat = renderHudCanvas(180, { widthPx: 10, heightPx: 20 }, makeTheme("gruvbox-dark"), snap)!;
+	assert.equal(ultra.pngBase64, ultraRepeat.pngBase64);
+
+	// Breakpoint coverage: 5 / 4 / 3 / 2 / 1 zones with non-overlapping monotonic hit ranges
+	const expectedZones: [number, string[]][] = [
+		[130, ["workspace", "context", "cache", "throughput", "session"]],
+		[90, ["workspace", "context", "cache", "session"]],
+		[60, ["workspace", "context", "cache"]],
+		[40, ["workspace", "context"]],
+		[24, ["workspace"]],
+	];
+
+	for (const cell of [
+		{ widthPx: 10, heightPx: 20 },
+		{ widthPx: 18, heightPx: 36 },
+		{ widthPx: 8, heightPx: 18 },
+	]) {
+		setCellDimensions(cell);
+		for (const kind of ["gruvbox-dark", "gruvbox-light", "system-dark", "system-light"] as const) {
+			const theme = makeTheme(kind);
+			for (const [cols, ids] of expectedZones) {
+				const rendered = renderHudCanvas(cols, cell, theme, snap)!;
+				assert.equal(rendered.rows, 2);
+				assert.equal(rendered.columns, cols);
+				assert.deepEqual(rendered.hits.map(({ id }) => id), ids);
+				for (let i = 0; i < rendered.hits.length; i++) {
+					const hit = rendered.hits[i]!;
+					assert.ok(hit.startCol < hit.endCol);
+					if (i > 0) assert.ok(hit.startCol >= rendered.hits[i - 1]!.endCol);
+				}
 				const dims = getPngDimensions(rendered.pngBase64);
 				assert.deepEqual(dims, { widthPx: rendered.widthPx, heightPx: rendered.heightPx });
-				const placed = renderImage(rendered.pngBase64, dims!, { maxWidthCells: cols, maxHeightCells: rows, moveCursor: false });
-				assert.ok(placed);
-				assert.equal(placed.columns, cols);
-				assert.equal(placed.rows, rows);
+				const placed = renderImage(rendered.pngBase64, dims!, {
+					maxWidthCells: rendered.columns,
+					maxHeightCells: rendered.rows,
+					moveCursor: false,
+				});
+				assert.equal(placed?.columns, rendered.columns);
+				assert.equal(placed?.rows, rendered.rows);
 			}
 		}
 	}
 });
 
-test("renderTextTelemetry fits within narrow and wide terminal widths", () => {
-	const theme = makeTheme("dark");
+test("palette and rendered pixels track Pi theme and terminal appearance, keeping background transparent", () => {
+	const cell = { widthPx: 10, heightPx: 20 };
 	const snap = makeSampleSnapshot();
-	for (const width of [24, 50, 80, 140]) {
-		const line = renderTextTelemetry(width, theme, snap);
-		assert.ok(visibleWidth(line) <= width, `width ${width} exceeded: ${visibleWidth(line)}`);
+	const gruvDark = makeTheme("gruvbox-dark");
+	const sysDark = makeTheme("system-dark");
+	const sysLight = makeTheme("system-light");
+
+	assert.notDeepEqual(buildPalette(gruvDark).accent, buildPalette(sysDark).accent);
+	assert.notDeepEqual(buildPalette(sysDark).text, buildPalette(sysLight).text);
+
+	const a = renderHudCanvas(120, cell, gruvDark, snap)!;
+	const b = renderHudCanvas(120, cell, sysDark, snap)!;
+	const c = renderHudCanvas(120, cell, sysLight, snap)!;
+	assert.notEqual(a.pngBase64, b.pngBase64);
+	assert.notEqual(b.pngBase64, c.pngBase64);
+
+	// Background remains predominantly transparent so terminal wallpaper/theme shows through
+	const pixels = decodePngPixels(b.pngBase64);
+	const stride = b.widthPx * 4 + 1;
+	let painted = 0;
+	for (let y = 0; y < b.heightPx; y++) {
+		for (let x = 0; x < b.widthPx; x++) {
+			if (pixels[y * stride + x * 4 + 4]! > 10) painted++;
+		}
 	}
+	const total = b.widthPx * b.heightPx;
+	assert.ok(painted > 0 && painted < total * 0.35, `HUD should stay predominantly transparent (${painted}/${total})`);
+
+	// Very long folder/branch/model names must truncate cleanly without bleeding past Zone 1 divider
+	const crowded = {
+		...snap,
+		workspace: {
+			...snap.workspace,
+			folder: "super-long-repository-directory-name-exceeding-zone",
+			branch: "feat/very-long-git-branch-name-with-many-segments",
+			modelLabel: "litellm/extremely-long-provider-and-model-identifier-v99",
+		},
+	};
+	const crowdedRendered = renderHudCanvas(110, cell, sysDark, crowded)!;
+	assert.equal(crowdedRendered.rows, 2);
+	assert.equal(crowdedRendered.columns, 110);
 });
 
-test("extension mounts Kitty HUD with reserved rows, falls back cleanly, and handles clicks", async () => {
+test("text fallback shows headline metrics, omits empty stats, and fits narrow widths", () => {
+	const theme = makeTheme("gruvbox-dark");
+	const snap = makeSampleSnapshot();
+	const wide = renderTextTelemetry(140, theme, snap);
+	assert.match(wide, /ctx .*47%\/200k/);
+	assert.match(wide, /cache 94% .*-?\$6\.39/);
+	assert.match(wide, /68\.4 tok\/s/);
+	assert.match(wide, /\$0\.428/);
+	for (let width = 1; width <= 140; width++) {
+		assert.ok(visibleWidth(renderTextTelemetry(width, theme, snap)) <= width);
+	}
+
+	const idle = {
+		...snap,
+		contextPercent: null,
+		metrics: { ...snap.metrics, cost: 0, totalTokens: 0, input: 0, output: 0, latestCacheHit: undefined, recentCacheHits: [], toolErrors: 0 },
+		live: { ...snap.live, lastTokPerSec: undefined, recentRates: [] },
+	};
+	assert.match(renderTextTelemetry(80, theme, idle), /ctx .*—/);
+	assert.doesNotMatch(renderTextTelemetry(80, theme, idle), /cache/);
+});
+
+test("extension renders unified 2-row HUD, tracks live theme switches, handles clicks, and respects image settings", async () => {
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
 	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
-	let installedFactory: ((tui: unknown, theme: Theme, data: unknown) => {
-		render(w: number): string[];
-		handleMouse?(ev: unknown): { handled?: boolean } | undefined;
-		dispose?(): void;
-	}) | undefined;
+	let installedFactory:
+		| ((tui: unknown, theme: Theme, data: unknown) => {
+				render(w: number): string[];
+				invalidate?(): void;
+				handleMouse?(ev: unknown): { handled?: boolean } | undefined;
+				dispose?(): void;
+		  })
+		| undefined;
 	const notices: string[] = [];
+	const settings = { compaction: { enabled: true }, terminal: { showImages: true }, images: { blockImages: false } };
 
 	const appended: { type: string; data: unknown }[] = [];
 	const pi = {
@@ -304,7 +532,7 @@ test("extension mounts Kitty HUD with reserved rows, falls back cleanly, and han
 		registerCommand: (name: string, def: { handler: (args: string, ctx: unknown) => Promise<void> }) =>
 			commands.set(name, def),
 		appendEntry: (type: string, data: unknown) => appended.push({ type, data }),
-		getSettings: () => ({ compaction: { enabled: true }, terminal: { showImages: true }, images: {} }),
+		getSettings: () => settings,
 		getThinkingLevel: () => "high",
 	};
 
@@ -320,11 +548,11 @@ test("extension mounts Kitty HUD with reserved rows, falls back cleanly, and han
 			getCwd: () => process.cwd(),
 			getSessionId: () => "s1",
 			getLeafId: () => "leaf1",
-						getSessionName: () => "revamp",
+			getSessionName: () => "revamp",
 			getEntries: () => [
 				{
 					type: "message",
-					timestamp: new Date().toISOString(),
+					timestamp: new Date(Date.now() - 5 * 60_000).toISOString(),
 					message: {
 						role: "assistant",
 						usage: { input: 2_000, output: 500, cacheRead: 18_000, cacheWrite: 0, cost: { total: 0.025 } },
@@ -350,32 +578,78 @@ test("extension mounts Kitty HUD with reserved rows, falls back cleanly, and han
 	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 	setCellDimensions({ widthPx: 10, heightPx: 20 });
 
+	let activeTheme = makeTheme("gruvbox-dark");
+	const themeProxy = new Proxy({} as Theme, {
+		get(_t, prop) {
+			return (activeTheme as unknown as Record<PropertyKey, unknown>)[prop];
+		},
+	});
+
 	handlers.get("session_start")?.({}, ctx);
 	assert.ok(installedFactory);
-	const component = installedFactory!({ requestRender() {} }, makeTheme("dark"), footerData);
+	const writes: string[] = [];
+	const mockTerminal = { rows: 40, write: (s: string) => writes.push(s) };
+	const hud = installedFactory!({ requestRender() {}, terminal: mockTerminal }, themeProxy, footerData);
 
-	const kittyLines = component.render(140);
-	assert.equal(kittyLines.length, 4); // 1 header + 1 image anchor + 2 empty reserved rows
-	assert.equal(kittyLines[0]!.includes("\x1b_G"), false);
-	assert.equal(kittyLines[1]!.includes("\x1b_G"), true);
-	assert.equal(kittyLines[2], "");
-	assert.equal(kittyLines[3], "");
+	const darkLines = hud.render(140);
+	assert.equal(darkLines.length, 2);
+	assert.match(darkLines[0]!, /\x1b_G/);
+	assert.equal(darkLines[1], "");
+	assert.deepEqual(hud.render(140), darkLines); // deterministic cache hit
+	assert.equal(writes.length, 0); // initial/steady renders do not duplicate TUI startup CSI 16 t
 
-	// Click card 0 (Context) on row 2
-	const clickResult = component.handleMouse?.({ type: "click", button: "left", x: 10, y: 2 });
-	assert.equal(clickResult?.handled, true);
-	assert.equal(notices.length, 1);
-	assert.match(notices[0]!, /^Context:/);
+	// Viewport resize (e.g. live font-size zoom) re-queries terminal cell pixel dimensions
+	hud.render(110);
+	assert.deepEqual(writes, ["\x1b[16t"]);
+	setCellDimensions({ widthPx: 14, heightPx: 28 });
+	const zoomedLines = hud.render(110);
+	assert.match(zoomedLines[0]!, /\x1b_G/);
+	setCellDimensions({ widthPx: 10, heightPx: 20 });
 
-	// Fallback when Kitty graphics are unavailable
+	// Switching Pi/terminal theme immediately re-renders with new theme colors
+	activeTheme = makeTheme("system-light");
+	const lightLines = hud.render(140);
+	assert.notEqual(lightLines[0], darkLines[0]);
+
+	// Clicking workspace zone opens full details; clicking context zone opens focused context details
+	assert.equal(hud.handleMouse?.({ type: "click", button: "left", x: 2, y: 0 })?.handled, true);
+	assert.match(notices.at(-1)!, /main[\s\S]*Context:[\s\S]*Session:/);
+	assert.equal(hud.handleMouse?.({ type: "click", button: "left", x: 40, y: 1 })?.handled, true);
+	assert.match(notices.at(-1)!, /^Context:/);
+
+	// Respects image blocking settings, narrow widths, and non-Kitty terminals
+	settings.terminal.showImages = false;
+	assert.doesNotMatch(hud.render(120)[1]!, /\x1b_G/);
+	settings.terminal.showImages = true;
+	settings.images.blockImages = true;
+	assert.doesNotMatch(hud.render(120)[1]!, /\x1b_G/);
+	settings.images.blockImages = false;
+	assert.doesNotMatch(hud.render(19)[1]!, /\x1b_G/);
 	setCapabilities({ images: null, trueColor: true, hyperlinks: false });
-	const fallbackLines = component.render(120);
-	assert.equal(fallbackLines.length, 2);
-	assert.equal(fallbackLines[1]!.includes("\x1b_G"), false);
-	assert.ok(visibleWidth(fallbackLines[0]!) <= 120);
-	assert.ok(visibleWidth(fallbackLines[1]!) <= 120);
+	for (let width = 1; width <= 120; width++) {
+		const lines = hud.render(width);
+		assert.equal(lines.length, 2);
+		assert.ok(lines.every((line) => !line.includes("\x1b_G") && visibleWidth(line) <= width));
+	}
+	assert.equal(hud.handleMouse?.({ type: "click", button: "left", x: 2, y: 0 }), undefined);
+	hud.dispose?.();
 
-	// Captures LiteLLM SSE usage.cost when message.usage.cost.total is 0, without double-counting billed providers
+	// Command mode switching (including legacy aliases)
+	setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+	await commands.get("status-bar")!.handler("text", ctx);
+	const txt = installedFactory!({ requestRender() {} }, themeProxy, footerData);
+	assert.doesNotMatch(txt.render(120)[1]!, /\x1b_G/);
+	txt.dispose?.();
+
+	await commands.get("status-bar")!.handler("v2", ctx);
+	const back = installedFactory!({ requestRender() {} }, themeProxy, footerData);
+	assert.match(back.render(120)[0]!, /\x1b_G/);
+	back.dispose?.();
+
+	await commands.get("status-bar")!.handler("native", ctx);
+	assert.equal(installedFactory, undefined);
+
+	// Captures LiteLLM SSE usage.cost without double-counting billed providers
 	handlers.get("after_provider_response")?.({ status: 200, headers: { "x-litellm-response-cost": "0.0" } }, ctx);
 	handlers.get("message_start")?.({ message: { role: "assistant" } }, ctx);
 	handlers.get("provider_stream_event")?.(
@@ -387,13 +661,11 @@ test("extension mounts Kitty HUD with reserved rows, falls back cleanly, and han
 	assert.equal(appended[0]!.type, COST_ENTRY_TYPE);
 	assert.equal((appended[0]!.data as { cost: number }).cost, 0.0123);
 
-	// Does not double-count when message.usage.cost.total is already > 0
 	handlers.get("after_provider_response")?.({ status: 200, headers: { "x-litellm-response-cost": "0.02" } }, ctx);
 	handlers.get("message_start")?.({ message: { role: "assistant" } }, ctx);
 	handlers.get("message_end")?.({ message: { role: "assistant", usage: { output: 100, cost: { total: 0.02 } } } }, ctx);
 	assert.equal(appended.length, 1);
 
-	component.dispose?.();
 	handlers.get("session_shutdown")?.({}, ctx);
 });
 
@@ -422,4 +694,59 @@ test("extractStreamCost, extractHeaderCost, and persisted cost entries", () => {
 	);
 	assert.equal(metrics.totalTokens, 10_200);
 	assert.ok(Math.abs(metrics.cost - 0.0185) < 1e-9);
+});
+
+test("optional DUMP_FOOTER_PREVIEWS renders composite PNG inspection sheets", () => {
+	const outDir = process.env.DUMP_FOOTER_PREVIEWS;
+	if (!outDir) return;
+	mkdirSync(outDir, { recursive: true });
+	const cell = { widthPx: 10, heightPx: 20 };
+	const base = makeSampleSnapshot();
+
+	for (const kind of ["gruvbox-dark", "gruvbox-light", "system-dark", "system-light"] as const) {
+		const theme = makeTheme(kind);
+		const bg = hexToRgb(THEME_BG[kind]);
+		const labelRgb = hexToRgb(theme.appearance === "dark" ? "#aaaaaa" : "#555555");
+		const cases = [
+			{ label: `${kind} · 180 cols (idle)`, cols: 180, snap: base },
+			{
+				label: `${kind} · 140 cols (active tool)`,
+				cols: 140,
+				snap: {
+					...base,
+					workspace: { ...base.workspace, status: { text: "bash", active: true } },
+					live: { ...base.live, activeTools: [{ id: "1", name: "bash", startedAt: base.nowMs - 3200 }] },
+				},
+			},
+			{ label: `${kind} · 110 cols (compact 5-zone)`, cols: 110, snap: base },
+			{
+				label: `${kind} · 90 cols (4-zone)`,
+				cols: 90,
+				snap: { ...base, workspace: { ...base.workspace, modelLabel: "gemini-4-neon" } },
+			},
+		];
+		const rendered = cases.map((c) => ({ ...c, r: renderHudCanvas(c.cols, cell, theme, c.snap)! }));
+		const sheetW = Math.max(...rendered.map((x) => x.r.widthPx)) + 40;
+		const labelH = 34;
+		const sheetH = rendered.reduce((acc, x) => acc + x.r.heightPx + labelH + 24, 24);
+		const sheet = new Canvas(sheetW, sheetH);
+		sheet.fillRoundedRect(0, 0, sheetW, sheetH, 0, bg, 1);
+
+		let yOff = 20;
+		for (const { label, r } of rendered) {
+			sheet.drawText(label, 20, yOff, 16, 2, labelRgb, 0.9, 0.14);
+			yOff += labelH;
+			const src = decodePngPixels(r.pngBase64);
+			const stride = r.widthPx * 4 + 1;
+			for (let y = 0; y < r.heightPx; y++) {
+				for (let x = 0; x < r.widthPx; x++) {
+					const i = y * stride + 1 + x * 4;
+					const a = src[i + 3]! / 255;
+					if (a > 0) sheet.blend(20 + x, yOff + y, src[i]!, src[i + 1]!, src[i + 2]!, a);
+				}
+			}
+			yOff += r.heightPx + 24;
+		}
+		writeFileSync(join(outDir, `${kind}.png`), sheet.toPngBuffer());
+	}
 });

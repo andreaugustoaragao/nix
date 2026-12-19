@@ -11,11 +11,13 @@
   inputs,
   lib,
   pkgs,
+  isWorkstation ? false,
   useTyler ? false,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
+  enablePairing = isLinux && isWorkstation && useTyler;
   tylerPkg = if isLinux then inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler else null;
 
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
@@ -38,6 +40,46 @@ let
       }
     else
       null;
+
+  # Keep the registered connection separate from the general browser tools.
+  # Only the registration ID appears in the individual client's configuration.
+  vaultMcp = pkgs.writeShellApplication {
+    name = "tyler-vault-mcp";
+    runtimeInputs = [ (import ../desktop/tyler-task-window.nix { inherit pkgs; }) ];
+    text = ''
+      if [[ $# != 1 || ! "$1" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+        echo "Pair this client with tyler-vault-pair first." >&2
+        exit 2
+      fi
+      exec ${tylerPkg}/bin/tyler-mcp --profile automation-personal \
+        --registration "$1" --auto-spawn --background
+    '';
+  };
+
+  vaultConfigure = pkgs.writeShellApplication {
+    name = "tyler-vault-configure";
+    text = ''
+      exec ${lib.getExe python} ${./shared-vault-configure.py} "$@"
+    '';
+  };
+  vaultPair = pkgs.buildGoModule {
+    pname = "tyler-vault-pair";
+    version = "0.1.0";
+    src = ../../pkgs/tyler-vault-pair;
+    vendorHash = null;
+    doCheck = true;
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postFixup = ''
+      wrapProgram "$out/bin/tyler-vault-pair" \
+        --prefix PATH : ${
+          lib.makeBinPath [
+            vaultConfigure
+            pkgs.zenity
+          ]
+        }
+    '';
+    meta.mainProgram = "tyler-vault-pair";
+  };
 
   tomlFormat = pkgs.formats.toml { };
   minimalAutomationConfig = tomlFormat.generate "tyler-automation-config.toml" {
@@ -127,24 +169,28 @@ let
   configureCmd = "${lib.getExe python} ${./shared-vault-configure.py} --manifest ${mcpManifest} --state-directory ${lib.escapeShellArg stateDir}";
 in
 {
-  home.packages = lib.optionals isLinux [
-    tylerPkg
-    tylerBrowserMcp
-  ];
+  home.packages =
+    lib.optionals isLinux [
+      tylerPkg
+      tylerBrowserMcp
+    ]
+    ++ lib.optionals enablePairing [ vaultPair ];
 
-  home.file = {
-    ".agents/skills/tyler-browser" = {
-      source = skillSource;
-      force = true;
+  home.file =
+    lib.optionalAttrs isLinux {
+      ".agents/skills/tyler-browser" = {
+        source = skillSource;
+        force = true;
+      };
+      ".cursor/skills/tyler-browser" = {
+        source = skillSource;
+        force = true;
+      };
+      ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
+    }
+    // lib.optionalAttrs enablePairing {
+      ".local/bin/tyler-vault-mcp".source = lib.getExe vaultMcp;
     };
-    ".cursor/skills/tyler-browser" = {
-      source = skillSource;
-      force = true;
-    };
-  }
-  // lib.optionalAttrs isLinux {
-    ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
-  };
 
   # Ensure headless Linux agent workers (where `useTyler = false`) still have
   # `agent.sock` + idle shutdown enabled for on-demand `--profile=automation`.

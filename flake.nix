@@ -1162,39 +1162,40 @@
           '';
           pi-extensions =
             pkgs.runCommand "check-pi-extensions"
-              {
-                nativeBuildInputs = [
-                  pkgs.nodejs_26
-                  pkgs.typescript
-                  pkgs.python3
-                ];
-                PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
-                PI_MANAGED_EXTENSIONS = piManagedExtensions;
-              }
+              (
+                {
+                  nativeBuildInputs = [
+                    pkgs.nodejs_26
+                    pkgs.typescript
+                    pkgs.python3
+                  ];
+                  PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
+                  PI_MANAGED_EXTENSIONS = piManagedExtensions;
+                }
+                // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+                  PI_ELEVATE_ASKPASS_BIN = "${pkgs.callPackage ./pkgs/pi-elevate { }}/bin/pi-elevate-askpass";
+                }
+              )
               ''
-                python3 - ${self.outPath}/home/cli/tsconfig.json ${self.outPath}/home/cli "$PI_MANAGED_EXTENSIONS" "$PI_EXTENSION_NODE_MODULES" <<'PYTHON'
-                import copy, json, pathlib, sys
+                python3 - ${self.outPath}/home/cli/tsconfig.json ${self.outPath}/home/cli "$PI_EXTENSION_NODE_MODULES" <<'PYTHON'
+                import json, pathlib, sys
                 base = json.loads(pathlib.Path(sys.argv[1]).read_text())
-                src_dir, managed_dir, node_modules = sys.argv[2:5]
+                src_dir, node_modules = sys.argv[2:4]
                 base["compilerOptions"]["paths"] = {
                     "typebox/value": [f"{node_modules}/typebox/build/value/index.d.mts"],
                     "*": [f"{node_modules}/*"],
                 }
                 base["compilerOptions"]["typeRoots"] = [f"{node_modules}/@types"]
-                src_cfg = copy.deepcopy(base)
-                src_cfg["files"] = [f"{src_dir}/{f}" for f in base["files"]]
-                pathlib.Path("tsconfig.source.json").write_text(json.dumps(src_cfg))
-                rendered_cfg = copy.deepcopy(base)
-                rendered_cfg["files"] = [str(p) for p in pathlib.Path(managed_dir).glob("*.ts")]
-                pathlib.Path("tsconfig.rendered.json").write_text(json.dumps(rendered_cfg))
+                base["files"] = [f"{src_dir}/{f}" for f in base["files"]]
+                pathlib.Path("tsconfig.source.json").write_text(json.dumps(base))
                 PYTHON
                 tsc -p tsconfig.source.json --noEmit
-                tsc -p tsconfig.rendered.json --noEmit
+                tsc -p "$PI_MANAGED_EXTENSIONS/tsconfig.json" --noEmit
                 node --input-type=module - "$PI_EXTENSION_NODE_MODULES" "$PI_MANAGED_EXTENSIONS" <<'JS'
                 import assert from "node:assert/strict";
                 import cp from "node:child_process";
                 import { syncBuiltinESMExports } from "node:module";
-                import { mkdir, symlink, realpath } from "node:fs/promises";
+                import { mkdir, readdir, symlink, realpath } from "node:fs/promises";
                 import { join } from "node:path";
                 import { pathToFileURL } from "node:url";
                 const [modules, bundle] = process.argv.slice(2);
@@ -1204,7 +1205,10 @@
                 syncBuiltinESMExports();
                 try {
                   const { loadExtensions } = await import(pathToFileURL(join(modules, "@earendil-works/pi-coding-agent/dist/core/extensions/loader.js")));
-                  const names = ["lsp", "mcp-nixos"];
+                  const names = (await readdir(bundle))
+                    .filter(entry => entry.endsWith(".ts"))
+                    .map(entry => entry.slice(0, -3))
+                    .sort();
                   await mkdir("ext-links");
                   const paths = [];
                   for (const name of names) {
@@ -1214,15 +1218,18 @@
                   }
                   const result = await loadExtensions(paths, process.cwd());
                   assert.deepEqual(result.errors, []);
+                  assert.equal(result.extensions.length, names.length);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["lsp", "nixos"]);
+                  assert.deepEqual(tools, ["ast_edit", "ast_grep", "context7", "lsp", "nixos"]);
                   assert.equal(spawns, 0);
-                  console.log(JSON.stringify({ check: "A3b", bundle, registered: ["lsp", "nixos"], spawns }));
+                  console.log(JSON.stringify({ check: "A3b", bundle, loaded: names, registered: tools, spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tool-ergonomics.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts
                 touch "$out"
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;
@@ -1260,19 +1267,6 @@
           email-send = inputs.google-ws-tools.checks.${system}.email-send;
           chat-send-worker = inputs.google-ws-tools.checks.${system}.chat-send-worker;
           gws = inputs.google-ws-tools.checks.${system}.gws;
-          repo-sync =
-            pkgs.runCommand "check-repo-sync"
-              {
-                nativeBuildInputs = [
-                  pkgs.python3
-                  pkgs.git
-                ];
-              }
-              ''
-                export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/cli/repo-sync.test.py
-                touch "$out"
-              '';
           noctalia-nix-rebuild =
             pkgs.runCommand "check-noctalia-nix-rebuild"
               {
@@ -1430,6 +1424,7 @@
             vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
             workerHome = self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao;
+            darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           };
           workstation-jobs =
             pkgs.runCommand "check-workstation-jobs"
@@ -2106,6 +2101,9 @@
                 pkgs.runCommand "check-server-no-private-ssh" { } ''touch "$out"''
               )
             );
+        }
+        // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          pi-elevate-askpass = pkgs.callPackage ./pkgs/pi-elevate { };
         }
       );
     };

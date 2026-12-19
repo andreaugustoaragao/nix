@@ -62,7 +62,7 @@ export default function (pi: ExtensionAPI) {
 	const stopClock = () => { if (tick) clearInterval(tick); tick = undefined; };
 	const clock = () => {
 		if (!mounted || started === undefined) return stopClock();
-		if (!tick) { tick = setInterval(() => redraw?.(), 160); tick.unref(); }
+		if (!tick) { tick = setInterval(() => redraw?.(), 80); tick.unref(); }
 	};
 	function refresh(ctx: ExtensionContext) {
 		if (ctx.mode !== "tui") return;

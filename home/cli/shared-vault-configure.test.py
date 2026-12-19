@@ -45,6 +45,41 @@ class RegistrationTests(unittest.TestCase):
     def owned(self):
         return self.state / f"{self.client['kind']}.json"
 
+    def test_tyler_vault_registration_is_bound_to_one_client(self):
+        path = self.root / "manifest.json"
+        clients = []
+        for kind, token in zip(("codex", "pi", "omp"), "abc"):
+            target = self.root / kind
+            target.write_text('[mcp_servers.tyler]\ncommand="qa"\n' if kind == "codex"
+                              else '{"mcpServers":{"tyler":{"command":"qa"}}}')
+            clients.append({"kind": kind, "target": str(target),
+                            "desired": {"command": "/bin/tyler-vault-mcp", "args": [token * 43]}})
+
+        def run(mode):
+            path.write_text(json.dumps({"version": 1, "name": "tyler_vault", "clients": clients}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                return configure.run(argparse.Namespace(manifest=path, state_directory=self.state,
+                                                        prepare=mode == "prepare", apply=mode == "apply"))
+
+        for mode in ("prepare", "apply", "check"):
+            self.assertEqual(run(mode), 0)
+        for client in clients:
+            doc = configure.decode(configure.snapshot(Path(client["target"])), client["kind"])
+            self.assertEqual(configure.entry(doc, client["kind"], "tyler"), {"command": "qa"})
+            self.assertEqual(configure.entry(doc, client["kind"], "tyler_vault"), client["desired"])
+        originals = [Path(c["target"]).read_bytes() for c in clients]
+        for ids in ("ddd", "bac", "acb"):
+            for client, token in zip(clients, ids):
+                client["desired"]["args"] = [token * 43]
+            for mode in ("prepare", "apply"):
+                with self.assertRaisesRegex(configure.Conflict, "registration-already-assigned"):
+                    run(mode)
+            self.assertEqual(originals, [Path(c["target"]).read_bytes() for c in clients])
+        for client, token in zip(clients, "dbc"):
+            client["desired"]["args"] = [token * 43]
+        self.assertEqual(run("apply"), 0)
+        self.assertEqual(run("check"), 0)
+
     def test_all_mutable_native_formats_preserve_other_configuration(self):
         for kind in ("codex", "claude", "cursor", "pi"):
             with self.subTest(kind=kind):

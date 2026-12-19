@@ -2,20 +2,35 @@
   lib,
   pkgs,
   hostName,
+  unstable-pkgs,
+  osConfig ? { },
   isServer ? false,
   isCloudAgent ? false,
   ...
 }:
+let
+  caBundle = osConfig.security.pki.caBundle or "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+  mcpNixos = pkgs.writeShellApplication {
+    name = "mcp-nixos";
+    text = ''
+      if [ "''${NIX_SSL_CERT_FILE+x}" != x ]; then
+        export NIX_SSL_CERT_FILE=${lib.escapeShellArg (toString caBundle)}
+      fi
+      exec ${lib.getExe pkgs.mcp-nixos} "$@"
+    '';
+  };
+in
 {
   imports = [
-    ./agent-binaries.nix
     ./codex.nix
     ./pi.nix
+    ./omp.nix
     ./cursor.nix
     ./tyler-browser.nix
     ./vault-v2-clients.nix
     ./herdr.nix
     ./herdr-preview.nix
+    ./rex.nix
     ./agent-terminals.nix
     ./agent-projects.nix
     ./herdr-helpers.nix
@@ -28,8 +43,30 @@
     ./modern-web-guidance.nix
     ./avaya-infinity-video.nix
   ];
-  config.my.vaultV2Clients.configureScript = lib.mkDefault ./shared-vault-configure.py;
+  config = {
+    my.vaultV2Clients.configureScript = lib.mkDefault ./shared-vault-configure.py;
+    my.agentHarness.mcpNixos = mcpNixos;
+    home.packages = [
+      mcpNixos
+    ]
+    ++
+      lib.optionals
+        (builtins.elem hostName [
+          "workstation"
+          "mac-work"
+        ])
+        [
+          unstable-pkgs.antigravity-cli
+          unstable-pkgs.antigravity-acp
+        ]
+    ++ lib.optional (hostName == "workstation") unstable-pkgs.muse-code;
+  };
   options.my.agentHarness = {
+    mcpNixos = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = "Shared mcp-nixos launcher with the host CA bundle as its default.";
+    };
     grokBuild.enable = lib.mkEnableOption "the Grok Build terminal agent" // {
       default = builtins.elem hostName [
         "workstation"
@@ -55,6 +92,16 @@
       inherit (pkgs.formats.json { }) type;
       readOnly = true;
       description = "Actual managed Cursor hooks used by compatibility checks.";
+    };
+    cursorMcp = lib.mkOption {
+      inherit (pkgs.formats.json { }) type;
+      readOnly = true;
+      description = "Managed Cursor/Grok MCP server map used by parity checks.";
+    };
+    ompMcp = lib.mkOption {
+      inherit (pkgs.formats.json { }) type;
+      readOnly = true;
+      description = "Managed OMP MCP server map used by parity checks.";
     };
   };
 }

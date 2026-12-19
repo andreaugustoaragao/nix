@@ -3,17 +3,52 @@ name: nix-apply
 description: Apply this Nix repository's configuration to the current NixOS or macOS (nix-darwin) desktop host, using a native GUI authentication dialog for privileged activation. Use when the user asks to apply, rebuild, or switch the system with graphical authentication.
 ---
 
-# Apply Nix with GUI authentication
+# Apply Nix with interactive authentication
 
-Select the installed helper for the current OS:
+Select the activation flow for the current OS and host harness:
 
-- **NixOS (`Linux`):** `noctalia-nix-rebuild` — builds as the normal user, then
-  uses Polkit (`pkexec --disable-internal-agent`) to activate the exact built
-  closure via a transient `systemd --user` unit.
+- **Linux inside an interactive Pi TUI (when the `elevate` tool is available):**
+  prefer in-Pi activation — build the host closure strictly unprivileged as the
+  normal user, verify `tmp.mount` parity, and activate that exact immutable
+  closure via the `elevate` tool (`nixos-rebuild switch --store-path <closure>
+  --no-reexec`). Users can also invoke `/nix-apply` directly in Pi. No external
+  Polkit window steals focus, and it works over SSH/Rex/Herdr as well as local
+  Wayland.
+- **Linux outside Pi or when `elevate` is unavailable (`noctalia-nix-rebuild`):**
+  builds as the normal user, then uses Polkit (`pkexec --disable-internal-agent`)
+  to activate the exact built closure via a transient `systemd --user` unit.
 - **macOS / nix-darwin (`Darwin`):** `darwin-nix-rebuild` — builds as the normal
   user, then invokes macOS's native SecurityAgent GUI dialog (`osascript`
   `with administrator privileges`, supporting Touch ID / password) to activate
   the exact built closure via an immutable Nix-store activator.
+
+## In-Pi Linux flow (preferred when `elevate` tool is available)
+
+1. Reuse passing checks from the current task; run any missing project-required
+   checks before building. Stage intended new flake files; never commit, stash,
+   or reset anything unless asked.
+2. Build the host toplevel closure strictly unprivileged:
+
+   ```sh
+   mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/pi-nix-apply"
+   nix build --json --no-write-lock-file --print-build-logs \
+     --out-link "${XDG_STATE_HOME:-$HOME/.local/state}/pi-nix-apply/result" \
+     ".#nixosConfigurations.$(hostname).config.system.build.toplevel"
+   ```
+
+   Validate that JSON stdout returns **one** `/nix/store/<32-chars>-nixos-system-<host>-...`
+   closure, and refuse live activation if `/run/current-system/etc/systemd/system/tmp.mount`
+   presence differs from `<closure>/etc/systemd/system/tmp.mount`.
+3. Call the `elevate` tool with:
+   - `argv`: `["/run/current-system/sw/bin/nixos-rebuild", "switch", "--store-path", "<closure>", "--no-reexec"]`
+   - `reason`: `"Activate built NixOS closure for <host>"`
+   The user reviews the exact store path and authenticates via PAM in Pi's
+   masked modal overlay (or presses `Esc` to cancel). Never collect passwords in
+   chat, use `sudo -S`, or add passwordless rules.
+4. Verify `readlink -f /run/current-system` equals `<closure>` and check changed
+   installed files/services before reporting changes as applied.
+
+## Desktop helper flow (`noctalia-nix-rebuild` / `darwin-nix-rebuild`)
 
 Both helpers run independently of the agent and desktop shell so activation can
 restart services without losing the rebuild job.

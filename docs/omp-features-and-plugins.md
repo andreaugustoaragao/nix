@@ -225,15 +225,15 @@ v19.x highlights from [v19.0.0 release](https://github.com/can1357/oh-my-pi/rele
 
 | Area | This workstation (`home/cli/omp.nix`) | Notable upstream capability left unused or default-off here |
 | --- | --- | --- |
-| **Version** | Binary [v19.0.1](https://github.com/can1357/oh-my-pi/releases/tag/v19.0.1) via [`pkgs/omp.nix`](../pkgs/omp.nix) | Upstream latest on npm/GitHub was **v19.1.1** at research time |
+| **Version** | Pinned in [`pkgs/omp.nix`](../pkgs/omp.nix) | — |
 | **Model roles** | Rich `modelRoles` (Gemini, GPT, Cursor Composer, web search roles) + `retry.fallbackChains` | Many OAuth providers available via `/login` but not pre-wired here ([`docs/providers.md`](https://github.com/can1357/oh-my-pi/blob/main/docs/providers.md)) |
 | **Advisor** | `advisor.enabled: true` | Matches high-value README feature ([README §06](https://github.com/can1357/oh-my-pi/blob/main/README.md)) |
 | **Subagents / task** | `task.perCallModel: on`, `task.agentModelOverrides`, `display.subagentLivePreview: true` | Agent Hub (`Alt+A`) always available; worktree-isolated tasks optional upstream |
 | **Editing intelligence** | `astGrep.enabled`, `lsp.diagnosticsOnEdit`, `bashInterceptor`, `bash.gitGuard` | `debug` (DAP), `security_scan`, `generate_image`, `tts` still setting-gated off by default globally ([README tools section](https://github.com/can1357/oh-my-pi/blob/main/README.md)) |
 | **GitHub tool** | `github.enabled: true` | — |
 | **Skills** | Custom dirs: `~/.agents/skills/pocock`, pstack paths | No marketplace plugins configured in nix; Claude marketplace not pre-added |
-| **MCP** | `nixos` (stdio), `context7` (http), optional `atlassian` | Other community MCPs left to user `mcp.json` |
-| **Memory** | Not set in managed `desiredConfig` (defaults to **off** per [`docs/memory.md`](https://github.com/can1357/oh-my-pi/blob/main/docs/memory.md)) | `memory.backend: local` / Mnemopi / Hindsight / `learn` pipelines available |
+| **MCP** | `nixos` (stdio), `context7` (http), Linux `tyler`, optional `atlassian` | Other community MCPs left to user `mcp.json` |
+| **Memory** | Explicitly off (`memory.backend = "off"`) | `memory.backend: local` / Mnemopi / Hindsight / `learn` pipelines available |
 | **TUI** | `tui.vimMode: true`, Gruvbox custom themes when `appearance.isGruvbox` | `omp stats` dashboard not invoked from nix |
 | **Context** | Managed `AGENTS.md` / `RULES.md` under `~/.omp/agent/` | Project `.omp/AGENTS.md` per-repo still user responsibility ([`docs/context-files.md`](https://github.com/can1357/oh-my-pi/blob/main/docs/context-files.md)) |
 | **Browser relay** | Not configured in nix | `omp browser-relay install` + `browser.relay` for logged-in Chrome ([browser-relay README](https://github.com/can1357/oh-my-pi/blob/main/packages/browser-relay/README.md)) |

@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -330,7 +331,7 @@ def reconcile(client, name, state_directory, mode="check"):
 def manifest(path):
     value = decode(snapshot(path, generated=True), "json")
     if (set(value) != {"version", "name", "clients"} or type(value["version"]) is not int
-            or value["version"] != 1 or value["name"] not in ("shared-vault", "ai-task-scheduler", "tyler", "atlassian")
+            or value["version"] != 1 or value["name"] not in ("shared-vault", "ai-task-scheduler", "tyler", "tyler_vault", "atlassian")
             or not isinstance(value["clients"], list)):
         raise Conflict("invalid-manifest")
     seen = set()
@@ -355,6 +356,26 @@ def manifest(path):
     return value
 
 
+def check_tyler_pairing(clients, state_directory):
+    # A failed write can leave either side of a journal active. Check all
+    # clients under the same lock before publishing any change.
+    if {client["kind"] for client in clients} != {"codex", "pi", "omp"}:
+        raise Conflict("incomplete-tyler-pairing")
+    owners = {}
+    for client in clients:
+        kind = client["kind"]
+        previous = ownership(snapshot(state_directory / f"{kind}.json"), client, "tyler_vault")
+        for server in [client["desired"], *(previous["managed"] if previous else [])]:
+            if server is None:
+                continue
+            args = server.get("args")
+            if (not isinstance(args, list) or len(args) != 1 or not isinstance(args[0], str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{43}", args[0])):
+                raise Conflict("invalid-tyler-registration")
+            if owners.setdefault(args[0], kind) != kind:
+                raise Conflict("registration-already-assigned")
+
+
 def run(args):
     desired = manifest(args.manifest)
     mode = "apply" if args.apply else "prepare" if args.prepare else "check"
@@ -369,6 +390,8 @@ def run(args):
                 raise Conflict("unsafe-lock")
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         activation(args.state_directory)
+        if desired["name"] == "tyler_vault":
+            check_tyler_pairing(desired["clients"], args.state_directory)
         results = []
         for client in desired["clients"]:
             try:

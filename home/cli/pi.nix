@@ -3,7 +3,6 @@
   lib,
   pkgs,
   personalOnly,
-  osConfig ? { },
   isServer ? false,
   isCloudAgent ? false,
   appearance,
@@ -16,16 +15,21 @@ let
   # ast-grep, ast-edit. Vendored from oh-my-pi (MIT, Can Boluk) under
   # home/cli/pi-rs/ and evolved independently. Builds natively on
   # x86_64-linux, aarch64-linux, and aarch64-darwin.
-  agents = pkgs.callPackage ../../pkgs/agent-binaries { };
-  piRs = pkgs.callPackage ../../home/cli/pi-rs { };
+  inherit (pkgs.stdenv.hostPlatform) isLinux;
+  inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
+  piRs = pkgs.callPackage ./pi-rs { };
+  piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
-  mcpNixosCaBundle = osConfig.security.pki.caBundle or "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-  mcpNixos = pkgs.writeShellScriptBin "mcp-nixos" ''
-    if [ "''${NIX_SSL_CERT_FILE+x}" != x ]; then
-      export NIX_SSL_CERT_FILE=${lib.escapeShellArg (toString mcpNixosCaBundle)}
-    fi
-    exec ${lib.getExe pkgs.mcp-nixos} "$@"
-  '';
+  localModels = config.services.piModels.providers.llama-cpp.models or [ ];
+  localModel = if localModels == [ ] then "" else "llama-cpp/${(builtins.head localModels).id}";
+  piTask = pkgs.writeShellApplication {
+    name = "pi-task";
+    text =
+      builtins.replaceStrings
+        [ "@pi@" "@local-model@" ]
+        [ (lib.escapeShellArg "${pi}/bin/pi") (lib.escapeShellArg localModel) ]
+        (builtins.readFile ./pi-task.sh);
+  };
 
   # Pi 1.5's strict theme schema; the setting selects light/dark in that order.
   gruvboxTheme =
@@ -503,26 +507,36 @@ let
     )
   );
 
+  # Keep extensions and their relative imports co-located after Pi resolves
+  # Home Manager symlinks. The same registry drives copying, TS checks and links.
+  managedSources = {
+    "ast-edit.ts" = astEditExtension;
+    "ast-grep.ts" = astGrepExtension;
+    "codemode-ui.ts" = ./pi-extensions/codemode-ui.ts;
+    "context7.ts" = context7Extension;
+    "lib/lifecycle.ts" = ./pi-extensions/lib/lifecycle.ts;
+    "lib/tool-frame.ts" = ./pi-extensions/lib/tool-frame.ts;
+    "lsp.ts" = lspExtension;
+    "mcp-nixos.ts" = ./pi-extensions/mcp-nixos.ts;
+    "minimal-ui.ts" = ./pi-extensions/minimal-ui.ts;
+    "pi-rs-rewrite.ts" = piRsRewriteExtension;
+    "tool-ergonomics.ts" = ./pi-extensions/tool-ergonomics.ts;
+  };
+  enabledSources =
+    if config.my.agentHarness.piMinimalUi.enable then
+      managedSources
+    else
+      removeAttrs managedSources [ "minimal-ui.ts" ];
   piManagedTsconfig = pkgs.writeText "pi-managed-tsconfig.json" (
     builtins.toJSON (
       lib.recursiveUpdate (builtins.fromJSON (builtins.readFile ./tsconfig.json)) {
-        files = [
-          "lsp.ts"
-          "mcp-nixos.ts"
-          "context7.ts"
-          "ast-grep.ts"
-          "ast-edit.ts"
-          "pi-rs-rewrite.ts"
-          "codemode-ui.ts"
-          "lib/lifecycle.ts"
-        ]
-        ++ lib.optionals config.my.agentHarness.piMinimalUi.enable [ "minimal-ui.ts" ];
+        files = builtins.attrNames enabledSources;
         compilerOptions = {
           paths = {
-            "typebox/value" = [ "${agents.pi}/lib/node_modules/typebox/build/value/index.d.mts" ];
-            "*" = [ "${agents.pi}/lib/node_modules/*" ];
+            "typebox/value" = [ "${pi}/lib/node_modules/typebox/build/value/index.d.mts" ];
+            "*" = [ "${pi}/lib/node_modules/*" ];
           };
-          typeRoots = [ "${agents.pi}/lib/node_modules/@types" ];
+          typeRoots = [ "${pi}/lib/node_modules/@types" ];
         };
       }
     )
@@ -530,33 +544,16 @@ let
   piManagedExtensions = pkgs.runCommand "pi-managed-extensions" { } ''
     mkdir -p "$out/lib"
     cp ${piManagedTsconfig} "$out/tsconfig.json"
-    cp ${./pi-extensions/lib/lifecycle.ts} "$out/lib/lifecycle.ts"
-    cp ${./pi-extensions/lib/tool-frame.ts} "$out/lib/tool-frame.ts"
-    cp ${./pi-extensions/mcp-nixos.ts} "$out/mcp-nixos.ts"
-    cp ${context7Extension} "$out/context7.ts"
-    substitute ${./pi-extensions/codemode-ui.ts} "$out/codemode-ui.ts" \
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (name: src: ''
+        cp ${src} "$out/${name}"
+      '') managedSources
+    )}
+    substituteInPlace "$out/codemode-ui.ts" \
       --replace-fail __PI_PRETTIER_MODULE__ "${pkgs.prettier}/lib/node_modules/prettier/index.mjs"
-    cp ${./pi-extensions/minimal-ui.ts} "$out/minimal-ui.ts"
-    cp ${astGrepExtension} "$out/ast-grep.ts"
-    cp ${astEditExtension} "$out/ast-edit.ts"
-    cp ${piRsRewriteExtension} "$out/pi-rs-rewrite.ts"
-    cp ${lspExtension} "$out/lsp.ts"
     substituteInPlace "$out/lsp.ts" --replace-fail '"./pi-extensions/lib/lifecycle.ts"' '"./lib/lifecycle.ts"'
   '';
-in
-{
-  options.my.agentHarness.piManagedExtensions = lib.mkOption {
-    type = lib.types.package;
-    readOnly = true;
-    description = "Co-located immutable Pi extensions and lifecycle helper.";
-  };
-
-  options.my.agentHarness.piMinimalUi.enable =
-    lib.mkEnableOption "the minimal-ui Pi extension (compact tool tables and terse final answers)"
-    // {
-      default = true;
-    };
-  config = {
+  settings = {
     my.agentHarness.piManagedExtensions = piManagedExtensions;
 
     # Suppress the "Update Available" notice pi prints at startup. Pi checks
@@ -565,18 +562,21 @@ in
     # check.js). Updates still happen manually via `pi update` / Nix rebuilds.
     home.sessionVariables.PI_SKIP_VERSION_CHECK = "1";
 
-    # Pi auto-discovers single-file extensions in this directory.
-    # See: ~/.npm-global/lib/node_modules/@earendil-works/pi-coding-agent/README.md
-    # (Customization → Extensions).
-    # Install pi-rs into the user environment so the TS extensions can
-    # spawn `pi-rs <subcommand>` without baking a per-host store path. Same
-    # binary, three triples (x86_64-linux, aarch64-linux, aarch64-darwin).
-    # piRs backs the code-* extensions; mcp-nixos is spawned per call by
-    # the `nixos` bridge extension.
     home.packages = [
-      piRs
-      (lib.hiPrio mcpNixos)
-    ];
+      pi
+      piTask
+      piRs # PATH backend for the code-* extensions
+    ]
+    ++ lib.optional isLinux piElevateAskpass;
+
+    home.file.".local/bin/pi" = {
+      source = "${pi}/bin/pi";
+      force = true;
+    };
+    home.file.".local/bin/pi-task" = {
+      source = lib.getExe piTask;
+      force = true;
+    };
 
     home.file.".pi/agent/themes/gruvbox-dark.json" = lib.mkIf appearance.isGruvbox {
       text = builtins.toJSON (gruvboxTheme "dark");
@@ -617,44 +617,11 @@ in
       chmod 0600 "$target"
     '';
 
-    home.file.".pi/agent/extensions/context7.ts".source = "${piManagedExtensions}/context7.ts";
-    home.file.".pi/agent/extensions/codemode-ui.ts".source = "${piManagedExtensions}/codemode-ui.ts";
-    home.file.".pi/agent/extensions/minimal-ui.ts" =
-      lib.mkIf config.my.agentHarness.piMinimalUi.enable
-        {
-          source = "${piManagedExtensions}/minimal-ui.ts";
-        };
-    home.file.".pi/agent/extensions/lsp.ts".source = "${piManagedExtensions}/lsp.ts";
-    home.file.".pi/agent/extensions/ast-grep.ts".source = "${piManagedExtensions}/ast-grep.ts";
-    home.file.".pi/agent/extensions/ast-edit.ts".source = "${piManagedExtensions}/ast-edit.ts";
-    home.file.".pi/agent/extensions/lib/lifecycle.ts".source =
-      "${piManagedExtensions}/lib/lifecycle.ts";
-    home.file.".pi/agent/extensions/lib/tool-frame.ts".source =
-      "${piManagedExtensions}/lib/tool-frame.ts";
-    home.file.".pi/agent/node_modules".source = "${agents.pi}/lib/node_modules";
-    home.file.".pi/agent/extensions/tsconfig.json".text = builtins.toJSON (
-      lib.recursiveUpdate (builtins.fromJSON (builtins.readFile ./tsconfig.json)) {
-        files = [
-          "lsp.ts"
-          "mcp-nixos.ts"
-          "context7.ts"
-          "ast-grep.ts"
-          "ast-edit.ts"
-          "pi-rs-rewrite.ts"
-          "codemode-ui.ts"
-          "lib/lifecycle.ts"
-        ]
-        ++ lib.optionals config.my.agentHarness.piMinimalUi.enable [ "minimal-ui.ts" ];
-        compilerOptions = {
-          baseUrl = "${agents.pi}/lib/node_modules";
-          typeRoots = [ "${agents.pi}/lib/node_modules/@types" ];
-        };
-      }
-    );
+    home.file.".pi/agent/extensions/tsconfig.json".source = "${piManagedExtensions}/tsconfig.json";
+    home.file.".pi/agent/node_modules".source = "${pi}/lib/node_modules";
+
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
-    home.file.".pi/agent/extensions/pi-rs-rewrite.ts".source =
-      "${piManagedExtensions}/pi-rs-rewrite.ts";
 
     # pi-rs-backed primitives. These are thin TS shells that spawn the
     # `pi-rs <subcommand>` binary installed via `home.packages` above.
@@ -667,10 +634,9 @@ in
     home.file.".pi/agent/extensions/throughput.ts".source = ./pi-extensions/throughput.ts;
     home.file.".pi/agent/extensions/usage-footer".source = ./pi-extensions/usage-footer;
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
-
-    # One-shot NixOS bridge supplements Pi native MCP. This tool spawns
-    # the mcp-nixos server (home.packages) over stdio per call.
-    home.file.".pi/agent/extensions/mcp-nixos.ts".source = "${piManagedExtensions}/mcp-nixos.ts";
+    home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {
+      source = ./pi-extensions/elevate;
+    };
 
     # Directory-style `web_fetch` and `web_search` extensions, both forked
     # from oh-my-pi. They register the canonical tool names; the older
@@ -723,75 +689,102 @@ in
       offer concrete scope instead (files touched, comparable prior work,
       decision points, unknowns).
     ''
-    + import ./browser-instructions.nix;
+    + lib.optionalString isLinux (import ./browser-instructions.nix);
 
     # Pi skill: exploratory frontend testing powered by Tyler (progressive-disclosure MCP).
-    home.file.".pi/agent/skills/explore-frontend/SKILL.md".text = ''
-      ---
-      name: explore-frontend
-      description: |
-        Explore and stress-test a frontend in the isolated Tyler automation browser.
-        Trigger phrases include "explore the UI", "chaos test", "bug hunt the UI",
-        "smoke test the UI", and "post-deploy UX verification".
-      ---
+    home.file.".pi/agent/skills/explore-frontend/SKILL.md" = lib.mkIf isLinux {
+      text = ''
+        ---
+        name: explore-frontend
+        description: |
+          Explore and stress-test a frontend in the isolated Tyler automation browser.
+          Trigger phrases include "explore the UI", "chaos test", "bug hunt the UI",
+          "smoke test the UI", and "post-deploy UX verification".
+        ---
 
-      # Explore frontend
+        # Explore frontend
 
-      Act as a curious, adversarial user. Exercise every reachable path and
-      record defects with reproducible steps and evidence. Ask for the target
-      URL if neither the request nor project context identifies it.
+        Act as a curious, adversarial user. Exercise every reachable path and
+        record defects with reproducible steps and evidence. Ask for the target
+        URL if neither the request nor project context identifies it.
 
-      ## Start an isolated Tyler session
+        ## Start an isolated Tyler session
 
-      Use the progressive-disclosure `tyler` MCP (`tyler_help` + `tyler_call`) or
-      `tyler-mcp --profile=automation --auto-spawn --background call ...` (see the
-      `tyler-browser` skill). Start by creating an ephemeral tab:
-      `tyler_call({ tool: "create_ephemeral_tab", arguments: { url: URL, return_observation: true } })`
-      and retain its `tab_id`. Tyler runs silently in `special:tyler-auto` without
-      stealing focus (`Mod+Shift+F10` to inspect) and auto-exits after 5m idle.
-      Never drive the everyday personal/work browser unless the user explicitly leases a tab.
+        Use the progressive-disclosure `tyler` MCP (`tyler_help` + `tyler_call`) or
+        `tyler-mcp --profile=automation --auto-spawn --background call ...` (see the
+        `tyler-browser` skill). Start by creating an ephemeral tab:
+        `tyler_call({ tool: "create_ephemeral_tab", arguments: { url: URL, return_observation: true } })`
+        and retain its `tab_id`. Tyler runs silently in `special:tyler-auto` without
+        stealing focus (`Mod+Shift+F10` to inspect) and auto-exits after 5m idle.
+        Never drive the everyday personal/work browser unless the user explicitly leases a tab.
 
-      ## Map & audit the app
+        ## Map & audit the app
 
-      Use `observe_page` (or `diff: true` after interactions) to map visible links,
-      forms, buttons, navigation, and page regions into a checklist. On every key
-      view, run:
-      - `audit_page` (horizontal overflow, clipped text, unlabeled controls, duplicate IDs, broken images, overlapping interactive targets)
-      - `get_console_logs` (uncaught errors, rejected promises, console errors)
-      - `get_network_requests` (4xx/5xx responses, failed fetches, scrubbed error bodies)
+        Use `observe_page` (or `diff: true` after interactions) to map visible links,
+        forms, buttons, navigation, and page regions into a checklist. On every key
+        view, run:
+        - `audit_page` (horizontal overflow, clipped text, unlabeled controls, duplicate IDs, broken images, overlapping interactive targets)
+        - `get_console_logs` (uncaught errors, rejected promises, console errors)
+        - `get_network_requests` (4xx/5xx responses, failed fetches, scrubbed error bodies)
 
-      ## Stress each path
+        ## Stress each path
 
-      Use `locator_action` (role/label/testid/text/css with push auto-wait),
-      `batch_actions` (multi-step in one roundtrip), `click_hint` / `type_hint`,
-      and `press_key` for Enter, Tab, Escape, and keyboard shortcuts.
-      Check narrow and wide layouts with `emulate_viewport` (e.g. `390x844` mobile
-      and `1280x800` desktop) and dark/light/reduced-motion with `emulate_media`.
-      Test error/degraded states using per-tab `mock_route` (and clean up with `clear_routes`),
-      and capture inline PNG/JPEG evidence via `capture_screenshot` on visible failures.
+        Use `locator_action` (role/label/testid/text/css with push auto-wait),
+        `batch_actions` (multi-step in one roundtrip), `click_hint` / `type_hint`,
+        and `press_key` for Enter, Tab, Escape, and keyboard shortcuts.
+        Check narrow and wide layouts with `emulate_viewport` (e.g. `390x844` mobile
+        and `1280x800` desktop) and dark/light/reduced-motion with `emulate_media`.
+        Test error/degraded states using per-tab `mock_route` (and clean up with `clear_routes`),
+        and capture inline PNG/JPEG evidence via `capture_screenshot` on visible failures.
 
-      Test links, deep URLs, validation, empty and long inputs, double submits,
-      destructive confirmation, unexpected action order, navigation during a
-      flow, empty states, and keyboard access when the app permits them. Try
-      adversarial text such as long strings, markup, unicode, negative values,
-      and invalid dates. Never assume a mutation is safe in a real account.
-      Open a second ephemeral tab via `create_ephemeral_tab` when comparing
-      state across tabs.
+        Test links, deep URLs, validation, empty and long inputs, double submits,
+        destructive confirmation, unexpected action order, navigation during a
+        flow, empty states, and keyboard access when the app permits them. Try
+        adversarial text such as long strings, markup, unicode, negative values,
+        and invalid dates. Never assume a mutation is safe in a real account.
+        Open a second ephemeral tab via `create_ephemeral_tab` when comparing
+        state across tabs.
 
-      A finding needs a user-visible failure and evidence. Record crashes,
-      broken UI, missing validation, lost input, dead controls, bad navigation,
-      missing feedback, duplicate mutations, console/network errors, and keyboard traps.
-      Do not report styling preferences, missing features, or unsupported guesses as defects.
+        A finding needs a user-visible failure and evidence. Record crashes,
+        broken UI, missing validation, lost input, dead controls, bad navigation,
+        missing feedback, duplicate mutations, console/network errors, and keyboard traps.
+        Do not report styling preferences, missing features, or unsupported guesses as defects.
 
-      ## Report & cleanup
+        ## Report & cleanup
 
-      Write findings to the project's existing bug location. If there is no
-      convention, write `EXPLORATION-FINDINGS.md` in the working directory.
-      For each finding include severity, URL, steps, expected and actual
-      results, screenshot/console/network evidence, and a suggested fix when clear.
-      Use critical for crashes, data loss, or security defects; high for a broken core
-      flow; medium for partial loss or confusing recovery; low for minor visual defects.
-      Close every opened tab with `close_leased_tab` when finished.
-    '';
+        Write findings to the project's existing bug location. If there is no
+        convention, write `EXPLORATION-FINDINGS.md` in the working directory.
+        For each finding include severity, URL, steps, expected and actual
+        results, screenshot/console/network evidence, and a suggested fix when clear.
+        Use critical for crashes, data loss, or security defects; high for a broken core
+        flow; medium for partial loss or confusing recovery; low for minor visual defects.
+        Close every opened tab with `close_leased_tab` when finished.
+      '';
+    };
   };
+in
+{
+  options.my.agentHarness.piManagedExtensions = lib.mkOption {
+    type = lib.types.package;
+    readOnly = true;
+    description = "Co-located immutable Pi extensions and lifecycle helper.";
+  };
+
+  options.my.agentHarness.piMinimalUi.enable =
+    lib.mkEnableOption "the minimal-ui Pi extension (compact tool tables and terse final answers)"
+    // {
+      default = true;
+    };
+
+  config = lib.mkMerge [
+    settings
+    {
+      home.file = lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair ".pi/agent/extensions/${name}" {
+          source = "${piManagedExtensions}/${name}";
+        }
+      ) enabledSources;
+    }
+  ];
 }

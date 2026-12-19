@@ -2,7 +2,6 @@
   config,
   lib,
   pkgs,
-  osConfig ? { },
   personalOnly ? false,
   appearance,
   ...
@@ -12,13 +11,6 @@ let
   enabled = config.my.agentHarness.omp.enable;
   omp = pkgs.callPackage ../../pkgs/omp.nix { };
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
-  mcpNixosCaBundle = osConfig.security.pki.caBundle or "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-  mcpNixos = pkgs.writeShellScriptBin "mcp-nixos" ''
-    if [ "''${NIX_SSL_CERT_FILE+x}" != x ]; then
-      export NIX_SSL_CERT_FILE=${lib.escapeShellArg (toString mcpNixosCaBundle)}
-    fi
-    exec ${lib.getExe pkgs.mcp-nixos} "$@"
-  '';
 
   gruvboxTheme =
     mode:
@@ -240,7 +232,7 @@ let
   desiredMcp = {
     nixos = {
       type = "stdio";
-      command = lib.getExe mcpNixos;
+      command = lib.getExe config.my.agentHarness.mcpNixos;
       args = [ ];
     };
     context7 = {
@@ -266,21 +258,21 @@ let
   desiredMcpFile = pkgs.writeText "omp-mcp.desired.json" (builtins.toJSON desiredMcp);
 in
 {
+  my.agentHarness.ompMcp = if enabled then desiredMcp else { };
+
   home.packages = lib.optionals enabled [ omp ];
 
   home.file = lib.mkIf enabled (
     {
       ".local/bin/omp".source = lib.getExe omp;
-      ".omp/agent/AGENTS.md".text = ''
-        Prefer OMP's native tools (`read` for static URLs, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) rather than external harness duplicates.
-        For interactive browser automation, frontend QA/auditing, deterministic E2E (`tyler-test`), and real-browser load testing (`tyler-load`), use the progressive-disclosure `tyler` MCP (`tyler_help` + `tyler_call`) and the `tyler-browser` skill. Use `gws`, `email-send`, and `chat-send` for signed-in Google Workspace (`aragao@avaya.com`).
-      '';
+      # Task subagents also receive RULES.md, but not AGENTS.md.
       ".omp/agent/RULES.md".text = ''
         - Never estimate time, hours, effort, or duration. If asked, refuse and offer concrete scope instead (files touched, decision points, unknowns).
         - Keep `~` clean: create personal projects under `~/projects/personal`, work projects under `~/projects/work`, and disposable scratch files in `/tmp`.
         - Never commit or push unless explicitly asked.
-        - Prefer OMP native tools (`lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) over external duplicates, and use the progressive-disclosure `tyler` MCP (`tyler_help`/`tyler_call`) + `tyler-browser` skill for browser automation, QA, E2E, and load tests.
-      '';
+        - Prefer OMP's native tools (`read` for static URLs, `lsp`, `ast_edit`, `ast_grep`, `find`, `web_search`, `fetch`) over external duplicates.
+      ''
+      + lib.optionalString isLinux (import ./browser-instructions.nix);
       ".omp/agent/lsp.json".text = builtins.toJSON {
         servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";
       };

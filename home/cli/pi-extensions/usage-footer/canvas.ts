@@ -1,17 +1,10 @@
 /**
  * Pure-TypeScript HiDPI RGBA vector/SDF rasterizer and fast PNG encoder
- * for Kitty Graphics Protocol status bar telemetry cards.
+ * for Kitty Graphics Protocol status bar telemetry charts.
  */
 
 import { colorToRgb, mixColors, type Color, type RgbColor } from "@earendil-works/pi-tui";
 import { crc32, deflateSync } from "node:zlib";
-
-export interface Rgba {
-	r: number;
-	g: number;
-	b: number;
-	a: number;
-}
 
 export function rgbOf(color: Color): RgbColor {
 	return colorToRgb(color);
@@ -108,27 +101,56 @@ const GLYPHS: Record<string, GlyphDef> = {
 	"Y": { w: 0.58, strokes: [[[0.04, 0.04], [0.29, 0.50], [0.54, 0.04]], [[0.29, 0.50], [0.29, 0.96]]] },
 	"Z": { w: 0.58, strokes: [[[0.06, 0.04], [0.54, 0.04], [0.06, 0.96], [0.54, 0.96]]] },
 
-	// Crisp lowercase unit glyphs (k, s, m, t, o, x, d, h, etc.)
+	// Lowercase glyphs for compact telemetry labels and units.
+	"a": { w: 0.50, strokes: [[[0.06, 0.46], [0.17, 0.36], [0.33, 0.36], [0.44, 0.46], [0.44, 0.96]], [[0.44, 0.58], [0.17, 0.58], [0.06, 0.69], [0.06, 0.85], [0.17, 0.96], [0.33, 0.96], [0.44, 0.85]]] },
+	"b": { w: 0.52, strokes: [[[0.06, 0.04], [0.06, 0.96]], [[0.06, 0.46], [0.16, 0.36], [0.36, 0.36], [0.46, 0.46], [0.46, 0.86], [0.36, 0.96], [0.16, 0.96], [0.06, 0.86]]] },
+	"c": { w: 0.48, strokes: [[[0.42, 0.45], [0.33, 0.36], [0.16, 0.36], [0.06, 0.46], [0.06, 0.86], [0.16, 0.96], [0.33, 0.96], [0.42, 0.87]]] },
+	"d": { w: 0.52, strokes: [[[0.46, 0.04], [0.46, 0.96]], [[0.46, 0.46], [0.36, 0.36], [0.16, 0.36], [0.06, 0.46], [0.06, 0.86], [0.16, 0.96], [0.36, 0.96], [0.46, 0.86]]] },
+	"e": { w: 0.52, strokes: [[[0.06, 0.64], [0.46, 0.64], [0.46, 0.46], [0.36, 0.36], [0.16, 0.36], [0.06, 0.46], [0.06, 0.86], [0.16, 0.96], [0.36, 0.96], [0.46, 0.88]]] },
+	"f": { w: 0.38, strokes: [[[0.34, 0.08], [0.24, 0.04], [0.16, 0.14], [0.16, 0.96]], [[0.06, 0.38], [0.32, 0.38]]] },
+	"g": { w: 0.52, strokes: [[[0.46, 0.36], [0.46, 1.13], [0.35, 1.24], [0.16, 1.24], [0.06, 1.17]], [[0.46, 0.46], [0.36, 0.36], [0.16, 0.36], [0.06, 0.46], [0.06, 0.85], [0.16, 0.95], [0.36, 0.95], [0.46, 0.85]]] },
+	"h": { w: 0.52, strokes: [[[0.06, 0.04], [0.06, 0.96]], [[0.06, 0.46], [0.16, 0.36], [0.36, 0.36], [0.46, 0.46], [0.46, 0.96]]] },
+	"i": { w: 0.21, strokes: [[[0.105, 0.18]], [[0.105, 0.36], [0.105, 0.96]]] },
+	"j": { w: 0.28, strokes: [[[0.18, 0.18]], [[0.18, 0.36], [0.18, 1.14], [0.10, 1.24], [0.04, 1.24]]] },
 	"k": { w: 0.52, strokes: [[[0.06, 0.04], [0.06, 0.96]], [[0.46, 0.36], [0.08, 0.68]], [[0.20, 0.58], [0.48, 0.96]]] },
+	"l": { w: 0.21, strokes: [[[0.105, 0.04], [0.105, 0.96]]] },
+	"m": { w: 0.72, strokes: [[[0.06, 0.96], [0.06, 0.36]], [[0.06, 0.48], [0.18, 0.36], [0.28, 0.36], [0.36, 0.46], [0.36, 0.96]], [[0.36, 0.48], [0.48, 0.36], [0.58, 0.36], [0.66, 0.46], [0.66, 0.96]]] },
+	"n": { w: 0.52, strokes: [[[0.06, 0.36], [0.06, 0.96]], [[0.06, 0.46], [0.16, 0.36], [0.36, 0.36], [0.46, 0.46], [0.46, 0.96]]] },
+	"o": { w: 0.52, strokes: [[[0.18, 0.36], [0.34, 0.36], [0.46, 0.48], [0.46, 0.84], [0.34, 0.96], [0.18, 0.96], [0.06, 0.84], [0.06, 0.48], [0.18, 0.36]]] },
+	"p": { w: 0.52, strokes: [[[0.06, 0.36], [0.06, 1.24]], [[0.06, 0.46], [0.16, 0.36], [0.36, 0.36], [0.46, 0.46], [0.46, 0.86], [0.36, 0.96], [0.16, 0.96], [0.06, 0.86]]] },
+	"q": { w: 0.52, strokes: [[[0.46, 0.36], [0.46, 1.24]], [[0.46, 0.46], [0.36, 0.36], [0.16, 0.36], [0.06, 0.46], [0.06, 0.86], [0.16, 0.96], [0.36, 0.96], [0.46, 0.86]]] },
+	"r": { w: 0.38, strokes: [[[0.06, 0.36], [0.06, 0.96]], [[0.06, 0.49], [0.18, 0.36], [0.32, 0.36]]] },
 	"s": { w: 0.48, strokes: [[[0.42, 0.44], [0.34, 0.36], [0.16, 0.36], [0.06, 0.46], [0.06, 0.56], [0.16, 0.64], [0.34, 0.68], [0.44, 0.76], [0.44, 0.86], [0.34, 0.96], [0.14, 0.96], [0.06, 0.88]]] },
 	"t": { w: 0.40, strokes: [[[0.18, 0.12], [0.18, 0.86], [0.28, 0.96], [0.36, 0.96]], [[0.06, 0.36], [0.34, 0.36]]] },
-	"o": { w: 0.52, strokes: [[[0.18, 0.36], [0.34, 0.36], [0.46, 0.48], [0.46, 0.84], [0.34, 0.96], [0.18, 0.96], [0.06, 0.84], [0.06, 0.48], [0.18, 0.36]]] },
-	"m": { w: 0.72, strokes: [[[0.06, 0.96], [0.06, 0.36]], [[0.06, 0.48], [0.18, 0.36], [0.28, 0.36], [0.36, 0.46], [0.36, 0.96]], [[0.36, 0.48], [0.48, 0.36], [0.58, 0.36], [0.66, 0.46], [0.66, 0.96]]] },
+	"u": { w: 0.52, strokes: [[[0.06, 0.36], [0.06, 0.86], [0.16, 0.96], [0.36, 0.96], [0.46, 0.86]], [[0.46, 0.36], [0.46, 0.96]]] },
+	"v": { w: 0.52, strokes: [[[0.06, 0.36], [0.26, 0.96], [0.46, 0.36]]] },
+	"w": { w: 0.72, strokes: [[[0.04, 0.36], [0.18, 0.96], [0.36, 0.54], [0.54, 0.96], [0.68, 0.36]]] },
 	"x": { w: 0.48, strokes: [[[0.06, 0.36], [0.42, 0.96]], [[0.42, 0.36], [0.06, 0.96]]] },
+	"y": { w: 0.52, strokes: [[[0.06, 0.36], [0.26, 0.92]], [[0.46, 0.36], [0.14, 1.24]]] },
+	"z": { w: 0.48, strokes: [[[0.06, 0.36], [0.42, 0.36], [0.06, 0.96], [0.42, 0.96]]] },
 
 	"%": { w: 0.70, strokes: [[[0.10, 0.94], [0.60, 0.06]], [[0.14, 0.08], [0.24, 0.08], [0.24, 0.24], [0.14, 0.24], [0.14, 0.08]], [[0.46, 0.76], [0.56, 0.76], [0.56, 0.92], [0.46, 0.92], [0.46, 0.76]]] },
 	"$": { w: 0.58, strokes: [[[0.29, 0.00], [0.29, 1.00]], [[0.50, 0.20], [0.40, 0.10], [0.18, 0.10], [0.08, 0.22], [0.08, 0.36], [0.18, 0.46], [0.40, 0.52], [0.52, 0.64], [0.52, 0.80], [0.40, 0.90], [0.16, 0.90], [0.06, 0.80]]] },
 	".": { w: 0.22, strokes: [[[0.11, 0.88], [0.11, 0.96]]] },
+	"…": { w: 0.66, strokes: [[[0.11, 0.90]], [[0.33, 0.90]], [[0.55, 0.90]]] },
 	",": { w: 0.24, strokes: [[[0.14, 0.84], [0.08, 1.02]]] },
 	":": { w: 0.22, strokes: [[[0.11, 0.30], [0.11, 0.36]], [[0.11, 0.82], [0.11, 0.88]]] },
 	"/": { w: 0.44, strokes: [[[0.06, 0.96], [0.38, 0.04]]] },
 	"-": { w: 0.44, strokes: [[[0.06, 0.52], [0.38, 0.52]]] },
+	"_": { w: 0.52, strokes: [[[0.04, 0.98], [0.48, 0.98]]] },
 	"—": { w: 0.58, strokes: [[[0.04, 0.52], [0.54, 0.52]]] },
 	"+": { w: 0.50, strokes: [[[0.06, 0.52], [0.44, 0.52]], [[0.25, 0.28], [0.25, 0.76]]] },
 	"~": { w: 0.56, strokes: [[[0.04, 0.56], [0.18, 0.42], [0.38, 0.62], [0.52, 0.46]]] },
 	"·": { w: 0.28, strokes: [[[0.14, 0.48], [0.14, 0.52]]] },
 	"!": { w: 0.24, strokes: [[[0.12, 0.04], [0.12, 0.68]], [[0.12, 0.88], [0.12, 0.94]]] },
 	"?": { w: 0.54, strokes: [[[0.08, 0.22], [0.20, 0.04], [0.38, 0.04], [0.48, 0.18], [0.48, 0.36], [0.28, 0.52], [0.28, 0.68]], [[0.28, 0.88], [0.28, 0.94]]] },
+	"(": { w: 0.32, strokes: [[[0.26, 0.04], [0.12, 0.24], [0.08, 0.50], [0.12, 0.76], [0.26, 0.96]]] },
+	")": { w: 0.32, strokes: [[[0.06, 0.04], [0.20, 0.24], [0.24, 0.50], [0.20, 0.76], [0.06, 0.96]]] },
+	"[": { w: 0.30, strokes: [[[0.24, 0.04], [0.08, 0.04], [0.08, 0.96], [0.24, 0.96]]] },
+	"]": { w: 0.30, strokes: [[[0.06, 0.04], [0.22, 0.04], [0.22, 0.96], [0.06, 0.96]]] },
+	"@": { w: 0.72, strokes: [[[0.52, 0.58], [0.44, 0.66], [0.30, 0.66], [0.22, 0.56], [0.22, 0.42], [0.32, 0.32], [0.44, 0.32], [0.52, 0.42], [0.52, 0.66], [0.62, 0.66], [0.68, 0.54], [0.68, 0.26], [0.54, 0.08], [0.24, 0.08], [0.06, 0.26], [0.06, 0.74], [0.24, 0.92], [0.58, 0.92]]] },
+	"#": { w: 0.62, strokes: [[[0.22, 0.08], [0.14, 0.92]], [[0.48, 0.08], [0.40, 0.92]], [[0.06, 0.34], [0.56, 0.34]], [[0.04, 0.66], [0.54, 0.66]]] },
+	"*": { w: 0.48, strokes: [[[0.24, 0.16], [0.24, 0.56]], [[0.08, 0.26], [0.40, 0.46]], [[0.40, 0.26], [0.08, 0.46]]] },
 	"↑": { w: 0.50, strokes: [[[0.25, 0.94], [0.25, 0.08]], [[0.06, 0.32], [0.25, 0.08], [0.44, 0.32]]] },
 	"↓": { w: 0.50, strokes: [[[0.25, 0.06], [0.25, 0.92]], [[0.06, 0.68], [0.25, 0.92], [0.44, 0.68]]] },
 	"×": { w: 0.46, strokes: [[[0.08, 0.28], [0.38, 0.76]], [[0.38, 0.28], [0.08, 0.76]]] },
@@ -137,6 +159,11 @@ const GLYPHS: Record<string, GlyphDef> = {
 
 function lookupGlyph(ch: string): GlyphDef {
 	return GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? GLYPHS[" "]!;
+}
+
+/** Whether `ch` has a dedicated vector glyph (not falling back to space). */
+export function hasGlyph(ch: string): boolean {
+	return ch === " " || Object.prototype.hasOwnProperty.call(GLYPHS, ch) || Object.prototype.hasOwnProperty.call(GLYPHS, ch.toUpperCase());
 }
 
 export class Canvas {
@@ -210,7 +237,10 @@ export class Canvas {
 			const isMiddleY = py >= innerMinY && py <= innerMaxY;
 			const fastStart = isMiddleY ? innerMinX : cornerMinX;
 			const fastEnd = isMiddleY ? innerMaxX : cornerMaxX;
-			if (fastStart <= fastEnd && (isMiddleY || (py >= innerMinY - r && py <= innerMaxY + r && fy >= y + 1 && fy <= y + h - 1))) {
+			if (
+				fastStart <= fastEnd &&
+				(isMiddleY || (py >= innerMinY - r && py <= innerMaxY + r && fy >= y + 1 && fy <= y + h - 1))
+			) {
 				for (let px = minX; px < fastStart; px++) {
 					const cov = clamp(0.5 - sdRoundedBox(px + 0.5, fy, cx, cy, bx, by, r), 0, 1);
 					if (cov > 0) this.blend(px, py, c.r, c.g, c.b, cov * alpha);
@@ -228,61 +258,6 @@ export class Canvas {
 					if (cov > 0) this.blend(px, py, c.r, c.g, c.b, cov * alpha);
 				}
 			}
-		}
-	}
-
-	/** Anti-aliased stroked rounded rectangle border. */
-	strokeRoundedRect(
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		radius: number,
-		strokeWidth: number,
-		color: RgbColor,
-		alpha = 1,
-	): void {
-		if (w <= 0 || h <= 0 || strokeWidth <= 0 || alpha <= 0) return;
-		const r = Math.max(0, Math.min(radius, w / 2, h / 2));
-		const half = strokeWidth / 2;
-		const cx = x + w / 2;
-		const cy = y + h / 2;
-		const bx = w / 2;
-		const by = h / 2;
-		const pad = Math.ceil(half + 1.5);
-		const minX = Math.max(0, Math.floor(x - pad));
-		const maxX = Math.min(this.width - 1, Math.ceil(x + w + pad));
-		const minY = Math.max(0, Math.floor(y - pad));
-		const maxY = Math.min(this.height - 1, Math.ceil(y + h + pad));
-		const holeMinY = Math.ceil(y + r + half + 1.5);
-		const holeMaxY = Math.floor(y + h - r - half - 1.5);
-		const holeMinX = Math.ceil(x + half + 1.5);
-		const holeMaxX = Math.floor(x + w - half - 1.5);
-		for (let py = minY; py <= maxY; py++) {
-			const fy = py + 0.5;
-			const skipInterior = py >= holeMinY && py <= holeMaxY && holeMinX < holeMaxX;
-			for (let px = minX; px <= maxX; px++) {
-				if (skipInterior && px === holeMinX) {
-					px = holeMaxX;
-					continue;
-				}
-				const d = Math.abs(sdRoundedBox(px + 0.5, fy, cx, cy, bx, by, r)) - half;
-				const cov = clamp(0.5 - d, 0, 1);
-				if (cov > 0) this.blend(px, py, color.r, color.g, color.b, cov * alpha);
-			}
-		}
-	}
-
-	/** Subtle horizontal sheen line along top inner edge of a card. */
-	drawHorizontalSheen(x: number, y: number, w: number, color: RgbColor, maxAlpha: number): void {
-		const py = Math.round(y);
-		if (py < 0 || py >= this.height || w <= 2) return;
-		const minX = Math.max(0, Math.floor(x));
-		const maxX = Math.min(this.width - 1, Math.ceil(x + w));
-		for (let px = minX; px <= maxX; px++) {
-			const t = (px - x) / w;
-			const fade = Math.sin(clamp(t, 0, 1) * Math.PI);
-			this.blend(px, py, color.r, color.g, color.b, maxAlpha * fade);
 		}
 	}
 
@@ -487,13 +462,13 @@ export class Canvas {
 		// Glowing latest point dot.
 		if (highlightLast) {
 			const last = pts[pts.length - 1]!;
-			this.fillGlow(last.px, last.py, strokeWidth * 0.8, strokeWidth * 3.4, strokeColor, 0.55);
-			this.fillCircle(last.px, last.py, strokeWidth * 1.15, strokeColor, 1);
+			this.fillGlow(last.px, last.py, strokeWidth * 0.8, strokeWidth * 3.2, strokeColor, 0.5);
+			this.fillCircle(last.px, last.py, strokeWidth * 1.1, strokeColor, 1);
 		}
 	}
 
 	/** Measure geometric vector text width in pixels. */
-	measureText(text: string, height: number, tracking = 0.14): number {
+	static measureText(text: string, height: number, tracking = 0.14): number {
 		if (!text) return 0;
 		let total = 0;
 		for (let i = 0; i < text.length; i++) {
@@ -502,6 +477,28 @@ export class Canvas {
 			if (i < text.length - 1) total += tracking * height;
 		}
 		return total;
+	}
+
+	measureText(text: string, height: number, tracking = 0.14): number {
+		return Canvas.measureText(text, height, tracking);
+	}
+
+	/** Truncate text with an ellipsis so its vector pixel width fits within `maxPx`. */
+	static truncateText(text: string, maxPx: number, height: number, tracking = 0.14): string {
+		if (!text || maxPx <= 0 || height <= 0) return "";
+		if (Canvas.measureText(text, height, tracking) <= maxPx) return text;
+		const ellipsis = "…";
+		const ellW = Canvas.measureText(ellipsis, height, tracking);
+		if (ellW > maxPx) return "";
+		let end = text.length;
+		while (end > 0 && Canvas.measureText(text.slice(0, end) + ellipsis, height, tracking) > maxPx) {
+			end--;
+		}
+		return end > 0 ? text.slice(0, end).trimEnd() + ellipsis : "";
+	}
+
+	truncateText(text: string, maxPx: number, height: number, tracking = 0.14): string {
+		return Canvas.truncateText(text, maxPx, height, tracking);
 	}
 
 	/** Render anti-aliased geometric vector stroke text. Returns rendered width. */

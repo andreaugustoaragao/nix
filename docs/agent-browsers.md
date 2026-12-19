@@ -55,21 +55,15 @@ Fulcrum continues to use its own built-in private browser and sign-in controls.
 
 ## Give an agent browser work
 
-Describe the task normally. Codex, Pi, Cursor, and OMP receive the same routing instructions.
-Requests to inspect an app you develop use `development`. Requests involving signed-in services use `accounts`.
-Specify the profile in your request when the distinction is ambiguous.
+The Linux Agent Harness uses [Tyler](../home/cli/tyler-browser/SKILL.md) for general browser work and the commands `gws`, `email-send`, and `chat-send` for signed-in Google Workspace. Codex, Pi, OMP, Cursor, and Grok Build share the [routing policy](../home/cli/browser-instructions.nix). The `browser-task` broker below is separate from Tyler.
 
-To configure another agent client, include the policy from
-[`home/cli/browser-instructions.nix`](../home/cli/browser-instructions.nix)
-in that client's persistent instructions and make `browser-task` available on its PATH.
-
-An agent starts a task and retains the returned UUID:
+When using the broker directly, use `development` for isolated app testing and `accounts` for signed-in work. Start a task and retain the returned UUID:
 
 ```sh
 browser-task start development --label "Inspect checkout" --url http://localhost:3000
 ```
 
-Codex and Pi use the `dev_browser` tool. It accepts `task`, `action`, optional `page`, and optional `timeout`. Read its schema for the action arguments. Other clients send one JSON action through the CLI:
+Send one JSON action through the CLI:
 
 ```sh
 printf '%s\n' '{"type":"snapshot"}' | browser-task action TASK --page main --timeout 30

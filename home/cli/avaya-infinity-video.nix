@@ -7,7 +7,7 @@
 }:
 
 let
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
   mixAudio = pkgs.callPackage ../../pkgs/avaya-infinity-video-mix-audio.nix { };
 
   skillSrc = builtins.path {
@@ -15,12 +15,11 @@ let
     path = ./avaya-infinity-video;
   };
 
-  avayaInfinityVideoSkill = pkgs.runCommand "avaya-infinity-video-skill" { } ''
-    cp -r ${skillSrc} "$out"
-    chmod -R u+w "$out"
-    ln -s ${lib.getExe mixAudio} "$out/scripts/mix-audio"
-    ${lib.getExe python} ${./make-explicit-skill.py} "$out"
-  '';
+  avayaInfinityVideoSkill = explicitSkill.build {
+    name = "avaya-infinity-video";
+    src = skillSrc;
+    extraInstall = ''ln -s ${lib.getExe mixAudio} "$out/scripts/mix-audio"'';
+  };
 
   installRuntime = !isBuildWorker && !isServer;
 
@@ -79,8 +78,7 @@ in
   # Explicit-only across OMP, Codex, Pi (.agents/skills) and Cursor (.cursor/skills).
   # Gated with `installRuntime` so build-worker and server hosts do not advertise
   # a skill whose FFmpeg/Chromium runtime wrappers are intentionally omitted.
-  home.file = lib.optionalAttrs installRuntime {
-    ".agents/skills/avaya-infinity-video".source = avayaInfinityVideoSkill;
-    ".cursor/skills/avaya-infinity-video".source = avayaInfinityVideoSkill;
-  };
+  home.file = lib.optionalAttrs installRuntime (
+    explicitSkill.files "avaya-infinity-video" avayaInfinityVideoSkill { }
+  );
 }

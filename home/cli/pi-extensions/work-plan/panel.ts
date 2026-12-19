@@ -13,17 +13,72 @@ export type Action = "toggle" | "clear" | "next" | "exit";
 const statusIcon = { pending: "○", active: "◉", done: "✓", blocked: "!" };
 const statusColor: Record<Status, ThemeColor> = { pending: "muted", active: "accent", done: "success", blocked: "warning" };
 
-/** Tiny static LED sprites, cached per frame. Pi owns their placement and terminal cleanup. */
-function ledPng(phase: number, { r, g, b }: RgbColor) {
-	const w = 108, h = 20, stride = w * 4 + 1, pixels = Buffer.alloc(stride * h);
-	for (let y = 2; y < h - 2; y++) for (let x = 1; x < w - 1; x++) {
-		const pos = (x - 1) % 12;
-		if (pos > 8 || ((y === 2 || y === h - 3) && (pos === 0 || pos === 8))) continue;
-		const distance = Math.abs(Math.floor((x - 1) / 12) - phase);
-		const a = [255, 200, 134, 68][distance] ?? 40;
-		const i = y * stride + 1 + x * 4;
-		pixels.set([r, g, b, a], i);
+const SPINNER_FRAMES = 16;
+const SPINNER_COLS = 2;
+const BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const TWO_PI = Math.PI * 2;
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+/** Crisp HiDPI anti-aliased orbital ring spinner sprite, cached per frame. Pi owns placement and cleanup. */
+function spinnerPng(frame: number, w: number, h: number, accent: RgbColor, highlight: RgbColor) {
+	const stride = w * 4 + 1;
+	const pixels = Buffer.alloc(stride * h);
+	const cx = (w - 1) / 2;
+	const cy = (h - 1) / 2;
+	const minDim = Math.min(w, h);
+	const radius = minDim * 0.285;
+	const halfStroke = Math.max(1.4, minDim * 0.056);
+	const feather = 1.1;
+	const headAngle = (frame / SPINNER_FRAMES) * TWO_PI - Math.PI / 2;
+	const sweep = Math.PI * 1.35;
+	const hx = cx + Math.cos(headAngle) * radius;
+	const hy = cy + Math.sin(headAngle) * radius;
+	const glowSigma2 = 2 * (halfStroke * 2.2) ** 2;
+
+	for (let y = 0; y < h; y++) {
+		const rowOffset = y * stride + 1;
+		const dy = y - cy;
+		for (let x = 0; x < w; x++) {
+			const dx = x - cx;
+			const dist = Math.hypot(dx, dy);
+			const ringDist = Math.abs(dist - radius) - halfStroke;
+			const ringCov = clamp(0.5 - ringDist / feather, 0, 1);
+			const trackA = ringCov * 0.16;
+
+			let arcA = 0;
+			let tipMix = 0;
+			if (ringCov > 0 && dist > 0.001) {
+				const theta = Math.atan2(dy, dx);
+				const behind = ((headAngle - theta) % TWO_PI + TWO_PI) % TWO_PI;
+				if (behind <= sweep) {
+					const t = 1 - behind / sweep;
+					arcA = ringCov * (0.06 + 0.94 * t ** 1.5);
+					tipMix = Math.max(0, (t - 0.65) / 0.35) ** 1.6 * 0.38;
+				}
+			}
+
+			const hdx = x - hx;
+			const hdy = y - hy;
+			const capDist = Math.hypot(hdx, hdy) - halfStroke;
+			const capCov = clamp(0.5 - capDist / feather, 0, 1);
+			const glowA = Math.exp(-(hdx * hdx + hdy * hdy) / glowSigma2) * 0.22;
+
+			const coreA = Math.max(trackA, arcA, capCov);
+			const alpha = clamp(coreA + glowA * (1 - coreA), 0, 1);
+			if (alpha <= 0.003) continue;
+
+			const mix = Math.max(tipMix, capCov * 0.38);
+			const r = Math.round(accent.r + (highlight.r - accent.r) * mix);
+			const g = Math.round(accent.g + (highlight.g - accent.g) * mix);
+			const b = Math.round(accent.b + (highlight.b - accent.b) * mix);
+			const i = rowOffset + x * 4;
+			pixels[i] = r;
+			pixels[i + 1] = g;
+			pixels[i + 2] = b;
+			pixels[i + 3] = Math.round(alpha * 255);
+		}
 	}
+
 	const chunk = (name: string, data: Buffer) => {
 		const b = Buffer.alloc(data.length + 12);
 		b.writeUInt32BE(data.length, 0); b.write(name, 4, "ascii"); data.copy(b, 8);
@@ -37,7 +92,7 @@ function ledPng(phase: number, { r, g, b }: RgbColor) {
 export function panel(tui: TUI, theme: Theme, view: () => View, action: (a: Action) => void, scroll: (offset: number) => void, images: () => boolean, bounds: (start: number, max: number) => void): Component {
 	let buttons: { y: number; x: number; end: number; action: Action }[] = [];
 	let start = 0, max = 0;
-	const sprites = new Map<number, { id: number; key: string; seq?: string }>();
+	const sprites = new Map<number, { id: number; key: string; seq?: string; cols: number }>();
 	return {
 		invalidate() {},
 		render(width) {
@@ -53,22 +108,52 @@ export function panel(tui: TUI, theme: Theme, view: () => View, action: (a: Acti
 			}
 			if (v.running || v.demo) {
 				const s = Math.floor(v.elapsed / 1000);
-				const phase = v.demo ? 3 : Math.abs(8 - (Math.floor(v.elapsed / 160) % 16));
-				const label = v.demo ? "Preview · no task running" : `${v.phase} · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} · ${v.calls} tool ${v.calls === 1 ? "call" : "calls"}`;
-				let led = paint(Array.from({ length: 9 }, (_, i) => Math.abs(i - phase) < 2 ? "▰" : "▱").join(""), "accent");
-				if (width >= 36 && images() && getCapabilities().images === "kitty") {
-					const cell = getCellDimensions(), accent = colorToRgb(theme.colors.accent);
-					const key = `${cell.widthPx}/${cell.heightPx}/${accent.r},${accent.g},${accent.b}`;
-					let sprite = sprites.get(phase);
-					if (!sprite) { sprite = { id: allocateImageId(), key: "" }; sprites.set(phase, sprite); }
+				const frame = v.demo ? 4 : Math.floor(v.elapsed / 80) % SPINNER_FRAMES;
+				const sep = paint(" · ", "dim");
+				const timer = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+				const statusParts = v.demo
+					? [paint("Preview", "text"), paint("no task running", "muted")]
+					: [
+						paint(v.phase, "text"),
+						paint(timer, "muted"),
+						...(v.calls > 0 ? [paint(`${v.calls} tool ${v.calls === 1 ? "call" : "calls"}`, "muted")] : []),
+					];
+				const status = statusParts.join(sep);
+
+				let kittySeq: string | undefined;
+				let kittyCols = SPINNER_COLS;
+				if (width >= 24 && images() && getCapabilities().images === "kitty") {
+					const cell = getCellDimensions();
+					const accent = colorToRgb(theme.colors.accent);
+					const highlight = colorToRgb(theme.colors.text);
+					const w = clamp(Math.round(SPINNER_COLS * cell.widthPx * 3), 48, 128);
+					const h = clamp(Math.round(cell.heightPx * 3), 48, 128);
+					const key = `${w}x${h}/${accent.r},${accent.g},${accent.b}/${highlight.r},${highlight.g},${highlight.b}`;
+					let sprite = sprites.get(frame);
+					if (!sprite) { sprite = { id: allocateImageId(), key: "", cols: SPINNER_COLS }; sprites.set(frame, sprite); }
 					if (sprite.key !== key) {
-						sprite.seq = renderImage(ledPng(phase, accent), { widthPx: 108, heightPx: 20 }, { imageId: sprite.id, maxWidthCells: 10, maxHeightCells: 1, moveCursor: false })?.sequence;
+						const rendered = renderImage(
+							spinnerPng(frame, w, h, accent, highlight),
+							{ widthPx: w, heightPx: h },
+							{ imageId: sprite.id, maxWidthCells: SPINNER_COLS, maxHeightCells: 1, moveCursor: false },
+						);
+						sprite.seq = rendered?.sequence;
+						sprite.cols = rendered?.columns ?? SPINNER_COLS;
 						sprite.key = key;
 					}
-					led = sprite.seq ?? led;
+					kittySeq = sprite.seq;
+					kittyCols = sprite.cols;
 				}
-				// Anchor the Kitty image after the text: later cell writes must not erase it.
-				out.push(truncateToWidth(paint(label, "muted"), width - 12, "…") + "  " + led);
+				if (kittySeq) {
+					// Place the Kitty spinner at column 0 (`C=1`), then advance cursor past its cells
+					// with CSI CUF so later text never writes over the image cells.
+					const gap = 1;
+					const text = truncateToWidth(status, Math.max(1, width - kittyCols - gap), "…");
+					out.push(`${kittySeq}\x1b[${kittyCols + gap}C${text}\x1b[0m`);
+				} else {
+					const glyph = BRAILLE_FRAMES[v.demo ? 0 : Math.floor(v.elapsed / 80) % BRAILLE_FRAMES.length]!;
+					out.push(`${paint(glyph, "accent")} ${truncateToWidth(status, Math.max(1, width - 2), "…")}`);
+				}
 			}
 			if (!plan) { start = max = 0; bounds(0, 0); return out; }
 			const all = stepsOf(plan);

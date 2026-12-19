@@ -5,7 +5,8 @@
 }:
 
 let
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
+  inherit (explicitSkill) python;
   pstackSource = pkgs.fetchFromGitHub {
     owner = "cursor";
     repo = "plugins";
@@ -34,7 +35,7 @@ let
     ${lib.getExe python} ${./pstack/patch-pstack.py} "$out"
     # Enforce explicit-only invocation across all pstack skills (including setup-pstack)
     # for OMP, Cursor, and Codex.
-    ${lib.getExe python} ${./make-explicit-skill.py} "$out"/skills/*
+    ${explicitSkill.enforceCmd} "$out"/skills/*
 
     # Pi also discovers ordinary Markdown in nested skill directories.
     # Keep supporting documents readable without registering them as skills.

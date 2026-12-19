@@ -7,7 +7,8 @@
 
 let
   version = "1.0.4";
-  python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
+  explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
+  inherit (explicitSkill) python;
   inherit (unstable-pkgs) bun;
 
   tarball = pkgs.fetchurl {
@@ -104,15 +105,12 @@ let
       "$out/"
     chmod -R u+w "$out"
     ${lib.getExe python} ${rewriteSkillScript} "$out"
-    ${lib.getExe python} ${./make-explicit-skill.py} "$out"
+    ${explicitSkill.enforceCmd} "$out"
   '';
 in
 {
   home.packages = [ modernWebGuidance ];
 
   # Explicit-only across OMP, Codex, Pi (.agents/skills) and Cursor (.cursor/skills).
-  home.file = {
-    ".agents/skills/modern-web-guidance".source = modernWebGuidanceSkill;
-    ".cursor/skills/modern-web-guidance".source = modernWebGuidanceSkill;
-  };
+  home.file = explicitSkill.files "modern-web-guidance" modernWebGuidanceSkill { };
 }

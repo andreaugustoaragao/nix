@@ -43,8 +43,6 @@ home/cli/pi-lifecycle-sampler.test.py
 home/cli/pi-models-activation.test.py
 home/cli/pi-task.test.py
 home/cli/pstack/patch-pstack.py
-home/cli/repo-sync.test.py
-home/cli/repo-sync/scripts/repo-sync.py
 home/cli/shared-vault-configure.py
 home/cli/shared-vault-configure.test.py
 home/cli/worker-git-credentials.py
