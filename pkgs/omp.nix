@@ -3,6 +3,7 @@
   stdenv,
   stdenvNoCC,
   fetchurl,
+  runtimeShell,
   patchelf ? null,
   alsa-lib ? null,
   libpulseaudio ? null,
@@ -37,6 +38,8 @@ let
       zlib
     ]
   );
+  isAarch64Linux = stdenv.hostPlatform.system == "aarch64-linux";
+  isX86_64Linux = stdenv.hostPlatform.system == "x86_64-linux";
   meta = {
     description = "Oh My Pi terminal coding agent";
     homepage = "https://omp.sh";
@@ -53,29 +56,56 @@ stdenvNoCC.mkDerivation {
     url = "https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-${source.target}";
     inherit (source) hash;
   };
-  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ patchelf ];
+  nativeBuildInputs = lib.optionals isX86_64Linux [ patchelf ];
   dontUnpack = true;
   dontBuild = true;
   dontStrip = true;
   dontPatchELF = true;
   installPhase = ''
     runHook preInstall
-    install -Dm755 "$src" "$out/bin/omp"
-    ${lib.optionalString stdenv.hostPlatform.isLinux ''
-      patchelf \
-        --set-interpreter "${stdenv.cc.bintools.dynamicLinker}" \
-        --force-rpath \
-        --set-rpath "${runtimeLibPath}" \
-        "$out/bin/omp"
-    ''}
+    ${
+      if isAarch64Linux then
+        ''
+          # omp-linux-arm64 is a non-PIE ET_EXEC Bun binary whose dynamic relocations
+          # SIGSEGV inside ld-linux if patchelf --set-rpath relocates .dynamic/.dynstr.
+          # Launching through glibc's dynamic linker with --library-path keeps the ELF
+          # intact, preserves NoNewPrivs=0 (so setuid sudo works), and avoids leaking
+          # LD_LIBRARY_PATH to child processes.
+          install -Dm755 "$src" "$out/libexec/omp"
+          mkdir -p "$out/bin"
+          cat > "$out/bin/omp" <<'EOF'
+          #!${runtimeShell}
+          exec "${stdenv.cc.bintools.dynamicLinker}" \
+            --library-path "${runtimeLibPath}" \
+            --argv0 "$0" \
+            "@out@/libexec/omp" "$@"
+          EOF
+          substituteInPlace "$out/bin/omp" --replace-fail '@out@' "$out"
+          chmod 755 "$out/bin/omp"
+        ''
+      else
+        ''
+          install -Dm755 "$src" "$out/bin/omp"
+          ${lib.optionalString isX86_64Linux ''
+            patchelf \
+              --set-interpreter "${stdenv.cc.bintools.dynamicLinker}" \
+              --force-rpath \
+              --set-rpath "${runtimeLibPath}" \
+              "$out/bin/omp"
+          ''}
+        ''
+    }
     runHook postInstall
   '';
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
     "$out/bin/omp" --version | grep -Fx 'omp/${version}'
-    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+    ${lib.optionalString isX86_64Linux ''
       test "$(patchelf --print-rpath "$out/bin/omp")" = "${runtimeLibPath}"
+    ''}
+    ${lib.optionalString isAarch64Linux ''
+      grep -Fq -- '--library-path "${runtimeLibPath}"' "$out/bin/omp"
     ''}
     runHook postInstallCheck
   '';

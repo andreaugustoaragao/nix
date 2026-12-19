@@ -1241,7 +1241,7 @@
                   nativeBuildInputs = [
                     pkgs.nodejs_26
                   ]
-                  ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
+                  ++ nixpkgs.lib.optionals (system == "x86_64-linux") [ pkgs.patchelf ];
                 }
                 // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
                   PI_ELEVATE_ASKPASS_BIN = "${pkgs.callPackage ./pkgs/pi-elevate { }}/bin/pi-elevate-askpass";
@@ -1251,22 +1251,52 @@
                 ${nixpkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
                   # Guardrail: omp must not be wrapped in buildFHSEnv/bwrap (which sets NoNewPrivs=1 and breaks setuid sudo).
                   omp_bin="${self.packages.${system}.omp}/bin/omp"
-                  ${pkgs.python3}/bin/python3 -c '
-                  import sys
-                  with open(sys.argv[1], "rb") as f:
-                      magic = f.read(4)
-                  assert magic == b"\x7fELF", f"omp must be an ELF binary, not a wrapper script (got {magic!r})"
-                  ' "$omp_bin"
-                  rpath="$(patchelf --print-rpath "$omp_bin")"
-                  for libname in gcc alsa-lib libpulseaudio zlib; do
-                    case "$rpath" in
-                      *"$libname"*) ;;
-                      *)
-                        echo "omp RPATH missing $libname: $rpath" >&2
-                        exit 1
-                        ;;
-                    esac
-                  done
+                  if grep -qa 'bwrap' "$omp_bin"; then
+                    echo "omp must not use bwrap/buildFHSEnv" >&2
+                    exit 1
+                  fi
+                  ${
+                    if system == "aarch64-linux" then
+                      ''
+                        omp_elf="${self.packages.${system}.omp}/libexec/omp"
+                        ${pkgs.python3}/bin/python3 -c '
+                        import sys
+                        with open(sys.argv[1], "rb") as f:
+                            magic = f.read(4)
+                        assert magic == b"\x7fELF", f"omp libexec target must be an ELF binary (got {magic!r})"
+                        ' "$omp_elf"
+                        libpath_line="$(grep -F -- '--library-path' "$omp_bin")"
+                        for libname in gcc alsa-lib libpulseaudio zlib; do
+                          case "$libpath_line" in
+                            *"$libname"*) ;;
+                            *)
+                              echo "omp --library-path missing $libname: $libpath_line" >&2
+                              exit 1
+                              ;;
+                          esac
+                        done
+                        "$omp_bin" --version >/dev/null
+                      ''
+                    else
+                      ''
+                        ${pkgs.python3}/bin/python3 -c '
+                        import sys
+                        with open(sys.argv[1], "rb") as f:
+                            magic = f.read(4)
+                        assert magic == b"\x7fELF", f"omp must be an ELF binary, not a wrapper script (got {magic!r})"
+                        ' "$omp_bin"
+                        rpath="$(patchelf --print-rpath "$omp_bin")"
+                        for libname in gcc alsa-lib libpulseaudio zlib; do
+                          case "$rpath" in
+                            *"$libname"*) ;;
+                            *)
+                              echo "omp RPATH missing $libname: $rpath" >&2
+                              exit 1
+                              ;;
+                          esac
+                        done
+                      ''
+                  }
                 ''}
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/elevate/elevate.test.ts
                 touch "$out"
