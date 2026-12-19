@@ -205,8 +205,8 @@ assert lib.assertMsg (
 ) "VM, workstation and worker must share cloud models and defaults.";
 assert lib.assertMsg (lib.all (
   home:
-  home.services.piModels.defaultModel == "litellm/gpt-6.2-sol"
-  && home.services.piModels.modelThinkingLevels."litellm/gpt-6.2-sol" == "high"
+  home.services.piModels.defaultModel == "litellm/gemini-4-neon"
+  && home.services.piModels.modelThinkingLevels."litellm/gemini-4-neon" == "high"
   &&
     lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"
       home.home.file.".pi/agent/extensions/lsp.ts".source

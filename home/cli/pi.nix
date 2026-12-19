@@ -665,10 +665,10 @@ let
 
     services.piModels.defaultModel = lib.mkIf (
       !personalOnly && (!isServer || isCloudAgent)
-    ) "litellm/gpt-6.2-sol";
+    ) "litellm/gemini-4-neon";
 
     services.piModels.modelThinkingLevels = lib.mkIf (!personalOnly && (!isServer || isCloudAgent)) {
-      "litellm/gpt-6.2-sol" = "high";
+      "litellm/gemini-4-neon" = "high";
     };
     assertions = [
       {
