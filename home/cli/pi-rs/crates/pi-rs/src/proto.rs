@@ -25,13 +25,28 @@ pub struct Envelope<'a> {
     pub details: Value,
 }
 
+/// Write raw bytes to stdout, treating `BrokenPipe` as a clean early exit
+/// (matching standard CLI tools when piped to `head`, `tail`, or `grep -q`).
+pub fn write_stdout(bytes: &[u8]) -> io::Result<()> {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write a UTF-8 string to stdout, ignoring `BrokenPipe`.
+pub fn write_stdout_str(text: &str) -> io::Result<()> {
+    write_stdout(text.as_bytes())
+}
+
 /// Write a JSON envelope to stdout. Always emits a single line and flushes.
 pub fn emit(content: &str, details: Value) -> anyhow::Result<()> {
     let env = Envelope { content, details };
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    serde_json::to_writer(&mut out, &env)?;
-    out.write_all(b"\n")?;
-    out.flush()?;
+    let mut buf = serde_json::to_vec(&env)?;
+    buf.push(b'\n');
+    write_stdout(&buf)?;
     Ok(())
 }

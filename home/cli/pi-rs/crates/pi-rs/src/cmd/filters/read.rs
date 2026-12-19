@@ -1,6 +1,5 @@
 //! File and recovery reader with explicit ranges and targeted matching.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::compress::{
@@ -173,13 +172,13 @@ pub fn run(args: ReadArgs) -> anyhow::Result<()> {
             if !args.selection.requested()
                 && (args.no_truncate || std::str::from_utf8(&bytes).is_err())
             {
-                std::io::stdout().write_all(&bytes)?;
+                crate::proto::write_stdout(&bytes)?;
                 return Ok(());
             }
             let text = std::str::from_utf8(&bytes)?;
             let (selected, matched) = args.selection.apply(text)?;
             if args.no_truncate {
-                print!("{selected}");
+                crate::proto::write_stdout_str(&selected)?;
             } else {
                 let result = truncate_with_tee(TruncateRequest {
                     content: &selected,
@@ -189,7 +188,7 @@ pub fn run(args: ReadArgs) -> anyhow::Result<()> {
                     tee_dir: None,
                     max_bytes: None,
                 })?;
-                print!("{}", result.content);
+                crate::proto::write_stdout_str(&result.content)?;
             }
             if !matched {
                 std::process::exit(1);

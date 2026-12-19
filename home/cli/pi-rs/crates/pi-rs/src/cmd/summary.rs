@@ -79,7 +79,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
 
     if args.strict && !result.parsed {
         if !args.json {
-            println!("[summary unavailable: parse failed or unsupported language]");
+            crate::proto::write_stdout_str("[summary unavailable: parse failed or unsupported language]\n")?;
             return Ok(());
         }
         proto::emit(
@@ -106,7 +106,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         })?
         .content;
     if !args.json {
-        print!("{}", rendered.content);
+        crate::proto::write_stdout_str(&rendered.content)?;
         return Ok(());
     }
     proto::emit(

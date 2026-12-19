@@ -114,6 +114,24 @@ enum Command {
 }
 
 fn main() -> anyhow::Result<()> {
+    match run() {
+        Ok(()) => Ok(()),
+        Err(err)
+            if err
+                .chain()
+                .any(|cause| {
+                    cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|ioe| ioe.kind() == std::io::ErrorKind::BrokenPipe)
+                }) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     compress::tee::set_output_budget(cli.max_output_bytes as usize);
     if cli.stream {

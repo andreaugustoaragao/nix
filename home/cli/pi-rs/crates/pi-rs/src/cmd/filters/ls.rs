@@ -92,6 +92,6 @@ fn emit(out: &str) -> anyhow::Result<()> {
         tee_dir: None,
         max_bytes: None,
     })?;
-    print!("{}", result.content);
+    crate::proto::write_stdout_str(&result.content)?;
     Ok(())
 }

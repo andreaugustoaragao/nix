@@ -38,7 +38,7 @@ pub fn run(args: HookArgs) -> anyhow::Result<()> {
 
     let out = decide(&input, args.agent)?;
     if !out.is_empty() {
-        println!("{out}");
+        crate::proto::write_stdout_str(&format!("{out}\n"))?;
     }
     Ok(())
 }

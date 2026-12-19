@@ -43,6 +43,6 @@ pub fn run(args: RewriteArgs) -> anyhow::Result<()> {
         Decision::Passthrough => args.command,
         Decision::Rewrite(s) => s,
     };
-    println!("{line}");
+    crate::proto::write_stdout_str(&format!("{line}\n"))?;
     Ok(())
 }

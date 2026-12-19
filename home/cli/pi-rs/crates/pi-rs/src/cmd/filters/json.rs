@@ -29,12 +29,15 @@ pub struct JsonArgs {
 }
 
 pub fn run(args: JsonArgs) -> anyhow::Result<()> {
-    let raw = if let Some(path) = &args.path {
-        String::from_utf8(recovery::read(path)?)?
-    } else {
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s)?;
-        s
+    let raw = match &args.path {
+        Some(path) if path != std::path::Path::new("-") => {
+            String::from_utf8(recovery::read(path)?)?
+        }
+        _ => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s)?;
+            s
+        }
     };
     let document: Value = serde_json::from_str(&raw)?;
     let selected = if let Some(pointer) = &args.pointer {
@@ -66,7 +69,7 @@ pub fn run(args: JsonArgs) -> anyhow::Result<()> {
     };
     let pretty = serde_json::to_string_pretty(selected)? + "\n";
     if args.full {
-        print!("{pretty}");
+        crate::proto::write_stdout_str(&pretty)?;
         return Ok(());
     }
     let mut rendered = String::new();
@@ -86,7 +89,7 @@ pub fn run(args: JsonArgs) -> anyhow::Result<()> {
         {
             Ok(path) => rendered.push_str(&format!("[full output: {}]\n", path.display())),
             Err(_) => {
-                print!("{raw}");
+                crate::proto::write_stdout_str(&raw)?;
                 return Ok(());
             }
         }
@@ -101,7 +104,7 @@ pub fn run(args: JsonArgs) -> anyhow::Result<()> {
         tee_dir: None,
         max_bytes: None,
     })?;
-    print!("{}", guarded.content);
+    crate::proto::write_stdout_str(&guarded.content)?;
     Ok(())
 }
 

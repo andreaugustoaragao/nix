@@ -29,7 +29,7 @@ pub mod pytest;
 pub mod read;
 pub mod yarn;
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result};
@@ -107,11 +107,11 @@ pub fn run_filtered(
     }
     let status = child.wait()?;
     let Ok(combined) = std::str::from_utf8(&bytes) else {
-        std::io::stdout().write_all(&bytes)?;
+        crate::proto::write_stdout(&bytes)?;
         return Ok(exit_code(status));
     };
     if combined.contains('\0') {
-        std::io::stdout().write_all(&bytes)?;
+        crate::proto::write_stdout(&bytes)?;
         return Ok(exit_code(status));
     }
 
@@ -141,7 +141,7 @@ pub fn run_filtered(
         tee_dir: None,
         max_bytes: None,
     })?;
-    print!("{}", r.content);
+    crate::proto::write_stdout_str(&r.content)?;
 
     Ok(exit_code(status))
 }

@@ -33,10 +33,14 @@ pub fn run(args: FindArgs) -> anyhow::Result<()> {
     let matcher = globset::Glob::new(&args.pattern)
         .map_err(|e| anyhow::anyhow!("bad glob {:?}: {e}", args.pattern))?
         .compile_matcher();
+    let _ = std::fs::metadata(&args.path)
+        .map_err(|e| anyhow::anyhow!("find {}: {e}", args.path.display()))?;
 
     let mut matches: Vec<PathBuf> = Vec::new();
     for entry in WalkBuilder::new(&args.path).build() {
-        let entry = entry?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
@@ -88,6 +92,6 @@ pub fn run(args: FindArgs) -> anyhow::Result<()> {
         tee_dir: None,
         max_bytes: None,
     })?;
-    print!("{}", r.content);
+    crate::proto::write_stdout_str(&r.content)?;
     Ok(())
 }

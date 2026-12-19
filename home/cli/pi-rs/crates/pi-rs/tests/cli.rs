@@ -767,3 +767,76 @@ fn pytest_summary_omits_known_banner_but_keeps_warnings_and_unknown_plugins() {
     }
     assert!(shown.contains("full output:"));
 }
+
+#[test]
+fn broken_pipe_exits_cleanly_without_panic() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("alpha.txt"), "hello\n").unwrap();
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = pi(tmp.path())
+        .arg("ls")
+        .stdout(Stdio::from(writer))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "status={:?} stderr={stderr}", output.status);
+    assert!(!stderr.contains("panicked"), "unexpected panic: {stderr}");
+    assert!(!stderr.contains("Broken pipe"), "unexpected error: {stderr}");
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let failed = fake_cargo(tmp.path(), "printf 'failing output\\n'; exit 42")
+        .arg("test")
+        .stdout(Stdio::from(writer))
+        .output()
+        .unwrap();
+    let failed_stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(42), "stderr={failed_stderr}");
+    assert!(!failed_stderr.contains("panicked"), "unexpected panic: {failed_stderr}");
+    assert!(!failed_stderr.contains("Broken pipe"), "unexpected error: {failed_stderr}");
+}
+
+#[test]
+fn json_accepts_dash_for_stdin() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cmd = pi(tmp.path());
+    cmd.args(["json", "-", "--pointer", "/service"]);
+    let out = with_input(cmd, br#"{"service":"pi-rs","ok":true}"#);
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "\"pi-rs\"");
+}
+
+#[test]
+fn find_skips_unreadable_subdirectories() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let blocked = tmp.path().join("blocked");
+    let visible = tmp.path().join("visible");
+    fs::create_dir_all(&blocked).unwrap();
+    fs::create_dir_all(&visible).unwrap();
+    fs::write(blocked.join("secret.txt"), "x").unwrap();
+    fs::write(visible.join("found.txt"), "y").unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let out = pi(tmp.path())
+        .args(["find", "*.txt", "."])
+        .output()
+        .unwrap();
+    let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(shown.contains("found.txt"), "stdout={shown}");
+}

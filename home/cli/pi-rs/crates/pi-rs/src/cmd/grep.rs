@@ -250,7 +250,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         max_bytes: None,
     })?;
     if !args.json {
-        print!("{}", result.content);
+        crate::proto::write_stdout_str(&result.content)?;
         return Ok(());
     }
     proto::emit(

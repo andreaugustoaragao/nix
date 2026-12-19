@@ -6,7 +6,7 @@
 
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::PathBuf,
 };
 
@@ -68,9 +68,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     };
 
     let out = format_hash_lines(&sliced, anchor_start);
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    handle.write_all(out.as_bytes())?;
-    handle.write_all(b"\n")?;
+    let mut buf = out.into_bytes();
+    buf.push(b'\n');
+    crate::proto::write_stdout(&buf)?;
     Ok(())
 }

@@ -32,6 +32,6 @@ pub fn run(args: LogArgs) -> anyhow::Result<()> {
         tee_dir: None,
         max_bytes: None,
     })?;
-    print!("{}", r.content);
+    crate::proto::write_stdout_str(&r.content)?;
     Ok(())
 }

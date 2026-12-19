@@ -4,7 +4,7 @@
 //! preprocessing" preset by default: drop navigation, forms, headers,
 //! footers. The model-facing output is the Markdown body verbatim.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 
 use clap::Args as ClapArgs;
 use html_to_markdown_rs::{ConversionOptions, PreprocessingOptions, PreprocessingPreset, convert};
@@ -59,11 +59,10 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         max_bytes: None,
     })?;
 
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    out.write_all(r.content.as_bytes())?;
-    if !r.content.ends_with('\n') {
-        out.write_all(b"\n")?;
+    let mut bytes = r.content.into_bytes();
+    if !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
     }
+    crate::proto::write_stdout(&bytes)?;
     Ok(())
 }
