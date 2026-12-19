@@ -75,6 +75,58 @@ in
     );
   };
   config = {
+    # Only explicit per-peer public keys can use these forced commands. Never
+    # inherit the workstation owner's authorized_keys for either broker identity.
+    users.groups.vault-request = { };
+    users.users.vault-request = {
+      isSystemUser = true;
+      uid = 22841;
+      group = "vault-request";
+      shell = pkgs.bashInteractive;
+    };
+    services.openssh = lib.mkIf enrolled {
+      settings.AllowUsers = lib.mkAfter [
+        "vault-request@192.168.60.3"
+        "vault-broker@192.168.60.4"
+        "vault-broker@192.168.60.2"
+      ];
+      extraConfig = lib.mkAfter ''
+        Match User vault-broker,vault-request
+          AuthorizedKeysFile /etc/vaultctl/%u.pub
+          DisableForwarding yes
+          PermitUserRC no
+          AuthenticationMethods publickey
+        Match User vault-broker
+          ForceCommand ${lib.getExe appPkgs.vaultctl} fleet-operator
+        Match User vault-request
+          PermitTTY no
+          ForceCommand ${lib.getExe appPkgs.vaultctl} fleet-forward
+        Match all
+      '';
+    };
+    systemd.services.vault-fleet = lib.mkIf enrolled {
+      description = "Network maintenance broker";
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "/var/lib/vault-broker/fleet.json";
+      environment.HOME = "/var/lib/vault-broker";
+      serviceConfig = {
+        ExecStart = "${lib.getExe appPkgs.vaultctl} fleet-serve ${policy} /var/lib/vault-broker/fleet.json";
+        User = broker;
+        Group = broker;
+        RuntimeDirectory = "vault-fleet";
+        RuntimeDirectoryMode = "0755";
+        UMask = "0077";
+        Restart = "on-failure";
+        RestartSec = 10;
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadWritePaths = [ "/var/lib/vault-broker" ];
+        LimitCORE = 0;
+      };
+    };
     users.groups = {
       ${agent} = { };
       ${broker} = { };

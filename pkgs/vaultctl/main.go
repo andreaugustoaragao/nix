@@ -13,6 +13,8 @@ import (
 )
 
 const usage = `vaultctl serve /absolute/protected/policy.json
+vaultctl fleet-serve POLICY REGISTRY
+vaultctl fleet-operator|fleet-forward
 vaultctl [-socket PATH] search|trash-list [name substring]
 vaultctl [-socket PATH] create -name TITLE [-username USER] -password generate|private
 vaultctl [-socket PATH] update [-name TITLE] [-username USER] [-password generate|private] ID
@@ -64,6 +66,15 @@ func clientRequest(args []string) (request, error) {
 	return r, nil
 }
 func run(args []string) error {
+	if len(args) == 3 && args[0] == "fleet-serve" {
+		return serveFleet(args[1], args[2])
+	}
+	if len(args) == 1 && args[0] == "fleet-operator" {
+		return fleetOperator()
+	}
+	if len(args) == 1 && args[0] == "fleet-forward" {
+		return fleetForward()
+	}
 	if len(args) == 2 && args[0] == "serve" {
 		return serve(args[1])
 	}

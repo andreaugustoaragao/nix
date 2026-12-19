@@ -16,6 +16,10 @@ _Avoid_: role, flavor, preset
 A Host flagged `isWorkMachine = true` (`prl-dev-vm`, `vmw-dev-vm`, `mac-work`, `gcp-aragao-agent-wk`) that receives work-scoped tooling and Fulcrum integrations, as opposed to personal-only hosts.
 _Avoid_: corporate host, work profile
 
+**Development VM**:
+The **Work Machine** named `prl-dev-vm` that Andre uses for development in Parallels. Use the full **Host** name in maintenance requests to distinguish it from `vmw-dev-vm`.
+_Avoid_: devvm, dev VM (in host lists)
+
 **Build Worker**:
 The isolated KVM guest (`workstation-worker`) hosted on `workstation` that runs unprivileged Nix remote builds and agent compilation jobs without host filesystem shares or desktop credentials.
 _Avoid_: builder VM, agent VM, workstation guest
