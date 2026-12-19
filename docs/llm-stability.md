@@ -1,5 +1,100 @@
 # Workstation LLM stability trials
 
+## Matrix model comparison and admission checks
+
+The optional Nano trial shares the workstation GPUs with the usual Qwen
+service. Maui's Network agent and Tala's Pua agent keep their existing
+private forwards and request IDs. Both reach the workstation through
+`127.0.0.1:8080`. The default Qwen service owns that address when the
+trial is off. Its normal startup is unchanged.
+
+Use `llm-trial history` to compare complete runs without touching the model.
+`llm-trial compare` benchmarks the currently served endpoint and prints the
+updated comparison. It returns a nonzero exit status if the service fails
+the checks. It never swaps weights or takes an active endpoint offline.
+To run it directly from the checkout, use
+`"$(nix build --no-link --print-out-paths .#llm-stability)/bin/llm-trial" history`.
+
+Every trial startup runs the comparison on the candidate before allowing
+agent traffic. `nemochonk.service` loads the candidate on loopback port 8081.
+Its companion `nemochonk-agents.service` waits up to two minutes for model
+metadata, checks the running systemd invocation and command line, then runs
+the suite with the same budget selection used for live requests. Port 8080
+is unavailable during loading and qualification because both models need
+the same GPUs. Start trials when the agents are idle. The bridge listens
+only after a pass. On startup failure, systemd starts `local-llm.service`,
+which conflicts with the trial and returns the agents to Qwen.
+If an outbound connection temporarily uses 8080 as its source port, the
+bridge retries the bind for up to 75 seconds. It leaves the owner alone.
+
+The startup checks require all of the following.
+
+- Every slot reports at least 196,608 tokens, with no inference in progress.
+- At least 22 of 25 answers pass. This includes at least 10 of 12 agent
+  cases, all four exact tool calls, at least nine of 12 reasoning questions
+  and the image headline. Tool arguments must match as JSON objects.
+- The 95th percentile is at most 45 seconds. Each request must complete
+  before the 65-second agent deadline. HTTP failures, truncated responses,
+  unexpected reply models, cached prompts and invalid token counts fail
+  qualification. A slot advertising a large window is a capacity check.
+  Run a long-document retrieval test separately to check recall.
+
+For a bridge-only update, run `llm-trial qualify` against the already loaded
+candidate. This leaves the current bridge running. A pass issues a single-use
+approval valid for ten minutes for that binary path, model process, command
+line, server build and systemd invocation. A new candidate must qualify
+again. Normal service startup needs no manual preflight. Observe progress
+with `journalctl --user -u nemochonk-agents.service -f`. Stop the trial
+with `systemctl --user stop nemochonk.service` to return to Qwen.
+
+### Per-request budgets
+
+On the trial bridge, the last user message determines the reasoning budget.
+Routine lookups, tool results and requests with thinking disabled keep the
+96-token ceiling. Code, math and troubleshooting cues can raise it to 680.
+The heuristic looks at the final 2,048 bytes of user text. It can miss an
+implicit reasoning task or overestimate the difficulty of a simple request.
+Explicit client budgets and reasoning settings take priority. The bridge
+reserves up to 88 completion tokens for the answer and leaves the client's
+overall limit unchanged. `X-Reasoning-Budget-Tokens` shows a budget inserted
+by the bridge. Pua's transport returns just the JSON body, so check that
+header on the workstation's port 8080. Calls directly to the underlying
+port 8081 bypass the policy.
+
+### Reproducible fixtures and results
+
+The benchmark uses synthetic network and archive records, the existing 12
+reasoning questions and the same local newspaper JPEG as the three-model
+comparison. The workstation keeps it at
+`~/.local/share/llm/fixtures/headline.jpg`. To restore the fixture, decode
+the first image data URL from the original comparison's `image.json`.
+The runner checks the SHA-256 before testing. Missing or changed fixtures
+fail closed. The image and private runtime files stay outside Git.
+
+Each completed run produces a mode-0600 JSONL file in
+`$XDG_STATE_HOME/llm-trial/`, normally `~/.local/state/llm-trial/`.
+Interrupted runs retain a
+`.partial` suffix and are excluded from history. The trial saves task IDs,
+pass/fail, budget, latency, token counts, load, CPU time, total VRAM and an
+estimate of the two GPUs' energy. The latter includes desktop activity and
+excludes CPU energy. Unavailable counters appear as `n/a`. The benchmark
+does not record live messages or model reasoning. Compare runs with similar
+load. A gate decision in history is informative and cannot authorize startup.
+
+The optional user unit is built at
+`share/systemd/user/nemochonk-agents.service` inside the `llm-stability`
+output. The workstation pins that output at
+`~/.local/share/llm/trial-package` and links its CLI and user unit. Keep
+the existing `nemochonk.service.wants/nemochonk-agents.service` dependency.
+For a first migration from the old socat bridge, stop that bridge while
+its original unit definition is loaded. Otherwise socat's termination
+status of 143 can trigger the new fallback. After updating the unit link,
+reload the user manager and start the bridge. Subsequent bridge updates
+can use a bridge-only restart when idle. The direct trial and Qwen
+services remain mutually exclusive. No remote deployment is needed.
+
+## Swift stability trials
+
 The workstation default is Swift Q4_K_XL with calibrated K=10. The service
 loads the patched b13171 library privately. Clients keep the existing
 `qwen4-35b-a3b-local` alias. Set `useSwift = false;` in

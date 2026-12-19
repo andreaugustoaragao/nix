@@ -1,0 +1,13 @@
+[Unit]
+Description=Check Nano accuracy and latency before serving Network and Pua
+BindsTo=nemochonk.service
+PartOf=nemochonk.service
+After=nemochonk.service local-llm.service
+Conflicts=local-llm.service
+OnFailure=local-llm.service
+
+[Service]
+Type=exec
+ExecStart=@trial@ serve
+NoNewPrivileges=yes
+LimitCORE=0

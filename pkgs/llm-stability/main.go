@@ -254,6 +254,13 @@ type options struct {
 }
 
 func main() {
+	if filepath.Base(os.Args[0]) == "llm-trial" {
+		if err := runTrial(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if filepath.Base(os.Args[0]) == "local-llm-launch" {
 		if err := runLaunch(os.Args); err != nil {
 			fmt.Fprintln(os.Stderr, err)
