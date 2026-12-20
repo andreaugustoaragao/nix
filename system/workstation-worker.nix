@@ -179,7 +179,7 @@ in
         "-device virtserialport,chardev=guestagent,name=org.qemu.guest_agent.0"
         "-qmp unix:${runtime}/qmp.sock,server=on,wait=off"
       ];
-      ExecStop = "${pkgs.python3}/bin/python3 ${../scripts/qemu-powerdown.py} ${runtime}/qmp.sock";
+      ExecStop = "${lib.getExe (pkgs.callPackage ../pkgs/qemu-powerdown.nix { })} ${runtime}/qmp.sock";
       Restart = "on-failure";
       RestartSec = "5s";
       TimeoutStartSec = "5min";

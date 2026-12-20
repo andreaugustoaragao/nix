@@ -7,12 +7,7 @@
 
 let
   instructions = builtins.readFile ./agent-host-instructions.md;
-  context = pkgs.writeShellApplication {
-    name = "agent-host-context";
-    text = ''
-      exec ${lib.getExe pkgs.python3} ${./agent-host-context.py} "$@"
-    '';
-  };
+  context = pkgs.callPackage ../../pkgs/agent-host-context.nix { };
   skillRoots = [
     ".agents/skills"
     ".cursor/skills"

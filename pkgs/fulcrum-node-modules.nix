@@ -13,7 +13,7 @@
   callPackage,
   autoPatchelfHook,
   cacert,
-  python3,
+  nodejs,
   binutils,
   openssl,
   zlib,
@@ -144,7 +144,7 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     autoPatchelfHook
-    python3
+    nodejs
     binutils
   ];
   buildInputs = [
@@ -166,37 +166,58 @@ stdenv.mkDerivation {
 
     # Remove foreign-architecture or musl ELF objects before autoPatchelf checks
     # the retained glibc native addon closure.
-    python3 - "$out/node_modules" ${toString elfMachine} <<'PY'
-    import pathlib, struct, subprocess, sys
+    node --input-type=module - "$out/node_modules" ${toString elfMachine} <<'JS'
+    import { execFileSync } from "node:child_process";
+    import fs from "node:fs";
+    import path from "node:path";
 
-    root = pathlib.Path(sys.argv[1])
-    target = int(sys.argv[2])
-    retained = 0
-    pruned = 0
-    for path in root.rglob("*"):
-        if not path.is_file() or path.is_symlink():
-            continue
-        with path.open("rb") as source:
-            header = source.read(20)
-        if len(header) < 20 or header[:4] != b"\x7fELF":
-            continue
-        if header[5] not in (1, 2):
-            raise SystemExit(f"Unsupported ELF byte order: {path}")
-        machine = struct.unpack(("<" if header[5] == 1 else ">") + "H", header[18:20])[0]
-        if machine != target:
-            path.unlink()
-            pruned += 1
-            continue
-        dynamic = subprocess.run(["readelf", "-d", str(path)], capture_output=True, check=True).stdout
-        program = subprocess.run(["readelf", "-l", str(path)], capture_output=True, check=True).stdout
-        if (b"libc.musl-" in dynamic or b"Shared library: [libc.so]" in dynamic
-                or b"ld-musl-" in program or any("musl" in part for part in path.parts)):
-            path.unlink()
-            pruned += 1
-        else:
-            retained += 1
-    print(f"fulcrum-node-modules ELF selection: retained={retained} pruned={pruned}")
-    PY
+    const root = process.argv[2];
+    const target = Number(process.argv[3]);
+    let retained = 0;
+    let pruned = 0;
+
+    function walk(dir) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const fd = fs.openSync(full, "r");
+        const header = Buffer.alloc(20);
+        const n = fs.readSync(fd, header, 0, 20, 0);
+        fs.closeSync(fd);
+        if (n < 20 || header.subarray(0, 4).toString("latin1") !== "\x7fELF") continue;
+        if (header[5] !== 1 && header[5] !== 2) {
+          throw new Error(`Unsupported ELF byte order: ''${full}`);
+        }
+        const machine = header[5] === 1 ? header.readUInt16LE(18) : header.readUInt16BE(18);
+        if (machine !== target) {
+          fs.unlinkSync(full);
+          pruned += 1;
+          continue;
+        }
+        const dynamic = execFileSync("readelf", ["-d", full]);
+        const program = execFileSync("readelf", ["-l", full]);
+        const isMusl =
+          dynamic.includes("libc.musl-") ||
+          dynamic.includes("Shared library: [libc.so]") ||
+          program.includes("ld-musl-") ||
+          full.split(path.sep).some((part) => part.includes("musl"));
+        if (isMusl) {
+          fs.unlinkSync(full);
+          pruned += 1;
+        } else {
+          retained += 1;
+        }
+      }
+    }
+
+    walk(root);
+    console.log(`fulcrum-node-modules ELF selection: retained=''${retained} pruned=''${pruned}`);
+    JS
     runHook postInstall
   '';
 

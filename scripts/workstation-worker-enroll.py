@@ -36,7 +36,7 @@ def public_identities(value):
         b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
     ):
         raise ValueError("Invalid SSH host public key")
-    if not re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", value["age"]):
+    if not re.fullmatch(r"age1(?:[023456789acdefghjklmnpqrstuvwxyz]{58}|pq1[023456789acdefghjklmnpqrstuvwxyz]{100,})", value["age"]):
         raise ValueError("Invalid worker age recipient")
     prefix, separator, key = value["cache"].partition(":")
     if (

@@ -26,8 +26,6 @@ home/appearance/qt.test.py
 home/appearance/sync.py
 home/appearance/toolkit.test.py
 home/appearance/wallpapers.py
-home/cli/agent-host-context.py
-home/cli/agent-host-context.test.py
 home/cli/agent-json-configure.py
 home/cli/agent-json-configure.test.py
 home/cli/codex-configure.py
@@ -77,8 +75,6 @@ pkgs/browser-system-theme.test.py
 scripts/codex-lsp-check.py
 scripts/peers-kubeconfig.py
 scripts/peers-kubeconfig.test.py
-scripts/qemu-powerdown.py
-scripts/qemu-powerdown.test.py
 scripts/test-watch-rebuild.py
 scripts/update-desktop-release.py
 scripts/worker-git-credentials.test.py
@@ -94,5 +90,4 @@ system/display-manager.test.py
 system/niri-session.test.py
 # Grandfathered inline Python heredocs (count-ratcheted per file; never add new ones).
 inline:home/services/cursor-bridge.nix:1
-inline:pkgs/fulcrum-node-modules.nix:1
 inline:pkgs/omareader.nix:1

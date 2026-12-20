@@ -1504,10 +1504,8 @@
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;
           pi-usage-audit = self.packages.${system}.pi-usage-audit;
-          agent-host-context = pkgs.runCommand "check-agent-host-context" { } ''
-            ${pkgs.python3}/bin/python3 ${self.outPath}/home/cli/agent-host-context.test.py
-            touch "$out"
-          '';
+          agent-host-context = pkgs.callPackage ./pkgs/agent-host-context.nix { };
+          qemu-powerdown = pkgs.callPackage ./pkgs/qemu-powerdown.nix { };
           auto-namer =
             pkgs.runCommand "check-auto-namer"
               {
@@ -1709,7 +1707,6 @@
               }
               ''
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/workstation-job.test.py
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/qemu-powerdown.test.py
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/workstation-k3s-retire.test.py
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/workstation-worker-enroll.test.py
                 touch "$out"
