@@ -518,6 +518,7 @@
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           pi-race-bench = pkgs.callPackage ./pkgs/pi-race-bench.nix { };
           pi-usage-audit = pkgs.callPackage ./pkgs/pi-usage-audit { };
+          repo-check = pkgs.callPackage ./pkgs/repo-check { };
           pi-wt = pkgs.callPackage ./pkgs/pi-wt.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           vault-checkpoint = pkgs.callPackage ./pkgs/vault-checkpoint.nix { };
@@ -618,6 +619,7 @@
               pkgs.python3
             ];
             PI_EXTENSION_NODE_MODULES = "${(pkgs.callPackage ./pkgs/agent-binaries { }).pi}/lib/node_modules";
+            PI_HUD_FONT_DIR = "${pkgs.inter}/share/fonts/truetype";
           };
           rust-worker = pkgs.callPackage ./pkgs/rust-worker-shell.nix { };
         }
@@ -945,6 +947,11 @@
             program = "${peersDockerSetup}/bin/peers-docker-setup";
             meta.description = "Configure a Docker context that talks to a remote host's Docker daemon over the peer SSH link.";
           };
+          check = {
+            type = "app";
+            program = "${self.packages.${system}.repo-check}/bin/repo-check";
+            meta.description = "Run fast repository checks, pi-extensions tests, or Nix builds.";
+          };
         }
       );
 
@@ -1206,7 +1213,7 @@
                 import assert from "node:assert/strict";
                 import cp from "node:child_process";
                 import { syncBuiltinESMExports } from "node:module";
-                import { mkdir, readdir, symlink, realpath } from "node:fs/promises";
+                import { access, mkdir, readdir, symlink, realpath } from "node:fs/promises";
                 import { join } from "node:path";
                 import { pathToFileURL } from "node:url";
                 const [modules, bundle] = process.argv.slice(2);
@@ -1233,7 +1240,18 @@
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
                   assert.deepEqual(tools, ["ask_user", "ast_edit", "ast_grep", "code_search", "code_summary", "context7", "lsp", "nixos", "session_search"]);
                   // Verify co-located directory extensions resolve ../lib/* via symlinks with zero spawns.
-                  for (const dirExt of ["subagent", "usage-footer", "orchestrator", "work-plan", "session-brief"]) {
+                  const entries = await readdir(bundle, { withFileTypes: true });
+                  const dirExts = [];
+                  for (const entry of entries) {
+                    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+                    try {
+                      await access(join(bundle, entry.name, "index.ts"));
+                      dirExts.push(entry.name);
+                    } catch {}
+                  }
+                  dirExts.sort();
+                  assert(dirExts.length > 0, "Expected at least one directory extension in bundle");
+                  for (const dirExt of dirExts) {
                     const linkPath = join(process.cwd(), "ext-links", dirExt);
                     await symlink(join(bundle, dirExt), linkPath);
                     const dirRes = await loadExtensions([join(linkPath, "index.ts")], process.cwd());

@@ -1,0 +1,291 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+)
+
+type options struct {
+	System string
+	Remote bool
+	Help   bool
+}
+
+type cmdRunner interface {
+	RunStreaming(name string, args []string, extraEnv []string) error
+	Output(name string, args []string) (string, error)
+}
+
+type execRunner struct {
+	stdout io.Writer
+	stderr io.Writer
+}
+
+func (r execRunner) RunStreaming(name string, args []string, extraEnv []string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = r.stdout
+	cmd.Stderr = r.stderr
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
+	return cmd.Run()
+}
+
+func (r execRunner) Output(name string, args []string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(name, args...)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, msg)
+		}
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return stdout.String(), nil
+}
+
+func detectNixSystem(goos, goarch string) (string, error) {
+	switch goos + "/" + goarch {
+	case "linux/arm64":
+		return "aarch64-linux", nil
+	case "linux/amd64":
+		return "x86_64-linux", nil
+	case "darwin/arm64":
+		return "aarch64-darwin", nil
+	case "darwin/amd64":
+		return "x86_64-darwin", nil
+	default:
+		return "", fmt.Errorf("unsupported host platform: %s/%s (use --system to override)", goos, goarch)
+	}
+}
+
+func parseArgs(args []string) (options, []string, error) {
+	var opts options
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		switch {
+		case arg == "-h" || arg == "--help":
+			opts.Help = true
+		case arg == "--remote":
+			opts.Remote = true
+		case arg == "--system":
+			if i+1 >= len(args) {
+				return opts, nil, errors.New("--system requires a value")
+			}
+			i++
+			opts.System = args[i]
+		case strings.HasPrefix(arg, "--system="):
+			opts.System = strings.TrimPrefix(arg, "--system=")
+			if opts.System == "" {
+				return opts, nil, errors.New("--system requires a non-empty value")
+			}
+		case strings.HasPrefix(arg, "-"):
+			return opts, nil, fmt.Errorf("unknown flag: %s", arg)
+		default:
+			rest = append(rest, arg)
+		}
+	}
+	return opts, rest, nil
+}
+
+func buildNixBuildArgs(attr, system string, remote bool) []string {
+	attr = strings.TrimPrefix(attr, ".#")
+	attr = strings.ReplaceAll(attr, "<system>", system)
+	args := []string{"build"}
+	if !remote {
+		args = append(args, "--builders", "")
+	}
+	args = append(args, "--no-link", ".#"+attr)
+	return args
+}
+
+var flakeSourceExts = map[string]bool{
+	".nix": true,
+	".ts":  true,
+	".go":  true,
+	".js":  true,
+	".md":  true,
+}
+
+func filterUntrackedFlakeFiles(paths []string) []string {
+	var matched []string
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if flakeSourceExts[ext] {
+			matched = append(matched, p)
+		}
+	}
+	sort.Strings(matched)
+	return matched
+}
+
+func checkUntrackedFiles(r cmdRunner) error {
+	out, err := r.Output("git", []string{"ls-files", "--others", "--exclude-standard"})
+	if err != nil {
+		return fmt.Errorf("preflight git untracked check failed: %w", err)
+	}
+	untracked := filterUntrackedFlakeFiles(strings.Split(out, "\n"))
+	if len(untracked) > 0 {
+		var b strings.Builder
+		b.WriteString("error: untracked flake-relevant files detected (Nix flakes only evaluate the Git index):\n")
+		for _, f := range untracked {
+			fmt.Fprintf(&b, "  - %s\n", f)
+		}
+		b.WriteString("Run `git add <path>` to stage them before running checks.")
+		return errors.New(b.String())
+	}
+	return nil
+}
+
+func resolvePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if _, err := os.Stat(path); err != nil {
+		return ""
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path
+	}
+	return resolved
+}
+
+func resolvePiExtEnv(system string, homeDir string, getenv func(string) string, r cmdRunner) []string {
+	var env []string
+
+	nodeModules := getenv("PI_EXTENSION_NODE_MODULES")
+	if nodeModules == "" && homeDir != "" {
+		nodeModules = resolvePath(filepath.Join(homeDir, ".pi", "agent", "node_modules"))
+	}
+	if nodeModules == "" {
+		if out, err := r.Output("nix", []string{"eval", "--raw", ".#devShells." + system + ".pi-extensions.PI_EXTENSION_NODE_MODULES"}); err == nil {
+			nodeModules = strings.TrimSpace(out)
+		}
+	}
+	if nodeModules != "" {
+		env = append(env, "PI_EXTENSION_NODE_MODULES="+nodeModules)
+	}
+
+	fontDir := getenv("PI_HUD_FONT_DIR")
+	if fontDir == "" && homeDir != "" {
+		fontDir = resolvePath(filepath.Join(homeDir, ".pi", "agent", "extensions", "usage-footer", "fonts"))
+	}
+	if fontDir == "" {
+		if out, err := r.Output("nix", []string{"eval", "--raw", ".#devShells." + system + ".pi-extensions.PI_HUD_FONT_DIR"}); err == nil {
+			fontDir = strings.TrimSpace(out)
+		}
+	}
+	if fontDir != "" {
+		env = append(env, "PI_HUD_FONT_DIR="+fontDir)
+	}
+
+	managedExt := getenv("PI_MANAGED_EXTENSIONS")
+	if managedExt == "" && homeDir != "" {
+		managedExt = resolvePath(filepath.Join(homeDir, ".pi", "agent", "extensions"))
+	}
+	if managedExt != "" {
+		env = append(env, "PI_MANAGED_EXTENSIONS="+managedExt)
+	}
+
+	return env
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintln(w, `Usage: repo-check [--system <sys>] [--remote] <subcommand> [args...]
+
+Subcommands:
+  fast                    Verify no untracked flake files, then run checks.<system>.fast
+  pi-ext [test-files...]  Run checks.<system>.pi-extensions, or run node --test on specific files
+  build <attr>            Run nix build --no-link .#<attr> (expands <system> placeholder)
+
+Flags:
+  --system <sys>          Override detected Nix system (e.g. aarch64-linux, x86_64-linux)
+  --remote                Omit --builders '' to allow remote builders
+  -h, --help              Show this help`)
+}
+
+func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
+	opts, rest, err := parseArgs(args)
+	if err != nil {
+		return err
+	}
+	if opts.Help || len(rest) == 0 {
+		usage(stdout)
+		if opts.Help {
+			return nil
+		}
+		return errors.New("missing subcommand")
+	}
+
+	system := opts.System
+	if system == "" {
+		system, err = detectNixSystem(runtime.GOOS, runtime.GOARCH)
+		if err != nil {
+			return err
+		}
+	}
+
+	subcmd := rest[0]
+	subargs := rest[1:]
+
+	switch subcmd {
+	case "fast":
+		if len(subargs) > 0 {
+			return fmt.Errorf("fast takes no positional arguments, got %v", subargs)
+		}
+		if err := checkUntrackedFiles(r); err != nil {
+			return err
+		}
+		nixArgs := buildNixBuildArgs("checks.<system>.fast", system, opts.Remote)
+		return r.RunStreaming("nix", nixArgs, nil)
+
+	case "pi-ext":
+		if len(subargs) == 0 {
+			nixArgs := buildNixBuildArgs("checks.<system>.pi-extensions", system, opts.Remote)
+			return r.RunStreaming("nix", nixArgs, nil)
+		}
+		homeDir, _ := os.UserHomeDir()
+		extraEnv := resolvePiExtEnv(system, homeDir, os.Getenv, r)
+		nodeArgs := append([]string{"--experimental-strip-types", "--test"}, subargs...)
+		return r.RunStreaming("node", nodeArgs, extraEnv)
+
+	case "build":
+		if len(subargs) != 1 {
+			return errors.New("build requires exactly one <attr> argument")
+		}
+		nixArgs := buildNixBuildArgs(subargs[0], system, opts.Remote)
+		return r.RunStreaming("nix", nixArgs, nil)
+
+	default:
+		return fmt.Errorf("unknown subcommand: %s", subcmd)
+	}
+}
+
+func main() {
+	r := execRunner{stdout: os.Stdout, stderr: os.Stderr}
+	if err := run(os.Args[1:], os.Stdout, os.Stderr, r); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
