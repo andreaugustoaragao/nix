@@ -41,7 +41,9 @@ let
   identities = pkgs.writeShellApplication {
     name = "workstation-worker-identities";
     text = ''
-      exec /run/wrappers/bin/pkexec --disable-internal-agent ${pkgs.python3}/bin/python3 ${../scripts/workstation-worker-identities.py}
+      exec /run/wrappers/bin/pkexec --disable-internal-agent ${
+        lib.getExe (pkgs.callPackage ../pkgs/workstation-worker-identities.nix { })
+      }
     '';
   };
   update = pkgs.writeShellApplication {

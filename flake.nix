@@ -1580,10 +1580,7 @@
             PYTHONDONTWRITEBYTECODE=1 ${pkgs.python3}/bin/python3 ${self.outPath}/home/desktop/gruvbox-trial.test.py
             touch "$out"
           '';
-          browser-system-theme = pkgs.runCommand "check-browser-system-theme" { } ''
-            PYTHONDONTWRITEBYTECODE=1 ${pkgs.python3}/bin/python3 ${self.outPath}/pkgs/browser-system-theme.test.py
-            touch $out
-          '';
+          browser-system-theme = pkgs.callPackage ./pkgs/browser-system-theme-bin.nix { };
           gruvbox-appearance =
             assert import ./home/appearance/startup.test.nix { inherit (nixpkgs) lib; };
             pkgs.callPackage ./pkgs/gruvbox-appearance-check.nix { };

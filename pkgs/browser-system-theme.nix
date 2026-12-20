@@ -2,12 +2,13 @@
   lib,
   symlinkJoin,
   makeWrapper,
-  python3,
+  callPackage,
   writeText,
 }:
 { browser, name }:
 
 let
+  browserSystemThemeBin = callPackage ./browser-system-theme-bin.nix { };
   policy = writeText "${name}-system-theme.json" (
     builtins.toJSON {
       directory = if name == "brave" then "BraveSoftware/Brave-Browser" else "chromium";
@@ -46,7 +47,7 @@ lib.makeOverridable (
     nativeBuildInputs = [ makeWrapper ];
     postBuild = ''
       wrapProgram "$out/bin/${name}" \
-        --run '${lib.getExe python3} ${./browser-system-theme.py} ${policy} "$@"' \
+        --run '${lib.getExe browserSystemThemeBin} ${policy} "$@"' \
         --add-flags '--gtk-version=3'
       # Brave's desktop file uses an absolute executable path.
       for desktop in "$out"/share/applications/*.desktop; do

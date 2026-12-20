@@ -1,4 +1,6 @@
 {
+  lib,
+  callPackage,
   writeShellApplication,
   python3,
   openssh,
@@ -45,12 +47,11 @@ in
   desktop = writeShellApplication {
     name = "workstation-desktop";
     runtimeInputs = [
-      python3
       openssh
       tigervnc
     ];
     text = ''
-      exec python3 ${../scripts/workstation-desktop.py} "$@"
+      exec ${lib.getExe (callPackage ./workstation-desktop.nix { })} "$@"
     '';
   };
   worker = application "worker" "workstation-worker-exec" [
