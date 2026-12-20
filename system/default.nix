@@ -58,6 +58,7 @@
     ./browsers.nix
     ./printing.nix
     ./fonts.nix
+    ./searx.nix
   ]
   ++ lib.optionals (!isServer && (hostName != "prl-dev-vm" && hostName != "workstation")) [
     ./accounts.nix

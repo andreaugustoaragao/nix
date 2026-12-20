@@ -331,6 +331,11 @@ in
       ]
       ++ lib.optionals (packagedRelease == null) [
         "FULCRUM_DATA_DIR=${config.home.homeDirectory}/projects/work/notes/.fulcrum"
+      ]
+      ++ lib.optionals (osConfig.services.searx.enable or false) [
+        "SEARXNG_ENDPOINT=http://${osConfig.services.searx.settings.server.bind_address or "127.0.0.1"}:${
+          toString (osConfig.services.searx.settings.server.port or 18888)
+        }"
       ];
       # OpenAI-compatible inference is routed through the same corporate
       # LiteLLM gateway and bearer token that Codex uses. Both values stay
