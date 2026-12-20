@@ -30,6 +30,7 @@ import { homedir } from "node:os";
 import { basename, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+	formatHudSessionRight,
 	renderHudCanvas,
 	renderTextTelemetry,
 	type HudSnapshot,
@@ -84,8 +85,8 @@ export function parseWindowPixelSizeReport(data: string): { widthPx: number; hei
 }
 
 const CHARS_PER_TOKEN = 4;
-const STREAM_THROTTLE_MS = 250;
-const TOOL_TICK_MS = 1000;
+const STREAM_THROTTLE_MS = 1000;
+const TOOL_TICK_MS = 30_000;
 const CELL_QUERY_THROTTLE_MS = 150;
 const GAP = " · ";
 
@@ -254,12 +255,7 @@ function snapshotCacheKey(
 	cell: { widthPx: number; heightPx: number },
 	snap: HudSnapshot,
 ): string {
-	const activeTool = snap.live.activeTools[0];
-	const elapsedLabel = activeTool
-		? `${activeTool.name}:${formatDuration(Math.max(0, snap.nowMs - activeTool.startedAt))}`
-		: snap.metrics.startedAtMs !== undefined
-			? formatDuration(Math.max(1000, snap.nowMs - snap.metrics.startedAtMs))
-			: "";
+	const rightStatus = formatHudSessionRight(snap);
 	return JSON.stringify([
 		width,
 		cell,
@@ -287,11 +283,12 @@ function snapshotCacheKey(
 		snap.metrics.toolErrors,
 		snap.live.streaming,
 		snap.live.phase,
-		snap.live.liveTokPerSec === undefined ? null : Math.round(snap.live.liveTokPerSec),
+		snap.live.liveTokPerSec === undefined ? null : Math.max(1, Math.round(snap.live.liveTokPerSec / 5) * 5),
 		snap.live.lastTokPerSec === undefined ? null : Math.round(snap.live.lastTokPerSec * 10),
 		snap.live.lastTtftMs,
 		snap.live.recentRates,
-		elapsedLabel,
+		rightStatus.text,
+		rightStatus.active,
 	]);
 }
 

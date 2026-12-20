@@ -443,9 +443,45 @@ function sessionHeroLabel(snap: HudSnapshot): { text: string; unit?: string; dim
 	return { text: "$0.00", dim: true };
 }
 
+/**
+ * Coarse, flicker-free status label for Zone 5 (right top of the Kitty PNG).
+ *
+ * Pi's alt-screen renderer deletes and re-uploads every Kitty image whenever a
+ * single pixel of the footer PNG changes, so putting sub-second or 1-second
+ * counters in the PNG causes full-screen flicker on every spinner tick.
+ * Keep the PNG label stable across seconds (active tool name, plus minute-level
+ * elapsed only once a tool or session reaches >= 1m).
+ */
+export function formatHudSessionRight(snap: HudSnapshot): { text: string; active: boolean } {
+	const activeTool = snap.live.activeTools[0];
+	if (activeTool) {
+		const elapsedMs = Math.max(0, snap.nowMs - activeTool.startedAt);
+		const name = activeTool.name.slice(0, 10);
+		const extra = snap.live.activeTools.length > 1 ? ` +${snap.live.activeTools.length - 1}` : "";
+		if (elapsedMs >= 60_000) {
+			return { text: `${name}${extra} ${formatCoarseMinutes(elapsedMs)}`, active: true };
+		}
+		return { text: `${name}${extra}`, active: true };
+	}
+	if (snap.metrics.startedAtMs !== undefined) {
+		const elapsedMs = Math.max(0, snap.nowMs - snap.metrics.startedAtMs);
+		return { text: formatCoarseMinutes(elapsedMs), active: false };
+	}
+	return { text: "", active: false };
+}
+
+function formatCoarseMinutes(ms: number): string {
+	const totalMins = Math.floor(ms / 60_000);
+	if (totalMins < 1) return "<1m";
+	if (totalMins < 60) return `${totalMins}m`;
+	const hrs = Math.floor(totalMins / 60);
+	const rem = totalMins % 60;
+	return rem > 0 ? `${hrs}h${rem}m` : `${hrs}h`;
+}
+
 function formatRate(rate: number | undefined, streaming: boolean): string {
 	if (rate === undefined) return "—";
-	if (streaming) return `~${Math.round(rate)}`;
+	if (streaming) return `~${Math.max(1, Math.round(rate / 5) * 5)}`;
 	return rate >= 100 ? `${Math.round(rate)}` : rate.toFixed(1);
 }
 
@@ -572,8 +608,10 @@ export function renderHudCanvas(
 	const rows = 2;
 	const nativeW = Math.max(64, Math.round(cols * cell.widthPx));
 	const nativeH = Math.max(24, Math.round(rows * cell.heightPx));
-	// 2x supersample standard-DPI terminals up to 240 cols (4800px) so ultrawides stay sharp.
-	const ss = nativeH < 84 && nativeW * 2 <= 4800 ? 2 : 1;
+	// 2x supersample 1x-DPI terminals (cellH < 28, nativeH < 56) up to 240 cols;
+	// HiDPI/Retina terminals (nativeH >= 56) already have physical pixel density
+	// and exact analytic TrueType coverage, keeping Kitty PNG payloads ~4x smaller.
+	const ss = nativeH < 56 && nativeW * 2 <= 4800 ? 2 : 1;
 	const widthPx = nativeW * ss;
 	const heightPx = nativeH * ss;
 	const t = computeHudTypography(nativeH / rows, ss);
@@ -817,26 +855,39 @@ export function renderHudCanvas(
 			drawThroughputBars(canvas, left, chartTop, right - left, bottom - chartTop, bars, live.streaming, p, t);
 		} else {
 			const m = snap.metrics;
-			const activeTool = snap.live.activeTools[0];
 			const hero = sessionHeroLabel(snap);
-			const heroFit = canvas.truncateText(hero.text, right - left, t.heroH, 0.11);
-			let heroEnd = left + canvas.drawText(heroFit, left, row1Y, t.heroH, t.heroStroke, hero.dim ? p.dim : p.text, 1, 0.11);
+			const heroFit = canvas.truncateText(hero.text, right - left, t.heroH, 0.11, t.heroWeight);
+			let heroEnd = left + canvas.drawText(heroFit, left, row1Y, t.heroH, t.heroStroke, hero.dim ? p.dim : p.text, 1, 0.11, t.heroWeight);
 			if (hero.unit) {
-				const uw = canvas.measureText(hero.unit, t.metaH, 0.12);
+				const uw = canvas.measureText(hero.unit, t.metaH, 0.12, t.metaWeight);
 				if (heroEnd + 0.14 * u + uw <= right) {
-					canvas.drawText(hero.unit, heroEnd + 0.14 * u, row1Base - t.metaH, t.metaH, t.metaStroke, p.muted, 0.95, 0.12);
+					canvas.drawText(hero.unit, heroEnd + 0.14 * u, row1Base - t.metaH, t.metaH, t.metaStroke, p.muted, 0.95, 0.12, t.metaWeight);
 					heroEnd += 0.14 * u + uw;
 				}
 			}
 
-			const rightText = activeTool
-				? `${activeTool.name.slice(0, 8)} ${formatDuration(Math.max(0, snap.nowMs - activeTool.startedAt))}`
-				: m.startedAtMs !== undefined
-					? formatDuration(Math.max(1000, snap.nowMs - m.startedAtMs))
-					: "";
-			if (rightText) {
-				if (heroEnd + 0.22 * u + canvas.measureText(rightText, t.metaH, 0.12) <= right) {
-					canvas.drawTextRight(rightText, right, row1Base - t.metaH, t.metaH, t.metaStroke, activeTool ? p.accent : p.muted, 0.96, 0.12);
+			const rightStatus = formatHudSessionRight(snap);
+			if (rightStatus.text) {
+				const rw = canvas.measureText(rightStatus.text, t.metaH, 0.12, t.metaWeight);
+				const dotSpace = rightStatus.active ? 0.22 * u : 0;
+				if (heroEnd + 0.22 * u + rw + dotSpace <= right) {
+					if (rightStatus.active) {
+						const dcx = right - rw - 0.14 * u;
+						const dcy = row1Base - t.metaH * 0.5;
+						canvas.fillGlow(dcx, dcy, 0.03 * u, 0.12 * u, p.accent, 0.48);
+						canvas.fillCircle(dcx, dcy, Math.max(1.6, 0.055 * u), p.accent, 1);
+					}
+					canvas.drawTextRight(
+						rightStatus.text,
+						right,
+						row1Base - t.metaH,
+						t.metaH,
+						t.metaStroke,
+						rightStatus.active ? p.accent : p.muted,
+						0.96,
+						0.12,
+						t.metaWeight,
+					);
 				}
 			}
 

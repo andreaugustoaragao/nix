@@ -52,7 +52,7 @@ const {
 	measureSession,
 	parseGitPorcelain,
 } = await import("./telemetry.ts");
-const { buildPalette, computeHudTypography, renderHudCanvas, renderTextTelemetry, TERMINAL_CAP_RATIO } = await import("./hud.ts");
+const { buildPalette, computeHudTypography, formatHudSessionRight, renderHudCanvas, renderTextTelemetry, TERMINAL_CAP_RATIO } = await import("./hud.ts");
 const extensionMod = await import("./index.ts");
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -840,6 +840,61 @@ test("safeHudColumns reserves integer CSI 16 t quantization margin and CSI 14 t 
 	hud.dispose?.();
 	assert.equal(inputListener, undefined);
 	setCellDimensions({ widthPx: 10, heightPx: 20 });
+});
+
+test("HUD avoids Kitty flicker by keeping tool and session status stable across sub-minute spinner ticks", () => {
+	const base = makeSampleSnapshot();
+	const start = base.nowMs;
+
+	// Active tool < 60s stays stable (no 100ms / 1s PNG churn during spinner ticks).
+	const at200ms = formatHudSessionRight({
+		...base,
+		nowMs: start + 200,
+		live: { ...base.live, activeTools: [{ id: "t1", name: "bash", startedAt: start }] },
+	});
+	const at3200ms = formatHudSessionRight({
+		...base,
+		nowMs: start + 3200,
+		live: { ...base.live, activeTools: [{ id: "t1", name: "bash", startedAt: start }] },
+	});
+	const at45s = formatHudSessionRight({
+		...base,
+		nowMs: start + 45_000,
+		live: { ...base.live, activeTools: [{ id: "t1", name: "bash", startedAt: start }] },
+	});
+	assert.deepEqual(at200ms, { text: "bash", active: true });
+	assert.deepEqual(at3200ms, at200ms);
+	assert.deepEqual(at45s, at200ms);
+
+	// Long-running tools >= 60s switch to minute granularity; concurrent tools show count.
+	assert.deepEqual(
+		formatHudSessionRight({
+			...base,
+			nowMs: start + 125_000,
+			live: {
+				...base.live,
+				activeTools: [
+					{ id: "t1", name: "bash", startedAt: start },
+					{ id: "t2", name: "read", startedAt: start + 1000 },
+				],
+			},
+		}),
+		{ text: "bash +1 2m", active: true },
+	);
+
+	// Idle session elapsed uses minute granularity (<1m, 14m, 1h22m) so idle frames never flicker.
+	assert.deepEqual(
+		formatHudSessionRight({ ...base, nowMs: start + 15_000, metrics: { ...base.metrics, startedAtMs: start } }),
+		{ text: "<1m", active: false },
+	);
+	assert.deepEqual(
+		formatHudSessionRight({ ...base, nowMs: start + 14 * 60_000 + 37_000, metrics: { ...base.metrics, startedAtMs: start } }),
+		{ text: "14m", active: false },
+	);
+	assert.deepEqual(
+		formatHudSessionRight({ ...base, nowMs: start + 82 * 60_000 + 19_000, metrics: { ...base.metrics, startedAtMs: start } }),
+		{ text: "1h22m", active: false },
+	);
 });
 
 test("extractStreamCost, extractHeaderCost, and persisted cost entries", () => {
