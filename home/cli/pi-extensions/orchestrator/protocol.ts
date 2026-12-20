@@ -181,7 +181,6 @@ export const SAFE_SHELL_COMMANDS = new Set([
 	"pwd",
 	"du",
 	"df",
-	"rg",
 	"grep",
 	"egrep",
 	"fgrep",
@@ -256,7 +255,7 @@ const JOURNALCTL_MUTATING_FLAGS = [
 	"--setup-keys",
 ];
 
-const DIAGNOSTIC_EXIT1_CMDS = new Set(["rg", "grep", "egrep", "fgrep", "diff", "cmp", "test", "["]);
+const DIAGNOSTIC_EXIT1_CMDS = new Set(["rg", "grep", "egrep", "fgrep", "diff", "cmp", "test", "[", "pgrep"]);
 
 /**
  * Quote-aware shell parser for read-only command inspection.
@@ -348,7 +347,7 @@ export function parseReadOnlyShell(raw: string): string[][] | undefined {
 			flushSegment();
 			continue;
 		}
-		if (ch === "`" || (ch === "$" && next === "(")) return undefined;
+		if (ch === "`" || (ch === "$" && (next === "(" || next === "'" || next === '"' || next === "{"))) return undefined;
 		if (ch === "<") {
 			if (next === "(" || next === "<" || next === ">") return undefined;
 			// Reject input redirections too unless harmless `/dev/null`
@@ -417,10 +416,21 @@ export function parseReadOnlyShell(raw: string): string[][] | undefined {
 	return segments;
 }
 
-function stripEnvPrefix(seg: readonly string[]): string[] {
+const TRUSTED_BIN_PREFIXES = ["/bin/", "/usr/bin/", "/run/current-system/sw/bin/", "/nix/store/"];
+const SAFE_ENV_PREFIX = /^(?:LANG|LC_[A-Z0-9_]+|TZ|NO_COLOR|TERM)=|^(?:PAGER|GIT_PAGER)=cat$/;
+
+function stripEnvPrefix(seg: readonly string[]): { seg: string[]; unsafeEnv: boolean } {
 	let i = 0;
-	while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]!)) i++;
-	return seg.slice(i);
+	while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]!)) {
+		if (!SAFE_ENV_PREFIX.test(seg[i]!)) return { seg: [], unsafeEnv: true };
+		i++;
+	}
+	return { seg: seg.slice(i), unsafeEnv: false };
+}
+
+function hasTrustedCommandPath(rawCmd: string): boolean {
+	if (!rawCmd.includes("/")) return true;
+	return TRUSTED_BIN_PREFIXES.some((prefix) => rawCmd.startsWith(prefix));
 }
 
 function resolveGitSub(args: readonly string[]): { sub?: string; rest: string[] } {
@@ -483,14 +493,29 @@ function resolveSystemctlSub(args: readonly string[]): string | undefined {
 }
 
 function isReadOnlySegment(rawSeg: readonly string[]): boolean {
-	const seg = stripEnvPrefix(rawSeg);
+	const { seg, unsafeEnv } = stripEnvPrefix(rawSeg);
+	if (unsafeEnv) return false;
 	if (seg.length === 0) return true;
 	const rawCmd = seg[0]!;
+	if (!hasTrustedCommandPath(rawCmd)) return false;
 	const cmd = rawCmd.slice(rawCmd.lastIndexOf("/") + 1);
 	const args = seg.slice(1);
 
+	if (cmd === "pi-rs") {
+		const sub = args[0];
+		if (!sub) return false;
+		if (["read", "ls", "grep", "find", "json", "summary", "ast-grep"].includes(sub)) return true;
+		if (sub === "git" || sub === "nix") return isReadOnlySegment(args);
+		return false;
+	}
+
 	if (SAFE_SHELL_COMMANDS.has(cmd)) return true;
 
+	if (cmd === "env") return args.length === 0;
+
+	if (cmd === "rg") {
+		return !args.some((a) => a === "--pre" || a.startsWith("--pre=") || a === "--pre-glob" || a.startsWith("--pre-glob="));
+	}
 	if (cmd === "find") {
 		return !args.some((a) =>
 			["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(a),
@@ -500,6 +525,19 @@ function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 		return !args.some((a) => a === "-o" || a.startsWith("-o") || a === "--output" || a.startsWith("--output="));
 	}
 	if (cmd === "git") {
+		if (
+			args.some(
+				(a) =>
+					a === "-c" ||
+					a.startsWith("-c") ||
+					a === "--exec-path" ||
+					a.startsWith("--exec-path=") ||
+					a === "--output" ||
+					a.startsWith("--output="),
+			)
+		) {
+			return false;
+		}
 		const { sub, rest } = resolveGitSub(args);
 		if (!sub) return false;
 		if (GIT_READ_ONLY_SUBCOMMANDS.has(sub)) return true;
@@ -514,7 +552,34 @@ function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 		return false;
 	}
 	if (cmd === "nix") {
-		const pos = args.filter((a) => !a.startsWith("-"));
+		if (
+			args.some(
+				(a) =>
+					a === "--write-to" ||
+					a.startsWith("--write-to=") ||
+					a === "-o" ||
+					a === "--out-link" ||
+					a.startsWith("--out-link=") ||
+					a === "--update-input" ||
+					a === "--recreate-lock-file" ||
+					a === "--commit-lock-file",
+			)
+		) {
+			return false;
+		}
+		const pos: string[] = [];
+		for (let i = 0; i < args.length; i++) {
+			const a = args[i]!;
+			if (a === "--option") {
+				i += 2;
+				continue;
+			}
+			if (a === "--builders" || a === "--extra-experimental-features" || a === "--store") {
+				i += 1;
+				continue;
+			}
+			if (!a.startsWith("-")) pos.push(a);
+		}
 		if (pos[0] === "eval" || pos[0] === "path-info" || pos[0] === "search" || pos[0] === "hash") return true;
 		if (pos[0] === "flake") return pos[1] === "show" || pos[1] === "metadata" || pos[1] === "info";
 		if (pos[0] === "build") return args.includes("--no-link") || args.includes("--dry-run");
@@ -545,7 +610,7 @@ function isReadOnlySubagent(args: Record<string, unknown>): boolean {
 	) {
 		return true;
 	}
-	if (args.mcp === true || args.agentScope === "project") return false;
+	if (args.mcp === true || args.agentScope === "project" || args.worktree === true || args.confirmProjectAgents === false) return false;
 	const checkToolsList = (tools: unknown) =>
 		tools === undefined ||
 		(Array.isArray(tools) &&
@@ -557,7 +622,7 @@ function isReadOnlySubagent(args: Record<string, unknown>): boolean {
 	for (const raw of items) {
 		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
 		const item = raw as Record<string, unknown>;
-		if (item.mcp === true) return false;
+		if (item.mcp === true || item.worktree === true) return false;
 		const agent = typeof item.agent === "string" ? item.agent : typeof args.agent === "string" ? args.agent : "";
 		if (!READ_ONLY_SUBAGENT_PROFILES.has(agent.trim())) return false;
 		if (!checkToolsList(item.tools)) return false;
@@ -579,13 +644,23 @@ export function readOnly(name: string, args: Record<string, unknown>, annotation
 }
 
 function isDiagnosticSegment(rawSeg: readonly string[]): boolean {
-	const seg = stripEnvPrefix(rawSeg);
-	if (seg.length === 0) return false;
+	const { seg, unsafeEnv } = stripEnvPrefix(rawSeg);
+	if (unsafeEnv || seg.length === 0) return false;
 	const cmd = seg[0]!.slice(seg[0]!.lastIndexOf("/") + 1);
+	if (cmd === "pi-rs") {
+		const sub = seg[1];
+		if (sub === "grep") return true;
+		if (sub === "git") return isDiagnosticSegment(seg.slice(1));
+		return false;
+	}
 	if (DIAGNOSTIC_EXIT1_CMDS.has(cmd)) return true;
 	if (cmd === "git") {
 		const { sub } = resolveGitSub(seg.slice(1));
-		return sub === "diff" || sub === "grep";
+		return sub === "diff" || sub === "grep" || sub === "check-ignore";
+	}
+	if (cmd === "systemctl") {
+		const sub = resolveSystemctlSub(seg.slice(1));
+		return sub === "is-active" || sub === "is-enabled" || sub === "is-failed";
 	}
 	return false;
 }

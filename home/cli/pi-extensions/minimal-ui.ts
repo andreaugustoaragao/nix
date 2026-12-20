@@ -591,7 +591,11 @@ export default function (pi: ExtensionAPI) {
 	function rebuildFromBranch(entries: readonly unknown[]) {
 		resetSlots();
 		for (const raw of entries) {
-			const entry = raw as { type?: string; message?: { role?: string } };
+			const entry = raw as { type?: string; display?: boolean; message?: { role?: string } };
+			if (entry.type === "custom_message") {
+				if (entry.display !== false) lastSlot = undefined;
+				continue;
+			}
 			if (entry.type !== "message" || !entry.message) continue;
 			if (entry.message.role === "assistant") {
 				trackAssistant(entry.message as AssistantMessage);
@@ -669,7 +673,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("message_end", ({ message }) => {
 		if (!interactive) return;
-		if (message.role === "user") {
+		if (message.role === "user" || (message.role === "custom" && (message as { display?: boolean }).display !== false)) {
 			lastSlot = undefined;
 		} else if (message.role === "assistant") {
 			trackAssistant(message);

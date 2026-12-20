@@ -267,7 +267,11 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		}
 		homeDir, _ := os.UserHomeDir()
 		extraEnv := resolvePiExtEnv(system, homeDir, os.Getenv, r)
-		nodeArgs := append([]string{"--experimental-strip-types", "--test"}, subargs...)
+		resolvedArgs := make([]string, len(subargs))
+		for i, a := range subargs {
+			resolvedArgs[i] = resolvePiExtTestArg(a, ".")
+		}
+		nodeArgs := append([]string{"--experimental-strip-types", "--test"}, resolvedArgs...)
 		return r.RunStreaming("node", nodeArgs, extraEnv)
 
 	case "build":
@@ -280,6 +284,34 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 	default:
 		return fmt.Errorf("unknown subcommand: %s", subcmd)
 	}
+}
+
+func resolvePiExtTestArg(arg string, root string) string {
+	if arg == "" || strings.HasPrefix(arg, "-") {
+		return arg
+	}
+	if _, err := os.Stat(arg); err == nil {
+		return arg
+	}
+	extRoot := filepath.Join(root, "home", "cli", "pi-extensions")
+	relCandidate := filepath.Join(extRoot, arg)
+	if _, err := os.Stat(relCandidate); err == nil {
+		return relCandidate
+	}
+	var matches []string
+	_ = filepath.WalkDir(extRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if d.Name() == arg {
+			matches = append(matches, path)
+		}
+		return nil
+	})
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return arg
 }
 
 func main() {

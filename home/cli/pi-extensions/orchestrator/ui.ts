@@ -75,10 +75,20 @@ function actionHeading(action: string | undefined): string {
 	return "Handoff to Executor";
 }
 
+function extractResultError(result: AgentToolResult<HandoffToolDetails> | undefined): string | undefined {
+	if (!result?.content) return undefined;
+	const text = result.content
+		.filter((b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string")
+		.map((b) => b.text)
+		.join(" ")
+		.trim();
+	return text || undefined;
+}
+
 export function formatCollapsedReceipt(
 	details: HandoffToolDetails | undefined,
 	args: Record<string, unknown>,
-	options: { isPartial: boolean; isError: boolean },
+	options: { isPartial: boolean; isError: boolean; fallbackError?: string },
 	theme: Theme,
 ): string {
 	const action = details?.action ?? (typeof args.action === "string" ? args.action : undefined);
@@ -86,7 +96,8 @@ export function formatCollapsedReceipt(
 		return bulletLine(theme, "warning", "warning", `${actionHeading(action)} …`);
 	}
 	if (options.isError || details?.accepted === false) {
-		const reason = details?.error ? clip(details.error, 72) : undefined;
+		const rawError = details?.error ?? options.fallbackError;
+		const reason = rawError ? clip(rawError, 72) : undefined;
 		return bulletLine(theme, "error", "error", "Handoff rejected", reason ? `· ${reason}` : undefined);
 	}
 
@@ -199,10 +210,24 @@ export function createHandoffRenderers(events: ExtensionAPI["events"]) {
 			const state = context.state as RenderState;
 			const details = result.details;
 
-			if (options.expanded && details) {
+			if (options.expanded && (details || context.isError)) {
+				const fallbackError = context.isError ? extractResultError(result) : undefined;
+				const effectiveDetails: HandoffToolDetails = details?.accepted !== undefined
+					? details
+					: {
+							action: (typeof (context.args as Record<string, unknown> | undefined)?.action === "string"
+								? (context.args as Record<string, unknown>).action
+								: "execute") as HandoffAction,
+							accepted: false,
+							error: fallbackError ?? "Handoff rejected.",
+						};
 				const view = (state.view ??= new FrameViewport());
 				const tone: ThemeColor =
-					context.isError || !details.accepted ? "error" : details.action === "replan" ? "warning" : "borderMuted";
+					context.isError || !effectiveDetails.accepted
+						? "error"
+						: effectiveDetails.action === "replan"
+							? "warning"
+							: "borderMuted";
 				return toolFrame({
 					events,
 					theme,
@@ -211,9 +236,9 @@ export function createHandoffRenderers(events: ExtensionAPI["events"]) {
 					padding: context.outputPad,
 					rows: 14,
 					tone,
-					title: theme.fg("toolTitle", actionHeading(details.action)),
+					title: theme.fg("toolTitle", actionHeading(effectiveDetails.action)),
 					footer: "click or ctrl+o to collapse",
-					body: (width) => buildBriefLines(details, width, theme),
+					body: (width) => buildBriefLines(effectiveDetails, width, theme),
 				});
 			}
 
@@ -226,7 +251,7 @@ export function createHandoffRenderers(events: ExtensionAPI["events"]) {
 					const line = formatCollapsedReceipt(
 						details,
 						(context.args ?? {}) as Record<string, unknown>,
-						{ isPartial: false, isError: context.isError },
+						{ isPartial: false, isError: context.isError, fallbackError: context.isError ? extractResultError(result) : undefined },
 						theme,
 					);
 					return [indent + truncateToWidth(line, avail, "…")];
@@ -259,7 +284,7 @@ export function registerTransitionMessageRenderer(pi: ExtensionAPI): void {
 	pi.registerMessageRenderer<TransitionReceiptDetails>(TRANSITION_RECEIPT_TYPE, (message, _options, theme) => ({
 		invalidate() {},
 		render(width: number): string[] {
-			const line = formatFallbackReceipt(message.details, theme);
+			const line = ` ${formatFallbackReceipt(message.details, theme)}`;
 			return [truncateToWidth(line, Math.max(1, width), "…")];
 		},
 	}));

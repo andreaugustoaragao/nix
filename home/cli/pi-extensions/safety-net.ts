@@ -160,7 +160,7 @@ const SECRET_FILE_RULES: ReadonlyArray<{ test: (absPath: string, base: string) =
 	},
 ];
 
-const BASH_READER_RE = /\b(?:cat|head|tail|less|more|bat|sed|awk|grep|rg|base64|xxd|strings|jq|cp|scp|curl)\b/;
+const BASH_READER_RE = /\b(?:cat|head|tail|less|more|bat|sed|awk|grep|rg|base64|xxd|strings|jq|cp|scp|curl|pi-rs)\b/;
 const BASH_SECRET_PATH_RE =
 	/(?:\/run\/secrets\/\S+|(?:~|\$HOME|\/home\/[^/\s]+|\/Users\/[^/\s]+)\/(?:\.ssh\/(?:id_[^\s.]+(?!\.pub)|[^\s]+\.pem)|\.config\/sops\/age\/keys\.txt|\.aws\/credentials|\.netrc|\.gnupg\/private-keys-v1\.d\/\S+))/;
 
@@ -392,7 +392,11 @@ export function checkGitWorktreePlacement(command: string, cwd: string): SafetyF
 			continue;
 		}
 
-		if (basename(cmd) !== "git") continue;
+		if (basename(cmd) === "pi-rs" && tokens[idx + 1] === "git") {
+			idx++;
+		} else if (basename(cmd) !== "git") {
+			continue;
+		}
 		idx++;
 
 		let gitCwd = effectiveCwd;

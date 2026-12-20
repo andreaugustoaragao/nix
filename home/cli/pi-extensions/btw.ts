@@ -254,7 +254,29 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("Usage: /btw <question>", "info");
 				return;
 			}
-			const model = ctx.model ?? ctx.modelRegistry.getAvailable()[0];
+			let model = ctx.model ?? ctx.modelRegistry.getAvailable()[0];
+			if (model?.api === "pi-virtual") {
+				const branch = ctx.sessionManager.getBranch();
+				for (let i = branch.length - 1; i >= 0; i--) {
+					const entry = branch[i];
+					if (entry?.type !== "message") continue;
+					const msg = entry.message as { role?: string; api?: string; provider?: string; model?: string; stopReason?: string };
+					if (
+						msg.role === "assistant" &&
+						msg.api !== "pi-virtual" &&
+						msg.stopReason !== "error" &&
+						msg.stopReason !== "aborted" &&
+						msg.provider &&
+						msg.model
+					) {
+						const physical = ctx.modelRegistry.find(msg.provider, msg.model);
+						if (physical) {
+							model = physical;
+							break;
+						}
+					}
+				}
+			}
 			if (!model) {
 				ctx.ui.notify("/btw: no active or available model configured.", "error");
 				return;
@@ -272,6 +294,18 @@ export default function (pi: ExtensionAPI) {
 						signal,
 						cacheRetention: "none",
 					}).result();
+					if (reply.usage) {
+						try {
+							pi.appendUsage?.({
+								kind: "btw",
+								provider: reply.provider ?? model.provider,
+								model: reply.model ?? model.id,
+								usage: reply.usage,
+							});
+						} catch {
+							// Ignore usage logging errors in read-only/ephemeral sessions.
+						}
+					}
 					const text = reply.content
 						.filter((b): b is { type: "text"; text: string } => b.type === "text")
 						.map((b) => b.text)
@@ -302,6 +336,18 @@ export default function (pi: ExtensionAPI) {
 							}
 							if (controller.signal.aborted) return;
 							const finalMsg = await stream.result();
+							if (finalMsg.usage) {
+								try {
+									pi.appendUsage?.({
+										kind: "btw",
+										provider: finalMsg.provider ?? model.provider,
+										model: finalMsg.model ?? model.id,
+										usage: finalMsg.usage,
+									});
+								} catch {
+									// Ignore usage logging errors in read-only/ephemeral sessions.
+								}
+							}
 							if (finalMsg.stopReason === "error") {
 								overlay.setError(finalMsg.errorMessage || "Model returned an error.");
 								return;

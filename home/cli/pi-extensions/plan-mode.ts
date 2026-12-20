@@ -100,8 +100,18 @@ export function isReadOnlyBashCommand(command: string): boolean {
 			idx++;
 			while (idx < tokens.length && (/^-/.test(tokens[idx]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!))) idx++;
 		}
-		const cmd = (tokens[idx] ?? "").replace(/^.*\//, "");
+		let cmd = (tokens[idx] ?? "").replace(/^.*\//, "");
 		if (!cmd) continue;
+		if (cmd === "pi-rs") {
+			const sub = tokens[idx + 1] ?? "";
+			if (["read", "ls", "grep", "find", "json", "summary", "ast-grep"].includes(sub)) continue;
+			if (sub === "git") {
+				idx++;
+				cmd = "git";
+			} else {
+				return false;
+			}
+		}
 		if (MUTATING_COMMANDS.has(cmd)) return false;
 		if (cmd === "git") {
 			let gIdx = idx + 1;

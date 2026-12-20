@@ -68,6 +68,20 @@ function wrapLines(text: string, maxWidth: number): string[] {
 	return out;
 }
 
+function buildSecondLineSummary(view: BriefViewData): string {
+	if (view.brief?.waitingOn) return view.brief.waitingOn;
+	if (view.facts.lastAssistantStopReason === "error" && view.facts.lastAssistantError) {
+		return view.facts.lastAssistantError;
+	}
+	if (view.brief?.now) return view.brief.now;
+	if (view.brief?.goal) return view.brief.goal;
+	const completed = mergeCompletedMilestones(view.brief, view.facts);
+	if (completed.length > 0) return completed[completed.length - 1]!;
+	if (view.facts.workPlan?.activeStep) return view.facts.workPlan.activeStep;
+	if (view.facts.firstUserPrompt) return view.facts.firstUserPrompt;
+	return "";
+}
+
 export function renderCompactStrip(
 	width: number,
 	theme: Pick<Theme, "fg" | "bold">,
@@ -76,20 +90,26 @@ export function renderCompactStrip(
 	if (width <= 8) return [];
 	const topic = view.brief?.topic || fallbackTopic(view.facts, view.cwd);
 	const completed = mergeCompletedMilestones(view.brief, view.facts);
-	const color = attentionColor(view.attention.kind);
 
-	const statusPart = `${theme.fg(color, view.attention.icon)} ${theme.fg(color, view.attention.label)}`;
+	const statusColor: ThemeColor =
+		view.attention.kind === "error"
+			? "error"
+			: view.attention.kind === "waiting_user"
+				? "warning"
+				: "dim";
+
+	const statusPart = theme.fg(statusColor, `${view.attention.icon} ${view.attention.label}`);
 	const topicMax = Math.max(12, Math.floor(width * 0.36));
-	const topicPart = theme.bold(truncateText(topic, topicMax));
+	const topicPart = theme.fg("muted", truncateText(topic, topicMax));
 
 	const parts: string[] = [statusPart, topicPart];
 
 	if (completed.length > 0) {
-		parts.push(theme.fg("success", `${completed.length} done`));
+		parts.push(theme.fg("dim", `${completed.length} done`));
 	} else if (view.facts.workPlan) {
-		parts.push(theme.fg("muted", `${view.facts.workPlan.done}/${view.facts.workPlan.total} steps`));
+		parts.push(theme.fg("dim", `${view.facts.workPlan.done}/${view.facts.workPlan.total} steps`));
 	} else if (view.facts.touchedFiles.length > 0 && width >= 60) {
-		parts.push(theme.fg("muted", `${view.facts.touchedFiles.length} files`));
+		parts.push(theme.fg("dim", `${view.facts.touchedFiles.length} files`));
 	}
 
 	const urgentDetail =
@@ -97,25 +117,31 @@ export function renderCompactStrip(
 		view.attention.kind === "waiting_user" ||
 		view.attention.kind === "error";
 	if (view.attention.detail && (urgentDetail ? width >= 64 : width >= 96)) {
-		parts.push(theme.fg("muted", truncateText(view.attention.detail, 28)));
+		parts.push(theme.fg("dim", truncateText(view.attention.detail, 28)));
 	}
 
 	if (view.runtime.refreshing) {
-		parts.push(theme.fg("muted", "syncing…"));
+		parts.push(theme.fg("dim", "syncing…"));
 	}
 
-	const left = parts.join(theme.fg("muted", " · "));
-	const right = width >= 44 ? theme.fg("muted", "Alt+S brief") : "";
+	const left = parts.join(theme.fg("dim", " · "));
+	const right = width >= 44 ? theme.fg("dim", "Alt+S brief") : "";
 	const rightW = visibleWidth(right);
 
+	let line1: string;
 	if (!right) {
-		return [truncateToWidth(left, width, "…")];
+		line1 = truncateToWidth(left, width, "…");
+	} else {
+		const maxLeftW = Math.max(10, width - rightW - 2);
+		const clippedLeft = truncateToWidth(left, maxLeftW, "…");
+		const gap = Math.max(1, width - visibleWidth(clippedLeft) - rightW);
+		line1 = truncateToWidth(`${clippedLeft}${" ".repeat(gap)}${right}`, width, "…");
 	}
 
-	const maxLeftW = Math.max(10, width - rightW - 2);
-	const clippedLeft = truncateToWidth(left, maxLeftW, "…");
-	const gap = Math.max(1, width - visibleWidth(clippedLeft) - rightW);
-	return [truncateToWidth(`${clippedLeft}${" ".repeat(gap)}${right}`, width, "…")];
+	const summary = width >= 24 ? buildSecondLineSummary(view) : "";
+	if (!summary) return [line1];
+	const line2 = theme.fg("dim", truncateText(summary, Math.max(1, width - 2)));
+	return [line1, `  ${line2}`];
 }
 
 export class BriefOverlayComponent implements Component, Focusable {

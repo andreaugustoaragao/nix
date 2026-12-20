@@ -49,7 +49,7 @@ export const MAX_PREDICTION_CHOICES = 4;
 const MAX_PREDICTION_LENGTH = 500;
 /** Output cap matching OMP — leaves room for a short reasoning pass + choices. */
 export const COMPOSER_PREDICTION_MAX_TOKENS = 4096;
-const DEFAULT_PREDICTION_TIMEOUT_MS = 15_000;
+const DEFAULT_PREDICTION_TIMEOUT_MS = 20_000;
 const MIN_PREDICTION_TIMEOUT_MS = 2_000;
 
 /** One pair of double quotes or backticks around a whole reply line. */
@@ -187,18 +187,45 @@ export function selectPredictionModel(
 	available: readonly Model<Api>[],
 	activeModel: Model<Api> | undefined,
 	override?: string,
+	branch?: readonly unknown[],
 ): Model<Api> | undefined {
 	const spec = (override ?? "").trim();
 	const lower = spec.toLowerCase();
 	if (lower === "off" || lower === "none") return undefined;
 
+	let resolvedActive = activeModel;
+	if (resolvedActive?.api === "pi-virtual" && branch) {
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i] as {
+				type?: string;
+				message?: { role?: string; api?: string; provider?: string; model?: string; stopReason?: string };
+			};
+			if (entry?.type !== "message" || !entry.message) continue;
+			const msg = entry.message;
+			if (
+				msg.role === "assistant" &&
+				msg.api !== "pi-virtual" &&
+				msg.stopReason !== "error" &&
+				msg.stopReason !== "aborted" &&
+				msg.provider &&
+				msg.model
+			) {
+				const physical = available.find((m) => m.provider === msg.provider && m.id === msg.model);
+				if (physical) {
+					resolvedActive = physical;
+					break;
+				}
+			}
+		}
+	}
+
 	if (!spec || lower === "auto" || lower === "session") {
-		return activeModel ?? available[0];
+		return resolvedActive ?? available[0];
 	}
 
 	if (lower === "fast") {
-		const sameProvider = activeModel
-			? available.filter((m) => m.provider === activeModel.provider)
+		const sameProvider = resolvedActive
+			? available.filter((m) => m.provider === resolvedActive.provider)
 			: [];
 		const pools = sameProvider.length > 0 ? [sameProvider, available] : [available];
 		for (const pool of pools) {
@@ -207,7 +234,7 @@ export function selectPredictionModel(
 				if (match) return match;
 			}
 		}
-		return activeModel ?? available[0];
+		return resolvedActive ?? available[0];
 	}
 
 	const slash = spec.indexOf("/");
@@ -220,7 +247,7 @@ export function selectPredictionModel(
 	const fuzzy = available.find(
 		(m) => m.id.toLowerCase() === lower || `${m.provider}/${m.id}`.toLowerCase() === lower,
 	);
-	return fuzzy ?? activeModel ?? available[0];
+	return fuzzy ?? resolvedActive ?? available[0];
 }
 
 /**
@@ -283,9 +310,10 @@ export function buildSessionPredictionContext(
 	maxChoices = MAX_PREDICTION_CHOICES,
 ): Context | undefined {
 	if (!isPredictableTranscript(llmMessages)) return undefined;
+	const hasSystemMessage = llmMessages.some((m) => m.role === "system");
 	return {
-		systemPrompt: systemPrompt || undefined,
-		tools: tools && tools.length > 0 ? [...tools] : undefined,
+		systemPrompt: hasSystemMessage ? undefined : systemPrompt || undefined,
+		tools: hasSystemMessage ? undefined : tools && tools.length > 0 ? [...tools] : undefined,
 		messages: [
 			...llmMessages,
 			{
@@ -517,6 +545,17 @@ function extractAssistantReplyText(message: AssistantMessage): string {
 		.join("\n");
 }
 
+function latestConversationalEntryId(ctx: ExtensionContext): string | undefined {
+	const branch = ctx.sessionManager.getBranch();
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i] as { id?: string; type?: string };
+		if (entry.type === "message" || entry.type === "compaction" || entry.type === "branch_summary") {
+			return entry.id;
+		}
+	}
+	return undefined;
+}
+
 function extractSavedPrediction(ctx: ExtensionContext): readonly string[] | undefined {
 	const branch = ctx.sessionManager.getBranch();
 	for (let i = branch.length - 1; i >= 0; i--) {
@@ -550,6 +589,7 @@ export default function (pi: ExtensionAPI) {
 	let modelOverride: string | undefined = process.env.PI_NEXT_STEP_MODEL;
 	const timeoutMs = parseTimeoutMs(process.env.PI_NEXT_STEP_TIMEOUT_MS);
 	let lastStatus = "idle";
+	let lastRunSystemPrompt: string | undefined;
 
 	const cancelInFlight = () => {
 		inFlight?.abort();
@@ -637,7 +677,8 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-		const model = selectPredictionModel(available, ctx.model, modelOverride);
+		const branch = ctx.sessionManager.getBranch();
+		const model = selectPredictionModel(available, ctx.model, modelOverride, branch);
 		if (!model || !ctx.modelRegistry?.streamSimple) {
 			lastStatus = modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
 				? "disabled"
@@ -652,7 +693,7 @@ export default function (pi: ExtensionAPI) {
 		const llmMessages = convertToLlm(sessionContext.messages);
 		const tools = buildActiveTools(pi);
 		const predContext = buildSessionPredictionContext(
-			ctx.getSystemPrompt(),
+			lastRunSystemPrompt || ctx.getSystemPrompt(),
 			llmMessages,
 			tools,
 			MAX_PREDICTION_CHOICES,
@@ -662,9 +703,14 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 
-		const sameModel = Boolean(ctx.model && model.provider === ctx.model.provider && model.id === ctx.model.id);
+		const unwrappedSessionModel = selectPredictionModel(available, ctx.model, "session", branch);
+		const sameModel = Boolean(
+			unwrappedSessionModel &&
+				model.provider === unwrappedSessionModel.provider &&
+				model.id === unwrappedSessionModel.id,
+		);
 		const reasoning = resolvePredictionReasoning(model, ctx.thinkingLevel);
-		const anchorLeafId = ctx.sessionManager.getLeafId();
+		const anchorConvId = latestConversationalEntryId(ctx);
 		const anchorSessionId = ctx.sessionManager.getSessionId();
 		const controller = new AbortController();
 		inFlight = controller;
@@ -691,7 +737,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (
 				ctx.sessionManager.getSessionId() !== anchorSessionId ||
-				ctx.sessionManager.getLeafId() !== anchorLeafId
+				latestConversationalEntryId(ctx) !== anchorConvId
 			) {
 				lastStatus = `stale branch after ${elapsed}ms`;
 				return;
@@ -702,6 +748,18 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const cacheNote = reply.usage?.cacheRead ? `, cacheRead=${reply.usage.cacheRead}` : "";
+			if (reply.usage) {
+				try {
+					pi.appendUsage?.({
+						kind: "next-step",
+						provider: reply.provider ?? model.provider,
+						model: reply.model ?? model.id,
+						usage: reply.usage,
+					});
+				} catch {
+					// Ignore usage logging errors in read-only/ephemeral sessions.
+				}
+			}
 			if (reply.stopReason === "stop") {
 				const rawText = extractAssistantReplyText(reply);
 				const parsed = parseComposerPredictions(rawText, MAX_PREDICTION_CHOICES);
@@ -734,26 +792,35 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_, ctx) => {
+		lastRunSystemPrompt = undefined;
 		clearAll();
 		scheduleWrap(ctx, true);
 	});
 
 	pi.on("session_tree", (_, ctx) => {
+		lastRunSystemPrompt = undefined;
 		clearAll();
 		scheduleWrap(ctx, true);
 	});
 
 	pi.on("session_shutdown", () => {
+		lastRunSystemPrompt = undefined;
 		clearWrapTimer();
 		clearAll();
 	});
 
 	pi.on("agent_start", () => {
+		lastRunSystemPrompt = undefined;
 		clearAll();
 	});
 
 	pi.on("agent_end", (_, ctx) => {
 		if (ctx.mode !== "tui") return;
+		lastRunSystemPrompt = ctx.getSystemPrompt();
+	});
+
+	pi.on("agent_settled", (event, ctx) => {
+		if (ctx.mode !== "tui" || event.aborted) return;
 		void runPrediction(ctx);
 	});
 
@@ -768,7 +835,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (trimmed.toLowerCase() === "status") {
 				const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-				const resolved = selectPredictionModel(available, ctx.model, modelOverride);
+				const resolved = selectPredictionModel(available, ctx.model, modelOverride, ctx.sessionManager.getBranch());
 				const wrapped = Boolean((ctx.ui.getEditorComponent?.() as unknown as Record<symbol, unknown> | undefined)?.[WRAPPED_FACTORY]);
 				ctx.ui.notify(
 					`next-step: ${lastStatus} | model=${resolved ? `${resolved.provider}/${resolved.id}` : "off"} | wrapped=${wrapped} | choices=${choices.length}${choices.length ? ` [${choices.join(" | ")}]` : ""}`,
@@ -785,7 +852,7 @@ export default function (pi: ExtensionAPI) {
 				const spec = trimmed.replace(/^model\s*/i, "").trim();
 				if (!spec) {
 					const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-					const resolved = selectPredictionModel(available, ctx.model, modelOverride);
+					const resolved = selectPredictionModel(available, ctx.model, modelOverride, ctx.sessionManager.getBranch());
 					ctx.ui.notify(
 						`Next-step model: ${modelOverride ?? "session"} (resolved: ${resolved ? `${resolved.provider}/${resolved.id}` : "disabled"})`,
 						"info",

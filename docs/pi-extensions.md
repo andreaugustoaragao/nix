@@ -14,7 +14,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 | `/history [query]` | `session-search.ts` | Search `~/.pi/agent/sessions/**/*.jsonl` interactively; press `Enter` to insert a session reference into the editor. |
 | `/safety-net [on\|off\|status]` | `safety-net.ts` | Toggle confirmation gate for destructive bash commands and sensitive secret file reads (fail-closed in headless/subagent runs). |
 | `/suggest [text\|clear\|model <provider/id\|auto\|off>]` | `next-step` | Inspect, override, or disable OMP-style composer predictions (`Tab`/`Right` accepts suffix; `Tab` cycles up to 4 alternatives). |
-| `/brief [refresh\|show\|hide\|title <text>\|model <spec>\|status]`, `Alt+S` | `session-brief` | Compact 1-line session topic, completed milestone count, and idle-age attention cue above the editor; `Alt+S` opens the full brief overlay. |
+| `/brief [refresh\|show\|hide\|title <text>\|model <spec>\|status]`, `Alt+S` | `session-brief` | Compact dimmed 2-line session topic, completed milestone count, summary, and idle-age attention cue above the editor; `Alt+S` opens the full brief overlay. |
 | `/subagents`, `Alt+A` | `subagent` | Open the subagent inspector to view tool timelines or cancel background runs. |
 | `/race` | `race` | Toggle Nexo-RACE context masking mode (see `docs/pi-race-mode.md`). |
 | `Ctrl+O` | `minimal-ui.ts` | Expand/collapse semantic tool bullets into full native tool detail frames (in fullscreen Pi, click a bullet directly). |
@@ -23,7 +23,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 ## Environment Knobs
 
 - `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `litellm/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-4-hydrogen` executor). Mid-run switches to `litellm/orchestrator` defer activation until the next prompt; trivial 1–2 line handoffs can set `skipReview: true`.
-- `PI_NEXT_STEP_MODEL` — override prediction model for `next-step` (`provider/id`, `auto`, or `off`; defaults to fastest available model on the active provider).
+- `PI_NEXT_STEP_MODEL` — override prediction model for `next-step` (`provider/id`, `session`, `fast`, or `off`; defaults to the active session model, unwrapping virtual models like `litellm/orchestrator`).
 - `PI_SESSION_BRIEF_MODEL` — override summarizer model for `session-brief` (`provider/id`, `auto`, `fast`, `session`, or `off`; defaults to fastest available model).
 - `PI_SESSION_BRIEF_HERDR=0` — disable `hc label` (`pi.topic`, `pi.state`, `pi.brief`) sync in `session-brief` when running inside `herdr-core`.
 - `PI_OSC26=1` — opt-in emission of OSC 26 (Terminal Agent Protocol v1) metadata (`SessionTitle`, `Status`, `Detail`, `TaskProgress`, `TaskList`) from `session-brief`.

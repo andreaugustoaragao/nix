@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
 import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -20,7 +22,11 @@ registerHooks({
 });
 
 const tuiMod = await import("@earendil-works/pi-tui");
+const piMod = await import("@earendil-works/pi-coding-agent");
+const { loadExtensionFromFactory } = await import("../lib/test-harness.ts");
+const piAiMod = await import("@earendil-works/pi-ai");
 const nextStepMod = await import("./index.ts");
+const { registerOrchestrator } = await import("../orchestrator/index.ts");
 
 test("injectGhostLine preserves CURSOR_MARKER, reverse cursor, and exact terminal width", () => {
 	const hwLine = `${tuiMod.CURSOR_MARKER}${" ".repeat(60)}`;
@@ -368,6 +374,7 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 	};
 
 	handlers.get("agent_end")!({}, fakeCtx);
+	handlers.get("agent_settled")!({ aborted: false }, fakeCtx);
 	await new Promise((r) => setTimeout(r, 10));
 
 	assert.equal(streamCalls.length, 1);
@@ -388,4 +395,133 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 
 	assert.equal(appended.length, 1);
 	assert.deepEqual(appended[0]!.data, { choices: ["commit and push", "run nix flake check"] });
+
+	// Aborted settlement does not trigger a prediction.
+	handlers.get("agent_settled")!({ aborted: true }, fakeCtx);
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(streamCalls.length, 1);
+});
+
+test("selectPredictionModel unwraps virtual orchestrator model to latest physical assistant model on branch", () => {
+	const virtualModel = { api: "pi-virtual", provider: "litellm", id: "orchestrator", reasoning: true };
+	const neon = { api: "pi-messages", provider: "litellm", id: "gemini-4-neon", reasoning: true };
+	const hydrogen = { api: "pi-messages", provider: "litellm", id: "gemini-4-hydrogen", reasoning: true };
+	const branch = [
+		{ type: "message", message: { role: "user", content: "hi" } },
+		{ type: "message", message: { role: "assistant", api: "pi-messages", provider: "litellm", model: "gemini-4-hydrogen", stopReason: "stop" } },
+		{ type: "message", message: { role: "assistant", api: "pi-messages", provider: "litellm", model: "gemini-4-neon", stopReason: "stop" } },
+	];
+	const resolved = nextStepMod.selectPredictionModel([neon, hydrogen] as never, virtualModel as never, undefined, branch);
+	assert.equal(resolved?.id, "gemini-4-neon");
+});
+
+test("next-step + orchestrator real AgentSession integration: agent_settled timing, no system prompt duplication, and custom-entry resilience", async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-next-step-int-"));
+	t.after(async () => {
+		const { rm } = await import("node:fs/promises");
+		await rm(cwd, { recursive: true, force: true });
+	});
+
+	const sm = piMod.SessionManager.inMemory(cwd);
+	const runtime = piMod.createExtensionRuntime();
+	const ext = await loadExtensionFromFactory(
+		(pi: any) => {
+			registerOrchestrator(pi, {});
+			nextStepMod.default(pi);
+		},
+		cwd,
+		piMod.createEventBus(),
+		runtime,
+	);
+	const models = await piMod.ModelRuntime.create({
+		authPath: join(cwd, "auth"),
+		modelsPath: null,
+		modelsStorePath: join(cwd, "store"),
+		refreshOnCreate: false,
+	});
+	const faux = piAiMod.fauxProvider({
+		provider: "litellm",
+		models: ["gemini-4-neon", "gemini-4-hydrogen"].map((id) => ({ id, reasoning: true })),
+	});
+	models.registerNativeProvider(faux.provider);
+
+	const { session } = await piMod.createAgentSession({
+		cwd,
+		agentDir: cwd,
+		modelRuntime: models,
+		model: faux.getModel(),
+		sessionManager: sm,
+		settingsManager: piMod.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
+		resourceLoader: {
+			getExtensions: () => ({ extensions: [ext], errors: [], runtime }),
+			getSkills: () => ({ skills: [], diagnostics: [] }),
+			getPrompts: () => ({ prompts: [], diagnostics: [] }),
+			getThemes: () => ({ themes: [], diagnostics: [] }),
+			getAgentsFiles: () => ({ agentsFiles: [] }),
+			getSystemPrompt: () => "Test session",
+			getSystemPromptSource: () => undefined,
+			getAppendSystemPrompt: () => [],
+			getAppendSystemPromptSources: () => [],
+			reload: async () => {},
+			extendResources() {},
+		},
+	});
+	let editorFactory: any;
+	await session.bindExtensions({
+		mode: "tui",
+		uiContext: {
+			setStatus: () => {},
+			notify: () => {},
+			getEditorComponent: () => editorFactory,
+			setEditorComponent: (f: any) => { editorFactory = f; },
+		} as any,
+		onError: (e) => {
+			throw new Error(e.error);
+		},
+	});
+	const virtual = models.getModel("litellm", "orchestrator")!;
+	await models.refresh({ allowNetwork: false });
+	await session.setModel(virtual);
+
+	const seenRequests: Array<{ model: string; systemCount: number; systemText: string }> = [];
+	faux.setResponses([
+		async (ctx, _opts, _state, model) => {
+			const sysMsgs = ctx.messages.filter((m: any) => m.role === "system");
+			seenRequests.push({
+				model: model.id,
+				systemCount: sysMsgs.length,
+				systemText: sysMsgs.map((m: any) => JSON.stringify(m)).join("\n"),
+			});
+			return piAiMod.fauxAssistantMessage("Here is the answer.");
+		},
+		async (ctx, _opts, _state, model) => {
+			const sysMsgs = ctx.messages.filter((m: any) => m.role === "system");
+			seenRequests.push({
+				model: model.id,
+				systemCount: sysMsgs.length,
+				systemText: sysMsgs.map((m: any) => JSON.stringify(m)).join("\n"),
+			});
+			// Simulate a concurrent session-brief custom entry append while prediction is in flight.
+			sm.appendCustomEntry("session-brief:v1", { topic: "Concurrent brief", updatedAt: Date.now() });
+			return piAiMod.fauxAssistantMessage("next step one\nnext step two");
+		},
+	]);
+
+	await session.prompt("Explain orchestrator");
+	// Wait for agent_settled + prediction stream completion.
+	for (let i = 0; i < 30 && seenRequests.length < 2; i++) {
+		await new Promise((r) => setTimeout(r, 15));
+	}
+	await new Promise((r) => setTimeout(r, 20));
+
+	assert.equal(seenRequests.length, 2);
+	assert.equal(seenRequests[0]!.model, "gemini-4-neon");
+	assert.equal(seenRequests[1]!.model, "gemini-4-neon");
+	assert.equal(seenRequests[0]!.systemCount, 1);
+	assert.equal(seenRequests[1]!.systemCount, 1);
+	assert.equal(seenRequests[1]!.systemText, seenRequests[0]!.systemText);
+
+	const branch = sm.getBranch();
+	const predEntry = branch.findLast((e) => e.type === "custom" && e.customType === "next-step:v1");
+	assert.ok(predEntry, "prediction should persist even when session-brief appends concurrently");
 });

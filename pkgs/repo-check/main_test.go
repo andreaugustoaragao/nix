@@ -220,3 +220,24 @@ func TestRunPiExtStreamingNodeArgs(t *testing.T) {
 		t.Fatalf("unexpected calls: %+v", r.calls)
 	}
 }
+
+func TestResolvePiExtTestArg(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "home", "cli", "pi-extensions", "next-step", "next-step.test.ts")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("// test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolvePiExtTestArg("next-step/next-step.test.ts", root); got != target {
+		t.Fatalf("subdir path: got %q, want %q", got, target)
+	}
+	if got := resolvePiExtTestArg("next-step.test.ts", root); got != target {
+		t.Fatalf("basename: got %q, want %q", got, target)
+	}
+	if got := resolvePiExtTestArg("--test-name-pattern=foo", root); got != "--test-name-pattern=foo" {
+		t.Fatalf("flag: got %q", got)
+	}
+}

@@ -811,3 +811,33 @@ test("orchestrator_handoff accepts 300-char summary (<=600) and rejects >600", a
 		[planner, planner, executor],
 	);
 });
+
+test("hardened readOnly policy blocks $'...', relative paths, rg --pre, git -c, worktree: true, and allows pi-rs read-only", () => {
+	assert.equal(isReadOnlyBash("true $'\\'' ; rm -rf / # '"), false);
+	assert.equal(isReadOnlyBash("./test -f foo"), false);
+	assert.equal(isReadOnlyBash("rg --pre=sh pat file"), false);
+	assert.equal(isReadOnlyBash("git -c core.fsmonitor=evil status"), false);
+	assert.equal(isReadOnlyBash("pi-rs git status --short"), true);
+	assert.equal(isReadOnlyBash("pi-rs read foo.log"), true);
+	assert.equal(isReadOnlyBash("nix --option builders '' build --no-link .#fast"), true);
+	assert.equal(isReadOnlyBash("nix eval --write-to /tmp/out .#foo"), false);
+	assert.equal(isReadOnlyBash("env | grep FOO"), true);
+	assert.equal(isReadOnlyBash("env rm -rf /"), false);
+	assert.equal(readOnly("subagent", { agent: "scout", task: "x", worktree: true }), false);
+	assert.equal(readOnly("subagent", { agent: "scout", task: "x", confirmProjectAgents: false }), false);
+});
+
+test("ui extracts fallback error text when details.error is missing", () => {
+	const theme = {
+		fg: (_tone: string, text: string) => text,
+		bold: (text: string) => text,
+	} as never;
+	const line = formatCollapsedReceipt(
+		undefined,
+		{ action: "execute" },
+		{ isPartial: false, isError: true, fallbackError: "summary must be <= 600 chars" },
+		theme,
+	);
+	assert.ok(line.includes("Handoff rejected"));
+	assert.ok(line.includes("summary must be <= 600 chars"));
+});

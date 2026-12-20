@@ -226,6 +226,7 @@ export function extractSessionFacts(entries: readonly unknown[], cwd = ""): Sess
 
 	const touchedSet = new Set<string>();
 	const touchedFiles: string[] = [];
+	const pendingFileMutations = new Map<string, string>();
 	const commitSet = new Set<string>();
 	const commits: string[] = [];
 	const pendingBashCommits = new Map<string, string>();
@@ -305,9 +306,13 @@ export function extractSessionFacts(entries: readonly unknown[], cwd = ""): Sess
 
 					if (FILE_MUTATING_TOOLS.has(tc.name) && typeof args.path === "string") {
 						const norm = normalizeRepoPath(args.path, cwd);
-						if (norm && !touchedSet.has(norm)) {
-							touchedSet.add(norm);
-							touchedFiles.push(norm);
+						if (norm) {
+							if (typeof tc.id === "string" && tc.id) {
+								pendingFileMutations.set(tc.id, norm);
+							} else if (!touchedSet.has(norm)) {
+								touchedSet.add(norm);
+								touchedFiles.push(norm);
+							}
 						}
 					} else if (tc.name === "bash" && typeof args.command === "string") {
 						const subject = parseGitCommitSubject(args.command);
@@ -326,6 +331,14 @@ export function extractSessionFacts(entries: readonly unknown[], cwd = ""): Sess
 		}
 
 		if (msg.role === "toolResult") {
+			if (typeof msg.toolCallId === "string" && pendingFileMutations.has(msg.toolCallId)) {
+				const norm = pendingFileMutations.get(msg.toolCallId)!;
+				pendingFileMutations.delete(msg.toolCallId);
+				if (!msg.isError && !touchedSet.has(norm)) {
+					touchedSet.add(norm);
+					touchedFiles.push(norm);
+				}
+			}
 			if (typeof msg.toolCallId === "string" && pendingBashCommits.has(msg.toolCallId)) {
 				const subject = pendingBashCommits.get(msg.toolCallId)!;
 				pendingBashCommits.delete(msg.toolCallId);
@@ -422,7 +435,6 @@ export function inferAttention(
 		return {
 			kind: hasEdits ? "awaiting_review" : "done",
 			label: ageText ? `${verb} ${ageText}` : verb,
-			detail: hasEdits ? "awaiting review" : undefined,
 			ageText,
 			icon: "✓",
 		};
@@ -444,35 +456,38 @@ export function selectBriefModel(
 	const lower = spec.toLowerCase();
 	if (lower === "off" || lower === "none") return undefined;
 
+	const physicalAvailable = available.filter((m) => m.api !== "pi-virtual");
+	const physicalActive = activeModel?.api === "pi-virtual" ? undefined : activeModel;
+
 	if (lower === "session") {
-		return activeModel ?? available[0];
+		return physicalActive ?? physicalAvailable[0];
 	}
 
 	if (!spec || lower === "auto" || lower === "fast") {
-		const sameProvider = activeModel
-			? available.filter((m) => m.provider === activeModel.provider)
+		const sameProvider = physicalActive
+			? physicalAvailable.filter((m) => m.provider === physicalActive.provider)
 			: [];
-		const pools = sameProvider.length > 0 ? [sameProvider, available] : [available];
+		const pools = sameProvider.length > 0 ? [sameProvider, physicalAvailable] : [physicalAvailable];
 		for (const pool of pools) {
 			for (const pattern of FAST_MODEL_PATTERNS) {
 				const match = pool.find((m) => m.id.toLowerCase().includes(pattern));
 				if (match) return match;
 			}
 		}
-		return activeModel ?? available[0];
+		return physicalActive ?? physicalAvailable[0];
 	}
 
 	const slash = spec.indexOf("/");
 	if (slash > 0) {
 		const provider = spec.slice(0, slash);
 		const id = spec.slice(slash + 1);
-		const exact = available.find((m) => m.provider === provider && m.id === id);
+		const exact = physicalAvailable.find((m) => m.provider === provider && m.id === id);
 		if (exact) return exact;
 	}
-	const fuzzy = available.find(
+	const fuzzy = physicalAvailable.find(
 		(m) => m.id.toLowerCase() === lower || `${m.provider}/${m.id}`.toLowerCase() === lower,
 	);
-	return fuzzy ?? activeModel ?? available[0];
+	return fuzzy ?? physicalActive ?? physicalAvailable[0];
 }
 
 export function resolveBriefReasoning(

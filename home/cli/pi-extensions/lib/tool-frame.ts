@@ -220,7 +220,7 @@ export function toolFrame(options: FrameOptions): Component {
 			}
 			const index = event.y - bodyStart;
 			if (index >= 0 && index < drawn && options.onRowClick?.(index + viewport.offset)) return { handled: true };
-			if (viewport.scrollable && event.y > 0) {
+			if (viewport.scrollable && index >= 0 && index < drawn) {
 				events.emit(SELECT, viewport);
 				return { handled: true };
 			}

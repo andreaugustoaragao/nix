@@ -1,8 +1,9 @@
 /**
  * Pi extension: hybrid session-brief context cues for multi-agent workflows.
  *
- * - Always-visible 1-line cue strip above the editor: status/idle-age, short
- *   session topic, completed milestone count, and `Alt+S brief` hint.
+ * - Always-visible dimmed 2-line cue strip above the editor: status/idle-age,
+ *   short session topic, completed milestone count, `Alt+S brief` hint, and
+ *   a second dimmed summary line (`now` / `goal` / `waitingOn`).
  * - Expandable overlay (`/brief` or `Alt+S`): goal, current state / waiting-on,
  *   completed milestones (LLM + work_plan + git commits), and touched files.
  * - Background fast-LLM summarizer on `agent_end`, persisted per branch.
@@ -102,7 +103,21 @@ function readSavedBrief(ctx: ExtensionContext): PersistedBrief | undefined {
 	return undefined;
 }
 
+function latestConversationalEntryId(ctx: ExtensionContext): string | undefined {
+	const branch = ctx.sessionManager.getBranch();
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i] as { id?: string; type?: string };
+		if (entry.type === "message" || entry.type === "compaction" || entry.type === "branch_summary") {
+			return entry.id;
+		}
+	}
+	return undefined;
+}
+
 export default function (pi: ExtensionAPI) {
+	const subagentDepth = Number(process.env.PI_SUBAGENT_DEPTH ?? "0");
+	if (Number.isFinite(subagentDepth) && subagentDepth > 0) return;
+
 	let brief: PersistedBrief | undefined;
 	let facts: SessionFacts = extractSessionFacts([]);
 	let runtime: BriefRuntimeState = { running: false };
@@ -366,7 +381,7 @@ export default function (pi: ExtensionAPI) {
 		const briefContext = buildBriefContext(facts, brief, llmMessages);
 		const reasoning = resolveBriefReasoning(model, ctx.thinkingLevel);
 		const anchorSessionId = ctx.sessionManager.getSessionId();
-		const anchorLeafId = ctx.sessionManager.getLeafId();
+		const anchorConvId = latestConversationalEntryId(ctx);
 		const controller = new AbortController();
 		inFlight = controller;
 		runtime.refreshing = true;
@@ -392,10 +407,23 @@ export default function (pi: ExtensionAPI) {
 			if (inFlight !== controller || controller.signal.aborted) return;
 			if (
 				ctx.sessionManager.getSessionId() !== anchorSessionId ||
-				ctx.sessionManager.getLeafId() !== anchorLeafId
+				latestConversationalEntryId(ctx) !== anchorConvId
 			) {
 				lastStatus = `stale branch (${elapsed}ms)`;
 				return;
+			}
+
+			if (reply.usage) {
+				try {
+					pi.appendUsage?.({
+						kind: "session-brief",
+						provider: reply.provider ?? model.provider,
+						model: reply.model ?? model.id,
+						usage: reply.usage,
+					});
+				} catch {
+					// Ignore usage logging errors in read-only/ephemeral sessions.
+				}
 			}
 
 			if (reply.stopReason !== "stop") {
@@ -536,6 +564,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_end", (_, ctx) => {
+		if (!runtime.running) return;
+		syncFacts(ctx);
+		redraw?.();
+	});
+
+	pi.on("agent_settled", (event, ctx) => {
 		runtime.running = false;
 		runtime.phase = undefined;
 		runtime.activeTool = undefined;
@@ -543,7 +577,9 @@ export default function (pi: ExtensionAPI) {
 		syncFacts(ctx);
 		syncTitleAndHerdr(ctx);
 		refreshWidget(ctx);
-		void refreshBrief(ctx);
+		if (!event.aborted) {
+			void refreshBrief(ctx);
+		}
 	});
 
 	pi.registerShortcut("alt+s", {

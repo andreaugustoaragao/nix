@@ -1123,6 +1123,23 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 						}
 					}
 
+					const pairEntry = ctx.sessionManager
+						?.getBranch?.()
+						?.findLast((e: any) => e?.type === "custom" && e?.customType === "orchestrator.pair.v1");
+					const pairData = pairEntry && typeof (pairEntry as any).data === "object" ? ((pairEntry as any).data as Record<string, unknown>) : undefined;
+					if (pairData) {
+						const envOverrides: Record<string, string> = {};
+						if (typeof pairData.planner === "string" && pairData.planner.trim()) {
+							envOverrides.PI_ORCHESTRATOR_PLANNER = pairData.planner.trim();
+						}
+						if (typeof pairData.executor === "string" && pairData.executor.trim()) {
+							envOverrides.PI_ORCHESTRATOR_EXECUTOR = pairData.executor.trim();
+						}
+						if (Object.keys(envOverrides).length > 0) {
+							execOpts.env = { ...execOpts.env, ...envOverrides };
+						}
+					}
+
 					try {
 						await executeChild(run, spec, execOpts);
 					} finally {

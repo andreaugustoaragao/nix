@@ -65,10 +65,12 @@ interface Run {
 	needsReview: boolean;
 	skipReview: boolean;
 	reviews: number;
+	repairs: number;
 	handoffs: number;
 	failures: number;
 	recoveredThisTurn: boolean;
 	failedCalls: Set<string>;
+	seenResultIds: Set<string>;
 }
 
 function createRun(locked = false): Run {
@@ -78,10 +80,12 @@ function createRun(locked = false): Run {
 		needsReview: false,
 		skipReview: false,
 		reviews: 0,
+		repairs: 0,
 		handoffs: 0,
 		failures: 0,
 		recoveredThisTurn: false,
 		failedCalls: new Set(),
+		seenResultIds: new Set(),
 	};
 }
 
@@ -162,15 +166,24 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		provider: PROVIDER,
 		id: MODEL,
 		name: "Orchestrator",
-		thinkingLevels: ["low", "medium", "high", "xhigh"],
+		thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
 		contextWindow: 1_048_576,
 		maxTokens: 128_000,
 		route(request, ctx) {
 			const pair = { ...base, ...overrides(ctx) };
+			const safeTarget = (role: Role, spec: string, level: typeof request.thinkingLevel) => {
+				try {
+					return target(ctx, role, spec, level);
+				} catch {
+					return target(ctx, role, base[role], level);
+				}
+			};
 
 			// Direct requests (compaction summaries, side-channel predictions) stay pure on Executor.
 			if (request.reason === "direct") {
-				return target(ctx, "executor", pair.executor, "low");
+				const directLevel =
+					request.thinkingLevel === "off" || request.thinkingLevel === "minimal" ? request.thinkingLevel : "low";
+				return safeTarget("executor", pair.executor, directLevel);
 			}
 
 			// Retries keep the failed physical pair without mutating run state or HUD.
@@ -220,12 +233,26 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 
 			syncStatus(ctx);
 			const role: Role = run.phase === "execute" ? "executor" : "planner";
-			return target(ctx, role, pair[role], request.thinkingLevel);
+			return safeTarget(role, pair[role], request.thinkingLevel);
 		},
 	});
 
 	// Child subagents keep the virtual model resolvable without installing planner gates or continuations.
-	if (childRole) return;
+	// Read-only profiles (scout/reviewer/researcher) still enforce the readOnly tool_call guard.
+	if (childRole) {
+		const profile = (env.PI_SUBAGENT_PROFILE ?? "").trim().toLowerCase();
+		if (profile === "scout" || profile === "reviewer" || profile === "researcher") {
+			pi.on("tool_call", (event) => {
+				const args = (event.input ?? {}) as Record<string, unknown>;
+				if (readOnly(event.toolName, args, lookupAnnotations(event.toolName))) return;
+				return {
+					block: true,
+					reason: `Subagent profile "${profile}" is read-only. Mutating tool "${event.toolName}" is blocked.`,
+				};
+			});
+		}
+		return;
+	}
 
 	registerTransitionMessageRenderer(pi);
 	const handoffRenderers = createHandoffRenderers(pi.events);
@@ -271,15 +298,17 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				if (run.phase === "execute") {
 					return rejectedHandoff("execute", "Already in Executor phase.");
 				}
-				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS) {
+				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || (run.reviews > 0 && run.repairs >= 1)) {
 					return rejectedHandoff("execute", "Orchestrator handoff budget exhausted; summarize results for the user.");
 				}
+				if (run.reviews > 0) run.repairs++;
 				run.handoffs++;
 				run.phase = "execute";
 				run.skipReview = Boolean(payload.skipReview);
 				run.failures = 0;
 				run.recoveredThisTurn = false;
 				run.failedCalls.clear();
+				run.seenResultIds.clear();
 				syncStatus(ctx);
 				return {
 					content: [{ type: "text", text: transitionNote("execute", { skipReview: payload.skipReview }) }],
@@ -323,12 +352,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				return rejectedHandoff("review", "Review budget exhausted.");
 			}
 			run.reviews++;
-			run.needsReview = false;
 			run.skipReview = false;
 			run.phase = "review";
 			run.failures = 0;
 			run.recoveredThisTurn = false;
 			run.failedCalls.clear();
+			run.seenResultIds.clear();
 			syncStatus(ctx);
 			const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || locked;
 			return {
@@ -403,10 +432,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	pi.on("tool_result", (event, ctx) => {
 		if (!isActive(ctx) || run?.phase !== "execute") return;
 		if (event.toolName === HANDOFF_TOOL) return;
+		run.seenResultIds.add(event.toolCallId);
 
 		const args = (event.input ?? {}) as Record<string, unknown>;
 		const annotations = lookupAnnotations(event.toolName);
 		const mutating = event.toolName !== "codemode" && !readOnly(event.toolName, args, annotations);
+		const fileEditOnly = event.toolName === "edit" || event.toolName === "write" || event.toolName === "ast_edit";
 
 		// Multi-step commands can mutate state even when exiting non-zero; review conservatively unless skipReview was chosen.
 		if (mutating && !run.skipReview) run.needsReview = true;
@@ -421,6 +452,14 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			}
 		} else if (failure === "none" && mutating) {
 			run.recoveredThisTurn = true;
+		}
+	});
+
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (!isActive(ctx) || run?.phase !== "execute") return;
+		if (event.toolName === HANDOFF_TOOL) return;
+		if (!run.seenResultIds.has(event.toolCallId) && event.isError) {
+			run.failedCalls.add(event.toolCallId);
 		}
 	});
 
@@ -458,7 +497,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (event.outcome !== "completed" || event.message.role !== "assistant") {
 			run.recoveredThisTurn = false;
 			run.failedCalls.clear();
+			run.seenResultIds.clear();
 			return;
+		}
+
+		if (run.phase === "review" && event.context.pendingMessages.length === 0) {
+			run.needsReview = false;
 		}
 
 		if (run.failedCalls.size > 0) {
@@ -468,11 +512,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		}
 		run.recoveredThisTurn = false;
 		run.failedCalls.clear();
+		run.seenResultIds.clear();
 
 		const locked = isPlanMode(ctx);
 		run.locked = locked;
 
-		if (run.phase === "execute" && run.failures >= FAILURE_THRESHOLD) {
+		if (run.phase === "execute" && run.failures >= FAILURE_THRESHOLD && event.context.pendingMessages.length === 0) {
 			return fallbackTransition(
 				run,
 				"plan",
@@ -510,6 +555,28 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	pi.on("agent_settled", (_e, ctx) => {
 		reset(ctx);
 		syncHandoffTool(ctx);
+	});
+	pi.on("cache_warming_decision", (_event, ctx) => {
+		if (!isSelected(ctx) || run) return;
+		const pair = { ...base, ...overrides(ctx) };
+		let plannerModel;
+		try {
+			plannerModel = target(ctx, "planner", pair.planner, "medium").model;
+		} catch {
+			return;
+		}
+		const branch = ctx.sessionManager.getBranch();
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			if (entry?.type !== "message") continue;
+			const msg = entry.message as { role?: string; api?: string; provider?: string; model?: string; stopReason?: string };
+			if (msg.role === "assistant" && msg.api !== "pi-virtual" && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+				if (msg.provider !== plannerModel.provider || msg.model !== plannerModel.id) {
+					return { action: "stop" };
+				}
+				return;
+			}
+		}
 	});
 	pi.on("session_start", (_e, ctx) => {
 		reset(ctx);
@@ -549,7 +616,13 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			const pair = { ...base, ...saved };
 
 			if (cmd === "status" && !spec) {
-				const stateLabel = isSelected(ctx) ? (run ? formatStatus(run.phase, pair) : "idle") : "not selected";
+				const stateLabel = isSelected(ctx)
+					? deferred
+						? "deferred (next prompt)"
+						: run
+							? formatStatus(run.phase, pair)
+							: "idle"
+					: "not selected";
 				ctx.ui.notify(
 					`Orchestrator (${PROVIDER}/${MODEL}): ${stateLabel}\nPlanner:  ${pair.planner}\nExecutor: ${pair.executor}`,
 					"info",
@@ -570,7 +643,11 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			}
 			if ((cmd === "planner" || cmd === "executor") && spec && extra.length === 0) {
 				try {
-					target(ctx, cmd, spec, "medium");
+					const resolved = target(ctx, cmd, spec, "medium");
+					if (typeof ctx.modelRegistry.hasConfiguredAuth === "function" && !ctx.modelRegistry.hasConfiguredAuth(resolved.model)) {
+						ctx.ui.notify(`No configured authentication for ${resolved.model.provider}/${resolved.model.id}.`, "error");
+						return;
+					}
 				} catch (error) {
 					ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 					return;

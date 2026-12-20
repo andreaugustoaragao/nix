@@ -73,6 +73,10 @@ test("extractSessionFacts extracts prompts, touched files, git commits, work_pla
 		},
 		{
 			type: "message",
+			message: { role: "toolResult", toolCallId: "t1", toolName: "write", isError: false, content: [] },
+		},
+		{
+			type: "message",
 			message: { role: "toolResult", toolCallId: "t2", toolName: "bash", isError: false, content: [] },
 		},
 		{
@@ -125,6 +129,7 @@ test("formatAge and inferAttention produce expected cues across all states", () 
 					],
 				},
 			},
+			{ type: "message", message: { role: "toolResult", toolCallId: "e1", isError: false, content: [] } },
 		],
 		"/repo",
 	);
@@ -141,7 +146,7 @@ test("formatAge and inferAttention produce expected cues across all states", () 
 	const review = briefMod.inferAttention(baseFacts, undefined, { running: false }, now);
 	assert.equal(review.kind, "awaiting_review");
 	assert.equal(review.label, "Done 5m ago");
-	assert.equal(review.detail, "awaiting review");
+	assert.equal(review.detail, undefined);
 
 	const waiting = briefMod.inferAttention(
 		baseFacts,
@@ -223,19 +228,22 @@ test("renderCompactStrip respects width and BriefOverlayComponent handles scroll
 			source: "llm",
 		},
 		runtime: { running: false },
-		attention: { kind: "awaiting_review", label: "Done 12m ago", detail: "awaiting review", icon: "✓" },
+		attention: { kind: "awaiting_review", label: "Done 12m ago", icon: "✓" },
 	};
 
 	const lines = briefMod.renderCompactStrip(80, fakeTheme(), view);
-	assert.equal(lines.length, 1);
+	assert.equal(lines.length, 2);
 	assert.ok(tuiMod.visibleWidth(lines[0]!) <= 80);
+	assert.ok(tuiMod.visibleWidth(lines[1]!) <= 80);
 	assert.ok(lines[0]!.includes("Feature X Implementation"));
 	assert.ok(lines[0]!.includes("2 done"));
 	assert.ok(lines[0]!.includes("Alt+S brief"));
+	assert.ok(lines[1]!.includes("All checks green."));
 
 	const narrow = briefMod.renderCompactStrip(32, fakeTheme(), view);
-	assert.equal(narrow.length, 1);
+	assert.equal(narrow.length, 2);
 	assert.ok(tuiMod.visibleWidth(narrow[0]!) <= 32);
+	assert.ok(tuiMod.visibleWidth(narrow[1]!) <= 32);
 
 	let refreshed = 0;
 	let closed = 0;
@@ -385,4 +393,48 @@ test("buildHerdrBriefPayload produces compact v1 JSON under 1200 bytes", () => {
 	assert.equal(payload.workPlan?.done, 1);
 	assert.equal(payload.workPlan?.total, 2);
 	assert.ok(Buffer.byteLength(JSON.stringify(payload), "utf8") < 1200);
+});
+
+test("extractSessionFacts ignores errored file mutations and selectBriefModel excludes pi-virtual", () => {
+	const facts = briefMod.extractSessionFacts(
+		[
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "tc-fail", name: "edit", arguments: { path: "/repo/blocked.ts" } },
+						{ type: "toolCall", id: "tc-ok", name: "write", arguments: { path: "/repo/ok.ts" } },
+					],
+				},
+			},
+			{ type: "message", message: { role: "toolResult", toolCallId: "tc-fail", isError: true, content: [] } },
+			{ type: "message", message: { role: "toolResult", toolCallId: "tc-ok", isError: false, content: [] } },
+		],
+		"/repo",
+	);
+	assert.deepEqual(facts.touchedFiles, ["ok.ts"]);
+
+	const virtual = { api: "pi-virtual", provider: "litellm", id: "orchestrator" };
+	const neon = { api: "pi-messages", provider: "litellm", id: "gemini-4-neon" };
+	const resolved = briefMod.selectBriefModel([virtual, neon] as never, virtual as never, "session");
+	assert.equal(resolved?.id, "gemini-4-neon");
+});
+
+test("session-brief skips registration in headless child subagents (PI_SUBAGENT_DEPTH > 0)", () => {
+	const prev = process.env.PI_SUBAGENT_DEPTH;
+	process.env.PI_SUBAGENT_DEPTH = "1";
+	try {
+		let registered = 0;
+		const piStub = {
+			on: () => { registered++; },
+			registerShortcut: () => { registered++; },
+			registerCommand: () => { registered++; },
+		};
+		briefMod.default(piStub as never);
+		assert.equal(registered, 0);
+	} finally {
+		if (prev === undefined) delete process.env.PI_SUBAGENT_DEPTH;
+		else process.env.PI_SUBAGENT_DEPTH = prev;
+	}
 });
