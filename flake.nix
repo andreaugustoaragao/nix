@@ -1419,11 +1419,102 @@
               {
                 nativeBuildInputs = [
                   pkgs.nodejs_26
+                  pkgs.typescript
                 ];
+                PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
               }
               ''
                 node --experimental-strip-types --test ${self.outPath}/home/cli/tyler-vault-ext/vault-core.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/tyler-vault/tyler-vault.test.ts
+                cat > omp-ambient.d.ts <<'EOF'
+                declare module "@oh-my-pi/pi-tui" {
+                  export function onCleanup(fn: () => void): void;
+                  export function signal<T>(initial: T): { (): T; set(next: T): void };
+                  export namespace JSX {
+                    type Element = unknown;
+                    interface IntrinsicElements { [elemName: string]: Record<string, unknown>; }
+                  }
+                }
+                declare module "@oh-my-pi/pi-tui/jsx-runtime" {
+                  export function jsx(type: unknown, props: Record<string, unknown>, key?: unknown): unknown;
+                  export function jsxs(type: unknown, props: Record<string, unknown>, key?: unknown): unknown;
+                  export const Fragment: unique symbol;
+                  export namespace JSX {
+                    type Element = unknown;
+                    interface IntrinsicElements { [elemName: string]: Record<string, unknown>; }
+                  }
+                }
+                declare module "@oh-my-pi/pi-coding-agent" {
+                  export interface AgentToolResult<T = unknown> {
+                    content: Array<{ type: string; text?: string }>;
+                    details?: T;
+                    isError?: boolean;
+                  }
+                  export interface ExtensionUiHost {
+                    size(): { columns: number; rows: number };
+                  }
+                  export interface ExtensionContext {
+                    cwd: string;
+                    mode: string;
+                    hasUI: boolean;
+                    ui: {
+                      custom<T>(factory: (uiHost: ExtensionUiHost, theme: unknown, kb: unknown, done: (v: T) => void) => unknown, opts?: Record<string, unknown>): Promise<T>;
+                      notify(msg: string, level?: string): void;
+                    };
+                  }
+                  export interface ExtensionAPI {
+                    zod: {
+                      object(shape: Record<string, unknown>): unknown;
+                      enum(values: readonly [string, ...string[]]): { optional(): unknown };
+                      string(): { max(n: number): { optional(): unknown } };
+                      record(key: unknown, val: unknown): { optional(): unknown };
+                      unknown(): unknown;
+                    };
+                    registerTool(spec: {
+                      name: string;
+                      label: string;
+                      loadMode?: string;
+                      description: string;
+                      parameters: unknown;
+                      execute(id: string, params: Record<string, any>, signal: AbortSignal | undefined, onUpdate: unknown, ctx: ExtensionContext): Promise<AgentToolResult<unknown>>;
+                      renderCall?(args: Record<string, unknown>): unknown;
+                      renderResult?(result: AgentToolResult<unknown>): unknown;
+                    }): void;
+                    registerCommand(name: string, spec: {
+                      description: string;
+                      handler(args: string, ctx: ExtensionContext): Promise<void>;
+                    }): void;
+                  }
+                }
+                EOF
+                cat > tsconfig.omp.json <<EOF
+                {
+                  "compilerOptions": {
+                    "target": "ES2023",
+                    "module": "ESNext",
+                    "moduleResolution": "bundler",
+                    "jsx": "react-jsx",
+                    "jsxImportSource": "@oh-my-pi/pi-tui",
+                    "allowImportingTsExtensions": true,
+                    "strict": true,
+                    "noImplicitAny": true,
+                    "noEmit": true,
+                    "skipLibCheck": true,
+                    "types": ["node"],
+                    "typeRoots": ["$PI_EXTENSION_NODE_MODULES/@types"]
+                  },
+                  "files": [
+                    "omp-ambient.d.ts",
+                    "${self.outPath}/home/cli/tyler-vault-ext/vault-core.ts",
+                    "${self.outPath}/home/cli/tyler-vault-ext/vault-core.test.ts",
+                    "${self.outPath}/home/cli/omp-extensions/tyler-vault/controller.ts",
+                    "${self.outPath}/home/cli/omp-extensions/tyler-vault/overlay.tsx",
+                    "${self.outPath}/home/cli/omp-extensions/tyler-vault/index.ts",
+                    "${self.outPath}/home/cli/omp-extensions/tyler-vault/tyler-vault.test.ts"
+                  ]
+                }
+                EOF
+                tsc -p tsconfig.omp.json --noEmit
                 touch "$out"
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;

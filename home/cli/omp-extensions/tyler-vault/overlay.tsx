@@ -10,6 +10,7 @@ import {
 	createMaskedController,
 	createSelectController,
 	type FormFieldDef,
+	type SimpleKeyEvent,
 } from "./controller.ts";
 
 export interface VaultSelectOption {
@@ -74,7 +75,7 @@ export function createVaultConfirmOverlayView(
 	};
 	return (
 		<col
-			onKey={(k) => {
+			onKey={(k: SimpleKeyEvent) => {
 				if (k.kind === "release") return true;
 				if (k.id === "escape" || k.id === "ctrl+c" || k.id === "n") finish(false);
 				if (k.id === "enter" || k.id === "return" || k.id === "y") finish(true);
