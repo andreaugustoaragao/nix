@@ -71,6 +71,24 @@ export interface AttentionCue {
 	icon: string;
 }
 
+export interface HerdrBriefPayload {
+	v: 1;
+	topic: string;
+	goal: string;
+	completed: string[];
+	now: string;
+	waitingOn?: string;
+	state: AttentionKind;
+	doneCount: number;
+	workPlan?: {
+		title: string;
+		done: number;
+		total: number;
+		activeStep?: string;
+	};
+	updatedAt: number;
+}
+
 const FAST_MODEL_PATTERNS = [
 	"flash-lite",
 	"haiku",
@@ -645,4 +663,49 @@ export function formatTerminalTitle(
 	return project && shortTopic.toLowerCase() !== project.toLowerCase()
 		? `pi · ${shortTopic} [${stateTag}] (${project})`
 		: `pi · ${shortTopic} [${stateTag}]`;
+}
+
+export function buildHerdrBriefPayload(input: {
+	cwd: string;
+	facts: SessionFacts;
+	brief?: PersistedBrief;
+	attention: AttentionCue;
+}): HerdrBriefPayload {
+	const topic = truncateText(input.brief?.topic || fallbackTopic(input.facts, input.cwd), 48);
+	const goal = truncateText(input.brief?.goal || input.facts.firstUserPrompt || topic, 160);
+	const merged = mergeCompletedMilestones(input.brief, input.facts);
+	const completed = merged.slice(0, 5).map((item) => truncateText(item, 80));
+	const waitingOn = input.brief?.waitingOn ? truncateText(input.brief.waitingOn, 100) : undefined;
+	const now = truncateText(
+		input.brief?.now ||
+			(input.attention.kind === "working"
+				? input.attention.detail || "Working"
+				: input.facts.lastAssistantStopReason === "error"
+					? input.facts.lastAssistantError || "Last turn failed"
+					: "Ready"),
+		160,
+	);
+	return {
+		v: 1,
+		topic,
+		goal,
+		completed,
+		now,
+		...(waitingOn ? { waitingOn } : {}),
+		state: input.attention.kind,
+		doneCount: merged.length,
+		...(input.facts.workPlan
+			? {
+					workPlan: {
+						title: truncateText(input.facts.workPlan.title, 64),
+						done: input.facts.workPlan.done,
+						total: input.facts.workPlan.total,
+						...(input.facts.workPlan.activeStep
+							? { activeStep: truncateText(input.facts.workPlan.activeStep, 64) }
+							: {}),
+					},
+				}
+			: {}),
+		updatedAt: input.brief?.updatedAt ?? input.facts.lastActivityAt ?? Date.now(),
+	};
 }

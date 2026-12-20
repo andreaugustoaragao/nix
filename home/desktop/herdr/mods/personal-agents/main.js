@@ -26,6 +26,46 @@ function toggleSidebar() {
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 const STALE_MS = 2 * 3600 * 1000;
 
+function parsePiBrief(term) {
+  const raw = term?.labels?.["pi.brief"];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatBriefCue(brief, fallbackTopic) {
+  if (!brief && !fallbackTopic) return null;
+  const topic = clean(brief?.topic || fallbackTopic || "");
+  const doneCount = Number(brief?.doneCount ?? (Array.isArray(brief?.completed) ? brief.completed.length : 0));
+  const latestDone = Array.isArray(brief?.completed) && brief.completed.length > 0
+    ? brief.completed[brief.completed.length - 1]
+    : "";
+  let line = "";
+  let urgent = false;
+  if (brief?.waitingOn) {
+    line = `Waiting: ${brief.waitingOn}`;
+    urgent = true;
+  } else if (doneCount > 0 && latestDone) {
+    line = `${doneCount} done · ${latestDone}`;
+  } else if (brief?.workPlan?.total) {
+    const wp = brief.workPlan;
+    line = `${wp.done}/${wp.total} steps${wp.activeStep ? ` · ${wp.activeStep}` : ""}`;
+  } else if (brief?.now) {
+    line = brief.now;
+  }
+  const tipParts = [
+    topic ? `Topic: ${topic}` : "",
+    brief?.goal ? `Goal: ${brief.goal}` : "",
+    ...(Array.isArray(brief?.completed) ? brief.completed.map((c) => `✓ ${c}`) : []),
+    brief?.waitingOn ? `Waiting: ${brief.waitingOn}` : brief?.now ? `Now: ${brief.now}` : "",
+  ].filter(Boolean);
+  return { topic, line, urgent, tooltip: tipParts.join("\n") };
+}
+
 function leadPanes(all) {
   const leads = new Map();
   for (const p of all) {
@@ -318,9 +358,11 @@ export default class PersonalAgents extends View {
       orderedAll.map((a) => {
         const term = termByAddr.get(a.address);
         const termName = clean(term?.labels?.["herdr.name"] || term?.name || term?.labels?.["herdr.auto_name"] || "");
+        const briefTopic = clean(parsePiBrief(term)?.topic || term?.labels?.["pi.topic"] || "");
         const tab = tabs.get(a.tab);
         const many = tabCounts.get(a.tab) > 1;
         if (termName && (many || !tab?.named)) return [a.address, termName];
+        if (briefTopic && (many || !tab?.named || tab?.name === a.program?.name)) return [a.address, briefTopic];
         return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : a.title || a.program?.name || ""];
       }),
     );
@@ -374,15 +416,19 @@ export default class PersonalAgents extends View {
         .child(svg(`mods/personal-agents/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       const full = byPriority || isPinned || isQuietIdle(a);
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      const term = termByAddr.get(a.address);
+      const cue = formatBriefCue(parsePiBrief(term), term?.labels?.["pi.topic"]);
+      const hasSubline = Boolean(cue?.line);
       return h_flex()
         .id(`ag-${a.address}`)
         .relative()
         .px(8)
-        .h(29)
+        .h(hasSubline ? 42 : 29)
         .flex_none()
         .rounded(7)
         .items_center()
         .gap(8)
+        .when(Boolean(cue?.tooltip), (el) => el.tooltip(cue.tooltip))
         .when(a.focused, (el) =>
           el
             .bg(t.selected)
@@ -411,13 +457,28 @@ export default class PersonalAgents extends View {
           ),
         )
         .child(
-          h_flex()
+          v_flex()
             .flex_1()
             .min_w(0)
-            .gap(5)
-            .items_center()
-            .child(div().min_w(0).max_w(full && more ? 120 : 195).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-            .when(full && Boolean(more), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${more}`))),
+            .gap(1)
+            .child(
+              h_flex()
+                .min_w(0)
+                .gap(5)
+                .items_center()
+                .child(div().min_w(0).max_w(full && more ? 120 : 195).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+                .when(full && Boolean(more), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${more}`))),
+            )
+            .when(hasSubline, (el) =>
+              el.child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .text_size(10.8)
+                  .text_color(cue.urgent ? (t.blocked ?? t.muted) : t.dim)
+                  .child(cue.line),
+              ),
+            ),
         )
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, (el) => el.child(fold(a, subs)))

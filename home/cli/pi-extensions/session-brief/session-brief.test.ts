@@ -347,3 +347,42 @@ test("extension lifecycle restores persisted brief, preserves manual session nam
 	}
 	assert.equal(widgets.has("session-brief:strip"), false);
 });
+
+test("buildHerdrBriefPayload produces compact v1 JSON under 1200 bytes", () => {
+	const facts = briefMod.extractSessionFacts(
+		[
+			{ type: "message", message: { role: "user", content: "Wire OSC 7501 and Herdr mods", timestamp: 1000 } },
+			{
+				type: "custom",
+				customType: "work-plan:v1",
+				data: {
+					title: "Herdr OSC integration",
+					groups: [{ name: "Core", steps: [{ text: "Add osc.ts", status: "done" }, { text: "Wire mods", status: "active" }] }],
+				},
+			},
+		],
+		"/repo",
+	);
+	const payload = briefMod.buildHerdrBriefPayload({
+		cwd: "/repo",
+		facts,
+		brief: {
+			topic: "Herdr OSC Integration",
+			goal: "Surface session brief and OSC 7501 state in Herdr Desktop",
+			completed: ["Added osc.ts", "Updated session-brief"],
+			now: "Wiring Herdr mods",
+			waitingOn: "Confirm layout",
+			updatedAt: 5000,
+			turnCountAtUpdate: 2,
+			source: "llm",
+		},
+		attention: { kind: "waiting_user", label: "Waiting 2m ago", detail: "Confirm layout", icon: "◐" },
+	});
+	assert.equal(payload.v, 1);
+	assert.equal(payload.topic, "Herdr OSC Integration");
+	assert.equal(payload.state, "waiting_user");
+	assert.equal(payload.doneCount, 3);
+	assert.equal(payload.workPlan?.done, 1);
+	assert.equal(payload.workPlan?.total, 2);
+	assert.ok(Buffer.byteLength(JSON.stringify(payload), "utf8") < 1200);
+});

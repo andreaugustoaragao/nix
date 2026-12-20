@@ -13,6 +13,7 @@ export default class Preview extends View {
     this.replies = [];
     this.question = "";
     this.questionExpanded = false;
+    this.briefExpanded = false;
     this.session = null;
     this.reply = -1;
     this.follow = true;
@@ -63,6 +64,7 @@ export default class Preview extends View {
     this.replies = [];
     this.question = "";
     this.questionExpanded = false;
+    this.briefExpanded = false;
     this.session = null;
     this.reply = -1;
     this.follow = true;
@@ -218,6 +220,19 @@ export default class Preview extends View {
     const source = this.source === "agent";
     const reader = source ? this.agentReader : this.fileReader;
     const filename = this.fileReader.file.split(/[\\/]/).pop();
+    let piBrief = null;
+    if (source && this.agent?.address) {
+      const term = terminals().find((item) => item.address === this.agent.address);
+      const rawBrief = term?.labels?.["pi.brief"];
+      if (rawBrief) {
+        try {
+          const parsed = JSON.parse(rawBrief);
+          if (parsed && typeof parsed === "object") piBrief = parsed;
+        } catch {}
+      }
+    }
+    const briefCompleted = Array.isArray(piBrief?.completed) ? piBrief.completed : [];
+    const briefDone = Number(piBrief?.doneCount ?? briefCompleted.length);
     return v_flex().id("herdr-preview").size_full().min_w(0).min_h(0)
       .track_focus(this.handle)
       .on_mouse_down("left", () => this.handle.focus())
@@ -252,6 +267,41 @@ export default class Preview extends View {
           .text_color(this.follow ? t.accent : t.muted)
           .tooltip(this.follow ? "Following latest reply" : "Earlier reply · drag the slider right to follow latest")
           .child((this.reply + 1) + "/" + this.replies.length))))
+      .when(source && Boolean(piBrief), el => el.child(
+        v_flex().id("preview-brief").flex_none().min_w(0).mx(12).mb(6).px(10).py(7).gap(5)
+          .rounded(6).bg(t.raised).cursor_pointer()
+          .on_click((_event, cx) => { this.briefExpanded = !this.briefExpanded; cx.notify(); })
+          .child(
+            h_flex().gap(7).items_center().min_w(0)
+              .child(div().flex_none().text_size(11).text_color(t.muted).child(this.briefExpanded ? "▾" : "▸"))
+              .child(div().flex_none().max_w(200).truncate().text_size(11.5).font_semibold().text_color(t.foreground).child(piBrief.topic || "Session Brief"))
+              .when(briefDone > 0, row => row.child(
+                div().flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.surface).text_size(10).text_color(t.done ?? t.muted)
+                  .child(`${briefDone} done`),
+              ))
+              .when(!this.briefExpanded && Boolean(piBrief.waitingOn || piBrief.now), row => row.child(
+                div().flex_1().min_w(0).truncate().text_size(11).text_color(piBrief.waitingOn ? (t.blocked ?? t.muted) : t.muted)
+                  .child(piBrief.waitingOn ? `Waiting: ${piBrief.waitingOn}` : piBrief.now),
+              )),
+          )
+          .when(this.briefExpanded, box => box
+            .when(Boolean(piBrief.goal), b => b.child(div().text_size(11).text_color(t.muted).child(`Goal: ${piBrief.goal}`)))
+            .when(briefCompleted.length > 0, b => b.child(
+              v_flex().gap(2).children(briefCompleted.map((item) =>
+                div().text_size(11).text_color(t.foreground).child(`✓ ${item}`),
+              )),
+            ))
+            .when(Boolean(piBrief.workPlan?.total), b => b.child(
+              div().text_size(11).text_color(t.accent).child(
+                `Plan (${piBrief.workPlan.done}/${piBrief.workPlan.total})${piBrief.workPlan.activeStep ? `: ${piBrief.workPlan.activeStep}` : ""}`,
+              ),
+            ))
+            .when(Boolean(piBrief.waitingOn || piBrief.now), b => b.child(
+              div().text_size(11).text_color(piBrief.waitingOn ? (t.blocked ?? t.muted) : t.dim)
+                .child(piBrief.waitingOn ? `Waiting: ${piBrief.waitingOn}` : `Now: ${piBrief.now}`),
+            )),
+          ),
+      ))
       .when(source && Boolean(this.question), el => el.child(
         h_flex().id("preview-question").flex_none().min_w(0).mx(12).mb(6).px(10).py(8).gap(8)
           .rounded(6).bg(t.raised).text_color(t.muted).cursor_pointer()

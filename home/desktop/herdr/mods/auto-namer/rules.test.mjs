@@ -5,6 +5,7 @@ import {
   MAX_TAB_NAME_LEN,
   classifyTabName,
   cleanTitle,
+  desiredSplitBaseLabel,
   formatTabSlug,
   isGenericTitle,
   isLeadTabName,
@@ -252,4 +253,34 @@ test("sanitizeLlmTitle strips thinking tags, quotes, prefixes, enforces lowercas
   assert.equal(sanitizeLlmTitle("OMP", { key: "omp", name: "OMP" }), null);
   assert.equal(sanitizeLlmTitle("I cannot determine a title", { name: "OMP" }), null);
   assert.equal(sanitizeLlmTitle("<think>truncated reasoning without closing tag", { name: "OMP" }), null);
+});
+
+test("classifyTabName and desiredSplitBaseLabel use pi.topic label when explicit name and OSC title are absent", () => {
+  const termByAddr = new Map([
+    ["t5", { address: "t5", name: "", labels: { "pi.topic": "Auth Middleware Cleanup" } }],
+  ]);
+  const pane = {
+    pane: "p5",
+    tab: "tb5",
+    terminal: "t5",
+    title: "π",
+    cwd: "/repo",
+    program: { key: "pi", name: "Pi", agent: true },
+  };
+  const res = classifyTabName({
+    space: { name: "nix", folder: "/repo" },
+    spaceGit: { top: "/repo" },
+    panesInTab: [pane],
+    termByAddr,
+  });
+  assert.equal(res.source, "brief");
+  assert.equal(res.base, "auth-middleware");
+
+  const split = desiredSplitBaseLabel({
+    pane,
+    term: termByAddr.get("t5"),
+    space: { name: "nix", folder: "/repo" },
+    spaceGit: { top: "/repo" },
+  });
+  assert.equal(split, "Auth Middleware Cleanup");
 });

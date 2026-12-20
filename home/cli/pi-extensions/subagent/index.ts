@@ -21,6 +21,7 @@ import {
 	summarizeAndCleanupWorktree,
 	type CreatedSubagentWorktree,
 } from "../lib/worktree.ts";
+import { emitOsc7501 } from "../lib/osc.ts";
 import {
 	discoverAgentProfiles,
 	formatProfileList,
@@ -506,7 +507,39 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			dockRedraw?.();
 		};
 
-		store.subscribe(() => syncDock());
+		const emittedOscRuns = new Map<number, string>();
+		const syncOscSubagents = () => {
+			if (shuttingDown) return;
+			const active = store.getActive();
+			const activeIds = new Set<number>();
+			for (const run of active) {
+				activeIds.add(run.id);
+				const title = run.label || run.agent || `sub-${run.id}`;
+				const firstTool = run.activeTools.values().next().value as { name?: string } | undefined;
+				const msg = firstTool?.name ? `${firstTool.name}` : (run.currentAction || run.phase);
+				const key = `working|${title}|${msg}`;
+				if (emittedOscRuns.get(run.id) !== key) {
+					emittedOscRuns.set(run.id, key);
+					emitOsc7501({
+						state: "working",
+						id: `sub/${run.id}`,
+						app: "pi",
+						title,
+						msg,
+					});
+				}
+			}
+			for (const id of [...emittedOscRuns.keys()]) {
+				if (activeIds.has(id)) continue;
+				emittedOscRuns.delete(id);
+				emitOsc7501({ state: "clear", id: `sub/${id}` });
+			}
+		};
+
+		store.subscribe(() => {
+			syncDock();
+			syncOscSubagents();
+		});
 
 		pi.on("session_start", (_event, ctx) => {
 			shuttingDown = false;
@@ -528,6 +561,10 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			shuttingDown = true;
 			stopDockTick();
 			closeInspector?.();
+			for (const id of emittedOscRuns.keys()) {
+				emitOsc7501({ state: "clear", id: `sub/${id}` });
+			}
+			emittedOscRuns.clear();
 			store.cancelAll();
 			if (ctx.mode === "tui" && dockMounted) {
 				ctx.ui.setWidget(DOCK_WIDGET_KEY, undefined);

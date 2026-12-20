@@ -37,7 +37,29 @@ function folder(cwd) {
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
-function liveSubtitle(p, primary, role) {
+function parsePiBrief(term) {
+  const raw = term?.labels?.["pi.brief"];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function liveSubtitle(p, primary, role, piBrief, piTopic) {
+  if (piBrief?.topic) {
+    const bt = clean(piBrief.topic);
+    if (bt && bt.toLowerCase() !== primary.toLowerCase() && bt.toLowerCase() !== (role ?? "").toLowerCase()) {
+      return bt;
+    }
+  } else if (piTopic) {
+    const pt = clean(piTopic);
+    if (pt && pt.toLowerCase() !== primary.toLowerCase() && pt.toLowerCase() !== (role ?? "").toLowerCase()) {
+      return pt;
+    }
+  }
   const raw = (p?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, "");
   if (!raw || /^[~/]|^[A-Za-z]:\\/.test(raw) || raw.includes("@")) return "";
   const text = clean(p?.title);
@@ -91,11 +113,21 @@ export default class PersonalPane extends View {
     const bottom = frame?.header?.position === "bottom";
     const radius = flat ? 0 : Math.max(0, (frame?.radius ?? 10) - 1);
     const term = p.terminal ? terminals().find((item) => item.address === p.terminal) : null;
+    const piBrief = parsePiBrief(term);
+    const piTopic = clean(term?.labels?.["pi.topic"] || "");
     const role = clean(term?.labels?.["herdr.name"] || term?.name || term?.labels?.["herdr.auto_name"] || "");
     const progName = p.program?.name || "shell";
     const name = role || ((p.program?.agent || p.program?.shell) && p.program.name) || p.title || progName;
     const showProg = Boolean(role) && !role.toLowerCase().includes(progName.toLowerCase()) && !role.toLowerCase().includes((p.program?.key ?? "").toLowerCase());
-    const sub = liveSubtitle(p, name, role);
+    const sub = liveSubtitle(p, name, role, piBrief, piTopic);
+    const doneCount = Number(piBrief?.doneCount ?? 0);
+    const briefTip = piBrief
+      ? [
+          piBrief.goal ? `Goal: ${piBrief.goal}` : "",
+          ...(Array.isArray(piBrief.completed) ? piBrief.completed.map((c) => `✓ ${c}`) : []),
+          piBrief.waitingOn ? `Waiting: ${piBrief.waitingOn}` : piBrief.now ? `Now: ${piBrief.now}` : "",
+        ].filter(Boolean).join("\n")
+      : "";
     const branchSuffix = p.branch && p.branch !== "main" && p.branch !== "master" ? ` · ${p.branch}` : "";
     const pic = icon(p.program, 14, p.focused ? (flat ? t.accent : t.foreground) : t.dim);
     const st = p.status;
@@ -136,6 +168,22 @@ export default class PersonalPane extends View {
       )
       .when(Boolean(sub), (el) =>
         el.child(div().flex_shrink(1).min_w(0).max_w(260).truncate().text_color(p.focused ? t.muted : t.dim).child(`· ${sub}`)),
+      )
+      .when(doneCount > 0, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .px(5)
+            .h(17)
+            .flex()
+            .items_center()
+            .rounded(4)
+            .bg(t.raised)
+            .text_size(10.5)
+            .text_color(t.done ?? t.muted)
+            .when(Boolean(briefTip), (tipEl) => tipEl.tooltip(briefTip))
+            .child(`${doneCount} done`),
+        ),
       )
       .child(div().flex_1().min_w(0).truncate().text_right().when(!flat, (el) => el.pr(2)).text_size(11.5).text_color(t.dim).child(`${folder(p.cwd)}${branchSuffix}`))
       .when(st === "working", (el) =>

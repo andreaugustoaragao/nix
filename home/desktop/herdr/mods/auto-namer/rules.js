@@ -248,6 +248,14 @@ export function classifyTabName({ space, spaceGit, panesInTab, termByAddr }) {
     }
   }
 
+  const briefTopic = cleanTitle(term?.labels?.["pi.topic"] || "");
+  if (briefTopic && !isGenericTitle(briefTopic, lead.program) && !isPlaceholderTabName(briefTopic)) {
+    const slug = formatTabSlug(briefTopic, MAX_TAB_NAME_LEN);
+    if (slug && !isGenericTitle(slug, lead.program) && !isPlaceholderTabName(slug)) {
+      return { base: slug, source: "brief", lead, term };
+    }
+  }
+
   const prog = lead.program?.name || "terminal";
   const branch = shortBranch(lead.branch);
   const spaceLower = String(space?.name ?? "").toLowerCase();
@@ -279,6 +287,11 @@ export function desiredSplitBaseLabel({ pane, term, space, spaceGit }) {
   const osc = cleanTitle(pane.title);
   if (osc && !isGenericTitle(pane.title, pane.program)) {
     return truncateLabel(osc, 28);
+  }
+
+  const briefTopic = cleanTitle(term.labels?.["pi.topic"] || "");
+  if (briefTopic && !isGenericTitle(briefTopic, pane.program)) {
+    return truncateLabel(briefTopic, 28);
   }
 
   const rawKey = pane.program?.key;

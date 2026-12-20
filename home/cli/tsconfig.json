@@ -73,6 +73,8 @@
     "pi-extensions/tool-ergonomics.test.ts",
     "pi-extensions/codemode-ui.ts",
     "pi-extensions/lib/lifecycle.ts",
+    "pi-extensions/lib/osc.ts",
+    "pi-extensions/lib/osc.test.ts",
     "pi-extensions/lib/worktree.ts",
     "pi-extensions/lib/worktree.test.ts",
     "pi-extensions/race/engine.ts",

@@ -18,19 +18,23 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { execFile } from "node:child_process";
+import { emitOsc26, emitOsc7501, type Osc26Status } from "../lib/osc.ts";
 import {
 	BRIEF_MAX_TOKENS,
 	SESSION_BRIEF_ENTRY_KEY,
 	buildBriefContext,
+	buildHerdrBriefPayload,
 	cleanText,
 	extractSessionFacts,
 	fallbackTopic,
 	formatTerminalTitle,
 	inferAttention,
+	mergeCompletedMilestones,
 	parseBriefResponse,
 	resolveBriefReasoning,
 	selectBriefModel,
 	truncateText,
+	type AttentionKind,
 	type BriefRuntimeState,
 	type PersistedBrief,
 	type SessionFacts,
@@ -107,6 +111,24 @@ export default function (pi: ExtensionAPI) {
 	let lastAutoSessionName: string | undefined;
 	let lastTitleSynced: string | undefined;
 	let lastHerdrKey: string | undefined;
+	let lastOscBriefKey: string | undefined;
+	let lastOsc26Key: string | undefined;
+
+	const mapOsc26Status = (kind: AttentionKind): Osc26Status => {
+		switch (kind) {
+			case "working":
+				return "running";
+			case "waiting_user":
+				return "awaiting-input";
+			case "error":
+				return "error";
+			case "awaiting_review":
+			case "done":
+				return "finished";
+			default:
+				return "idle";
+		}
+	};
 
 	let mounted = false;
 	let redraw: (() => void) | undefined;
@@ -165,18 +187,109 @@ export default function (pi: ExtensionAPI) {
 
 		const termId = process.env.HC_TERMINAL_ID?.trim();
 		if (termId && process.env.PI_SESSION_BRIEF_HERDR !== "0") {
-			const herdrKey = `${termId}|${topic}|${view.attention.kind}`;
+			const payload = buildHerdrBriefPayload({
+				cwd: ctx.cwd,
+				facts: view.facts,
+				brief: view.brief,
+				attention: view.attention,
+			});
+			const briefJson = JSON.stringify(payload);
+			const herdrKey = `${termId}|${topic}|${view.attention.kind}|${briefJson}`;
 			if (herdrKey !== lastHerdrKey) {
 				lastHerdrKey = herdrKey;
 				execFile(
 					"hc",
-					["label", termId, `pi.topic=${topic}`, `pi.state=${view.attention.kind}`],
+					[
+						"label",
+						termId,
+						`pi.topic=${topic}`,
+						`pi.state=${view.attention.kind}`,
+						`pi.brief=${briefJson}`,
+					],
 					{ timeout: 2000 },
 					() => {
 						// Best-effort label sync; ignore missing socket or transient errors.
 					},
 				);
 			}
+		}
+
+		// Richer OSC 7501 (works in Rex, Herdr Core, Otty, etc.):
+		// emit id=brief child record with topic + milestone/waiting summary when settled/blocked.
+		const completed = mergeCompletedMilestones(view.brief, view.facts);
+		let nextOscBriefKey = "clear";
+		let oscBriefReport: Parameters<typeof emitOsc7501>[0] | undefined;
+		if (view.attention.kind === "waiting_user") {
+			const msg = view.attention.detail ?? "Needs your reply";
+			nextOscBriefKey = `blocked:${topic}:${msg}`;
+			oscBriefReport = {
+				state: "blocked",
+				id: "brief",
+				kind: "question",
+				app: "pi",
+				title: topic,
+				msg,
+			};
+		} else if (view.attention.kind === "error") {
+			const msg = view.attention.detail ?? view.facts.lastAssistantError ?? "Last turn failed";
+			nextOscBriefKey = `error:${topic}:${msg}`;
+			oscBriefReport = {
+				state: "error",
+				id: "brief",
+				app: "pi",
+				title: topic,
+				msg,
+			};
+		} else if (
+			(view.attention.kind === "done" || view.attention.kind === "awaiting_review") &&
+			(completed.length > 0 || Boolean(view.brief?.now))
+		) {
+			const latestDone = completed.length > 0 ? completed[completed.length - 1] : "";
+			const msg =
+				completed.length > 0 && latestDone
+					? `${completed.length} done · ${latestDone}`
+					: view.brief?.now || "Done";
+			nextOscBriefKey = `done:${topic}:${msg}`;
+			oscBriefReport = {
+				state: "done",
+				id: "brief",
+				app: "pi",
+				title: topic,
+				msg,
+			};
+		}
+
+		if (nextOscBriefKey !== lastOscBriefKey) {
+			if (nextOscBriefKey === "clear") {
+				if (lastOscBriefKey !== undefined) {
+					emitOsc7501({ state: "clear", id: "brief" });
+				}
+			} else if (oscBriefReport) {
+				emitOsc7501(oscBriefReport);
+			}
+			lastOscBriefKey = nextOscBriefKey;
+		}
+
+		// Opt-in OSC 26 (TAP) emission for TAP-aware terminals/multiplexers.
+		const osc26Status = mapOsc26Status(view.attention.kind);
+		const osc26Detail = view.attention.detail || view.brief?.now || "";
+		const taskProgress = view.facts.workPlan
+			? `${view.facts.workPlan.done}/${view.facts.workPlan.total}`
+			: undefined;
+		const osc26Key = `${topic}|${osc26Status}|${osc26Detail}|${taskProgress ?? ""}|${completed.join("|")}`;
+		if (osc26Key !== lastOsc26Key) {
+			lastOsc26Key = osc26Key;
+			emitOsc26({
+				codeAgent: "pi",
+				sessionId: ctx.sessionManager.getSessionId(),
+				sessionTitle: topic,
+				projectFolder: ctx.cwd,
+				mode: view.modelLabel,
+				status: osc26Status,
+				detail: osc26Detail || undefined,
+				taskProgress,
+				taskList: completed.length > 0 ? completed : undefined,
+			});
 		}
 	};
 
@@ -364,6 +477,8 @@ export default function (pi: ExtensionAPI) {
 		lastAutoSessionName = undefined;
 		lastTitleSynced = undefined;
 		lastHerdrKey = undefined;
+		lastOscBriefKey = undefined;
+		lastOsc26Key = undefined;
 		restoreFromBranch(ctx);
 	});
 
@@ -374,6 +489,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (_, ctx) => {
 		cancelInFlight();
 		stopAgeTimer();
+		if (lastOscBriefKey && lastOscBriefKey !== "clear") {
+			emitOsc7501({ state: "clear", id: "brief" });
+		}
+		if (lastOsc26Key !== undefined) {
+			emitOsc26({ codeAgent: "pi", status: "finished" });
+		}
 		if (ctx.mode === "tui" && ctx.hasUI && mounted) {
 			ctx.ui.setWidget(WIDGET_KEY, undefined);
 		}

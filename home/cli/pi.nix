@@ -567,6 +567,7 @@ let
     "context7.ts" = context7Extension;
     "inline-skills.ts" = ./pi-extensions/inline-skills.ts;
     "lib/lifecycle.ts" = ./pi-extensions/lib/lifecycle.ts;
+    "lib/osc.ts" = ./pi-extensions/lib/osc.ts;
     "lib/tool-frame.ts" = ./pi-extensions/lib/tool-frame.ts;
     "lib/worktree.ts" = ./pi-extensions/lib/worktree.ts;
     "lsp.ts" = lspExtension;
@@ -612,7 +613,9 @@ let
     cp -r ${./pi-extensions/orchestrator} "$out/orchestrator"
     cp -r ${./pi-extensions/subagent} "$out/subagent"
     cp -r ${./pi-extensions/usage-footer} "$out/usage-footer"
-    chmod -R u+w "$out/orchestrator" "$out/subagent" "$out/usage-footer"
+    cp -r ${./pi-extensions/work-plan} "$out/work-plan"
+    cp -r ${./pi-extensions/session-brief} "$out/session-brief"
+    chmod -R u+w "$out/orchestrator" "$out/subagent" "$out/usage-footer" "$out/work-plan" "$out/session-brief"
     mkdir -p "$out/usage-footer/fonts"
     ln -s "${pkgs.inter}/share/fonts/truetype/Inter.ttc" "$out/usage-footer/fonts/Inter.ttc"
     substituteInPlace "$out/codemode-ui.ts" \
@@ -721,9 +724,9 @@ let
 
     # Footer status-bar / UI directory extensions.
     home.file.".pi/agent/extensions/usage-footer".source = "${piManagedExtensions}/usage-footer";
-    home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
+    home.file.".pi/agent/extensions/work-plan".source = "${piManagedExtensions}/work-plan";
     home.file.".pi/agent/extensions/next-step".source = ./pi-extensions/next-step;
-    home.file.".pi/agent/extensions/session-brief".source = ./pi-extensions/session-brief;
+    home.file.".pi/agent/extensions/session-brief".source = "${piManagedExtensions}/session-brief";
     home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
     home.file.".pi/agent/extensions/subagent".source = "${piManagedExtensions}/subagent";
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {

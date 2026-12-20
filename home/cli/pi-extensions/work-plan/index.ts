@@ -2,6 +2,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { emitOsc7501 } from "../lib/osc.ts";
 import { clean, isComplete, panel, progress, stepsOf, type Action, type ActiveToolInfo, type Plan, type Status } from "./panel.ts";
 
 const KEY = "work-plan:v1";
@@ -98,7 +99,35 @@ export default function (pi: ExtensionAPI) {
 	let visibleStart = 0, maxScroll = 0;
 	// Completed plans stay on the branch; showing one is a temporary view choice.
 	let reviewingCompleted: Plan | undefined;
+	let lastOscPlanKey: string | undefined;
 	const executing = new Map<string, ActiveToolInfo>();
+	const syncOscPlan = () => {
+		const activePlan = plan && !demo && !isComplete(plan) ? plan : undefined;
+		if (!activePlan) {
+			if (lastOscPlanKey && lastOscPlanKey !== "clear") {
+				emitOsc7501({ state: "clear", id: "plan" });
+				lastOscPlanKey = "clear";
+			}
+			return;
+		}
+		const steps = stepsOf(activePlan);
+		const done = steps.filter((s) => s.status === "done").length;
+		const total = Math.max(1, steps.length);
+		const pct = Math.round((done / total) * 100);
+		const activeStep = steps.find((s) => s.status === "active")?.text ?? activePlan.title;
+		const nextKey = `${pct}|${activeStep}`;
+		if (nextKey !== lastOscPlanKey) {
+			lastOscPlanKey = nextKey;
+			emitOsc7501({
+				state: "working",
+				id: "plan",
+				progress: pct,
+				app: "pi",
+				title: "Work plan",
+				msg: `${done}/${total}: ${activeStep}`,
+			});
+		}
+	};
 	const display = () => demo ?? plan;
 	const visiblePlan = () => {
 		const current = display();
@@ -136,6 +165,7 @@ export default function (pi: ExtensionAPI) {
 			}), { placement: "belowEditor" });
 		}
 		clock(); redraw?.();
+		syncOscPlan();
 	}
 	function sync(ctx: ExtensionContext) {
 		plan = demo = reviewingCompleted = undefined; folded = false; expandAll = false; offset = undefined;
@@ -179,6 +209,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_tree", (_, ctx) => sync(ctx));
 	pi.on("session_shutdown", (_, ctx) => {
 		stopClock(); started = undefined; executing.clear();
+		if (lastOscPlanKey && lastOscPlanKey !== "clear") {
+			emitOsc7501({ state: "clear", id: "plan" });
+			lastOscPlanKey = "clear";
+		}
 		if (ctx.mode === "tui" && mounted) { ctx.ui.setWidget(KEY, undefined); ctx.ui.setWidget(KEY + ":keys", undefined); }
 		if (ctx.mode === "tui") ctx.ui.setWorkingVisible(true);
 		mounted = false; redraw = undefined;
