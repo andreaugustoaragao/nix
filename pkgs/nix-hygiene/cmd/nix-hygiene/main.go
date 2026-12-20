@@ -26,6 +26,8 @@ var (
 	writeShellScriptBinRe      = regexp.MustCompile(`\bwriteShellScriptBin\b`)
 	inlineUserscriptHeaderRe   = regexp.MustCompile(`//\s*==UserScript==`)
 	directPiSingleTsExtRe      = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
+	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
+	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -151,6 +153,47 @@ func checkNixFiles(root string) []string {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [pi-extension-managed-sources] Deploy single-file Pi `.ts` extensions via `managedSources` (`piManagedExtensions`) instead of direct `home.file.\".pi/agent/extensions/*.ts\"` so they are `tsc`-checked and binary-pinned.",
 					rel, lineno,
+				))
+			}
+			if sudoNixosRebuildRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-sudo-nixos-rebuild] Use `nixos-rebuild --sudo` instead of `sudo nixos-rebuild` so user SSH config and agent sockets are preserved.",
+					rel, lineno,
+				))
+			}
+			if deprecatedHyprctlKeywordRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-deprecated-hyprctl-keyword] Use `hyprctl eval hl...` (Hyprland 0.57 Lua IPC) instead of `hyprctl keyword`.",
+					rel, lineno,
+				))
+			}
+		}
+		return nil
+	})
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if rel == "pkgs/nix-hygiene/cmd/nix-hygiene/main.go" {
+			return nil
+		}
+		ext := filepath.Ext(rel)
+		if ext != ".py" && ext != ".go" && ext != ".sh" {
+			return nil
+		}
+		if strings.HasSuffix(rel, "_test.go") || strings.HasSuffix(rel, ".test.py") {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		for i, raw := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(raw)
+			if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
+				continue
+			}
+			if deprecatedHyprctlKeywordRe.MatchString(raw) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-deprecated-hyprctl-keyword] Use `hyprctl eval hl...` (Hyprland 0.57 Lua IPC) instead of `hyprctl keyword`.",
+					rel, i+1,
 				))
 			}
 		}

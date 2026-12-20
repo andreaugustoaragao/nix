@@ -5,7 +5,7 @@
 Rebuild the Linux desktop host:
 
 ```sh
-sudo nixos-rebuild switch --flake /home/aragao/projects/personal/nix#$(hostname)
+nixos-rebuild --sudo switch --flake /home/aragao/projects/personal/nix#$(hostname)
 ```
 
 Log out and back in to load the compositor rules and start both browser services.

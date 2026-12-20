@@ -124,7 +124,7 @@ let
     if isDarwin then
       "darwin-rebuild switch --flake ~/projects/personal/nix#mac-work"
     else
-      "sudo nixos-rebuild switch --flake ~/projects/personal/nix#$(hostname)";
+      "nixos-rebuild --sudo switch --flake ~/projects/personal/nix#$(hostname)";
 
   resetScript = pkgs.writeShellScriptBin "brave-profiles-reset" ''
     set -euo pipefail

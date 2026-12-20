@@ -423,6 +423,12 @@ in
       message = "${hostName}: faragao_mgmt (VLAN 50) wireless config is restricted strictly to workstation.";
     }
   ]
+  ++ lib.optionals isServer [
+    {
+      assertion = config.systemd.services.systemd-networkd-wait-online.enable or false;
+      message = "${hostName}: server hosts must enable systemd-networkd-wait-online so NFS, nginx, and alert units order after network-online.target.";
+    }
+  ]
   ++ lib.optionals (isWorkMachine && isVm) [
     {
       assertion =
