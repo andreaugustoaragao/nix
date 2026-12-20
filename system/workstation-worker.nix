@@ -38,9 +38,12 @@ let
     mv /var/lib/workstation-worker-update/root.qcow2.new ${state}/root.qcow2
     systemctl start workstation-worker.service
   '';
-  identities = pkgs.writeShellScriptBin "workstation-worker-identities" ''
-    exec /run/wrappers/bin/pkexec --disable-internal-agent ${pkgs.python3}/bin/python3 ${../scripts/workstation-worker-identities.py}
-  '';
+  identities = pkgs.writeShellApplication {
+    name = "workstation-worker-identities";
+    text = ''
+      exec /run/wrappers/bin/pkexec --disable-internal-agent ${pkgs.python3}/bin/python3 ${../scripts/workstation-worker-identities.py}
+    '';
+  };
   update = pkgs.writeShellApplication {
     name = "workstation-worker-update";
     runtimeInputs = [

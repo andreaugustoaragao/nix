@@ -155,9 +155,12 @@ in
         appPkgs.vaultctl
       ]
       ++ lib.optional enrolled (
-        pkgs.writeShellScriptBin "vaultctl-serve" ''
-          exec ${lib.getExe appPkgs.vaultctl} serve ${policy}
-        ''
+        pkgs.writeShellApplication {
+          name = "vaultctl-serve";
+          text = ''
+            exec ${lib.getExe appPkgs.vaultctl} serve ${policy}
+          '';
+        }
       );
     };
     home-manager.users.${agent} = {

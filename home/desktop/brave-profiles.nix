@@ -126,40 +126,42 @@ let
     else
       "nixos-rebuild --sudo switch --flake ~/projects/personal/nix#$(hostname)";
 
-  resetScript = pkgs.writeShellScriptBin "brave-profiles-reset" ''
-    set -euo pipefail
-    BRAVE_DIR=${lib.escapeShellArg braveSupport}
+  resetScript = pkgs.writeShellApplication {
+    name = "brave-profiles-reset";
+    text = ''
+      BRAVE_DIR=${lib.escapeShellArg braveSupport}
 
-    if pgrep -x ${lib.escapeShellArg braveProcessPattern} >/dev/null 2>&1; then
-      echo "Brave is running. Quit it and re-run." >&2
-      exit 1
-    fi
+      if pgrep -x ${lib.escapeShellArg braveProcessPattern} >/dev/null 2>&1; then
+        echo "Brave is running. Quit it and re-run." >&2
+        exit 1
+      fi
 
-    if [[ ! -d "$BRAVE_DIR" ]]; then
-      echo "No Brave directory at $BRAVE_DIR — nothing to reset."
-      exit 0
-    fi
+      if [[ ! -d "$BRAVE_DIR" ]]; then
+        echo "No Brave directory at $BRAVE_DIR — nothing to reset."
+        exit 0
+      fi
 
-    BACKUP="$BRAVE_DIR.backup-$(date +%Y%m%d-%H%M%S)"
-    echo "Backing up profile data to: $BACKUP"
-    cp -R "$BRAVE_DIR" "$BACKUP"
+      BACKUP="$BRAVE_DIR.backup-$(date +%Y%m%d-%H%M%S)"
+      echo "Backing up profile data to: $BACKUP"
+      cp -R "$BRAVE_DIR" "$BACKUP"
 
-    echo "Removing Default/, Personal/, Work/, Local State"
-    rm -rf -- "$BRAVE_DIR/Default" "$BRAVE_DIR/Personal" "$BRAVE_DIR/Work"
-    rm -f  -- "$BRAVE_DIR/Local State"
+      echo "Removing Default/, Personal/, Work/, Local State"
+      rm -rf -- "$BRAVE_DIR/Default" "$BRAVE_DIR/Personal" "$BRAVE_DIR/Work"
+      rm -f  -- "$BRAVE_DIR/Local State"
 
-    cat <<EOF
+      cat <<EOF
 
-    Reset complete.
-      Backup:  $BACKUP
+      Reset complete.
+        Backup:  $BACKUP
 
-    Next steps:
-      1. Run: ${rebuildHint}
-         (activation will seed fresh Personal/ and Work/ directories)
-      2. Launch Brave — both profiles appear in the picker with the
-         right names; sign in to Google in each.
-    EOF
-  '';
+      Next steps:
+        1. Run: ${rebuildHint}
+           (activation will seed fresh Personal/ and Work/ directories)
+        2. Launch Brave — both profiles appear in the picker with the
+           right names; sign in to Google in each.
+      EOF
+    '';
+  };
 in
 {
   home.packages = [ resetScript ];

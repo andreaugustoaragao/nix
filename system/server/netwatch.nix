@@ -159,16 +159,19 @@ let
       ];
     }
   );
-  netwatchCtl = pkgs.writeShellScriptBin "netwatch-ctl" ''
-    exec /run/current-system/sw/bin/systemd-run --wait --pipe --collect -q \
-      -p User=netwatch \
-      -p Group=netwatch \
-      -p StateDirectory=netwatch \
-      -p LoadCredential="netwatch_env:${config.sops.secrets."netwatch_env".path}" \
-      -E NETWATCH_STATE_FILE=/var/lib/netwatch/state.json \
-      -E NETWATCH_FLEET_FILE=${fleetPostureFile} \
-      ${lib.getExe netwatchPkg} "$@"
-  '';
+  netwatchCtl = pkgs.writeShellApplication {
+    name = "netwatch-ctl";
+    text = ''
+      exec /run/current-system/sw/bin/systemd-run --wait --pipe --collect -q \
+        -p User=netwatch \
+        -p Group=netwatch \
+        -p StateDirectory=netwatch \
+        -p LoadCredential="netwatch_env:${config.sops.secrets."netwatch_env".path}" \
+        -E NETWATCH_STATE_FILE=/var/lib/netwatch/state.json \
+        -E NETWATCH_FLEET_FILE=${fleetPostureFile} \
+        ${lib.getExe netwatchPkg} "$@"
+    '';
+  };
 in
 {
   options.services.faragao-netwatch = {

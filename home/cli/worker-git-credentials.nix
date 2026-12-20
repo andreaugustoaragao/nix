@@ -5,18 +5,20 @@
   ...
 }:
 let
-  gh = pkgs.writeShellScriptBin "gh" ''
-    set -eu
-    if [ -z "''${GH_TOKEN:-}''${GITHUB_TOKEN:-}" ]; then
-      test -r /run/secrets/github_token || {
-        echo 'Worker GitHub credential is not provisioned.' >&2
-        exit 1
-      }
-      GH_TOKEN="$(${pkgs.coreutils}/bin/cat /run/secrets/github_token)"
-      export GH_TOKEN
-    fi
-    exec ${pkgs.gh}/bin/gh "$@"
-  '';
+  gh = pkgs.writeShellApplication {
+    name = "gh";
+    text = ''
+      if [ -z "''${GH_TOKEN:-}''${GITHUB_TOKEN:-}" ]; then
+        test -r /run/secrets/github_token || {
+          echo 'Worker GitHub credential is not provisioned.' >&2
+          exit 1
+        }
+        GH_TOKEN="$(${pkgs.coreutils}/bin/cat /run/secrets/github_token)"
+        export GH_TOKEN
+      fi
+      exec ${pkgs.gh}/bin/gh "$@"
+    '';
+  };
   signing =
     identity:
     pkgs.writeShellScript "worker-gpg-${identity}" ''

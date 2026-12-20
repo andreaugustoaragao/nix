@@ -69,17 +69,19 @@ let
   # but uses the macOS Brave binary path. Same calling convention:
   #   browser-app <url>                 # defaults to Personal profile
   #   browser-app <profile> <url>       # explicit profile
-  browserAppPkg = pkgs.writeShellScriptBin "browser-app" ''
-    set -euo pipefail
-    if [[ $# -ge 2 ]]; then
-      profile="$1"
-      url="$2"
-    else
-      profile="Personal"
-      url="$1"
-    fi
-    exec "${braveBin}" --profile-directory="$profile" --app="$url"
-  '';
+  browserAppPkg = pkgs.writeShellApplication {
+    name = "browser-app";
+    text = ''
+      if [[ $# -ge 2 ]]; then
+        profile="$1"
+        url="$2"
+      else
+        profile="Personal"
+        url="$1"
+      fi
+      exec "${braveBin}" --profile-directory="$profile" --app="$url"
+    '';
+  };
 
   # Build a single .app bundle derivation. Stored under a stable name
   # (the bundle's display name) so each ~/Applications/Web Apps/<X>.app

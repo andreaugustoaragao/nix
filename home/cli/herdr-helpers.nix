@@ -82,9 +82,12 @@ in
     codexName
   ]
   ++ lib.optional grokEnabled (
-    pkgs.writeShellScriptBin "herdr-cursor" ''
-      exec ${lib.getExe cursor} "$@"
-    ''
+    pkgs.writeShellApplication {
+      name = "herdr-cursor";
+      text = ''
+        exec ${lib.getExe cursor} "$@"
+      '';
+    }
   );
 
   home.file.".grok/hooks/herdr-coordinate.json" = lib.mkIf grokEnabled {
