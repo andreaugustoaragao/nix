@@ -760,9 +760,10 @@ let
       lib.optionals enableLiteLLM [ "litellm/*" ]
       ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
 
-    services.piModels.defaultModel = lib.mkIf enableLiteLLM "litellm/gemini-4-neon";
+    services.piModels.defaultModel = lib.mkIf enableLiteLLM "litellm/orchestrator";
 
     services.piModels.modelThinkingLevels = lib.mkIf enableLiteLLM {
+      "litellm/orchestrator" = "medium";
       "litellm/gemini-4-neon" = "medium";
     };
     assertions = [
@@ -803,8 +804,10 @@ let
         (read-only diff/architecture review), `researcher` (web/docs/NixOS),
         `worker` (full coding tools), or omit `agent` for an ad-hoc run.
       - Slow reasoning models such as `litellm/gemini-4-carbon` inherit a 600s
-        default per-run timeout (overridable via `timeoutSec`); pair with
-        `thinking: "low"` or `"medium"` and a bounded scope for faster reviews.
+        default per-run timeout (overridable via `timeoutSec`). For code and
+        plan reviews, keep `thinking: "high"` with `timeoutSec: 1800` and split
+        multi-file reviews into parallel subsystem-scoped `tasks` rather than
+        downgrading to `thinking: "low"`.
     ''
     + lib.optionalString isLinux (import ./browser-instructions.nix);
 
