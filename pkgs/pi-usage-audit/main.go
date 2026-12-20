@@ -532,8 +532,77 @@ func main() {
 	days := flag.Int("days", 30, "Lookback window in days (<=0 for all sessions)")
 	top := flag.Int("top", 10, "Number of largest tool outputs to list")
 	piRsBin := flag.String("pi-rs-bin", "pi-rs", "pi-rs binary for rewrite-coverage probing (empty to disable)")
+	sessionSub := flag.String("session", "", "Filter session JSONL filename by substring")
+	toolErrors := flag.Bool("tool-errors", false, "Report per-tool error counts and snippets for matching sessions")
 	asJSON := flag.Bool("json", false, "Emit JSON report")
 	flag.Parse()
+
+	if *toolErrors {
+		type toolErrEntry struct {
+			Tool    string `json:"tool"`
+			Snippet string `json:"snippet"`
+		}
+		var matches []toolErrEntry
+		counts := map[string]int{}
+		_ = filepath.WalkDir(*sessionsDir, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+				return nil
+			}
+			if *sessionSub != "" && !strings.Contains(d.Name(), *sessionSub) {
+				return nil
+			}
+			raw, rErr := os.ReadFile(p)
+			if rErr != nil {
+				return nil
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				if !strings.Contains(line, `"isError":true`) {
+					continue
+				}
+				var rec struct {
+					Message struct {
+						ToolName string `json:"toolName"`
+						IsError  bool   `json:"isError"`
+						Content  []struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"message"`
+				}
+				if json.Unmarshal([]byte(line), &rec) != nil || !rec.Message.IsError {
+					continue
+				}
+				tool := rec.Message.ToolName
+				if tool == "" {
+					tool = "unknown"
+				}
+				counts[tool]++
+				snip := ""
+				for _, c := range rec.Message.Content {
+					if c.Type == "text" && c.Text != "" {
+						snip = strings.Join(strings.Fields(c.Text), " ")
+						if len(snip) > 180 {
+							snip = snip[:180]
+						}
+						break
+					}
+				}
+				matches = append(matches, toolErrEntry{Tool: tool, Snippet: snip})
+			}
+			return nil
+		})
+		if *asJSON {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"counts": counts, "errors": matches})
+			return
+		}
+		for k, v := range counts {
+			fmt.Printf("%s: %d\n", k, v)
+		}
+		for i, e := range matches {
+			fmt.Printf("%d. [%s] %s\n", i+1, e.Tool, e.Snippet)
+		}
+		return
+	}
 
 	rep, err := runAudit(auditOptions{
 		SessionsDir: *sessionsDir,

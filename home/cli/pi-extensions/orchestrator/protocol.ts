@@ -692,6 +692,16 @@ export function classifyFailure(
 	const failed = isError || (name === "bash" && exitCode !== undefined && exitCode !== 0);
 	if (!failed) return "none";
 
+	if (name === "edit") {
+		const msg = content
+			.filter((b): b is { type: "text"; text: string } => Boolean(b && typeof b === "object" && (b as { type?: string }).type === "text"))
+			.map((b) => b.text)
+			.join(" ");
+		if (/Could not find|Found \d+ occurrences|overlap|No changes made/i.test(msg)) {
+			return "benign";
+		}
+	}
+
 	if (name === "bash" && typeof args.command === "string") {
 		const segments = parseReadOnlyShell(args.command);
 		if (segments && segments.length > 0 && segments.every(isReadOnlySegment)) {

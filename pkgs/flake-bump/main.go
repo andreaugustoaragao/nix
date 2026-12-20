@@ -786,6 +786,30 @@ func runFulcrumSubcommand(args []string, deps bumpDeps, stdout, stderr io.Writer
 	return runBumpWithDeps(opts, deps, stdout, stderr)
 }
 
+func runLockSubcommand(args []string, _ bumpDeps, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("flake-bump lock", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	allowDirty := fs.Bool("allow-dirty-lock", false, "Allow running nix flake lock when flake.lock already has uncommitted changes")
+	repo := fs.String("repo", ".", "Path to flake Git checkout (defaults to current directory)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !*allowDirty {
+		if err := exec.Command("git", "-C", *repo, "diff", "--quiet", "HEAD", "--", "flake.lock").Run(); err != nil {
+			return fmt.Errorf("flake.lock has uncommitted changes vs HEAD; commit/stash them or pass -allow-dirty-lock")
+		}
+	}
+	cmd := exec.Command("nix", "flake", "lock")
+	cmd.Dir = *repo
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "flake.lock reconciled cleanly.")
+	return nil
+}
+
 func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -793,6 +817,8 @@ func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 			return runReleaseSubcommand(args[0], args[1:], deps, stdout, stderr)
 		case "fulcrum":
 			return runFulcrumSubcommand(args[1:], deps, stdout, stderr)
+		case "lock":
+			return runLockSubcommand(args[1:], deps, stdout, stderr)
 		}
 	}
 

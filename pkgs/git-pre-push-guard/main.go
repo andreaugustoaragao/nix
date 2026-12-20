@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"io"
@@ -393,6 +394,26 @@ func defaultFlakeCheck(repoDir, oid string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var treeOID string
+	var receiptPath string
+	if commonDirRaw, err := exec.Command("git", "-C", absRepo, "rev-parse", "--git-common-dir").Output(); err == nil {
+		commonDir := strings.TrimSpace(string(commonDirRaw))
+		if !filepath.IsAbs(commonDir) {
+			commonDir = filepath.Join(absRepo, commonDir)
+		}
+		if treeRaw, err := exec.Command("git", "-C", absRepo, "rev-parse", oid+"^{tree}").Output(); err == nil {
+			treeOID = strings.TrimSpace(string(treeRaw))
+			if treeOID != "" {
+				nixPath, _ := exec.LookPath("nix")
+				nixSum := fmt.Sprintf("%x", sha256.Sum256([]byte(nixPath)))[:12]
+				receiptPath = filepath.Join(commonDir, "pre-push-verified", treeOID+"-"+nixSum)
+				if _, statErr := os.Stat(receiptPath); statErr == nil {
+					fmt.Fprintf(stderr, "pre-push guard: tree %s already verified (skipping nix flake check)\n", shortOID(treeOID))
+					return nil
+				}
+			}
+		}
+	}
 	tmp, err := os.MkdirTemp("", "pre-push-flake-check-")
 	if err != nil {
 		return err
@@ -417,6 +438,10 @@ func defaultFlakeCheck(repoDir, oid string, stderr io.Writer) error {
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("nix run .#nix-flake-check: %w", err)
+	}
+	if receiptPath != "" {
+		_ = os.MkdirAll(filepath.Dir(receiptPath), 0o755)
+		_ = os.WriteFile(receiptPath, []byte(oid+"\n"), 0o644)
 	}
 	return nil
 }

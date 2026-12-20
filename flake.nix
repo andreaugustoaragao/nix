@@ -1737,10 +1737,26 @@
               macCfg =
                 pkgs.writeText "mac-ssh-config"
                   self.darwinConfigurations.mac-work.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
+              allHostConfigs =
+                self.nixosConfigurations // (builtins.removeAttrs self.darwinConfigurations [ "G7CH2W2XYR" ]);
+              hmUserFor = cfg: (cfg.config.home-manager.users or { }).${metadata.user.name} or null;
+              sshClientConfigs = nixpkgs.lib.filterAttrs (
+                _: cfg:
+                let
+                  u = hmUserFor cfg;
+                in
+                u != null && (u.programs.ssh.enable or false)
+              ) allHostConfigs;
+              sshCfgFiles = builtins.attrValues (
+                builtins.mapAttrs (
+                  name: cfg: pkgs.writeText "${name}-ssh-config" (hmUserFor cfg).home.file.".ssh/config".text
+                ) sshClientConfigs
+              );
               vmCfg =
                 pkgs.writeText "vm-ssh-config"
                   self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
             in
+            assert !(sshClientConfigs ? tala) && !(sshClientConfigs ? maui);
             pkgs.runCommand "check-ssh-config" { } ''
                             check_no_store_include() {
                               if grep -niE '^[[:space:]]*Include([[:space:]]|=).*/nix/store/' "$1"; then
@@ -1755,7 +1771,7 @@
                               fi
                             }
 
-                            for cfg in ${wsCfg} ${macCfg} ${vmCfg}; do
+                            for cfg in ${nixpkgs.lib.concatStringsSep " " sshCfgFiles}; do
                               check_no_store_include "$cfg"
                             done
                             grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}

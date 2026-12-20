@@ -275,7 +275,42 @@ export function handleToolResult(
 	if (event.parentToolCallId) return undefined;
 
 	if (isEditToolResult(event)) {
-		if (event.isError || config.editDiffMaxChars <= 0) return undefined;
+		if (event.isError) {
+			const first = event.content[0];
+			const filePath = typeof event.input.path === "string" ? event.input.path : "";
+			if (!first || first.type !== "text" || !filePath) return undefined;
+			const edits = Array.isArray(event.input.edits) ? (event.input.edits as Array<{ oldText?: unknown }>) : [];
+			const needle = typeof edits[0]?.oldText === "string" ? edits[0].oldText : "";
+			const firstLine = needle.split("\n")[0]?.trim() ?? "";
+			if (!firstLine) return undefined;
+			try {
+				const lines = readFileSync(filePath, "utf8").split("\n");
+				const hits: number[] = [];
+				for (let i = 0; i < lines.length; i++) {
+					if (lines[i]!.includes(firstLine)) hits.push(i);
+				}
+				if (hits.length > 0) {
+					const excerpts = hits.slice(0, 3).map((idx) => {
+						const start = Math.max(0, idx - 2);
+						const end = Math.min(lines.length, idx + 4);
+						return lines
+							.slice(start, end)
+							.map((l, off) => `${String(start + off + 1).padStart(4)}| ${l}`)
+							.join("\n");
+					});
+					return withPreservedStructuredContent(event, {
+						content: [
+							{ ...first, text: `${first.text}\nNearby context in ${filePath}:\n${excerpts.join("\n---\n")}` },
+							...event.content.slice(1),
+						],
+					});
+				}
+			} catch {
+				// Ignore unreadable files; return original error.
+			}
+			return undefined;
+		}
+		if (config.editDiffMaxChars <= 0) return undefined;
 		const diff = event.details?.diff;
 		if (typeof diff !== "string" || diff.trim() === "") return undefined;
 		const first = event.content[0];
