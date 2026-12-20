@@ -30,7 +30,7 @@ export const STATIC_PROTOCOL = [
 	"Roles & Transitions:",
 	"1. **Planner** (default start & after user steering; strictly read-only, even when continuing prior non-orchestrator history):",
 	`   - Answer pure questions, explanations, and read-only reviews directly in plain prose without calling \`${HANDOFF_TOOL}\`.`,
-	`   - When file or system changes are needed, inspect read-only first, then call \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) as the sole tool call in that turn — with no filler preamble text. Set \`skipReview: true\` strictly for trivial mechanical 1–2 line edits where Executor verification is sufficient. (If user \`/plan\` mode is active, present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
+	`   - When file or system changes are needed, inspect read-only first, then call \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) as the sole tool call in that turn — with no filler preamble text. Set \`skipReview: true\` for trivial mechanical 1–2 line edits, or small/mechanical edits in large-context (>100k tokens) sessions to avoid cross-model cache re-ingestion when Executor verification is sufficient. (If user \`/plan\` mode is active, present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
 	"2. **Executor** (active after Planner handoff; full write, build, and test tools):",
 	"   - Execute the Execution Brief faithfully and run its verification checks. Do not mirror simple handoffs into `work_plan`; reserve `work_plan` for genuinely multi-stage runs.",
 	`   - When finished, call \`${HANDOFF_TOOL}\` with \`action: "review"\` (\`summary\`, \`checksRun\`) as the sole tool call in that turn — do not write a duplicate prose summary first. (If the handoff set \`skipReview: true\`, reply directly to the user with your concise verified summary instead.)`,
@@ -231,6 +231,31 @@ const GIT_READ_ONLY_SUBCOMMANDS = new Set([
 	"symbolic-ref",
 ]);
 
+const SYSTEMCTL_READ_ONLY_SUBCOMMANDS = new Set([
+	"status",
+	"is-active",
+	"is-enabled",
+	"is-failed",
+	"show",
+	"show-environment",
+	"list-units",
+	"list-unit-files",
+	"list-timers",
+	"cat",
+]);
+
+const JOURNALCTL_MUTATING_FLAGS = [
+	"--vacuum-size",
+	"--vacuum-time",
+	"--vacuum-files",
+	"--rotate",
+	"--flush",
+	"--sync",
+	"--relinquish-var",
+	"--update-catalog",
+	"--setup-keys",
+];
+
 const DIAGNOSTIC_EXIT1_CMDS = new Set(["rg", "grep", "egrep", "fgrep", "diff", "cmp", "test", "["]);
 
 /**
@@ -417,6 +442,46 @@ function resolveGitSub(args: readonly string[]): { sub?: string; rest: string[] 
 	return { sub: undefined, rest: [] };
 }
 
+function resolveSystemctlSub(args: readonly string[]): string | undefined {
+	const valueFlags = new Set([
+		"-t",
+		"--type",
+		"--state",
+		"-p",
+		"--property",
+		"-n",
+		"--lines",
+		"-o",
+		"--output",
+		"-H",
+		"--host",
+		"-M",
+		"--machine",
+		"--root",
+		"-s",
+		"--signal",
+		"--kill-whom",
+		"--kill-who",
+		"--what",
+		"--timestamp",
+	]);
+	let i = 0;
+	while (i < args.length) {
+		const a = args[i]!;
+		if (a === "--") return args[i + 1];
+		if (valueFlags.has(a)) {
+			i += 2;
+			continue;
+		}
+		if (a.startsWith("-")) {
+			i++;
+			continue;
+		}
+		return a;
+	}
+	return undefined;
+}
+
 function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 	const seg = stripEnvPrefix(rawSeg);
 	if (seg.length === 0) return true;
@@ -454,6 +519,13 @@ function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 		if (pos[0] === "flake") return pos[1] === "show" || pos[1] === "metadata" || pos[1] === "info";
 		if (pos[0] === "build") return args.includes("--no-link") || args.includes("--dry-run");
 		return false;
+	}
+	if (cmd === "systemctl") {
+		const sub = resolveSystemctlSub(args);
+		return sub !== undefined && SYSTEMCTL_READ_ONLY_SUBCOMMANDS.has(sub);
+	}
+	if (cmd === "journalctl") {
+		return !args.some((a) => JOURNALCTL_MUTATING_FLAGS.some((f) => a === f || a.startsWith(`${f}=`)));
 	}
 	return false;
 }

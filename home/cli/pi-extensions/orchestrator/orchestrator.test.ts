@@ -436,6 +436,10 @@ test("readOnly policy: quote-aware bash (rejecting uniq/version/eval holes), def
 	assert.equal(isReadOnlyBash('rg "foo => bar" src/ 2>&1'), true);
 	assert.equal(isReadOnlyBash("grep '$(rm -rf /)' README.md >/dev/null 2>&1"), true);
 	assert.equal(isReadOnlyBash("nix build --builders '' --no-link .#checks.x86_64-linux.fast"), true);
+	assert.equal(isReadOnlyBash("systemctl --user show-environment"), true);
+	assert.equal(isReadOnlyBash("systemctl status"), true);
+	assert.equal(isReadOnlyBash("systemctl --no-pager -p MainPID show searx"), true);
+	assert.equal(isReadOnlyBash("journalctl -u searx -n 20 --no-pager"), true);
 
 	// Rejects positional output-file traps, arbitrary --version execution, redirects, and substitutions
 	assert.equal(isReadOnlyBash("uniq input.txt output.txt"), false);
@@ -445,6 +449,10 @@ test("readOnly policy: quote-aware bash (rejecting uniq/version/eval holes), def
 	assert.equal(isReadOnlyBash('echo "$(touch /tmp/pwn)"'), false);
 	assert.equal(isReadOnlyBash("echo hi > /tmp/pwn"), false);
 	assert.equal(isReadOnlyBash("nix build .#hello"), false);
+	assert.equal(isReadOnlyBash("systemctl restart searx"), false);
+	assert.equal(isReadOnlyBash("systemctl --user daemon-reload"), false);
+	assert.equal(isReadOnlyBash("journalctl --vacuum-time=1d"), false);
+	assert.equal(isReadOnlyBash("journalctl --rotate"), false);
 
 	// LSP, ast_edit, subagent, and MCP annotations
 	assert.equal(readOnly("ast_edit", { apply: false }), true);
@@ -485,6 +493,11 @@ test("readOnly policy: quote-aware bash (rejecting uniq/version/eval holes), def
 	assert.equal(await checkNested("write", { path: "x", content: "y" }), true);
 	assert.equal(await checkNested("bash", { command: "ls -la" }), false);
 	assert.equal(await checkNested("bash", { command: "rm -f x" }), true);
+	assert.equal(await checkNested("bash", { command: "systemctl --user show-environment" }), false);
+	assert.equal(await checkNested("bash", { command: "systemctl status" }), false);
+	assert.equal(await checkNested("bash", { command: "systemctl restart searx" }), true);
+	assert.equal(await checkNested("bash", { command: "journalctl -u searx -n 20 --no-pager" }), false);
+	assert.equal(await checkNested("bash", { command: "journalctl --vacuum-time=1d" }), true);
 });
 
 test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame, Ctrl+O expansion, and fallback receipts", () => {
@@ -772,4 +785,29 @@ test("ui skipReview receipt formatting and protocol git-status review hygiene", 
 		"• Handoff to Executor · Move port to 18888 (1 step · 1 check · no review)",
 	);
 	assert.match(STATIC_PROTOCOL, /git status --short/);
+	assert.match(STATIC_PROTOCOL, /skipReview: true.*100k tokens/);
+});
+
+test("orchestrator_handoff accepts 300-char summary (<=600) and rejects >600", async (t) => {
+	const f = await fixture(t);
+	const longSummary = "a".repeat(601);
+	const okSummary = "b".repeat(300);
+
+	await f.prompt(
+		"Handoff summary length limits",
+		handoffExecute(longSummary),
+		handoffExecute(okSummary),
+		reply("Done"),
+	);
+
+	const toolResults = f.session.messages.filter(
+		(m): m is Extract<typeof m, { role: "toolResult" }> => m.role === "toolResult" && m.toolName === HANDOFF_TOOL,
+	);
+	assert.equal(toolResults.length, 2);
+	assert.equal(toolResults[0]!.isError, true);
+	assert.equal(toolResults[1]!.isError, false);
+	assert.deepEqual(
+		f.requests.map((r) => r.model),
+		[planner, planner, executor],
+	);
 });

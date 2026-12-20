@@ -20,6 +20,7 @@ registerHooks({
 });
 
 const tuiMod = await import("@earendil-works/pi-tui");
+const aiMod = await import("@earendil-works/pi-ai");
 const indexMod = await import("./index.ts");
 const panelMod = await import("./panel.ts");
 const frameMod = await import("../lib/tool-frame.ts");
@@ -164,4 +165,62 @@ test("renderKeyHints renders right-aligned keybindings without duplicating foote
 	const narrow = indexMod.renderKeyHints(16, theme as never, true, (id) => keys[id] ?? "");
 	assert.equal(narrow.length, 1);
 	assert.ok(tuiMod.visibleWidth(narrow[0]!) <= 16);
+});
+
+test("work_plan accepts 250-char step (<=360) and 200-char title (<=240)", async () => {
+	let registeredTool: { parameters: unknown; execute: (...args: unknown[]) => Promise<unknown> } | undefined;
+	const fakePi = {
+		on: () => {},
+		registerTool: (tool: typeof registeredTool) => {
+			registeredTool = tool;
+		},
+		registerCommand: () => {},
+		appendEntry: () => {},
+		getSettings: () => ({}),
+	};
+	indexMod.default(fakePi as never);
+	if (!registeredTool) throw new Error("work_plan tool should be registered");
+	const tool = registeredTool;
+
+	const title200 = "T".repeat(200);
+	const step250 = "S".repeat(250);
+	const validArgs = {
+		action: "create",
+		title: title200,
+		groups: [{ name: "Phase 1", steps: [step250] }],
+	};
+	const validated = aiMod.validateToolArguments(
+		{ name: "work_plan", parameters: tool.parameters } as never,
+		{ type: "toolCall", id: "1", name: "work_plan", arguments: validArgs },
+	);
+	assert.equal(validated.title, title200);
+	assert.equal(validated.groups[0].steps[0], step250);
+
+	const res = (await tool.execute("1", validated, undefined, undefined, { mode: "rpc" })) as {
+		details: { summary: string };
+	};
+	assert.equal(res.details.summary, `0/1 · ${title200}`);
+
+	assert.throws(() =>
+		aiMod.validateToolArguments(
+			{ name: "work_plan", parameters: tool.parameters } as never,
+			{
+				type: "toolCall",
+				id: "2",
+				name: "work_plan",
+				arguments: { action: "create", title: "T".repeat(241), groups: [{ name: "G", steps: ["ok"] }] },
+			},
+		),
+	);
+	assert.throws(() =>
+		aiMod.validateToolArguments(
+			{ name: "work_plan", parameters: tool.parameters } as never,
+			{
+				type: "toolCall",
+				id: "3",
+				name: "work_plan",
+				arguments: { action: "create", title: "Ok", groups: [{ name: "G", steps: ["S".repeat(361)] }] },
+			},
+		),
+	);
 });

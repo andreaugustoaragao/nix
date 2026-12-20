@@ -35,7 +35,7 @@ const HandoffSchema = Type.Object({
 		description: "Transition action: execute (Planner -> Executor), replan (Executor -> Planner), or review (Executor -> Planner review).",
 	}),
 	summary: Type.Optional(
-		Type.String({ minLength: 1, maxLength: 240, description: "One-line summary for execute or review." }),
+		Type.String({ minLength: 1, maxLength: 600, description: "One-line summary for execute or review." }),
 	),
 	steps: Type.Optional(
 		Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Concrete execution steps (execute)." }),
