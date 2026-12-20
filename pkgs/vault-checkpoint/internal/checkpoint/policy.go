@@ -155,12 +155,10 @@ func NormalizeRelPath(raw string) string {
 	return cleaned
 }
 
-// IsMetaMdPath reports whether a path ends with `.meta.md` (case-insensitive).
 func IsMetaMdPath(relPath string) bool {
 	return strings.HasSuffix(strings.ToLower(relPath), ".meta.md")
 }
 
-// StripMetaMdSuffix strips `.meta.md` case-insensitively while preserving original case.
 func StripMetaMdSuffix(relPath string) (string, bool) {
 	if !IsMetaMdPath(relPath) {
 		return relPath, false
@@ -227,25 +225,21 @@ func IsDeniedPath(raw string) bool {
 	return false
 }
 
-// IsBriefPath returns true for high-churn Work Intake daily brief files.
 func IsBriefPath(relPath string) bool {
 	norm := strings.ToLower(NormalizeRelPath(relPath))
 	return strings.HasPrefix(norm, "inbox/briefs/")
 }
 
-// IsLFSPath returns true if the path extension is tracked by Git LFS per ADR-0024.
 func IsLFSPath(relPath string) bool {
 	ext := strings.ToLower(path.Ext(relPath))
 	return lfsExtensions[ext]
 }
 
-// IsTextPath returns true for files scanned for Git conflict markers.
 func IsTextPath(relPath string) bool {
 	ext := strings.ToLower(path.Ext(relPath))
 	return textExtensions[ext]
 }
 
-// IsMarkdownPath returns true for Markdown files inspected for frontmatter policy.
 func IsMarkdownPath(relPath string) bool {
 	ext := strings.ToLower(path.Ext(relPath))
 	return ext == ".md" || ext == ".markdown"

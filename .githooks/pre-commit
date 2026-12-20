@@ -9,6 +9,7 @@ check_staged() (
     network) set -- pkgs/matrix-ops ;;
     pua) set -- pkgs/pua pkgs/agent-runtime .agents/skills/verify-pua-delivery ;;
     orchestrator) set -- home/cli/pi-extensions/orchestrator .agents/skills/verify-orchestrator ;;
+    darwin-rebuild) set -- pkgs/darwin-nix-rebuild .agents/skills/verify-darwin-rebuild ;;
   esac
   git ls-files -z -- "$@" | git checkout-index --prefix="$staged/" --stdin -z
   cd "$staged"
@@ -16,6 +17,8 @@ check_staged() (
     go run -C pkgs/matrix-ops ./verification
   elif [ "$area" = orchestrator ]; then
     go run -C home/cli/pi-extensions/orchestrator/verification .
+  elif [ "$area" = darwin-rebuild ]; then
+    go run -C pkgs/darwin-nix-rebuild/verification .
   else
     go run .agents/skills/verify-pua-delivery/verify.go
   fi
@@ -29,6 +32,9 @@ if ! git diff --cached --quiet -- pkgs/pua pkgs/agent-runtime .agents/skills/ver
 fi
 if ! git diff --cached --quiet -- home/cli/pi-extensions/orchestrator .agents/skills/verify-orchestrator .github/workflows/orchestrator-verification.yml .githooks/pre-commit; then
   check_staged orchestrator
+fi
+if ! git diff --cached --quiet -- pkgs/darwin-nix-rebuild .agents/skills/verify-darwin-rebuild .github/workflows/darwin-rebuild-verification.yml .githooks/pre-commit; then
+  check_staged darwin-rebuild
 fi
 
 case "$(uname -s)-$(uname -m)" in

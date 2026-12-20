@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +29,27 @@ type AlertDeduplicator struct {
 	Reminder time.Duration
 	Notify   Notifier
 	Now      func() time.Time
+	mu       sync.Mutex
+}
+
+func (a *AlertDeduplicator) withFileLock(fn func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := os.MkdirAll(a.StateDir, 0o700); err != nil {
+		fn()
+		return
+	}
+	lockPath := filepath.Join(a.StateDir, "last-alert.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		fn()
+		return
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err == nil {
+		defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}
+	fn()
 }
 
 func (a *AlertDeduplicator) statePath() string {
@@ -76,17 +99,18 @@ func (a *AlertDeduplicator) save(store AlertStore) {
 	_ = os.Rename(tmpPath, a.statePath())
 }
 
-// ClearOperation resets only the recovered operation's alert state.
 func (a *AlertDeduplicator) ClearOperation(operation string) {
 	if a == nil || a.StateDir == "" {
 		return
 	}
-	store := a.load()
-	if _, ok := store.Operations[operation]; !ok {
-		return
-	}
-	delete(store.Operations, operation)
-	a.save(store)
+	a.withFileLock(func() {
+		store := a.load()
+		if _, ok := store.Operations[operation]; !ok {
+			return
+		}
+		delete(store.Operations, operation)
+		a.save(store)
+	})
 }
 
 // ReportFailure sends a path-free desktop notification only if the operation's
@@ -104,22 +128,26 @@ func (a *AlertDeduplicator) ReportFailure(operation, categoryKey, title, safeMes
 	}
 	now := a.now().UTC()
 
-	store := a.load()
-	if prev, ok := store.Operations[operation]; ok && prev.Fingerprint == fp {
-		if prevTime, pErr := time.Parse(time.RFC3339, prev.NotifiedAt); pErr == nil {
-			if now.Sub(prevTime) < reminder {
-				return false
+	var notified bool
+	a.withFileLock(func() {
+		store := a.load()
+		if prev, ok := store.Operations[operation]; ok && prev.Fingerprint == fp {
+			if prevTime, pErr := time.Parse(time.RFC3339, prev.NotifiedAt); pErr == nil {
+				if now.Sub(prevTime) < reminder {
+					return
+				}
 			}
 		}
-	}
 
-	if a.Notify != nil {
-		a.Notify(title, safeMessage)
-	}
-	store.Operations[operation] = AlertState{
-		Fingerprint: fp,
-		NotifiedAt:  now.Format(time.RFC3339),
-	}
-	a.save(store)
-	return true
+		if a.Notify != nil {
+			a.Notify(title, safeMessage)
+		}
+		store.Operations[operation] = AlertState{
+			Fingerprint: fp,
+			NotifiedAt:  now.Format(time.RFC3339),
+		}
+		a.save(store)
+		notified = true
+	})
+	return notified
 }

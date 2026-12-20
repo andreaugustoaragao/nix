@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -688,5 +690,27 @@ func TestParseFrontmatterMultiLineQuotedAndPlainScalars(t *testing.T) {
 	evilSource := []byte("---\nsource: \"inbox/calls/\\\n  2026-12/call.md\"\n---\n")
 	if err := InspectMarkdownPolicy("", "attachments/x.pdf.meta.md", evilSource); err == nil {
 		t.Fatalf("expected wrapped denied companion source to be rejected")
+	}
+}
+
+func TestAlertDeduplicatorConcurrentOperationsPreserveAllStates(t *testing.T) {
+	dir := t.TempDir()
+	const workers = 12
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			dedup := &AlertDeduplicator{StateDir: dir}
+			op := fmt.Sprintf("op-%02d", idx)
+			dedup.ReportFailure(op, "err", "title", "msg")
+		}(i)
+	}
+	wg.Wait()
+
+	dedup := &AlertDeduplicator{StateDir: dir}
+	store := dedup.load()
+	if len(store.Operations) != workers {
+		t.Fatalf("expected %d operations preserved in last-alert.json, got %d (%v)", workers, len(store.Operations), store.Operations)
 	}
 }

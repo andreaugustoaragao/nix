@@ -2,16 +2,17 @@ package webhooks
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
 	"faragao.net/matrix-ops/internal/clients"
+	"faragao.net/matrix-ops/internal/matrix"
 	"faragao.net/matrix-ops/internal/metrics"
 	"faragao.net/matrix-ops/internal/state"
 )
@@ -25,24 +26,69 @@ type recordedMsg struct {
 	EventID           string
 }
 
-type mockSender struct {
-	mu   sync.Mutex
-	msgs []recordedMsg
+type testMatrixServer struct {
+	*httptest.Server
+	client *matrix.Client
+	mu     sync.Mutex
+	msgs   []recordedMsg
 }
 
-func (m *mockSender) SendMessage(_ context.Context, roomID, msgType, plain, htmlBody, threadRoot string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	id := fmt.Sprintf("$ev-%d", len(m.msgs)+1)
-	m.msgs = append(m.msgs, recordedMsg{
-		RoomID:            roomID,
-		MsgType:           msgType,
-		Plain:             plain,
-		HTML:              htmlBody,
-		ThreadRootEventID: threadRoot,
-		EventID:           id,
-	})
-	return id, nil
+func newTestMatrixServer(t *testing.T) *testMatrixServer {
+	t.Helper()
+	tms := &testMatrixServer{}
+	tms.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/_matrix/client/v3/rooms/") {
+			http.NotFound(w, r)
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/_matrix/client/v3/rooms/")
+		parts := strings.Split(rest, "/")
+		if len(parts) != 4 || parts[1] != "send" || parts[2] != "m.room.message" {
+			http.NotFound(w, r)
+			return
+		}
+		roomID, err := url.PathUnescape(parts[0])
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			MsgType       string `json:"msgtype"`
+			Body          string `json:"body"`
+			FormattedBody string `json:"formatted_body"`
+			RelatesTo     *struct {
+				EventID string `json:"event_id"`
+			} `json:"m.relates_to"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		threadRoot := ""
+		if body.RelatesTo != nil {
+			threadRoot = body.RelatesTo.EventID
+		}
+		tms.mu.Lock()
+		id := fmt.Sprintf("$ev-%d", len(tms.msgs)+1)
+		tms.msgs = append(tms.msgs, recordedMsg{
+			RoomID:            roomID,
+			MsgType:           body.MsgType,
+			Plain:             body.Body,
+			HTML:              body.FormattedBody,
+			ThreadRootEventID: threadRoot,
+			EventID:           id,
+		})
+		tms.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"event_id": id})
+	}))
+	t.Cleanup(tms.Server.Close)
+	tms.client = matrix.NewClient(tms.Server.URL, "test-token")
+	return tms
 }
 
 func TestDashboardForAlertMapping(t *testing.T) {
@@ -68,13 +114,13 @@ func TestDashboardForAlertMapping(t *testing.T) {
 }
 
 func TestAlertmanagerFiringResolvedThreading(t *testing.T) {
-	sender := &mockSender{}
+	sender := newTestMatrixServer(t)
 	st, err := state.Load("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := &Server{
-		Sender:          sender,
+		Sender:          sender.client,
 		Store:           st,
 		Metrics:         metrics.New(),
 		WebhookToken:    "secret-token-12345",
@@ -153,10 +199,10 @@ func TestAlertmanagerFiringResolvedThreading(t *testing.T) {
 }
 
 func TestNetwatchWebhookAuthAndRouting(t *testing.T) {
-	sender := &mockSender{}
+	sender := newTestMatrixServer(t)
 	st, _ := state.Load("")
 	srv := &Server{
-		Sender:          sender,
+		Sender:          sender.client,
 		Store:           st,
 		Metrics:         metrics.New(),
 		WebhookToken:    "valid-bearer-token-999",
@@ -264,9 +310,9 @@ func TestInternalBriefingExceptionOnlyAndForce(t *testing.T) {
 	}))
 	defer mockBackend.Close()
 
-	sender := &mockSender{}
+	sender := newTestMatrixServer(t)
 	srv := &Server{
-		Sender:          sender,
+		Sender:          sender.client,
 		Backend:         clients.NewBackend(mockBackend.URL, mockBackend.URL, "", "", mockBackend.URL, "nw-tok"),
 		Metrics:         metrics.New(),
 		BriefingsRoomID: "!briefings:matrix.faragao.net",

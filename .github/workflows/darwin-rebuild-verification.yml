@@ -1,0 +1,33 @@
+name: Darwin rebuild verification
+on:
+  pull_request:
+    paths: &paths
+      - 'pkgs/darwin-nix-rebuild/**'
+      - '.agents/skills/verify-darwin-rebuild/**'
+      - '.github/workflows/darwin-rebuild-verification.yml'
+      - '.githooks/pre-commit'
+  push:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: pkgs/darwin-nix-rebuild/verification/go.mod
+          cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: go run -C pkgs/darwin-nix-rebuild/verification .
+      - run: go test -C pkgs/darwin-nix-rebuild -race ./...
