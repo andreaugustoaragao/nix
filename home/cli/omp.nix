@@ -14,12 +14,16 @@ let
   ompElevateExtension = pkgs.runCommand "omp-elevate-extension" { } ''
     cp -r ${./omp-extensions/elevate} "$out"
     chmod -R u+w "$out"
+    cp ${./pi-extensions/elevate/runner.ts} "$out/runner.ts"
+    chmod u+w "$out/runner.ts"
     substituteInPlace "$out/runner.ts" \
       --replace-fail __PI_ELEVATE_ASKPASS__ "${lib.getExe piElevateAskpass}"
   '';
   ompGpgUnlockExtension = pkgs.runCommand "omp-gpg-unlock-extension" { } ''
     cp -r ${./omp-extensions/gpg-unlock} "$out"
     chmod -R u+w "$out"
+    cp ${./pi-extensions/gpg-unlock/runner.ts} "$out/runner.ts"
+    chmod u+w "$out/runner.ts"
     substituteInPlace "$out/runner.ts" \
       --replace-fail __PI_GPG_BIN__ "${pkgs.gnupg}/bin/gpg" \
       --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
