@@ -760,7 +760,7 @@
                 1. On the target host (e.g. prl-dev-vm):
                      cd ~/projects/personal/nix
                      git pull
-                     sudo nixos-rebuild switch --flake .#prl-dev-vm
+                     nixos-rebuild --sudo switch --flake .#prl-dev-vm
 
                 2. Back here, test:
                      ssh prl-dev-vm

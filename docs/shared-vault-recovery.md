@@ -125,7 +125,7 @@ configuration. This command starts the production services and persistent
 timers, including the scheduler and notes sync:
 
 ```sh
-sudo nixos-rebuild switch --flake ~/projects/personal/nix#prl-dev-vm
+nixos-rebuild --sudo switch --flake ~/projects/personal/nix#prl-dev-vm
 ```
 
 ## Verify the restored installation

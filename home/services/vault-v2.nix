@@ -95,6 +95,41 @@ let
     else
       null;
 
+  workIntakeEnvAllowlist = [
+    "PATH"
+    "HOME"
+    "XDG_CONFIG_HOME"
+    "XDG_DATA_HOME"
+    "XDG_STATE_HOME"
+    "FULCRUM_V2_STATE_DIR"
+    "VAULT_CHECKPOINT_POKE_PATH"
+    "FULCRUM_SYNTHESIS_API_KEY"
+    "FULCRUM_SYNTHESIS_BASE_URL"
+    "FULCRUM_SYNTHESIS_MODEL"
+    "FULCRUM_SYNTHESIS_CONCURRENCY"
+    "FULCRUM_LOCAL_LLM_BASE_URL"
+    "FULCRUM_LOCAL_LLM_API_KEY"
+    "OPENAI_API_KEY"
+    "OPENAI_BASE_URL"
+    "FULCRUM_GWS_CLI"
+    "FULCRUM_CALL_RECORDER_CLI"
+    "FULCRUM_WORKSPACE_BRIDGE_CONFIG"
+    "GWS_BRIDGE_CONFIG"
+    "FULCRUM_BROWSER_TASK_SOCKET"
+    "WORK_INTAKE_REPO_ROOT"
+    "WORK_INTAKE_NIX_PIN_CMD"
+  ];
+
+  requiredWorkIntakeEnvVars = [
+    "FULCRUM_V2_STATE_DIR"
+    "FULCRUM_SYNTHESIS_API_KEY"
+    "FULCRUM_SYNTHESIS_BASE_URL"
+    "FULCRUM_LOCAL_LLM_BASE_URL"
+    "FULCRUM_LOCAL_LLM_API_KEY"
+    "GWS_BRIDGE_CONFIG"
+    "FULCRUM_BROWSER_TASK_SOCKET"
+  ];
+
   mkSchedulerConfig =
     includeSelfImprovement:
     pkgs.writeText "ai-task-scheduler${lib.optionalString includeSelfImprovement "-self-improvement"}.toml" ''
@@ -193,30 +228,7 @@ let
         extra_args = ["run"]
         fulcrum_endpoint = "unix://${cfg.runtimeDir}/fulcrum-v2/callback.sock"
         fulcrum_token_env = "FULCRUM_WORK_INTAKE_REPORT_TOKEN"
-        env_allowlist = [
-          "PATH",
-          "HOME",
-          "XDG_CONFIG_HOME",
-          "XDG_DATA_HOME",
-          "XDG_STATE_HOME",
-          "FULCRUM_V2_STATE_DIR",
-          "VAULT_CHECKPOINT_POKE_PATH",
-          "FULCRUM_SYNTHESIS_API_KEY",
-          "FULCRUM_SYNTHESIS_BASE_URL",
-          "FULCRUM_SYNTHESIS_MODEL",
-          "FULCRUM_SYNTHESIS_CONCURRENCY",
-          "FULCRUM_LOCAL_LLM_BASE_URL",
-          "FULCRUM_LOCAL_LLM_API_KEY",
-          "OPENAI_API_KEY",
-          "OPENAI_BASE_URL",
-          "FULCRUM_GWS_CLI",
-          "FULCRUM_CALL_RECORDER_CLI",
-          "FULCRUM_WORKSPACE_BRIDGE_CONFIG",
-          "GWS_BRIDGE_CONFIG",
-          "FULCRUM_BROWSER_TASK_SOCKET",
-          "WORK_INTAKE_REPO_ROOT",
-          "WORK_INTAKE_NIX_PIN_CMD",
-        ]
+        env_allowlist = ${builtins.toJSON workIntakeEnvAllowlist}
       ''}
     '';
   schedulerConfigBase = mkSchedulerConfig false;
@@ -432,6 +444,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion =
+          workIntakeExecutable == null
+          || builtins.all (k: builtins.elem k workIntakeEnvAllowlist) requiredWorkIntakeEnvVars;
+        message = "my.vaultV2: work-intake env_allowlist is missing required runtime keys.";
+      }
+    ];
     home.packages = [
       fulcrumActivate
       (mkActiveBinWrapper {

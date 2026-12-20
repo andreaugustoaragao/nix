@@ -23,7 +23,7 @@ Apply configuration changes and verify every core service locally:
 ```bash
 cd /home/adm/nix
 git pull
-sudo nixos-rebuild switch --flake .#maui
+nixos-rebuild --sudo switch --flake .#maui
 maui-verify
 ```
 
