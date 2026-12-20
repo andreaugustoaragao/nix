@@ -22,7 +22,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 
 ## Environment Knobs
 
-- `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `litellm/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-4-hydrogen` executor). Mid-run switches to `litellm/orchestrator` defer activation until the next prompt; trivial 1–2 line handoffs can set `skipReview: true`.
+- `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `litellm/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-4-hydrogen` executor). Mid-run switches to `litellm/orchestrator` defer activation until the next prompt; handoffs with deterministic verification checks or small/mechanical edits default to `skipReview: true`.
 - `PI_NEXT_STEP_MODEL` — override prediction model for `next-step` (`provider/id`, `session`, `fast`, or `off`; defaults to the active session model, unwrapping virtual models like `litellm/orchestrator`).
 - `PI_SESSION_BRIEF_MODEL` — override summarizer model for `session-brief` (`provider/id`, `auto`, `fast`, `session`, or `off`; defaults to fastest available model).
 - `PI_SESSION_BRIEF_HERDR=0` — disable `hc label` (`pi.topic`, `pi.state`, `pi.brief`) sync in `session-brief` when running inside `herdr-core`.

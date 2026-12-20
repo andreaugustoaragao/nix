@@ -791,7 +791,7 @@ test("ui skipReview receipt formatting and protocol git-status review hygiene", 
 		"• Handoff to Executor · Move port to 18888 (1 step · 1 check · no review)",
 	);
 	assert.match(STATIC_PROTOCOL, /git status --short/);
-	assert.match(STATIC_PROTOCOL, /skipReview: true.*100k tokens/);
+	assert.match(STATIC_PROTOCOL, /Default to `skipReview: true`.*deterministic passing verification checks/);
 });
 
 test("orchestrator_handoff accepts 300-char summary (<=600) and rejects >600", async (t) => {

@@ -11,6 +11,6 @@ Orchestrator phase transitions (`execute`, `replan`, `review`) use a dedicated `
 ## Consequences
 
 - `orchestrator_handoff` is activated only when `litellm/orchestrator` is selected (and never in child subagents), and is excluded from `minimal-ui` so phase receipts cleanly separate Planner exploration and Executor activity runs.
-- `action: "execute"` accepts `skipReview: true` strictly for trivial mechanical 1–2 line edits so Executor can settle directly without a redundant Planner review round-trip.
+- `action: "execute"` accepts `skipReview: true` (recommended by default whenever deterministic verification checks or small/mechanical edits suffice; reserve Planner review for multi-file architectural, security-sensitive, or hard-to-verify changes) so Executor can settle directly without a redundant Planner review round-trip.
 - Mid-run `model_select` switches to `litellm/orchestrator` while `!ctx.isIdle()` defer activation until the next `before_agent_start`, keeping `messages[0]` (`STATIC_PROTOCOL`) and `params.tools` prefix-cache-invariant and avoiding mid-turn read-only traps.
 - Harness-triggered fallback transitions (3-failure auto-replan and `agent_before_settle` review fallback) emit a matching single-line `custom_message` receipt instead of silent or prose-heavy transitions.

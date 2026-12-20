@@ -91,3 +91,56 @@ func TestRunAuditAggregatesSessionsAndMetrics(t *testing.T) {
 		t.Fatalf("missing sections in text output:\n%s", out)
 	}
 }
+
+func TestRunAuditTracksOrchestratorMetrics(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "--orch--")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sess := filepath.Join(sub, "2026-12-20T10-00-00-000Z_orch.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":1000,"output":100,"cacheRead":9000,"cacheWrite":0,"cost":{"total":0.50}},"content":[{"type":"toolCall","id":"h1","name":"orchestrator_handoff","arguments":{"action":"execute","skipReview":false}}]}}`,
+		`{"type":"message","message":{"role":"assistant","model":"gemini-4-hydrogen","usage":{"input":100000,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.20}},"content":[{"type":"toolCall","id":"h2","name":"orchestrator_handoff","arguments":{"action":"review"}}]}}`,
+		`{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":5000,"output":100,"cacheRead":95000,"cacheWrite":0,"cost":{"total":0.30}},"content":[{"type":"toolCall","id":"h3","name":"orchestrator_handoff","arguments":{"action":"execute","skipReview":true}}]}}`,
+		`{"type":"message","message":{"role":"assistant","model":"gemini-4-hydrogen","usage":{"input":100000,"output":100,"cacheRead":10000,"cacheWrite":0,"cost":{"total":0.40}},"content":[]}}`,
+		`{"type":"custom_message","customType":"orchestrator.receipt.v1","details":{"kind":"auto-replan"}}`,
+		`{"type":"message","message":{"role":"toolResult","toolCallId":"x1","toolName":"bash","isError":true,"content":[{"type":"text","text":"Planner phase is read-only"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(sess, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pureNeon := filepath.Join(sub, "2026-12-20T11-00-00-000Z_neon.jsonl")
+	pureLines := `{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":1000,"output":100,"cacheRead":9000,"cacheWrite":0,"cost":{"total":9.99}},"content":[]}}` + "\n"
+	if err := os.WriteFile(pureNeon, []byte(pureLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := runAudit(auditOptions{
+		SessionsDir: dir,
+		Days:        30,
+		Top:         5,
+		Now:         time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("runAudit failed: %v", err)
+	}
+	o := rep.Orchestrator
+	if o.Sessions != 1 || o.PlannerTurns != 2 || o.ExecutorTurns != 2 {
+		t.Fatalf("unexpected orchestrator turns: %+v", o)
+	}
+	if o.PlanToExec.Count != 2 || o.ExecToPlan.Count != 1 {
+		t.Fatalf("unexpected transition counts: plan->exec=%d exec->plan=%d", o.PlanToExec.Count, o.ExecToPlan.Count)
+	}
+	if o.PlanToExec.WastedUSD <= 0.10 {
+		t.Fatalf("expected non-trivial wasted USD on 2nd plan->exec cold miss, got %v", o.PlanToExec.WastedUSD)
+	}
+	if o.ExecuteHandoffs != 2 || o.SkipReviewHandoffs != 1 || o.ReviewHandoffs != 1 || o.ReviewRepairs != 1 || o.AutoReplans != 1 || o.ReadOnlyBlocks != 1 {
+		t.Fatalf("unexpected handoff/receipt stats: %+v", o)
+	}
+	var buf bytes.Buffer
+	renderText(&buf, rep)
+	if !strings.Contains(buf.String(), "Orchestrator (1 sessions):") {
+		t.Fatalf("expected Orchestrator section in text output:\n%s", buf.String())
+	}
+}

@@ -47,7 +47,10 @@ const HandoffSchema = Type.Object({
 		Type.Array(Type.String({ minLength: 1 }), { description: "Optional conditions that should trigger replan (execute)." }),
 	),
 	skipReview: Type.Optional(
-		Type.Boolean({ description: "Skip automatic Planner review strictly for trivial mechanical 1–2 line edits (execute)." }),
+		Type.Boolean({
+			description:
+				"Skip automatic Planner review (execute). Default true when deterministic verification checks or small/mechanical edits suffice; omit/false for multi-file architectural, security-sensitive, or hard-to-verify changes.",
+		}),
 	),
 	reason: Type.Optional(
 		Type.String({ minLength: 1, description: "Specific blocker and evidence (replan)." }),
