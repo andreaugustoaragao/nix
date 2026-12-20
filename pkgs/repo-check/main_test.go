@@ -208,6 +208,18 @@ func TestRunPiExtWithFilesAndEnvResolution(t *testing.T) {
 	}
 }
 
+func TestBlocksForeignSystemLocalBuildWithoutSpawningNix(t *testing.T) {
+	r := &mockRunner{}
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"--system", "aarch64-linux", "build", "checks.x86_64-linux.fast"}, &stdout, &stderr, r)
+	if err == nil || !strings.Contains(err.Error(), "blocked cross-system local build") {
+		t.Fatalf("expected cross-system error, got %v", err)
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("expected 0 nix invocations, got %d", len(r.calls))
+	}
+}
+
 func TestRunPiExtStreamingNodeArgs(t *testing.T) {
 	r := &mockRunner{}
 	var stdout, stderr bytes.Buffer

@@ -500,3 +500,17 @@ func TestDetachedUpstreamRewindRemainsReachableAfterFetchPruneAndGC(t *testing.T
 		t.Fatalf("pinned ref %s resolved to %s, want %s", pinRef, got, detachedHead)
 	}
 }
+
+func TestRemoveDryRunAfterPositionalArgDoesNotDelete(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-dryrun")
+	mustGit(t, repo, "worktree", "add", "-b", "feat-dry", wt, "main")
+
+	rc := cmdRemove([]string{"--repo", repo, wt, "--dry-run"})
+	if rc != 0 {
+		t.Fatalf("expected dry-run after positional arg to succeed, got rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("expected worktree %s to remain intact after --dry-run, got err=%v", wt, err)
+	}
+}

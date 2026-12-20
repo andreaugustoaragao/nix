@@ -551,6 +551,18 @@ function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 		}
 		return false;
 	}
+	if (cmd === "gh") {
+		if (args[0] === "auth" && args[1] === "status" && !args.includes("-t") && !args.includes("--show-token")) {
+			return true;
+		}
+		if (
+			(args[0] === "pr" || args[0] === "issue" || args[0] === "run" || args[0] === "release") &&
+			(args[1] === "view" || args[1] === "list" || args[1] === "status" || args[1] === "checks" || args[1] === "diff")
+		) {
+			return true;
+		}
+		return false;
+	}
 	if (cmd === "nix") {
 		if (
 			args.some(

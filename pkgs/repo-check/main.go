@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 type options struct {
@@ -102,6 +105,19 @@ func parseArgs(args []string) (options, []string, error) {
 		}
 	}
 	return opts, rest, nil
+}
+
+var foreignSystemAttrRe = regexp.MustCompile(`^(?:checks|packages|devShells|apps|legacyPackages)\.(x86_64-linux|aarch64-linux|aarch64-darwin|x86_64-darwin)\b`)
+
+func validateLocalBuildSystem(attr, hostSystem string, remote bool) error {
+	if remote {
+		return nil
+	}
+	clean := strings.TrimPrefix(attr, ".#")
+	if m := foreignSystemAttrRe.FindStringSubmatch(clean); m != nil && m[1] != hostSystem {
+		return fmt.Errorf("blocked cross-system local build (%s on %s); use `<system>` or pass --remote", attr, hostSystem)
+	}
+	return nil
 }
 
 func buildNixBuildArgs(attr, system string, remote bool) []string {
@@ -261,6 +277,9 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		return r.RunStreaming("nix", nixArgs, nil)
 
 	case "pi-ext":
+		if err := checkUntrackedFiles(r); err != nil {
+			return err
+		}
 		if len(subargs) == 0 {
 			nixArgs := buildNixBuildArgs("checks.<system>.pi-extensions", system, opts.Remote)
 			return r.RunStreaming("nix", nixArgs, nil)
@@ -278,8 +297,30 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		if len(subargs) != 1 {
 			return errors.New("build requires exactly one <attr> argument")
 		}
+		if err := validateLocalBuildSystem(subargs[0], system, opts.Remote); err != nil {
+			return err
+		}
+		if err := checkUntrackedFiles(r); err != nil {
+			return err
+		}
 		nixArgs := buildNixBuildArgs(subargs[0], system, opts.Remote)
 		return r.RunStreaming("nix", nixArgs, nil)
+
+	case "eval":
+		if len(subargs) != 1 {
+			return errors.New("eval requires exactly one <attr> argument")
+		}
+		attr := strings.ReplaceAll(strings.TrimPrefix(subargs[0], ".#"), "<system>", system)
+		return r.RunStreaming("nix", []string{"eval", ".#" + attr}, nil)
+
+	case "host":
+		return runHostSubcmd(subargs, opts.Remote, r)
+
+	case "push":
+		return runPushSubcmd(r)
+
+	case "pr-merge":
+		return runPrMergeSubcmd(subargs, r)
 
 	default:
 		return fmt.Errorf("unknown subcommand: %s", subcmd)
@@ -312,6 +353,122 @@ func resolvePiExtTestArg(arg string, root string) string {
 		return matches[0]
 	}
 	return arg
+}
+
+func runHostSubcmd(subargs []string, remote bool, r cmdRunner) error {
+	doBuild := false
+	var target string
+	for _, a := range subargs {
+		if a == "--build" {
+			doBuild = true
+		} else if target == "" {
+			target = a
+		} else {
+			return fmt.Errorf("unexpected argument %q", a)
+		}
+	}
+	if target == "" {
+		return errors.New("host requires <machine|all> [--build]")
+	}
+	raw, err := os.ReadFile("machines.toml")
+	if err != nil {
+		return fmt.Errorf("read machines.toml: %w", err)
+	}
+	hosts := map[string]bool{}
+	var cur string
+	for _, line := range strings.Split(string(raw), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[machines.") && strings.HasSuffix(t, "]") {
+			cur = strings.TrimSuffix(strings.TrimPrefix(t, "[machines."), "]")
+			hosts[cur] = false
+		} else if cur != "" && strings.HasPrefix(t, "profile") && strings.Contains(t, `"darwin"`) {
+			hosts[cur] = true
+		}
+	}
+	var names []string
+	if target == "all" {
+		for k := range hosts {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+	} else {
+		if _, ok := hosts[target]; !ok {
+			return fmt.Errorf("unknown host %q in machines.toml", target)
+		}
+		names = []string{target}
+	}
+	for _, h := range names {
+		attr := "nixosConfigurations." + h + ".config.system.build.toplevel"
+		if hosts[h] {
+			attr = "darwinConfigurations." + h + ".system"
+		}
+		if doBuild {
+			if err := r.RunStreaming("nix", buildNixBuildArgs(attr, "", remote), nil); err != nil {
+				return err
+			}
+		} else {
+			if err := r.RunStreaming("nix", []string{"eval", "--raw", ".#" + attr + ".drvPath"}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func runPushSubcmd(r cmdRunner) error {
+	if err := checkUntrackedFiles(r); err != nil {
+		return err
+	}
+	branch, err := r.Output("git", []string{"rev-parse", "--abbrev-ref", "HEAD"})
+	if err != nil {
+		return err
+	}
+	branch = strings.TrimSpace(branch)
+	if err := r.RunStreaming("git", []string{"fetch", "origin", branch}, nil); err != nil {
+		return err
+	}
+	counts, err := r.Output("git", []string{"rev-list", "--left-right", "--count", "HEAD...origin/" + branch})
+	if err == nil {
+		fields := strings.Fields(counts)
+		if len(fields) == 2 && fields[1] != "0" {
+			if err := r.RunStreaming("git", []string{"rebase", "origin/" + branch}, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return r.RunStreaming("git", []string{"push", "origin", "HEAD:" + branch}, nil)
+}
+
+func runPrMergeSubcmd(subargs []string, r cmdRunner) error {
+	args := []string{"pr", "view"}
+	if len(subargs) > 0 {
+		args = append(args, subargs[0])
+	}
+	args = append(args, "--json", "headRefOid,mergeable,mergeStateStatus")
+	var view struct {
+		HeadRefOid       string `json:"headRefOid"`
+		Mergeable        string `json:"mergeable"`
+		MergeStateStatus string `json:"mergeStateStatus"`
+	}
+	for attempt := 0; attempt < 6; attempt++ {
+		out, err := r.Output("gh", args)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(out), &view); err != nil {
+			return err
+		}
+		if view.Mergeable != "UNKNOWN" && view.MergeStateStatus != "UNKNOWN" {
+			break
+		}
+		time.Sleep(time.Duration(1<<min(attempt, 2)) * time.Second)
+	}
+	mergeArgs := []string{"pr", "merge"}
+	if len(subargs) > 0 {
+		mergeArgs = append(mergeArgs, subargs[0])
+	}
+	mergeArgs = append(mergeArgs, "--merge", "--delete-branch", "--match-head-commit", view.HeadRefOid)
+	return r.RunStreaming("gh", mergeArgs, nil)
 }
 
 func main() {

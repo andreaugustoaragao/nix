@@ -9,8 +9,9 @@ const KEY = "work-plan:v1";
 const statuses = ["pending", "active", "done", "blocked"] as const;
 const isStatus = (value: unknown): value is Status => statuses.some((s) => s === value);
 const titleSchema = Type.String({ minLength: 1, maxLength: 240 });
+const MAX_GROUP_NAME_LEN = 160;
 const groupsSchema = Type.Array(Type.Object({
-	name: Type.String({ minLength: 1, maxLength: 48 }),
+	name: Type.String({ minLength: 1, maxLength: MAX_GROUP_NAME_LEN }),
 	steps: Type.Array(Type.String({ minLength: 1, maxLength: 360 }), { minItems: 1, maxItems: 16 }),
 }), { minItems: 1, maxItems: 8 });
 const schema = Type.Object({
@@ -29,7 +30,7 @@ function decode(x: unknown): Plan | undefined {
 	try {
 		return { title: label(x.title.slice(0, 240)), groups: x.groups.map((g) => {
 			if (!g || typeof g.name !== "string" || !Array.isArray(g.steps) || !g.steps.length || g.steps.length > 16) throw new Error();
-			return { name: label(g.name.slice(0, 48)), steps: g.steps.map((s: { text: string; status: Status }) => {
+			return { name: label(g.name.slice(0, MAX_GROUP_NAME_LEN)), steps: g.steps.map((s: { text: string; status: Status }) => {
 				if (!s || typeof s.text !== "string" || !isStatus(s.status)) throw new Error();
 				return { text: label(s.text.slice(0, 360)), status: s.status };
 			}) };

@@ -28,6 +28,7 @@ var (
 	directPiSingleTsExtRe      = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
 	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
 	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
+	crossChannelUnwrappedRe    = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -164,6 +165,12 @@ func checkNixFiles(root string) []string {
 			if deprecatedHyprctlKeywordRe.MatchString(code) {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-deprecated-hyprctl-keyword] Use `hyprctl eval hl...` (Hyprland 0.57 Lua IPC) instead of `hyprctl keyword`.",
+					rel, lineno,
+				))
+			}
+			if crossChannelUnwrappedRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-cross-channel-unwrapped] Do not pass `unstable-pkgs.*-unwrapped` into a stable `programs.<name>.package` wrapper; use the same nixpkgs channel for both.",
 					rel, lineno,
 				))
 			}

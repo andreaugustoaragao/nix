@@ -1833,6 +1833,24 @@
                 nix-hygiene ${self.outPath}
                 touch "$out"
               '';
+          patch-check-noctalia =
+            pkgs.runCommand "patch-check-noctalia"
+              {
+                inherit (self.packages.${system}.noctalia) src patches;
+                nativeBuildInputs = [
+                  pkgs.gnutar
+                  pkgs.xz
+                  pkgs.gzip
+                  pkgs.bzip2
+                  pkgs.patch
+                ];
+              }
+              ''
+                unpackPhase
+                cd "''${sourceRoot:-.}"
+                patchPhase
+                touch "$out"
+              '';
           fast = pkgs.runCommand "check-fast" {
             checks = [
               self.checks.${system}.format
@@ -1844,6 +1862,7 @@
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
+              self.checks.${system}.patch-check-noctalia
             ]
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.server-no-private-ssh

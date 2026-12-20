@@ -659,19 +659,47 @@ func cmdList(args []string) int {
 	return 0
 }
 
+func permuteFlags(args []string, valueFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") && valueFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
 func cmdRemove(args []string) int {
 	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "path to git repository")
 	backupDir := fs.String("backup-dir", defaultBackupDir(), "private backup directory")
 	dryRun := fs.Bool("dry-run", false, "show what would be archived and removed without mutating anything")
 	alwaysArchive := fs.Bool("always-archive", false, "archive even clean worktrees already reachable from main")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(permuteFlags(args, map[string]bool{"repo": true, "backup-dir": true})); err != nil {
 		return 2
 	}
 	targets := fs.Args()
 	if len(targets) == 0 {
 		fmt.Fprintln(os.Stderr, "Usage: worktree-clean remove [flags] <worktree-path>...")
 		return 2
+	}
+	for _, raw := range targets {
+		if strings.HasPrefix(raw, "-") {
+			fmt.Fprintf(os.Stderr, "worktree-clean: unexpected flag-like argument %q\n", raw)
+			return 2
+		}
 	}
 
 	entries, err := listWorktrees(*repo)
@@ -686,8 +714,25 @@ func cmdRemove(args []string) int {
 		byPath[e.Path] = e
 	}
 
+	type validatedTarget struct {
+		absPath      string
+		audit        worktreeAudit
+		needsArchive bool
+	}
+	validated := make([]validatedTarget, 0, len(targets))
+
+	// Phase 1: resolve and audit every target before mutating any worktree.
 	for _, rawTarget := range targets {
-		absTarget, err := filepath.Abs(rawTarget)
+		candidate := rawTarget
+		if !filepath.IsAbs(candidate) && !strings.ContainsRune(candidate, filepath.Separator) {
+			if _, statErr := os.Stat(candidate); os.IsNotExist(statErr) {
+				slugPath := filepath.Join(primaryPath, ".worktrees", candidate)
+				if _, slugErr := os.Stat(slugPath); slugErr == nil {
+					candidate = slugPath
+				}
+			}
+		}
+		absTarget, err := filepath.Abs(candidate)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "worktree-clean: resolve %q: %v\n", rawTarget, err)
 			return 1
@@ -724,12 +769,19 @@ func cmdRemove(args []string) int {
 		}
 
 		needsArchive := *alwaysArchive || len(audit.DirtyLines) > 0 || len(audit.Ignored) > 0 || (!audit.InMain && (audit.Entry.Detached || !audit.InUpstream))
+		validated = append(validated, validatedTarget{absPath: absTarget, audit: audit, needsArchive: needsArchive})
+	}
+
+	// Phase 2: dry-run report or archive + remove.
+	for _, vt := range validated {
+		absTarget := vt.absPath
+		audit := vt.audit
 		if *dryRun {
-			fmt.Printf("DRY-RUN: %s (archive=%v dirty=%d ignored=%d in_main=%v in_upstream=%v)\n", absTarget, needsArchive, len(audit.DirtyLines), len(audit.Ignored), audit.InMain, audit.InUpstream)
+			fmt.Printf("DRY-RUN: %s (archive=%v dirty=%d ignored=%d in_main=%v in_upstream=%v)\n", absTarget, vt.needsArchive, len(audit.DirtyLines), len(audit.Ignored), audit.InMain, audit.InUpstream)
 			continue
 		}
 
-		if needsArchive {
+		if vt.needsArchive {
 			snap, err := archiveAndVerify(*repo, audit, *backupDir)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "worktree-clean: backup/verify failed for %s: %v (worktree left untouched)\n", absTarget, err)
@@ -761,13 +813,15 @@ func cmdRemove(args []string) int {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: worktree-clean <list|remove> [flags]")
-		os.Exit(2)
+		os.Exit(cmdList(nil))
 	}
 	switch os.Args[1] {
+	case "-h", "--help", "help":
+		fmt.Println("Usage: worktree-clean <list|remove|rm> [flags] [worktree-path...]")
+		os.Exit(0)
 	case "list":
 		os.Exit(cmdList(os.Args[2:]))
-	case "remove":
+	case "remove", "rm":
 		os.Exit(cmdRemove(os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown subcommand %q (expected list or remove)\n", os.Args[1])

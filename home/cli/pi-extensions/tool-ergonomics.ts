@@ -395,14 +395,23 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		}
 	});
 
-	if (config.defaultBashTimeoutS > 0) {
-		pi.on("tool_call", (event) => {
-			if (!isToolCallEventType("bash", event)) return;
-			if (event.input.timeout === undefined) {
-				event.input.timeout = config.defaultBashTimeoutS;
+	pi.on("tool_call", (event) => {
+		if (!isToolCallEventType("bash", event)) return;
+		if (config.defaultBashTimeoutS > 0 && event.input.timeout === undefined) {
+			event.input.timeout = config.defaultBashTimeoutS;
+		}
+		const cmd = event.input.command ?? "";
+		const m = /(?:^|\s)\.?#(?:checks|packages|devShells|apps|legacyPackages)\.(x86_64-linux|aarch64-linux|aarch64-darwin|x86_64-darwin)\b/.exec(cmd);
+		if (m && /\bnix\s+build\b/.test(cmd) && !/--remote\b/.test(cmd) && !/--dry-run\b/.test(cmd)) {
+			const hostSys = process.arch === "arm64" ? `aarch64-${process.platform === "darwin" ? "darwin" : "linux"}` : `x86_64-${process.platform === "darwin" ? "darwin" : "linux"}`;
+			if (m[1] !== hostSys) {
+				return {
+					block: true,
+					reason: `Blocked cross-system local nix build (.#${m[1]} on ${hostSys}); use \`nix run .#check -- fast\` or \`.#checks.${hostSys}.fast\`.`,
+				};
 			}
-		});
-	}
+		}
+	});
 
 	pi.on("tool_result", (event) => handleToolResult(event, config));
 }
