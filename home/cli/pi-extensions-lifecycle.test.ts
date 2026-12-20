@@ -153,8 +153,8 @@ def publish(uri, doc, versioned=False):
     diags = [{'range': {'start': {'line': 1, 'character': 0}, 'end': {'line': 1, 'character': 5}}, 'message': "Cannot find name 'reslt'.", 'severity': 1, 'code': 2552}] if 'reslt' in doc['text'] else []
     params = {'uri': uri, 'diagnostics': diags}
     if versioned: params['version'] = doc['version']
-    send({'method': 'textDocument/publishDiagnostics', 'params': params})
     with open(root + '/publications.jsonl', 'a') as out: out.write(json.dumps({'pid': os.getpid(), **params}) + '\\n')
+    send({'method': 'textDocument/publishDiagnostics', 'params': params})
 def edit(uri, start, end, text, line=1):
     return {'changes': {uri: [{'range': {'start': {'line': line, 'character': start}, 'end': {'line': line, 'character': end}}, 'newText': text}]}}
 def handle(msg):
@@ -474,8 +474,8 @@ def send(frame):
         sys.stdout.buffer.flush()
 def publish(doc):
     ${holdDiagnostics ? "while not os.path.exists(root + '/release-publication'): time.sleep(.005)" : "pass"}
-    send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': doc['uri'], 'diagnostics': []}})
     with open(root + '/publications.jsonl', 'a') as out: out.write(json.dumps({'uri': doc['uri']}) + '\\n')
+    send({'method': 'textDocument/publishDiagnostics', 'params': {'uri': doc['uri'], 'diagnostics': []}})
 def held_symbols(msg):
     open(root + '/symbols-held', 'w').close()
     while not os.path.exists(root + '/release-symbols'): time.sleep(.005)
@@ -910,8 +910,8 @@ while True:
         changed = doc['uri'].endswith('/b.ts') and not os.path.exists(root + '/a.ts')
         diags = [{'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 1}}, 'message': 'confirmed removed dependency', 'severity': 1}] if changed else []
         frame = {'method': 'textDocument/publishDiagnostics', 'params': {'uri': doc['uri'], 'version': doc['version'], 'diagnostics': diags}}
-        send(frame)
         with open(root + '/resource-publications.jsonl', 'a') as out: out.write(json.dumps({'pid': os.getpid(), **frame['params']}) + '\\n')
+        send(frame)
     if method == 'textDocument/didClose':
         docs.pop(params['textDocument']['uri'], None)
         with open(root + '/resource-closes.jsonl', 'a') as out: out.write(json.dumps(params['textDocument']) + '\\n')

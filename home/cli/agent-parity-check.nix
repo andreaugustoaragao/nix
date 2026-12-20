@@ -30,10 +30,20 @@ let
     "tyler-browser"
     "vault-companion"
   ];
-  workstationSkillEntries = lib.mapAttrsToList (path: file: "${path}=${file.source}") (
+  # Realize the skill-metadata check against the home matching this build platform
+  # so `checks.<system>.agent-desktop-parity` runs locally without a cross-arch builder
+  # (cross-host skill parity is already proven by the assertions below).
+  nativeSkillHome =
+    if pkgs.stdenv.hostPlatform.system == "x86_64-linux" then
+      workstationHome
+    else if pkgs.stdenv.hostPlatform.system == "aarch64-linux" then
+      vmHome
+    else
+      darwinHome;
+  nativeSkillEntries = lib.mapAttrsToList (path: file: "${path}=${file.source}") (
     lib.filterAttrs (
       path: _: lib.any (root: lib.hasPrefix "${root}/" path) roots
-    ) workstationHome.home.file
+    ) nativeSkillHome.home.file
   );
   hasPackage = home: pname: findPackage home pname != null;
   hasMcpNixosOnce =
@@ -338,6 +348,6 @@ pkgs.runCommand "check-agent-harness-parity" { } ''
         name: "--allow-ambient ${lib.escapeShellArg name}"
       ) ambientSkills
     } \
-    ${lib.concatMapStringsSep " \\\n    " lib.escapeShellArg workstationSkillEntries}
+    ${lib.concatMapStringsSep " \\\n    " lib.escapeShellArg nativeSkillEntries}
   touch "$out"
 ''

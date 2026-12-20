@@ -120,16 +120,16 @@ export default function (pi: ExtensionAPI) {
       ),
       context_before: Type.Optional(
         Type.Integer({
-          description: "Lines of context before each match (default 1).",
+          description: "Lines of context before each match (default 1, max 50).",
           minimum: 0,
-          maximum: 20,
+          maximum: 50,
         }),
       ),
       context_after: Type.Optional(
         Type.Integer({
-          description: "Lines of context after each match (default 3).",
+          description: "Lines of context after each match (default 3, max 50).",
           minimum: 0,
-          maximum: 20,
+          maximum: 50,
         }),
       ),
       limit: Type.Optional(
