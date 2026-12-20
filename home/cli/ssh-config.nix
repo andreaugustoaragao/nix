@@ -183,17 +183,6 @@ in
         UserKnownHostsFile = "~/.ssh/known_hosts_k8s";
       };
 
-      # VMware Fusion sibling of prl-dev-vm (static IP matches darwin/default.nix).
-      "vmw-dev-vm" = {
-        HostName = "192.168.150.5";
-        HostKeyAlias = "vmw-dev-vm";
-        User = "aragao";
-        IdentityFile = "~/.ssh/id_ed25519_peers";
-        IdentitiesOnly = true;
-        StrictHostKeyChecking = "yes";
-        UserKnownHostsFile = "~/.ssh/known_hosts_peers";
-      };
-
       # Remote AI agent coding VM on GCP (Axion ARM64, IAP-only SSH).
       "gcp-aragao-agent-wk" = {
         HostName = "gcp-aragao-agent-wk";

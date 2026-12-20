@@ -54,9 +54,6 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
         self.assertIn('user = "greeter"', default)
         self.assertNotIn("owner.name", default)
         self.assertNotIn("initial_session", default)
-        # desktop-greeter (tuigreet) is the !useDmsGreeter fallback after the
-        # autologin user session exits while greetd is still running.
-        self.assertIn("lib.optionalAttrs (!useDmsGreeter)", default)
         self.assertIn('command = "/run/current-system/sw/bin/desktop-greeter";', default)
         greeter = re.search(
             r'desktopGreeter\s*=\s*pkgs\.writeShellScriptBin\s*"desktop-greeter"\s*\'\'(.*?)\'\';',
@@ -67,30 +64,13 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
         self.assertIn("exec ${pkgs.tuigreet}/bin/tuigreet", greeter.group(1))
         self.assertIn("--cmd ${lib.escapeShellArg (lib.getExe niriSession)}", greeter.group(1))
 
-    def test_dms_greeter_fallback_covers_autologin(self):
-        self.assertIn(
-            'useDmsGreeter = useDms && hostName != "workstation";',
-            self.source,
-        )
-        self.assertIn(
-            "imports = lib.optionals useDmsGreeter [ inputs.dank-greeter.nixosModules.default ];",
-            self.source,
-        )
-        self.assertNotIn("useDms && !autoLogin", self.source)
-        self.assertNotIn("useDmsGreeter && !autoLogin", self.source)
-        self.assertIn("lib.optionalAttrs useDmsGreeter {", self.source)
-        self.assertIn("programs.dms-greeter", self.source)
-
     def test_combination_gates_are_independent(self):
-        """autoLogin adds the user session; useDmsGreeter only selects the greeter."""
+        """autoLogin adds the user session without touching default_session."""
         auto_login = self.source.split("lib.optionalAttrs autoLogin {", 1)[1]
         self.assertIn("initial_session = {", auto_login)
         self.assertNotIn("default_session = {", auto_login)
-        use_dms_command = _block(self.source, "default_session")
-        self.assertIn("lib.optionalAttrs (!useDmsGreeter)", use_dms_command)
-        self.assertNotIn("autoLogin", use_dms_command)
-        # DMS greeter import is not disabled for autologin hosts.
-        self.assertNotIn("!autoLogin", self.source)
+        default_cmd = _block(self.source, "default_session")
+        self.assertNotIn("autoLogin", default_cmd)
 
     def test_authentication_is_not_weakened(self):
         for source in (self.source, self.niri):

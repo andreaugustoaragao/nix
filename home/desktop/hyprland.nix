@@ -6,7 +6,6 @@
   lib,
   personalOnly,
   hostName,
-  useDms ? false,
   useNoctalia ? false,
   useFulcrumV2 ? false,
   useTyler ? false,
@@ -183,48 +182,9 @@ let
     }
   ];
 
-  # DMS Settings window: float + size to match the Niri equivalent.
-  dmsWindowRules = lib.optionals useDms [
-    {
-      name = "dms_settings";
-      match = {
-        class = "^(org.quickshell)$";
-        title = "^(Settings)$";
-      };
-      float = true;
-      center = true;
-      size = "1200 800";
-    }
-  ];
+  powerMenuCommand = if useNoctalia then "${noctalia} msg panel-toggle session" else "wlogout";
 
-  # Frosted-glass on the DMS bar (matches niri layer-rule namespace=dms:bar).
-  # DMS handles its own backdrop blur for popouts/control-center, so we only
-  # need the compositor blur for the bar itself.
-  dmsLayerRules = lib.optionals useDms [
-    {
-      name = "dms_bar";
-      match = {
-        namespace = "dms:bar";
-      };
-      blur = true;
-    }
-  ];
-
-  powerMenuCommand =
-    if useNoctalia then
-      "${noctalia} msg panel-toggle session"
-    else if useDms then
-      "dms ipc call powermenu toggle"
-    else
-      "wlogout";
-
-  notepadCommand =
-    if useNoctalia then
-      if personalOnly then "codium" else "notes"
-    else if useDms || personalOnly then
-      "dms ipc call notepad toggle"
-    else
-      "notes";
+  notepadCommand = if personalOnly then "codium" else "notes";
 
   # Lock binding (only when lockScreen is enabled).
   lockBind = lib.optionals lockScreen [
@@ -232,14 +192,7 @@ let
       main = true;
       mods = [ "CTRL" ];
       key = "L";
-      dispatcher = exec (
-        if useNoctalia then
-          "${noctalia} msg session lock"
-        else if useDms then
-          "dms ipc call lock lock"
-        else
-          "swaylock -f"
-      );
+      dispatcher = exec (if useNoctalia then "${noctalia} msg session lock" else "swaylock -f");
     })
   ];
 
@@ -297,24 +250,7 @@ let
         })
       ]
     else
-      lib.optionals useDms [
-        (bind {
-          main = true;
-          key = "comma";
-          dispatcher = exec "dms ipc call dash toggle overview";
-        })
-        (bind {
-          main = true;
-          key = "period";
-          dispatcher = exec "dms ipc call control-center toggle";
-        })
-        (bind {
-          main = true;
-          mods = [ "SHIFT" ];
-          key = "D";
-          dispatcher = exec "sh -c 'dms ipc call theme toggle; darkman toggle'";
-        })
-      ];
+      [ ];
 
   # Media keys: DMS shows its own OSD via pipewire monitoring, so call
   # wpctl/brightnessctl directly. Without DMS, route through SwayOSD.
@@ -337,19 +273,6 @@ let
         (mediaBind [ ] "XF86MonBrightnessDown" "${noctalia} msg brightness-down")
         (mediaBind [ "ALT" ] "XF86AudioRaiseVolume" "${noctalia} msg volume-up 1")
         (mediaBind [ "ALT" ] "XF86AudioLowerVolume" "${noctalia} msg volume-down 1")
-        (mediaBind [ "ALT" ] "XF86MonBrightnessUp" "brightnessctl set +1%")
-        (mediaBind [ "ALT" ] "XF86MonBrightnessDown" "brightnessctl set 1%-")
-      ]
-    else if useDms then
-      [
-        (mediaBind [ ] "XF86AudioRaiseVolume" "wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+")
-        (mediaBind [ ] "XF86AudioLowerVolume" "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-")
-        (mediaBind [ ] "XF86AudioMute" "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
-        (mediaBind [ ] "XF86AudioMicMute" "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
-        (mediaBind [ ] "XF86MonBrightnessUp" "brightnessctl set 5%+")
-        (mediaBind [ ] "XF86MonBrightnessDown" "brightnessctl set 5%-")
-        (mediaBind [ "ALT" ] "XF86AudioRaiseVolume" "pamixer -i 1")
-        (mediaBind [ "ALT" ] "XF86AudioLowerVolume" "pamixer -d 1")
         (mediaBind [ "ALT" ] "XF86MonBrightnessUp" "brightnessctl set +1%")
         (mediaBind [ "ALT" ] "XF86MonBrightnessDown" "brightnessctl set 1%-")
       ]
@@ -1010,7 +933,6 @@ in
           pin = true;
         }
       ]
-      ++ dmsWindowRules
       ++ browserWindowRules
       ++ tylerAutoWindowRules
       ++ map (app: {
@@ -1023,10 +945,6 @@ in
         center = true;
         size = "monitor_w*0.65 monitor_h*0.65";
       }) webDropdowns;
-
-      # Layer-shell rules. Currently only used to apply blur to the DMS
-      # bar — DMS handles its own backdrop blur for popouts/modals.
-      layer_rule = dmsLayerRules;
 
       # Key bindings — mirror home/desktop/niri.nix so muscle memory
       # is identical across compositors. Niri-specific column/tiler

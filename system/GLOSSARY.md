@@ -13,11 +13,11 @@ The coarse operational role assigned to a Host (`workstation`, `vm`, `server`, `
 _Avoid_: role, flavor, preset
 
 **Work Machine**:
-A Host flagged `isWorkMachine = true` (`prl-dev-vm`, `vmw-dev-vm`, `mac-work`, `gcp-aragao-agent-wk`) that receives work-scoped tooling and Fulcrum integrations, as opposed to personal-only hosts.
+A Host flagged `isWorkMachine = true` (`prl-dev-vm`, `mac-work`, `gcp-aragao-agent-wk`) that receives work-scoped tooling and Fulcrum integrations, as opposed to personal-only hosts.
 _Avoid_: corporate host, work profile
 
 **Development VM**:
-The **Work Machine** named `prl-dev-vm` that Andre uses for development in Parallels. Use the full **Host** name in maintenance requests to distinguish it from `vmw-dev-vm`.
+The **Work Machine** named `prl-dev-vm` that Andre uses for development in Parallels.
 _Avoid_: devvm, dev VM (in host lists)
 
 **Build Worker**:

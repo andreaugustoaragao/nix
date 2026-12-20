@@ -74,7 +74,6 @@ in
         PartOf = [ config.wayland.systemd.target ];
         ConditionEnvironment = "WAYLAND_DISPLAY";
         Conflicts = [
-          "dms.service"
           "wl-mako.service"
           "wl-waybar.service"
           "wl-swayosd.service"
@@ -83,7 +82,6 @@ in
         ];
         After = [
           config.wayland.systemd.target
-          "dms.service"
         ];
         Before = lib.remove config.wayland.systemd.target [ "graphical-session.target" ];
         X-Restart-Triggers = [ "${config.xdg.configFile."noctalia/config.toml".source}" ];

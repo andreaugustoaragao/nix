@@ -48,16 +48,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    dms = {
-      url = "github:AvengeMedia/DankMaterialShell/stable";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    dank-greeter = {
-      url = "github:AvengeMedia/dank-greeter";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -133,10 +123,9 @@
       desktopShellFor =
         host:
         let
-          shell = host.desktopShell or (if host.useDms or false then "dms" else "components");
+          shell = host.desktopShell or "components";
         in
         assert builtins.elem shell [
-          "dms"
           "noctalia"
           "components"
         ];
@@ -192,10 +181,6 @@
         lockScreen = host.lockScreen or false;
         # Optional auto login configuration
         autoLogin = host.autoLogin or false;
-        # Enable DankMaterialShell on this host. When true, conflicting
-        # daemons (waybar, mako, hyprpaper, swayidle, swayosd,
-        # hyprpolkitagent) are not autostarted so DMS owns the screen.
-        useDms = desktopShellFor host == "dms";
         useNoctalia = desktopShellFor host == "noctalia";
         useFulcrumV2 = host.useFulcrumV2 or false;
         useTyler = host.useTyler or false;
@@ -697,7 +682,7 @@
               # the known_hosts line). The address is what ssh-keyscan
               # actually connects to — using IPs sidesteps the Bonjour
               # dependency the rest of this flake used to lean on.
-              KEYSCAN_TARGETS=( "prl-dev-vm=10.211.55.4" "vmw-dev-vm=192.168.150.5" )
+              KEYSCAN_TARGETS=( "prl-dev-vm=10.211.55.4" )
               for entry in "''${KEYSCAN_TARGETS[@]}"; do
                 target_short="''${entry%%=*}"
                 target="''${entry#*=}"
@@ -1758,9 +1743,6 @@
               vmCfg =
                 pkgs.writeText "vm-ssh-config"
                   self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
-              vmwCfg =
-                pkgs.writeText "vmw-ssh-config"
-                  self.nixosConfigurations.vmw-dev-vm.config.home-manager.users.${metadata.user.name}.home.file.".ssh/config".text;
             in
             pkgs.runCommand "check-ssh-config" { } ''
                             check_no_store_include() {
@@ -1776,7 +1758,7 @@
                               fi
                             }
 
-                            for cfg in ${wsCfg} ${macCfg} ${vmCfg} ${vmwCfg}; do
+                            for cfg in ${wsCfg} ${macCfg} ${vmCfg}; do
                               check_no_store_include "$cfg"
                             done
                             grep -qxF 'Include /home/${metadata.user.name}/.config/rex/ssh_config' ${wsCfg}
@@ -1785,7 +1767,6 @@
                             grep -q 'SetEnv TERM=xterm-256color' ${wsCfg}
                             grep -q 'SetEnv TERM=xterm-256color' ${vmCfg}
                             grep -q 'SetEnv TERM=xterm-256color' ${macCfg}
-                            check_no_rex_guard ${vmwCfg}
                             # Positive fixture: store-backed ProxyCommand and non-Rex Match must pass.
                             good_cfg=$(mktemp)
                             bad_cfg=$(mktemp)

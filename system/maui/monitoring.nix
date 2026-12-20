@@ -1559,31 +1559,36 @@ in
 
     provision = {
       enable = true;
-      datasources.settings.datasources = [
-        {
-          name = "Prometheus (faragao)";
-          uid = "faragao-prometheus";
-          type = "prometheus";
-          access = "proxy";
-          url = "http://127.0.0.1:9090";
-          editable = false;
+      datasources.path = pkgs.writeTextDir "datasources.yaml" (
+        builtins.toJSON {
+          apiVersion = 1;
+          datasources = [
+            {
+              name = "Prometheus (faragao)";
+              uid = "faragao-prometheus";
+              type = "prometheus";
+              access = "proxy";
+              url = "http://127.0.0.1:9090";
+              editable = false;
+            }
+            {
+              name = "Loki (faragao)";
+              uid = "faragao-loki";
+              type = "loki";
+              access = "proxy";
+              url = "http://192.168.40.10:3101";
+              editable = false;
+              jsonData = {
+                httpHeaderName1 = "Authorization";
+                maxLines = 1000;
+              };
+              secureJsonData = {
+                httpHeaderValue1 = "Bearer \${LOKI_QUERY_TOKEN}";
+              };
+            }
+          ];
         }
-        {
-          name = "Loki (faragao)";
-          uid = "faragao-loki";
-          type = "loki";
-          access = "proxy";
-          url = "http://192.168.40.10:3101";
-          editable = false;
-          jsonData = {
-            httpHeaderName1 = "Authorization";
-            maxLines = 1000;
-          };
-          secureJsonData = {
-            httpHeaderValue1 = "Bearer \${LOKI_QUERY_TOKEN}";
-          };
-        }
-      ];
+      );
       dashboards.settings.providers = [
         {
           name = "faragao-fleet";

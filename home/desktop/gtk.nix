@@ -4,13 +4,12 @@
   lib,
   appearance,
   isBuildWorker ? false,
-  useDms ? false,
   useNoctalia ? false,
   ...
 }:
 
 let
-  integratedShell = useDms || useNoctalia;
+  integratedShell = useNoctalia;
   iconTheme = if integratedShell then "Papirus-Dark" else "Yaru-blue";
   iconPkg = if integratedShell then pkgs.papirus-icon-theme else pkgs.yaru-theme;
   # adw-gtk3 6.5 ships a gtk-4.0/libadwaita.css using GTK 4.20 @media rules that

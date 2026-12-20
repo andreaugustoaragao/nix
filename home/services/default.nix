@@ -59,15 +59,7 @@
   # ROCm + systemd), mac-work local client (its LaunchAgent), and VM
   # client (mac-work's LaunchAgent over mDNS). The gate keeps it off
   # hosts where none apply (tala).
-  ++
-    lib.optionals
-      (
-        hostName == "workstation"
-        || hostName == "mac-work"
-        || hostName == "prl-dev-vm"
-        || hostName == "vmw-dev-vm"
-      )
-      [
-        ./local-llm.nix
-      ];
+  ++ lib.optionals (hostName == "workstation" || hostName == "mac-work" || hostName == "prl-dev-vm") [
+    ./local-llm.nix
+  ];
 }

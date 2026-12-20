@@ -5,7 +5,6 @@
   isWorkMachine,
   lib,
   lockScreen ? false,
-  useDms ? false,
   useNoctalia ? false,
   ...
 }:
@@ -26,7 +25,7 @@ let
     exec ${pkgs.swaylock-effects}/bin/swaylock -f
   '';
 
-  wantLock = lockScreen && !useDms && !useNoctalia;
+  wantLock = lockScreen && !useNoctalia;
 in
 
 {

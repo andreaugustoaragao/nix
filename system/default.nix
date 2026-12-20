@@ -151,5 +151,36 @@
         ]
         ++ lib.optionals (hostName == "prl-dev-vm") [ ../certs/tracker-local-ca.pem ]
       );
+
+      # Sandboxed FODs (fetchgit, fetchurl, fetchFromGitHub, cargoLock) use
+      # pkgs.cacert rather than /etc/ssl/certs/ca-certificates.crt. Scope the
+      # Netskope/corporate CA bundle strictly to FOD fetchers so non-FOD binary
+      # cache paths are not invalidated.
+      nixpkgs.overlays = lib.optionals (!personalOnly) [
+        (_final: prev: {
+          fetchgit = prev.fetchgit.override {
+            cacert = prev.cacert.override {
+              extraCertificateFiles = [
+                ../certs/internal-root-2.pem
+                ../certs/internal-root-1.pem
+                ../certs/internal-intermediate.pem
+                ../certs/proxy-root.pem
+                ../certs/netskope-root.pem
+              ];
+            };
+          };
+          fetchurl = prev.fetchurl.override {
+            cacert = prev.cacert.override {
+              extraCertificateFiles = [
+                ../certs/internal-root-2.pem
+                ../certs/internal-root-1.pem
+                ../certs/internal-intermediate.pem
+                ../certs/proxy-root.pem
+                ../certs/netskope-root.pem
+              ];
+            };
+          };
+        })
+      ];
     };
 }

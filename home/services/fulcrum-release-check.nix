@@ -18,7 +18,7 @@ let
     (home-manager.lib.homeManagerConfiguration {
       inherit pkgs;
       extraSpecialArgs = {
-        hostName = "vmw-dev-vm";
+        hostName = "fulcrum-fixture";
         isWorkstation = false;
         unstable-pkgs = pkgs;
         inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler = tylerFixturePkg;

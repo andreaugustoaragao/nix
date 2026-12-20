@@ -3,7 +3,6 @@
   pkgs,
   lib,
   hostName,
-  useDms ? false,
   useNoctalia ? false,
   ...
 }:
@@ -11,9 +10,9 @@
 # When an integrated shell owns the desktop, its replaced daemons
 # packages stay installed but their systemd units aren't defined at all. This avoids
 # the `linked but not enabled` state where systemd can still auto-restart a unit if
-# it ever gets nudged (mako in particular fights DMS for org.freedesktop.Notifications).
+# it ever gets nudged.
 let
-  standaloneShell = !useDms && !useNoctalia;
+  standaloneShell = !useNoctalia;
 in
 {
   # Generic Wayland session services (start when a Wayland compositor is running)

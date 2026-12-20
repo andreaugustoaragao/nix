@@ -3,7 +3,6 @@
   lib,
   hostName,
   pkgs,
-  useDms ? false,
   useTyler ? false,
   ...
 }:
@@ -51,8 +50,6 @@ let
   textViewer =
     if (hostName == "prl-dev-vm" || hostName == "workstation") then
       "local.folio.Reader.desktop"
-    else if useDms then
-      "com.danklinux.dms.notepad.desktop"
     else
       textEditor;
   officeDefaults =

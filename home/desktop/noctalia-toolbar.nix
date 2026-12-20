@@ -5,8 +5,10 @@
   showTemperatures ? false,
 }:
 let
-  dmsSession = builtins.fromJSON (builtins.readFile ./dms-session.json);
-  weatherCoordinates = map builtins.fromJSON (lib.splitString "," dmsSession.weatherCoordinates);
+  weatherCoordinates = [
+    39.9403995
+    (-105.0520800)
+  ];
   band = {
     capsule_band = "surface_container_high";
   };

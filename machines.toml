@@ -72,22 +72,6 @@ platform = "aarch64-linux"
 profile = "gcp-agent"
 stateVersion = "26.05"
 colorScheme = "gruvbox"
-# Same shape as prl-dev-vm, but runs under VMware Fusion on Apple
-# Silicon (mac-work). The hypervisor split lives entirely in
-# hardware/<host>/hardware-configuration.nix — vmw_pvscsi/vmxnet3 and
-# virtualisation.vmware.guest replace the Parallels guest agent.
-[machines.vmw-dev-vm]
-isWorkMachine = true
-hostName = "vmw-dev-vm"
-platform = "aarch64-linux"
-profile = "vm"
-stateVersion = "25.05"
-bluetooth = false
-lockScreen = false
-autoLogin = true
-useDms = true
-vaultSyncRole = "secondary"
-
 [machines.tala]
 hostName = "tala"
 platform = "x86_64-linux"
@@ -96,7 +80,6 @@ stateVersion = "25.05"
 bluetooth = false
 lockScreen = false
 autoLogin = false
-useDms = false
 
 [machines.maui]
 hostName = "maui"
@@ -118,7 +101,6 @@ colorScheme = "gruvbox"
 bluetooth = false
 lockScreen = false
 autoLogin = false
-useDms = false
 vaultSyncRole = "secondary"
 vaultCheckpointActive = true
 # Declarative Homebrew casks. nix-darwin runs `brew install/upgrade` to

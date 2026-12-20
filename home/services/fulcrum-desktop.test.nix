@@ -30,9 +30,9 @@ let
     }).config;
   vm = fixture "prl-dev-vm" pkgs.hello;
   disabled = fixture "prl-dev-vm" null;
-  other = fixture "vmw-dev-vm" null;
+  other = fixture "other-host" null;
   workstation = fixture "workstation" null;
-  wrongHost = fixture "vmw-dev-vm" pkgs.hello;
+  wrongHost = fixture "other-host" pkgs.hello;
   environment = c: c.systemd.user.services.fulcrum.Service.Environment;
   socket = "FULCRUM_DESKTOP_SOCKET=%t/fulcrum-desktop/session.sock";
   runtime = pkgs.callPackage ./fulcrum-runtime.nix { inherit unstable-pkgs; };

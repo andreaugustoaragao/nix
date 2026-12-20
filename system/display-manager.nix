@@ -2,19 +2,14 @@
   config,
   pkgs,
   lib,
-  inputs,
   unstable-pkgs,
   owner,
   hostName,
   autoLogin,
-  useDms ? false,
   ...
 }:
 
 let
-  # The workstation's graphical greeter intermittently draws a blank screen
-  # even though greetd and niri remain running. Keep login usable on tty1.
-  useDmsGreeter = useDms && hostName != "workstation";
   niriSession = pkgs.writeShellScriptBin "niri-session" ''
     NIRI_BIN=${lib.getExe unstable-pkgs.niri}
     SYSTEMCTL_BIN=${lib.getExe' pkgs.systemd "systemctl"}
@@ -51,25 +46,6 @@ let
   '';
 in
 {
-  # The DMS greeter module sets services.greetd.settings.default_session.command
-  # via lib.mkDefault. Import it for hosts using the graphical greeter so
-  # a user-session exit while greetd is still running still has that greeter.
-  # Other hosts use the tuigreet command below. Autologin must not replace
-  # default_session: greetd starts that command as a logind greeter.
-  imports = lib.optionals useDmsGreeter [ inputs.dank-greeter.nixosModules.default ];
-}
-// lib.optionalAttrs useDmsGreeter {
-  programs.dms-greeter = {
-    enable = true;
-    compositor.name = "niri";
-    # Sync the user's DMS theme/wallpaper into the greeter cache so
-    # the login screen mirrors the desktop. The greetd preStart copies
-    # settings.json + session.json + dms-colors.json from this home.
-    configHome = "/home/${owner.name}";
-  };
-}
-// {
-
   services.greetd = {
     enable = true;
     # greetd 0.10.3 starts default_session as SessionClass::Greeter and
@@ -85,9 +61,6 @@ in
     settings = {
       default_session = {
         user = "greeter";
-      }
-      // lib.optionalAttrs (!useDmsGreeter) {
-        # Interactive tuigreet for hosts without the DMS greeter.
         # greetd keeps its command for its lifetime. Resolve the launcher
         # through the active system so future rebuilds update the next login.
         command = "/run/current-system/sw/bin/desktop-greeter";
@@ -159,7 +132,10 @@ in
   environment = {
     # Keep Niri in the logind scope for Polkit, with graphical-service cleanup
     # on logout. The greeter, autologin, and desktop entry use this same wrapper.
-    systemPackages = [ (lib.hiPrio niriSession) ] ++ lib.optional (!useDmsGreeter) desktopGreeter;
+    systemPackages = [
+      (lib.hiPrio niriSession)
+      desktopGreeter
+    ];
 
     # Add the home-manager per-user profile zsh path to /etc/shells so
     # pkexec doesn't reject $SHELL (which gets set to that path during

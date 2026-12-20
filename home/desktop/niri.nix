@@ -9,7 +9,6 @@
   isVm ? false,
   isWorkstation ? false,
   lockScreen ? false,
-  useDms ? false,
   useNoctalia ? false,
   useFulcrumV2 ? false,
   useTyler ? false,
@@ -557,15 +556,6 @@ in
         open-on-output "current"
     }
 
-    ${lib.optionalString useDms ''
-      window-rule {
-          match app-id="org.quickshell" title="Settings"
-          open-floating true
-          default-column-width { fixed 1200; }
-          open-on-output "current"
-      }
-    ''}
-
     window-rule {
         match is-window-cast-target=true
 
@@ -594,23 +584,6 @@ in
         match app-id="^org[.]aragao[.]Screensaver$"
         open-fullscreen true
     }
-
-    ${lib.optionalString useDms ''
-      // Frosted-glass effect on the DMS bar only. Earlier versions of
-      // this rule matched layer="top"/"overlay" globally, but DMS
-      // modals (DankModal.qml) spawn a fullscreen "*:clickcatcher"
-      // layer-shell surface for click-outside-to-dismiss; with niri's
-      // blur applied behind it, the rest of the screen visually
-      // disappeared while a dialog was open. DMS handles its own
-      // backdrop blur for popouts/control-center via blurEnabled, so
-      // we only need niri's compositor blur for the bar itself.
-      layer-rule {
-          match namespace="dms:bar"
-          background-effect {
-              blur true
-          }
-      }
-    ''}
 
     // Prefer no server-side decorations (clean look like Hyprland)
     prefer-no-csd
@@ -673,8 +646,6 @@ in
         ${
           if useNoctalia then
             ''Mod+Escape { spawn "${noctalia}" "msg" "panel-toggle" "session"; }''
-          else if useDms then
-            ''Mod+Escape { spawn "dms" "ipc" "call" "powermenu" "toggle"; }''
           else
             ''Mod+Escape { spawn "wlogout"; }''
         }
@@ -773,11 +744,6 @@ in
         ${lib.optionalString lockScreen (
           if useNoctalia then
             ''Mod+Ctrl+L { spawn "${noctalia}" "msg" "session" "lock"; }''
-          else if useDms then
-            ''
-              // Lock screen via DMS (dms-settings.json owns the timeouts).
-              Mod+Ctrl+L { spawn "dms" "ipc" "call" "lock" "lock"; }
-            ''
           else
             ''
               // Lock screen via swaylock (lockscreen.nix configures it).
@@ -803,23 +769,6 @@ in
               Mod+Shift+Y { spawn "sh" "-c" "systemctl --user is-active --quiet wl-eww && systemctl --user stop wl-eww || systemctl --user start wl-eww"; }
             ''
         }
-        ${lib.optionalString useDms ''
-          // DMS surface toggles
-          // Theme toggle does two things in sequence:
-          //   1. `dms ipc call theme toggle` flips DMS's isLightMode,
-          //      which fires SessionData.syncWallpaperForCurrentMode()
-          //      → swaps wallpapers + regenerates matugen templates.
-          //   2. `darkman toggle` writes gsettings color-scheme so the
-          //      xdg-desktop-portal Settings value reflects the new
-          //      mode. DMS itself skips that write when matugen is
-          //      available (Theme.qml:1001-1003), leaving GTK/Qt apps
-          //      that read from the portal out of sync — darkman fills
-          //      that gap.
-          Mod+Shift+D { spawn "sh" "-c" "dms ipc call theme toggle; darkman toggle"; }
-          Mod+Comma   { spawn "dms" "ipc" "call" "dash" "toggle" "overview"; }
-          Mod+Period  { spawn "dms" "ipc" "call" "control-center" "toggle"; }
-          Mod+N       { spawn "dms" "ipc" "call" "notepad" "toggle"; }
-        ''}
         ${lib.optionalString useNoctalia ''
           Mod+Shift+D { spawn "${noctalia}" "msg" "theme-mode-toggle"; }
           Mod+Comma { spawn "${noctalia}" "msg" "settings-toggle"; }
@@ -846,15 +795,6 @@ in
               XF86AudioMicMute { spawn "${noctalia}" "msg" "mic-mute"; }
               XF86MonBrightnessUp { spawn "${noctalia}" "msg" "brightness-up"; }
               XF86MonBrightnessDown { spawn "${noctalia}" "msg" "brightness-down"; }
-            ''
-          else if useDms then
-            ''
-              XF86AudioRaiseVolume { spawn "wpctl" "set-volume" "-l" "1.5" "@DEFAULT_AUDIO_SINK@" "5%+"; }
-              XF86AudioLowerVolume { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
-              XF86AudioMute { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
-              XF86AudioMicMute { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
-              XF86MonBrightnessUp { spawn "brightnessctl" "set" "5%+"; }
-              XF86MonBrightnessDown { spawn "brightnessctl" "set" "5%-"; }
             ''
           else
             ''
@@ -889,16 +829,6 @@ in
         XF86AudioPause { spawn "playerctl" "play-pause"; }
         XF86AudioPrev { spawn "playerctl" "previous"; }
     }
-    ${lib.optionalString useDms ''
-      // DMS writes per-feature KDL snippets to ~/.config/niri/dms/ and
-      // refuses to apply settings (cursor, matugen colors, alt-tab,
-      // wallpaper blur) until they're included here. Placed last so DMS
-      // overrides any earlier layout/colors set by Nix.
-      include "dms/cursor.kdl"
-      include "dms/colors.kdl"
-      include "dms/alttab.kdl"
-      include "dms/wpblur.kdl"
-    ''}
     ${lib.optionalString hasVoxtype ''
       // Managed dynamically by voxtype-cancel-bind.service: binds bare Escape
       // only while dictation is actively recording and stays empty when idle.

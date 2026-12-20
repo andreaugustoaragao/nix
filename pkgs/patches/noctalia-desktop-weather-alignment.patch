@@ -60,10 +60,11 @@ diff --git a/src/shell/desktop/desktop_widget_settings_registry.cpp b/src/shell/
 index 7b55902..d1bf69e 100644
 --- a/src/shell/desktop/desktop_widget_settings_registry.cpp
 +++ b/src/shell/desktop/desktop_widget_settings_registry.cpp
-@@ -328,6 +328,7 @@ namespace desktop_settings {
+@@ -333,6 +333,7 @@
+     } else if (type == "weather") {
        add(colorSpec("color", "on_surface"));
        add(fontFamilySpec());
-       add(boolSpec("shadow", true));
+       add(shadowSpec());
 +      add(boolSpec("align_right", false));
        add(boolSpec("show_forecast", false));
        auto forecastDays = stepperIntSpec("forecast_days", 3, 1.0, 6.0, 1.0);

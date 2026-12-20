@@ -102,7 +102,6 @@
 
     # Dev VMs hosted on this laptop.
     10.211.55.4     prl-dev-vm prl-dev-vm.local
-    192.168.150.5   vmw-dev-vm vmw-dev-vm.local
   '';
 
   # stateVersion lives in the NixOS-side as `system.stateVersion` but

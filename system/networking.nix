@@ -42,21 +42,6 @@ in
                 ];
                 IPv6AcceptRA = true;
               }
-            else if hostName == "vmw-dev-vm" then
-              # VMware Fusion vmnet8 NAT (see /Library/Preferences/VMware Fusion/
-              # vmnet8/nat.conf on mac-work: hostIp=192.168.150.1, NAT IP=.2).
-              # Pinning .5 outside Fusion's DHCP pool (typically .128-.254) so
-              # the IP is stable for ssh + /etc/hosts entries on mac-work.
-              {
-                Address = "192.168.150.5/24";
-                Gateway = "192.168.150.2";
-                # Use only the VMware NAT DNS proxy so split-horizon corporate/VPN
-                # DNS stays reachable through mac-work.
-                DNS = [
-                  "192.168.150.2"
-                ];
-                IPv6AcceptRA = true;
-              }
             else if hostName == "workstation" then
               {
                 Address = "192.168.10.75/24";
@@ -82,7 +67,7 @@ in
                 DHCP = "yes";
                 IPv6AcceptRA = true;
               };
-          dns = lib.mkIf (isVm && hostName != "prl-dev-vm" && hostName != "vmw-dev-vm") [
+          dns = lib.mkIf (isVm && hostName != "prl-dev-vm") [
             "1.1.1.1#cloudflare-dns.com"
             "8.8.8.8#dns.google"
           ];
@@ -243,11 +228,6 @@ in
         FallbackDNS = "";
         Cache = "no-negative";
       })
-      (lib.mkIf (hostName == "vmw-dev-vm") {
-        DNS = "192.168.150.2";
-        FallbackDNS = "";
-        Cache = "no-negative";
-      })
     ];
   };
 
@@ -306,7 +286,7 @@ in
         "loki.local"
         "prometheus.local"
       ]
-    ++ lib.optionals (hostName == "prl-dev-vm" || hostName == "vmw-dev-vm") [
+    ++ lib.optionals (hostName == "prl-dev-vm") [
       "fulcrum.local"
     ]
     ++ lib.optionals (hostName == "workstation") [ "llm.local" ];
@@ -315,25 +295,15 @@ in
   networking.hosts.${kubernetesVmAddress} = lib.mkIf (hostName == "prl-dev-vm") [
     "infinity.local"
   ];
-  networking.hosts."192.168.150.5" = lib.mkIf (hostName == "vmw-dev-vm") [
-    "infinity.local"
-  ];
 
   # `mac-work` alias for the Apple Silicon laptop hosting these VMs.
   # The Mac's scutil names are pinned to IT's asset tag (G7CH2W2XYR),
-  # so its Bonjour publishes `G7CH2W2XYR.local`, not `mac-work.local`.
+  # so its Bonjour publishes `G7CH2W2XYR.local`, not `mac-work.local`
   # Statically alias `mac-work` (and `mac-work.local`) to the
   # hypervisor's host-stub IP so existing service URLs keep working:
   #   prl-dev-vm  → 10.211.55.2  (bridge100, Parallels Shared; matches
   #                                whisper/local-llm bindHost)
-  #   vmw-dev-vm  → 192.168.150.1 (vmnet8 host IP, from
-  #                                /Library/Preferences/VMware Fusion/
-  #                                vmnet8/nat.conf)
   networking.hosts."10.211.55.2" = lib.mkIf (hostName == "prl-dev-vm") [
-    "mac-work"
-    "mac-work.local"
-  ];
-  networking.hosts."192.168.150.1" = lib.mkIf (hostName == "vmw-dev-vm") [
     "mac-work"
     "mac-work.local"
   ];
@@ -352,14 +322,9 @@ in
           [
             6443 # K3s API server (required for pod-to-API-server traffic after kube-proxy DNAT)
           ]
-      ++ lib.optionals (hostName == "vmw-dev-vm") [
-        80 # K3s ingress (istio-ingress via klipper-lb) — infinity.local
-        443
-      ]
-      ++ lib.optionals (hostName == "prl-dev-vm" || hostName == "vmw-dev-vm") [
+      ++ lib.optionals (hostName == "prl-dev-vm") [
         # Fulcrum HTTPS — source-run unit binds to 0.0.0.0:3100 so the
-        # Parallels/VMware host (mac-work) can reach it at
-        # https://<hostname>.local:3100.
+        # Parallels host (mac-work) can reach it at https://<hostname>.local:3100.
         3100
       ];
 

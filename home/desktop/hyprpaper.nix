@@ -1,7 +1,6 @@
 {
   lib,
   pkgs,
-  useDms ? false,
   useNoctalia ? false,
   ...
 }:
@@ -14,7 +13,7 @@ let
 in
 {
   # hyprpaper configuration
-  xdg.configFile."hypr/hyprpaper.conf" = lib.mkIf (!useDms && !useNoctalia) {
+  xdg.configFile."hypr/hyprpaper.conf" = lib.mkIf (!useNoctalia) {
     text = ''
       preload = ${kanagawa-wallpaper}/share/wallpapers/kanagawa.jpg
       wallpaper = ,${kanagawa-wallpaper}/share/wallpapers/kanagawa.jpg

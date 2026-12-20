@@ -55,9 +55,7 @@ in
     ./window-switcher.nix
     ./web-apps-launcher.nix
     ./do-not-disturb.nix
-    ./quickshell.nix
     ./noctalia.nix
-    ./matugen.nix
   ]
   ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation") [
     ./vscode.nix

@@ -116,7 +116,6 @@ in
     defaultEditor = true;
     viAlias = true;
     vimAlias = true;
-    package = unstable-pkgs.neovim-unwrapped;
 
     # 26.05 flipped both provider defaults to false; pin them to preserve
     # the pre-upgrade behavior (LazyVim health checks expect both present).
