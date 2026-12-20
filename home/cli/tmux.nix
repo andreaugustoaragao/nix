@@ -188,20 +188,21 @@
       selected_name=$(basename "$selected" | tr . _)
 
       new_session_flag=0
-      if ! tmux has-session -t=$selected_name 2> /dev/null; then
-        tmux new-session -ds $selected_name -c $selected
-        tmux set-environment -t $selected_name TMUX_SESSION_ROOT_DIR $selected
+      if ! tmux has-session -t="$selected_name" 2> /dev/null; then
+        tmux new-session -ds "$selected_name" -c "$selected"
+        tmux set-environment -t "$selected_name" TMUX_SESSION_ROOT_DIR "$selected"
         new_session_flag=1
       fi
 
-      if [ $new_session_flag -eq 1 ] && [[ -e ''${selected}/.tmux-setup.sh ]]; then
-        ( cd ''${selected} && source ''${selected}/.tmux-setup.sh ''${selected_name} )
+      if [ "$new_session_flag" -eq 1 ] && [[ -e "''${selected}/.tmux-setup.sh" ]]; then
+        # shellcheck source=/dev/null
+        ( cd "''${selected}" && source "''${selected}/.tmux-setup.sh" "''${selected_name}" )
       fi
 
       if [[ -z $TMUX ]]; then
-        tmux attach -t $selected_name
+        tmux attach -t "$selected_name"
       else
-        tmux switch-client -t $selected_name
+        tmux switch-client -t "$selected_name"
       fi
     '')
 

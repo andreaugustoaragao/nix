@@ -113,9 +113,7 @@
       fi
 
       # Handle special flags first
-      FORCE_SYNC=false
       if [[ $# -gt 0 && "$1" == "--sync" ]]; then
-        FORCE_SYNC=true
         shift  # Remove --sync from arguments
         log "Force sync requested..."
         bw sync >/dev/null 2>&1 || warn "Sync failed, continuing with cached data..."
@@ -135,6 +133,7 @@
         fi
 
         # Use fzf to select item with detailed preview
+        # shellcheck disable=SC2016
         selected=$(echo "$items" | BW_SESSION="$BW_SESSION" ${pkgs.fzf}/bin/fzf \
           --delimiter='|' \
           --with-nth=1,2 \
@@ -213,6 +212,7 @@
             error "No items found matching: $2"
           fi
 
+          # shellcheck disable=SC2016
           selected=$(echo "$items" | BW_SESSION="$BW_SESSION" ${pkgs.fzf}/bin/fzf \
             --delimiter='|' \
             --with-nth=1,2 \
@@ -260,6 +260,7 @@
             error "No items found matching: $1"
           fi
 
+          # shellcheck disable=SC2016
           selected=$(echo "$items" | BW_SESSION="$BW_SESSION" ${pkgs.fzf}/bin/fzf \
             --delimiter='|' \
             --with-nth=1,2 \
