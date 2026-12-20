@@ -66,7 +66,7 @@ export function hasConfiguredSearchProvider(env: NodeJS.ProcessEnv = process.env
  * pi-ai OAuth machinery to vendor cleanly. Restore those once the
  * pi-ai surface is vendored.
  */
-const PROVIDER_META: Partial<Record<SearchProviderId, ProviderMeta>> = {
+export const PROVIDER_META: Partial<Record<SearchProviderId, ProviderMeta>> = {
 	anthropic: {
 		id: "anthropic",
 		label: "Anthropic",

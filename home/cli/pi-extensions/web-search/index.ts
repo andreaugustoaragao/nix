@@ -115,9 +115,10 @@ async function pickProviders(
 }
 
 const AUTH_TRIP_TTL_MS = 10 * 60_000;
-const RATE_LIMIT_TRIP_TTL_MS = 3 * 60_000;
+const MIN_RATE_LIMIT_TRIP_TTL_MS = 60_000;
+const RATE_LIMIT_TRIP_TTL_MS = 15 * 60_000;
 const NETWORK_TRIP_TTL_MS = 5 * 60_000;
-const MAX_TRIP_TTL_MS = 10 * 60_000;
+const MAX_TRIP_TTL_MS = 15 * 60_000;
 
 const NETWORK_TRIP_CODES = new Set([
   "ECONNRESET",
@@ -136,19 +137,26 @@ function parseRetryAfterMs(message: string): number | null {
   if (!m) return null;
   const secs = Number(m[1]);
   if (!Number.isFinite(secs) || secs <= 0) return null;
-  return Math.min(MAX_TRIP_TTL_MS, secs * 1000);
+  return Math.max(MIN_RATE_LIMIT_TRIP_TTL_MS, Math.min(MAX_TRIP_TTL_MS, secs * 1000));
+}
+
+function isRateLimitErrorMessage(message: string): boolean {
+  return /\b429\b|rate\s*limit|too many requests|quota/i.test(message);
 }
 
 function getCircuitBreakerCooldownMs(err: unknown): number | null {
   if (err instanceof SearchProviderError) {
     if (err.status === 401 || err.status === 403) return AUTH_TRIP_TTL_MS;
-    if (err.status === 429) {
+    if (err.status === 429 || (err.status === undefined && isRateLimitErrorMessage(err.message))) {
       return parseRetryAfterMs(err.message) ?? RATE_LIMIT_TRIP_TTL_MS;
     }
     if (err.status !== undefined && err.status >= 500) return NETWORK_TRIP_TTL_MS;
   }
   if (err instanceof Error) {
     if (err.name === "TimeoutError") return NETWORK_TRIP_TTL_MS;
+    if (isRateLimitErrorMessage(err.message)) {
+      return parseRetryAfterMs(err.message) ?? RATE_LIMIT_TRIP_TTL_MS;
+    }
     const cause = err.cause as { code?: unknown } | undefined;
     if (typeof cause?.code === "string" && NETWORK_TRIP_CODES.has(cause.code)) {
       return NETWORK_TRIP_TTL_MS;

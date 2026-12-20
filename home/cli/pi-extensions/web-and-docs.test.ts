@@ -392,3 +392,91 @@ test("web_fetch declares Pi 1.10 metadata and returns isError: true on invalid U
 	assert.equal((badProto as any).isError, true);
 	assert.equal((badProto.details as any)?.error, "bad_protocol");
 });
+
+test("every provider in PROVIDER_META instantiates cleanly without constructor errors", async () => {
+	const { createRequire } = await import("node:module");
+	const req = createRequire(join(modules, "@earendil-works/pi-coding-agent/package.json"));
+	const { createJiti } = req("jiti") as { createJiti: (url: string) => { import: (path: string) => Promise<any> } };
+	const jiti = createJiti(import.meta.url);
+	const { PROVIDER_META, getSearchProvider } = await jiti.import(join(here, "web-search/provider.ts"));
+
+	const ids = Object.keys(PROVIDER_META);
+	assert.ok(ids.length > 0, "PROVIDER_META should not be empty");
+	for (const id of ids) {
+		const provider = await getSearchProvider(id);
+		assert.equal(provider.id, id);
+		assert.equal(typeof provider.label, "string");
+		assert.equal(typeof provider.isAvailable, "function");
+		assert.equal(typeof provider.search, "function");
+	}
+});
+
+test("Exa 429 without retry-after trips circuit breaker, falls back to DuckDuckGo, and skips Exa on subsequent queries", async () => {
+	const wsPath = join(here, "web-search/index.ts");
+	const sampleDdgHtml = `
+		<div class="result results_links">
+			<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpi.dev%2Ffallback&amp;rut=xyz">Pi Fallback</a>
+			<a class="result__snippet">DuckDuckGo fallback result.</a>
+		</div>
+	`;
+
+	const origFetch = globalThis.fetch;
+	let exaAttempts = 0;
+	let ddgAttempts = 0;
+	globalThis.fetch = (async (input: string | URL | Request) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		if (url.includes("mcp.exa.ai")) {
+			exaAttempts++;
+			return new Response("Too Many Requests", { status: 429 });
+		}
+		if (url.includes("html.duckduckgo.com")) {
+			ddgAttempts++;
+			return new Response(sampleDdgHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+		}
+		throw new Error(`Unexpected fetch URL in Exa 429 test: ${url}`);
+	}) as typeof fetch;
+
+	try {
+		await withCleanSearchEnv(
+			{
+				PI_WEB_SEARCH_CACHE: "0",
+				PI_WEB_SEARCH_DDG_MIN_SPACING_MS: "0",
+			},
+			async () => {
+				const loaded = await loadExtensions([wsPath], process.cwd());
+				assert.deepEqual(loaded.errors, []);
+				const entry = loaded.extensions[0]!.tools.get("web_search")!;
+
+				// First query: Exa returns 429 without retry-after, trips circuit breaker, falls back to DuckDuckGo.
+				const first = await entry.definition.execute(
+					"ws-exa-429-1",
+					{ query: "exa rate limit fallback" },
+					undefined,
+					undefined,
+					{} as any,
+				);
+				assert.notEqual((first as any).isError, true);
+				assert.equal((first.details as any)?.provider, "duckduckgo");
+				assert.deepEqual((first.details as any)?.tried, ["Exa", "DuckDuckGo"]);
+				assert.equal(exaAttempts, 1);
+				assert.equal(ddgAttempts, 1);
+
+				// Second query: Exa is tripped, so it is skipped immediately.
+				const second = await entry.definition.execute(
+					"ws-exa-429-2",
+					{ query: "exa circuit breaker skip" },
+					undefined,
+					undefined,
+					{} as any,
+				);
+				assert.notEqual((second as any).isError, true);
+				assert.equal((second.details as any)?.provider, "duckduckgo");
+				assert.deepEqual((second.details as any)?.tried, ["DuckDuckGo"]);
+				assert.equal(exaAttempts, 1);
+				assert.equal(ddgAttempts, 2);
+			},
+		);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
