@@ -87,6 +87,49 @@ let
     meta.mainProgram = "tyler-vault-pair";
   };
 
+  vaultHookGuard = pkgs.buildGoModule {
+    pname = "tyler-vault-hook-guard";
+    version = "0.1.0";
+    src = ../../pkgs/tyler-vault-hook-guard;
+    vendorHash = null;
+    doCheck = true;
+    meta.mainProgram = "tyler-vault-hook-guard";
+  };
+
+  agyTylerVaultPlugin =
+    if isLinux then
+      pkgs.runCommand "agy-tyler-vault-guard-plugin" { } ''
+        mkdir -p "$out"
+        cat > "$out/plugin.json" <<'EOF'
+        {
+          "name": "tyler-vault-guard",
+          "displayName": "Tyler Vault Guard",
+          "version": "0.1.0",
+          "description": "PreToolUse hook blocking secret fields in Tyler Agent Vault MCP tool arguments."
+        }
+        EOF
+        cat > "$out/hooks.json" <<EOF
+        {
+          "tyler-vault-secret-guard": {
+            "PreToolUse": [
+              {
+                "matcher": "call_mcp_tool|tyler_call|vault_.*",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "${lib.getExe vaultHookGuard}",
+                    "timeout": 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        EOF
+      ''
+    else
+      null;
+
   tomlFormat = pkgs.formats.toml { };
   minimalAutomationConfig = tomlFormat.generate "tyler-automation-config.toml" {
     agent = {
@@ -224,6 +267,7 @@ in
       };
       ".pi/agent/extensions/tyler-vault".source = piTylerVaultExtension;
       ".omp/agent/extensions/tyler-vault".source = ompTylerVaultExtension;
+      ".gemini/config/plugins/tyler-vault-guard".source = agyTylerVaultPlugin;
       ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
     }
     // lib.optionalAttrs enablePairing {

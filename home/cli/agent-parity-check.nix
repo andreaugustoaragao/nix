@@ -325,6 +325,7 @@ assert lib.assertMsg
       ".omp/agent/extensions/elevate"
       ".pi/agent/extensions/tyler-vault"
       ".omp/agent/extensions/tyler-vault"
+      ".gemini/config/plugins/tyler-vault-guard"
       ".pi/agent/skills/explore-frontend/SKILL.md"
     ]
     && lib.all (pname: !(hasPackage darwinHome pname)) [

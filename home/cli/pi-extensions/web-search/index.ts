@@ -183,6 +183,10 @@ export default function (pi: ExtensionAPI) {
     cache.clearMemory();
   });
 
+  pi.on("session_shutdown", () => {
+    limiter.clear();
+  });
+
   pi.registerTool({
     name: "web_search",
     label: "Web Search",
@@ -284,7 +288,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       try {
-        const outcome = await singleflight.run(cacheKey, signal, async () => {
+        const outcome = await singleflight.run(cacheKey, signal, async (flightSignal) => {
           // Re-check cache inside singleflight in case an earlier flight just populated it.
           const hot = await cache.get(cacheKey, ttlMs);
           if (hot) {
@@ -321,8 +325,8 @@ export default function (pi: ExtensionAPI) {
             const hasMore = i < candidates.length - 1;
             tried.push(provider.label);
             try {
-              const response = await limiter.run(provider.id, undefined, () =>
-                provider.search(searchParams),
+              const response = await limiter.run(provider.id, flightSignal, () =>
+                provider.search({ ...searchParams, signal: flightSignal }),
               );
               trippedUntil.delete(provider.id);
 
