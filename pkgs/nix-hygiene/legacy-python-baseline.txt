@@ -93,9 +93,6 @@ scripts/workstation-worker-identities.py
 system/display-manager.test.py
 system/niri-session.test.py
 # Grandfathered inline Python heredocs (count-ratcheted per file; never add new ones).
-inline:flake.nix:1
-inline:home/cli/pocock.nix:1
 inline:home/services/cursor-bridge.nix:1
-inline:home/services/voxtype.nix:1
 inline:pkgs/fulcrum-node-modules.nix:1
 inline:pkgs/omareader.nix:1

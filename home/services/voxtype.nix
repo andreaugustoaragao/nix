@@ -89,42 +89,56 @@ let
     meta.mainProgram = "voxtype-recording-indicator";
   };
 
-  scannerSound = pkgs.runCommand "voxtype-scanner-sound" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    mkdir -p "$out"
-    python3 - "$out/start.wav" <<'PY'
-    import math
-    import struct
-    import sys
-    import wave
+  scannerSound =
+    pkgs.runCommand "voxtype-scanner-sound" { nativeBuildInputs = [ pkgs.nodejs_26 ]; }
+      ''
+        mkdir -p "$out"
+        node --input-type=module - "$out/start.wav" <<'JS'
+        import fs from "node:fs";
 
-    sample_rate = 44100
-    duration = 0.76
-    sample_count = round(duration * sample_rate)
-    samples = []
-    for index in range(sample_count):
-        time = index / sample_rate
-        angle = math.tau * time
-        # Shape two passes around a steady, slightly wobbly motor-like buzz.
-        outward = math.exp(-((time - 0.19) / 0.10) ** 2)
-        returning = math.exp(-((time - 0.53) / 0.13) ** 2)
-        fade = min(1, time / 0.025, (sample_count - 1 - index) / (0.045 * sample_rate))
-        flutter = 0.87 + 0.13 * math.sin(27 * angle)
-        wobble = math.sin(3 * angle)
-        motor = 0.15 * math.sin(96 * angle) + 0.07 * math.sin(192 * angle)
-        scanner = (
-            0.42 * math.sin(400 * angle + 0.5 * wobble)
-            + 0.25 * math.sin(472 * angle - 0.7 * wobble)
-            + 0.08 * math.sin(426 * angle)
-            + 0.05 * math.sin(800 * angle + wobble)
-        )
-        envelope = fade * (0.94 * outward + 0.80 * returning)
-        samples.append(round(32767 * envelope * (motor + flutter * scanner)))
+        const outPath = process.argv[2];
+        const sampleRate = 44100;
+        const duration = 0.76;
+        const sampleCount = Math.round(duration * sampleRate);
+        const dataSize = sampleCount * 2;
+        const buf = Buffer.alloc(44 + dataSize);
 
-    with wave.open(sys.argv[1], "wb") as sound:
-        sound.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
-        sound.writeframes(struct.pack(f"<{sample_count}h", *samples))
-    PY
-  '';
+        buf.write("RIFF", 0);
+        buf.writeUInt32LE(36 + dataSize, 4);
+        buf.write("WAVE", 8);
+        buf.write("fmt ", 12);
+        buf.writeUInt32LE(16, 16);
+        buf.writeUInt16LE(1, 20);
+        buf.writeUInt16LE(1, 22);
+        buf.writeUInt32LE(sampleRate, 24);
+        buf.writeUInt32LE(sampleRate * 2, 28);
+        buf.writeUInt16LE(2, 32);
+        buf.writeUInt16LE(16, 34);
+        buf.write("data", 36);
+        buf.writeUInt32LE(dataSize, 40);
+
+        for (let index = 0; index < sampleCount; index++) {
+          const time = index / sampleRate;
+          const angle = 2 * Math.PI * time;
+          const outward = Math.exp(-((time - 0.19) / 0.10) ** 2);
+          const returning = Math.exp(-((time - 0.53) / 0.13) ** 2);
+          const fade = Math.min(1, time / 0.025, (sampleCount - 1 - index) / (0.045 * sampleRate));
+          const flutter = 0.87 + 0.13 * Math.sin(27 * angle);
+          const wobble = Math.sin(3 * angle);
+          const motor = 0.15 * Math.sin(96 * angle) + 0.07 * Math.sin(192 * angle);
+          const scanner =
+            0.42 * Math.sin(400 * angle + 0.5 * wobble) +
+            0.25 * Math.sin(472 * angle - 0.7 * wobble) +
+            0.08 * Math.sin(426 * angle) +
+            0.05 * Math.sin(800 * angle + wobble);
+          const envelope = fade * (0.94 * outward + 0.80 * returning);
+          const sample = Math.max(-32768, Math.min(32767, Math.round(32767 * envelope * (motor + flutter * scanner))));
+          buf.writeInt16LE(sample, 44 + index * 2);
+        }
+
+        fs.writeFileSync(outPath, buf);
+        JS
+      '';
 
   tomlFormat = pkgs.formats.toml { };
   configFile = tomlFormat.generate "voxtype-config.toml" {

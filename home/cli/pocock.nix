@@ -6,7 +6,6 @@
 
 let
   explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
-  inherit (explicitSkill) python;
   upstream = pkgs.fetchFromGitHub {
     owner = "mattpocock";
     repo = "skills";
@@ -62,49 +61,51 @@ let
     done
     chmod -R u+w "$out"
 
-    ${lib.getExe python} - "$out" <<'PY'
-    import re
-    import sys
-    from pathlib import Path
+    ${lib.getExe pkgs.nodejs_26} --input-type=module - "$out" <<'JS'
+    import fs from "node:fs";
+    import path from "node:path";
 
-    root = Path(sys.argv[1])
+    const root = process.argv[2];
 
-    for old, new in (("tdd", "pocock-tdd"), ("teach", "pocock-teach")):
-        skill_md = root / new / "SKILL.md"
-        text = skill_md.read_text(encoding="utf-8")
-        text, count = re.subn(rf"(?m)^name:\s*{re.escape(old)}\s*$", f"name: {new}", text, count=1)
-        if count != 1:
-            raise SystemExit(f"Expected name: {old} in {skill_md}")
-        skill_md.write_text(text, encoding="utf-8")
+    for (const [oldName, newName] of [["tdd", "pocock-tdd"], ["teach", "pocock-teach"]]) {
+      const skillMd = path.join(root, newName, "SKILL.md");
+      const text = fs.readFileSync(skillMd, "utf8");
+      const re = new RegExp(`^name:\\s*''${oldName}\\s*$`, "m");
+      if (!re.test(text)) {
+        throw new Error(`Expected name: ''${oldName} in ''${skillMd}`);
+      }
+      fs.writeFileSync(skillMd, text.replace(re, `name: ''${newName}`), "utf8");
+    }
 
-    # Update cross-references inside Pocock skills to the disambiguated names.
-    for skill_md in sorted(root.glob("*/SKILL.md")):
-        text = skill_md.read_text(encoding="utf-8")
-        text = re.sub(r'(?<![\w-])/(tdd)\b', "/pocock-tdd", text)
-        text = re.sub(r'(?<![\w-])/(teach)\b', "/pocock-teach", text)
-        text = text.replace('Skill tool with "tdd"', 'Skill tool with "pocock-tdd"')
-        text = text.replace("Skill tool with `tdd`", "Skill tool with `pocock-tdd`")
-        text = text.replace('Skill tool with "teach"', 'Skill tool with "pocock-teach"')
-        text = text.replace("Skill tool with `teach`", "Skill tool with `pocock-teach`")
-        skill_md.write_text(text, encoding="utf-8")
+    for (const entry of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory()) continue;
+      const skillMd = path.join(root, entry.name, "SKILL.md");
+      if (!fs.existsSync(skillMd)) continue;
+      let text = fs.readFileSync(skillMd, "utf8");
+      text = text.replace(/(?<![\w-])\/(tdd)\b/g, "/pocock-tdd");
+      text = text.replace(/(?<![\w-])\/(teach)\b/g, "/pocock-teach");
+      text = text.replaceAll('Skill tool with "tdd"', 'Skill tool with "pocock-tdd"');
+      text = text.replaceAll("Skill tool with `tdd`", "Skill tool with `pocock-tdd`");
+      text = text.replaceAll('Skill tool with "teach"', 'Skill tool with "pocock-teach"');
+      text = text.replaceAll("Skill tool with `teach`", "Skill tool with `pocock-teach`");
+      fs.writeFileSync(skillMd, text, "utf8");
+    }
 
-    # Supplement /retro with mandatory non-deterministic -> deterministic conversion analysis.
-    retro_md = root / "retro" / "SKILL.md"
-    retro_text = retro_md.read_text(encoding="utf-8")
-    anchor = "- **Information access**:"
-    determinism_bullet = (
-        "- **Non-deterministic to deterministic conversion** _(required every retro)_: "
-        "audit every non-deterministic step, manual multi-command ritual, or recurring agent "
-        "judgement call from the session and convert each viable one into a deterministic "
-        "lint rule, static validator, or helper script. Prefer mechanical enforcement "
-        "(ESLint/Clippy/schema/config validator or a one-command script) over prose rules "
-        "whenever the invariant can be checked or executed deterministically.\n"
-    )
-    if anchor not in retro_text:
-        raise SystemExit(f"Expected anchor {anchor!r} in {retro_md}")
-    retro_text = retro_text.replace(anchor, determinism_bullet + anchor, 1)
-    retro_md.write_text(retro_text, encoding="utf-8")
-    PY
+    const retroMd = path.join(root, "retro", "SKILL.md");
+    const retroText = fs.readFileSync(retroMd, "utf8");
+    const anchor = "- **Information access**:";
+    const determinismBullet =
+      "- **Non-deterministic to deterministic conversion** _(required every retro)_: " +
+      "audit every non-deterministic step, manual multi-command ritual, or recurring agent " +
+      "judgement call from the session and convert each viable one into a deterministic " +
+      "lint rule, static validator, or helper script. Prefer mechanical enforcement " +
+      "(ESLint/Clippy/schema/config validator or a one-command script) over prose rules " +
+      "whenever the invariant can be checked or executed deterministically.\n";
+    if (!retroText.includes(anchor)) {
+      throw new Error(`Expected anchor ''${JSON.stringify(anchor)} in ''${retroMd}`);
+    }
+    fs.writeFileSync(retroMd, retroText.replace(anchor, determinismBullet + anchor), "utf8");
+    JS
     # Enforce explicit-only invocation across every Pocock skill for OMP, Cursor, and Codex.
     ${explicitSkill.enforceCmd} "$out"/*
 

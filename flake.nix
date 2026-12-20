@@ -1195,18 +1195,18 @@
                 }
               )
               ''
-                python3 - ${self.outPath}/home/cli/tsconfig.json ${self.outPath}/home/cli "$PI_EXTENSION_NODE_MODULES" <<'PYTHON'
-                import json, pathlib, sys
-                base = json.loads(pathlib.Path(sys.argv[1]).read_text())
-                src_dir, node_modules = sys.argv[2:4]
-                base["compilerOptions"]["paths"] = {
-                    "typebox/value": [f"{node_modules}/typebox/build/value/index.d.mts"],
-                    "*": [f"{node_modules}/*"],
-                }
-                base["compilerOptions"]["typeRoots"] = [f"{node_modules}/@types"]
-                base["files"] = [f"{src_dir}/{f}" for f in base["files"]]
-                pathlib.Path("tsconfig.source.json").write_text(json.dumps(base))
-                PYTHON
+                node --input-type=module - ${self.outPath}/home/cli/tsconfig.json ${self.outPath}/home/cli "$PI_EXTENSION_NODE_MODULES" <<'JS'
+                import fs from "node:fs";
+                const [tsconfigPath, srcDir, nodeModules] = process.argv.slice(2);
+                const base = JSON.parse(fs.readFileSync(tsconfigPath, "utf8"));
+                base.compilerOptions.paths = {
+                  "typebox/value": [`''${nodeModules}/typebox/build/value/index.d.mts`],
+                  "*": [`''${nodeModules}/*`],
+                };
+                base.compilerOptions.typeRoots = [`''${nodeModules}/@types`];
+                base.files = base.files.map((f) => `''${srcDir}/''${f}`);
+                fs.writeFileSync("tsconfig.source.json", JSON.stringify(base));
+                JS
                 tsc -p tsconfig.source.json --noEmit
                 tsc -p "$PI_MANAGED_EXTENSIONS/tsconfig.json" --noEmit
                 node --input-type=module - "$PI_EXTENSION_NODE_MODULES" "$PI_MANAGED_EXTENSIONS" <<'JS'
