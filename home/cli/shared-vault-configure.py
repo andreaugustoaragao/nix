@@ -331,7 +331,7 @@ def reconcile(client, name, state_directory, mode="check"):
 def manifest(path):
     value = decode(snapshot(path, generated=True), "json")
     if (set(value) != {"version", "name", "clients"} or type(value["version"]) is not int
-            or value["version"] != 1 or value["name"] not in ("shared-vault", "ai-task-scheduler", "tyler", "tyler_vault", "atlassian")
+            or value["version"] != 1 or value["name"] not in ("shared-vault", "ai-task-scheduler", "tyler", "tyler_vault", "tyler_vault_work", "atlassian")
             or not isinstance(value["clients"], list)):
         raise Conflict("invalid-manifest")
     seen = set()
@@ -356,23 +356,56 @@ def manifest(path):
     return value
 
 
-def check_tyler_pairing(clients, state_directory):
+TYLER_VAULT_KINDS = ("codex", "pi", "omp", "cursor", "antigravity")
+
+
+def _tyler_registration_id(args):
+    if not isinstance(args, list):
+        raise Conflict("invalid-tyler-registration")
+    if len(args) == 1:
+        reg_id = args[0]
+    elif len(args) == 3 and args[0] == "--profile" and args[1] in ("automation-work", "automation-personal"):
+        reg_id = args[2]
+    else:
+        raise Conflict("invalid-tyler-registration")
+    if not isinstance(reg_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", reg_id):
+        raise Conflict("invalid-tyler-registration")
+    return reg_id
+
+
+def check_tyler_pairing(name, clients, state_directory):
     # A failed write can leave either side of a journal active. Check all
     # clients under the same lock before publishing any change.
-    if {client["kind"] for client in clients} != {"codex", "pi", "omp"}:
+    kinds = {client["kind"] for client in clients}
+    if not kinds or not kinds.issubset(TYLER_VAULT_KINDS):
         raise Conflict("incomplete-tyler-pairing")
     owners = {}
+    for other_kind in TYLER_VAULT_KINDS:
+        if other_kind in kinds:
+            continue
+        state_saved = snapshot(state_directory / f"{other_kind}.json")
+        if state_saved is None:
+            continue
+        data = decode(state_saved, "json")
+        if not isinstance(data, dict) or data.get("name") != name:
+            continue
+        managed = data.get("managed")
+        if not isinstance(managed, list):
+            continue
+        for server in managed:
+            if server is None or not isinstance(server, dict):
+                continue
+            reg_id = _tyler_registration_id(server.get("args"))
+            if owners.setdefault(reg_id, other_kind) != other_kind:
+                raise Conflict("registration-already-assigned")
     for client in clients:
         kind = client["kind"]
-        previous = ownership(snapshot(state_directory / f"{kind}.json"), client, "tyler_vault")
+        previous = ownership(snapshot(state_directory / f"{kind}.json"), client, name)
         for server in [client["desired"], *(previous["managed"] if previous else [])]:
             if server is None:
                 continue
-            args = server.get("args")
-            if (not isinstance(args, list) or len(args) != 1 or not isinstance(args[0], str)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{43}", args[0])):
-                raise Conflict("invalid-tyler-registration")
-            if owners.setdefault(args[0], kind) != kind:
+            reg_id = _tyler_registration_id(server.get("args"))
+            if owners.setdefault(reg_id, kind) != kind:
                 raise Conflict("registration-already-assigned")
 
 
@@ -390,8 +423,8 @@ def run(args):
                 raise Conflict("unsafe-lock")
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         activation(args.state_directory)
-        if desired["name"] == "tyler_vault":
-            check_tyler_pairing(desired["clients"], args.state_directory)
+        if desired["name"] in ("tyler_vault", "tyler_vault_work"):
+            check_tyler_pairing(desired["name"], desired["clients"], args.state_directory)
         results = []
         for client in desired["clients"]:
             try:

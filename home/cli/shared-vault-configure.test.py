@@ -80,6 +80,50 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(run("apply"), 0)
         self.assertEqual(run("check"), 0)
 
+    def test_tyler_vault_single_client_and_work_profile(self):
+        path = self.root / "manifest-single.json"
+
+        def run(name, clients, mode, state_dir):
+            path.write_text(json.dumps({"version": 1, "name": name, "clients": clients}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                return configure.run(argparse.Namespace(
+                    manifest=path,
+                    state_directory=state_dir,
+                    prepare=mode == "prepare",
+                    apply=mode == "apply",
+                ))
+
+        # Single-client pairing for antigravity and cursor on tyler_vault.
+        agy_target = self.root / "agy.json"
+        agy_target.write_text("{}")
+        cursor_target = self.root / "cursor.json"
+        cursor_target.write_text("{}")
+        agy_id = "d" * 43
+        cursor_id = "e" * 43
+        for kind, target, reg_id in (("antigravity", agy_target, agy_id), ("cursor", cursor_target, cursor_id)):
+            clients = [{"kind": kind, "target": str(target),
+                        "desired": {"command": "/bin/tyler-vault-mcp", "args": [reg_id]}}]
+            for mode in ("prepare", "apply", "check"):
+                self.assertEqual(run("tyler_vault", clients, mode, self.state), 0)
+
+        # Reject reusing antigravity's ID when pairing cursor individually.
+        dup_client = [{"kind": "cursor", "target": str(cursor_target),
+                       "desired": {"command": "/bin/tyler-vault-mcp", "args": [agy_id]}}]
+        with self.assertRaisesRegex(configure.Conflict, "registration-already-assigned"):
+            run("tyler_vault", dup_client, "prepare", self.state)
+
+        # Work profile pairing via tyler_vault_work with 3-arg form.
+        work_state = self.root / "state-work"
+        pi_work_target = self.root / "pi-work.json"
+        pi_work_target.write_text("{}")
+        work_id = "w" * 43
+        work_client = [{"kind": "pi", "target": str(pi_work_target),
+                        "desired": {"command": "/bin/tyler-vault-mcp", "args": ["--profile", "automation-work", work_id]}}]
+        for mode in ("prepare", "apply", "check"):
+            self.assertEqual(run("tyler_vault_work", work_client, mode, work_state), 0)
+        doc = configure.decode(configure.snapshot(pi_work_target), "pi")
+        self.assertEqual(configure.entry(doc, "pi", "tyler_vault_work"), work_client[0]["desired"])
+
     def test_all_mutable_native_formats_preserve_other_configuration(self):
         for kind in ("codex", "claude", "cursor", "pi"):
             with self.subTest(kind=kind):

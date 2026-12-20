@@ -94,6 +94,7 @@ let
           ".omp/agent/RULES.md"
           ".omp/agent/rules/"
           ".omp/agent/extensions/gpg-unlock"
+          ".omp/agent/extensions/tyler-vault"
         ]
       ) home.home.file
     );
@@ -321,6 +322,8 @@ assert lib.assertMsg
       ".agents/skills/chat-send"
       ".pi/agent/extensions/elevate"
       ".omp/agent/extensions/elevate"
+      ".pi/agent/extensions/tyler-vault"
+      ".omp/agent/extensions/tyler-vault"
       ".pi/agent/skills/explore-frontend/SKILL.md"
     ]
     && lib.all (pname: !(hasPackage darwinHome pname)) [

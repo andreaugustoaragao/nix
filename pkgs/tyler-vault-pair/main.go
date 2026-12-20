@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -56,18 +57,112 @@ type client struct {
 
 type command func(string, ...string) ([]byte, error)
 
-func pair(run command) error {
-	home := os.Getenv("HOME")
-	data := os.Getenv("XDG_DATA_HOME")
+func xdgDirs() (home, data, state string, err error) {
+	home = os.Getenv("HOME")
+	data = os.Getenv("XDG_DATA_HOME")
 	if data == "" {
 		data = filepath.Join(home, ".local/share")
 	}
-	state := os.Getenv("XDG_STATE_HOME")
+	state = os.Getenv("XDG_STATE_HOME")
 	if state == "" {
 		state = filepath.Join(home, ".local/state")
 	}
 	if !filepath.IsAbs(home) || !filepath.IsAbs(data) || !filepath.IsAbs(state) {
-		return errors.New("HOME and XDG directories must be absolute paths.")
+		return "", "", "", errors.New("HOME and XDG directories must be absolute paths.")
+	}
+	return home, data, state, nil
+}
+
+func clientSpec(name, home string) (client, error) {
+	switch name {
+	case "codex":
+		return client{"codex", filepath.Join(home, ".codex/config.toml"), map[string]any{"startup_timeout_sec": 20, "tool_timeout_sec": 120}}, nil
+	case "pi":
+		return client{"pi", filepath.Join(home, ".pi/agent/mcp.json"), map[string]any{"timeout": 120}}, nil
+	case "omp":
+		return client{"omp", filepath.Join(home, ".omp/agent/mcp.json"), map[string]any{"type": "stdio", "timeout": 120000}}, nil
+	case "cursor":
+		return client{"cursor", filepath.Join(home, ".cursor/mcp.json"), map[string]any{}}, nil
+	case "agy":
+		return client{"antigravity", filepath.Join(home, ".gemini/config/mcp_config.json"), map[string]any{}}, nil
+	default:
+		return client{}, errors.New("Unsupported client. Expected pi, omp, codex, cursor, or agy.")
+	}
+}
+
+func normalizeProfile(raw string) (string, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "personal", "automation-personal":
+		return "automation-personal", nil
+	case "work", "automation-work":
+		return "automation-work", nil
+	default:
+		return "", errors.New("Unsupported profile. Expected automation-personal, automation-work, personal, or work.")
+	}
+}
+
+func applyManifest(run command, serverName, stateDir string, clients []client) error {
+	manifest := map[string]any{"version": 1, "name": serverName, "clients": clients}
+	file, err := os.CreateTemp("", "tyler-vault-pair-*.json")
+	if err != nil {
+		return errors.New("Could not create a private pairing file.")
+	}
+	defer os.Remove(file.Name())
+	err = json.NewEncoder(file).Encode(manifest)
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		return errors.New("Could not save the pairing file.")
+	}
+	for _, phase := range []string{"--prepare", "--apply", "--check"} {
+		if _, err := run("tyler-vault-configure", "--manifest", file.Name(), "--state-directory", stateDir, phase); err != nil {
+			if phase == "--prepare" {
+				return fmt.Errorf("Pairing stopped before changing client files. Check for conflicting %s entries or unreadable configurations.", serverName)
+			}
+			return errors.New("Could not verify client configurations. Some entries may have changed. Check client settings and run pairing again.")
+		}
+	}
+	return nil
+}
+
+func pairSingle(run command, clientName, profileArg, regID string) (string, error) {
+	profile, err := normalizeProfile(profileArg)
+	if err != nil {
+		return "", err
+	}
+	home, data, state, err := xdgDirs()
+	if err != nil {
+		return "", err
+	}
+	entry, err := clientSpec(clientName, home)
+	if err != nil {
+		return "", err
+	}
+	if !publicID.MatchString(regID) {
+		return "", errors.New("Registration must be a valid 43-character public ID.")
+	}
+	dir := filepath.Join(data, "tyler/agent-vault/registrations")
+	if !slices.Contains(available(dir), regID) {
+		return "", errors.New("Registration ID was not found as a private local file in Agent Vault registrations.")
+	}
+	serverName := "tyler_vault"
+	stateDir := filepath.Join(state, "tyler-browser/vault-registrations")
+	args := []string{regID}
+	if profile == "automation-work" {
+		serverName = "tyler_vault_work"
+		stateDir = filepath.Join(state, "tyler-browser/vault-registrations-work")
+		args = []string{"--profile", "automation-work", regID}
+	}
+	entry.Desired["command"] = filepath.Join(home, ".local/bin/tyler-vault-mcp")
+	entry.Desired["args"] = args
+	if err := applyManifest(run, serverName, stateDir, []client{entry}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Configured %s for %s (%s). Restart %s to load it.", serverName, clientName, profile, clientName), nil
+}
+
+func pair(run command) error {
+	home, data, state, err := xdgDirs()
+	if err != nil {
+		return err
 	}
 	dir := filepath.Join(data, "tyler/agent-vault/registrations")
 	choices := available(dir)
@@ -104,36 +199,34 @@ func pair(run command) error {
 		clients[i].Desired["command"] = filepath.Join(home, ".local/bin/tyler-vault-mcp")
 		clients[i].Desired["args"] = []string{id}
 	}
-	manifest := map[string]any{"version": 1, "name": "tyler_vault", "clients": clients}
-	file, err := os.CreateTemp("", "tyler-vault-pair-*.json")
-	if err != nil {
-		return errors.New("Could not create a private pairing file.")
-	}
-	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(manifest)
-	if closeErr := file.Close(); err != nil || closeErr != nil {
-		return errors.New("Could not save the pairing file.")
-	}
 	stateDir := filepath.Join(state, "tyler-browser/vault-registrations")
-	for _, phase := range []string{"--prepare", "--apply", "--check"} {
-		if _, err := run("tyler-vault-configure", "--manifest", file.Name(), "--state-directory", stateDir, phase); err != nil {
-			if phase == "--prepare" {
-				return errors.New("Pairing stopped before changing client files. Check for conflicting tyler_vault entries or unreadable configurations.")
-			}
-			return errors.New("Could not verify all three configurations. Some entries may have changed. Check client settings and run pairing again.")
-		}
-	}
-	return nil
+	return applyManifest(run, "tyler_vault", stateDir, clients)
 }
 
 var errCanceled = errors.New("pairing canceled")
 
 func main() {
-	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: tyler-vault-pair")
-		os.Exit(2)
+	run := func(name string, args ...string) ([]byte, error) { return exec.Command(name, args...).Output() }
+	if len(os.Args) > 1 {
+		fs := flag.NewFlagSet("tyler-vault-pair", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		clientFlag := fs.String("client", "", "Client to pair: pi, omp, codex, cursor, or agy")
+		profileFlag := fs.String("profile", "automation-personal", "Target profile: automation-personal, automation-work, personal, or work")
+		regFlag := fs.String("registration", "", "Public 43-character Agent Vault registration ID")
+		usage := "Usage: tyler-vault-pair [--client <pi|omp|codex|cursor|agy> --profile <automation-personal|automation-work> --registration <id>]"
+		if err := fs.Parse(os.Args[1:]); err != nil || fs.NArg() != 0 || *clientFlag == "" || *regFlag == "" {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		msg, err := pairSingle(run, *clientFlag, *profileFlag, *regFlag)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		fmt.Println(msg)
+		return
 	}
-	err := pair(func(name string, args ...string) ([]byte, error) { return exec.Command(name, args...).Output() })
+	err := pair(run)
 	if err == errCanceled {
 		return
 	}

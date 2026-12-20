@@ -47,12 +47,18 @@ let
     name = "tyler-vault-mcp";
     runtimeInputs = [ (import ../desktop/tyler-task-window.nix { inherit pkgs; }) ];
     text = ''
-      if [[ $# != 1 || ! "$1" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+      if [[ $# == 1 && "$1" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+        profile="automation-personal"
+        reg="$1"
+      elif [[ $# == 3 && "$1" == "--profile" && ("$2" == "automation-personal" || "$2" == "automation-work") && "$3" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+        profile="$2"
+        reg="$3"
+      else
         echo "Pair this client with tyler-vault-pair first." >&2
         exit 2
       fi
-      exec ${tylerPkg}/bin/tyler-mcp --profile automation-personal \
-        --registration "$1" --auto-spawn --background
+      exec ${tylerPkg}/bin/tyler-mcp --profile "$profile" \
+        --registration "$reg" --auto-spawn --background
     '';
   };
 
@@ -97,6 +103,36 @@ let
     name = "tyler-browser-skill";
     path = ./tyler-browser;
   };
+
+  piTylerVaultExtension =
+    if isLinux then
+      pkgs.runCommand "pi-tyler-vault-extension" { } ''
+        cp -r ${./pi-extensions/tyler-vault} "$out"
+        chmod -R u+w "$out"
+        cp ${./tyler-vault-ext/vault-core.ts} "$out/vault-core.ts"
+        chmod u+w "$out/vault-core.ts"
+        substituteInPlace "$out/index.ts" \
+          --replace-fail "../../tyler-vault-ext/vault-core.ts" "./vault-core.ts"
+        substituteInPlace "$out/vault-core.ts" \
+          --replace-fail "__TYLER_VAULT_CTL_BIN__" "${tylerPkg}/bin/tyler-vault-ctl"
+      ''
+    else
+      null;
+
+  ompTylerVaultExtension =
+    if isLinux then
+      pkgs.runCommand "omp-tyler-vault-extension" { } ''
+        cp -r ${./omp-extensions/tyler-vault} "$out"
+        chmod -R u+w "$out"
+        cp ${./tyler-vault-ext/vault-core.ts} "$out/vault-core.ts"
+        chmod u+w "$out/vault-core.ts"
+        substituteInPlace "$out/index.ts" \
+          --replace-fail "../../tyler-vault-ext/vault-core.ts" "./vault-core.ts"
+        substituteInPlace "$out/vault-core.ts" \
+          --replace-fail "__TYLER_VAULT_CTL_BIN__" "${tylerPkg}/bin/tyler-vault-ctl"
+      ''
+    else
+      null;
 
   python = pkgs.python3.withPackages (ps: [
     ps.tomlkit
@@ -186,6 +222,8 @@ in
         source = skillSource;
         force = true;
       };
+      ".pi/agent/extensions/tyler-vault".source = piTylerVaultExtension;
+      ".omp/agent/extensions/tyler-vault".source = ompTylerVaultExtension;
       ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
     }
     // lib.optionalAttrs enablePairing {

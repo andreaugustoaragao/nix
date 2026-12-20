@@ -1253,6 +1253,7 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/gpg-unlock/gpg-unlock.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tyler-vault/tyler-vault.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/web-and-docs.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/subagent/subagent.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/work-plan/work-plan.test.ts
@@ -1393,6 +1394,18 @@
               }
               ''
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/gpg-unlock/gpg-unlock.test.ts
+                touch "$out"
+              '';
+          tyler-vault-ext =
+            pkgs.runCommand "check-tyler-vault-ext"
+              {
+                nativeBuildInputs = [
+                  pkgs.nodejs_26
+                ];
+              }
+              ''
+                node --experimental-strip-types --test ${self.outPath}/home/cli/tyler-vault-ext/vault-core.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/tyler-vault/tyler-vault.test.ts
                 touch "$out"
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;

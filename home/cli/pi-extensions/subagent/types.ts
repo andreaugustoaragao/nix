@@ -19,6 +19,8 @@ export const EXCLUDED_CHILD_TOOLS = [
 	"work_plan",
 	"elevate",
 	"gpg_unlock",
+	"tyler_vault_status",
+	"tyler_vault_action",
 	"ask_user",
 	"session_search",
 ] as const;

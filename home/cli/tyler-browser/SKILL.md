@@ -22,7 +22,20 @@ Use the separate `tyler_vault` server for supported personal tasks when paired. 
 
 ### Pairing on the workstation
 
-The owner runs `tyler --profile automation-personal`, opens `:agent-vault` and creates or unlocks the vault. Under **Agents** register Codex, Pi and OMP separately. Keep track of the public ID shown after `--registration` for each. Run `tyler-vault-pair` and match the three IDs in its desktop dialog. Restart the clients to load the new server. This connects trusted host applications running under the same OS user. It does not sandbox them or grant access to an item. Configure permissions only in Tyler.
+Run `tyler-vault-pair` with no arguments for the interactive GUI dialog, or pair any single client non-interactively (including `agy` and `cursor`, for either `automation-personal` or `automation-work`):
+
+```bash
+tyler-vault-pair --client <pi|omp|codex|cursor|agy> --profile <automation-personal|automation-work> --registration <43-char-id>
+```
+
+The owner creates or unlocks the vault and enrolls each client separately (via `:agent-vault`, `/tyler-vault`, or `tyler-vault-ctl`). Personal pairings register as `tyler_vault`; work pairings register as `tyler_vault_work`. Restart the paired client to load the new server. This connects trusted host applications running under the same OS user; it does not sandbox them or grant access to any item.
+
+## Agent-Driven Agent Vault Management
+
+Both `automation-work` and `automation-personal` support host-side vault management over Tyler's dedicated `0600` `vault-admin.sock` (`tyler-vault-ctl`, never exposed to `--private`, `--dev`, `--temp`, or sandboxed agents).
+
+- **Pi & OMP**: use the `tyler_vault_status` and `tyler_vault_action` tools or the `/tyler-vault` slash command. Secrets (master password, login passwords, TOTP seeds) and approvals are collected in native masked TUI overlays (`•` only, buffers zeroed on submit/cancel/dispose). Enrolling an agent offers immediate auto-pairing via `tyler-vault-pair`.
+- **Codex, Cursor, and `agy`**: use the unregistered host `tyler` MCP `"vault"` tools (`vault_status`, `vault_list`, `vault_prompt_action`, `vault_pair_client`). Never pass secret keys (`password`, `passphrase`, `totp`, `secret`, `token`, `api_key`, `key`, `recovery_key`, `proof`) in tool arguments — secrets and confirmations are collected via masked `zenity` dialogs (or `:agent-vault` fallback).
 
 ### Personal Immich sign-in
 
@@ -46,7 +59,7 @@ Use the paired **tyler_vault** connection for Immich sign-in. Start at `https://
 The registered `tyler` MCP server exposes only **2 compact tools (~450 tokens)**:
 
 1. **`tyler_help`** (zero browser startup):
-   - `{}` or `{"category": "session|nav|interact|inspect|qa|network|media"}` -> compact catalog of all 49 tools.
+   - `{}` or `{"category": "session|nav|interact|inspect|qa|network|media|vault"}` -> compact catalog of all 57 tools (`vault` is excluded from registered `--registration` connections).
    - `{"tool": "<name>"}` -> exact JSON `inputSchema` for any single tool.
 2. **`tyler_call`** (`{"tool": "<name>", "arguments": {...}}`):
    - For isolated QA, use a fresh session.

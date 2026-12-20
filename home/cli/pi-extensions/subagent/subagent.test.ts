@@ -950,6 +950,8 @@ test("guardrail: every Pi extension tool using TUI overlays or widgets is listed
 		"gpg_unlock",
 		"session_search",
 		"subagent",
+		"tyler_vault_action",
+		"tyler_vault_status",
 		"work_plan",
 	]);
 });

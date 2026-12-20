@@ -183,3 +183,79 @@ func TestFailClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestPairSingle(t *testing.T) {
+	home, _ := fixture(t)
+	cases := []struct {
+		name, client, profile, wantName, wantKind, wantRel, wantState string
+		wantArgs                                                      []any
+	}{
+		{"agy-personal", "agy", "automation-personal", "tyler_vault", "antigravity", ".gemini/config/mcp_config.json", "tyler-browser/vault-registrations", []any{ids[0]}},
+		{"cursor-work", "cursor", "work", "tyler_vault_work", "cursor", ".cursor/mcp.json", "tyler-browser/vault-registrations-work", []any{"--profile", "automation-work", ids[1]}},
+		{"pi-work", "pi", "automation-work", "tyler_vault_work", "pi", ".pi/agent/mcp.json", "tyler-browser/vault-registrations-work", []any{"--profile", "automation-work", ids[2]}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var phases []string
+			regID := tc.wantArgs[len(tc.wantArgs)-1].(string)
+			msg, err := pairSingle(func(name string, args ...string) ([]byte, error) {
+				if name != "tyler-vault-configure" {
+					t.Fatalf("unexpected binary %s", name)
+				}
+				if args[3] != filepath.Join(home, "state", tc.wantState) {
+					t.Fatalf("unexpected state dir: %s", args[3])
+				}
+				phases = append(phases, args[4])
+				data, err := os.ReadFile(args[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m struct {
+					Name    string
+					Clients []struct {
+						Kind, Target string
+						Desired      map[string]any
+					}
+				}
+				if err := json.Unmarshal(data, &m); err != nil {
+					t.Fatal(err)
+				}
+				if m.Name != tc.wantName || len(m.Clients) != 1 {
+					t.Fatalf("bad manifest: %+v", m)
+				}
+				c := m.Clients[0]
+				if c.Kind != tc.wantKind || c.Target != filepath.Join(home, tc.wantRel) {
+					t.Fatalf("bad client mapping: %+v", c)
+				}
+				if c.Desired["command"] != filepath.Join(home, ".local/bin/tyler-vault-mcp") || !reflect.DeepEqual(c.Desired["args"], tc.wantArgs) {
+					t.Fatalf("bad desired args: %+v", c.Desired)
+				}
+				return nil, nil
+			}, tc.client, tc.profile, regID)
+			if err != nil || !slices.Equal(phases, []string{"--prepare", "--apply", "--check"}) {
+				t.Fatalf("pairSingle failed: err=%v phases=%v", err, phases)
+			}
+			if !strings.Contains(msg, tc.wantName) || strings.Contains(msg, regID) {
+				t.Fatalf("unexpected summary message: %q", msg)
+			}
+		})
+	}
+}
+
+func TestPairSingleRejectsInvalid(t *testing.T) {
+	fixture(t)
+	noop := func(string, ...string) ([]byte, error) {
+		t.Fatal("must not call configure")
+		return nil, nil
+	}
+	for _, tc := range []struct{ client, profile, reg string }{
+		{"vscode", "personal", ids[0]},
+		{"agy", "private", ids[0]},
+		{"agy", "personal", "short"},
+		{"agy", "personal", strings.Repeat("Z", 43)},
+	} {
+		if _, err := pairSingle(noop, tc.client, tc.profile, tc.reg); err == nil {
+			t.Fatalf("expected error for %+v", tc)
+		}
+	}
+}
