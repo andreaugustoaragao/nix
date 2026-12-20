@@ -32,6 +32,7 @@ registerHooks({
 });
 
 const { default: codeSearchExt } = await import("./code-search.ts");
+const { Value } = await import("typebox/value");
 const { default: codeSummaryExt } = await import("./code-summary.ts");
 const { default: astGrepExt } = await import("../ast-grep-extension.ts");
 const { default: astEditExt } = await import("../ast-edit-extension.ts");
@@ -216,4 +217,119 @@ test("pi-rewrite-extension fast-path handles compound segments and skips pipelin
 	};
 	await handlers[0]!(top);
 	assert.equal(top.input.command, "cd /tmp && pi-rs go test ./...");
+});
+
+test("code_search supports Tier 1 & Tier 2 options and populates new structuredContent fields", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-rs-search-t12-"));
+	try {
+		mkdirSync(join(dir, "src"));
+		mkdirSync(join(dir, "tests"));
+		writeFileSync(
+			join(dir, "src", "mod.ts"),
+			[
+				"// comment mentioning widget",
+				"export function widget(x: number) {",
+				"  const helper = x + 1;",
+				"  return helper;",
+				"}",
+				"export function caller() {",
+				"  return widget(41);",
+				"}",
+			].join("\n") + "\n",
+		);
+		writeFileSync(join(dir, "tests", "mod.test.ts"), "export const t = widget(1);\n");
+		writeFileSync(join(dir, "Cargo.lock"), "widget\n");
+		const ctx = { cwd: dir } as any;
+		const searchTool = collectTool(codeSearchExt);
+
+		// 1. Default sort=relevance puts src/mod.ts before tests/ and Cargo.lock, and populates column/hint/skippedOversized/binaryFilesSkipped
+		const relRes = await searchTool.execute(
+			"t1",
+			{ pattern: "widget", paths: ["."], types: ["ts", "!md"], word: true },
+			undefined,
+			undefined,
+			ctx,
+		);
+		assert.notEqual((relRes as any).isError, true);
+		const relSc = relRes.structuredContent as any;
+		assert.equal(relSc.files[0], "./src/mod.ts");
+		assert.equal(relSc.hint, null);
+		assert.equal(relSc.skippedOversized, 0);
+		assert.equal(relSc.binaryFilesSkipped, 0);
+		assert.ok(relSc.matches[0].column >= 1);
+
+		// 2. definitions_only + scope_context + must_also_match
+		const defRes = await searchTool.execute(
+			"t2",
+			{
+				pattern: "widget",
+				paths: ["."],
+				definitions_only: true,
+				scope_context: true,
+				must_also_match: ["helper"],
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		const defSc = defRes.structuredContent as any;
+		assert.equal(defSc.totalMatches, 1);
+		assert.equal(defSc.matches[0].line, 2);
+		assert.equal(defSc.matches[0].kind, "definition");
+		assert.ok(Array.isArray(defSc.matches[0].scope));
+
+		// 3. exclude_comments + scope_context on inner line
+		const excRes = await searchTool.execute(
+			"t3",
+			{
+				pattern: "helper",
+				paths: ["src/mod.ts"],
+				exclude_comments: true,
+				scope_context: true,
+			},
+			undefined,
+			undefined,
+			ctx,
+		);
+		const excSc = excRes.structuredContent as any;
+		assert.equal(excSc.totalMatches, 2);
+		assert.equal(excSc.matches[0].kind, "code");
+		assert.equal(excSc.matches[0].scope[0].line, 2);
+
+		// 4. zero-match diagnostic hint for ignore_case
+		const hintRes = await searchTool.execute(
+			"t4",
+			{ pattern: "WIDGET", paths: ["src/mod.ts"] },
+			undefined,
+			undefined,
+			ctx,
+		);
+		const hintSc = hintRes.structuredContent as any;
+		assert.equal(hintSc.totalMatches, 0);
+		assert.match(hintSc.hint, /ignore_case: true/);
+
+		// 5. hyphen-prefixed patterns ("->" and "--no-hash") + outputSchema Value.Check
+		writeFileSync(
+			join(dir, "src", "flags.ts"),
+			"export const arrow = (x: number) => x + 1; // x -> y\nexport const opt = \"--no-hash\";\n",
+		);
+		for (const pat of ["->", "--no-hash"]) {
+			const hyRes = await searchTool.execute(
+				`hy-${pat}`,
+				{ pattern: pat, paths: ["src/flags.ts"] },
+				undefined,
+				undefined,
+				ctx,
+			);
+			assert.notEqual((hyRes as any).isError, true, `pattern=${pat}`);
+			assert.equal((hyRes.structuredContent as any).totalMatches, 1, `pattern=${pat}`);
+			assert.equal(
+				Value.Check(searchTool.outputSchema!, hyRes.structuredContent),
+				true,
+				`outputSchema Value.Check failed for ${pat}`,
+			);
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

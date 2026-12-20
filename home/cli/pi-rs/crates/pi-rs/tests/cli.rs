@@ -1057,3 +1057,627 @@ fn grep_json_skips_tee_when_only_line_width_is_clipped() {
         "grep --json must not write tee files on line-width clipping"
     );
 }
+
+#[test]
+fn grep_hunk_separators_windowing_and_column() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (1..=12)
+        .map(|i| {
+            if i == 2 {
+                "αβγ target_one".to_string()
+            } else if i == 11 {
+                format!("{}target_two{}", "a".repeat(120), "b".repeat(120))
+            } else {
+                format!("filler_{i}")
+            }
+        })
+        .collect();
+    fs::write(tmp.path().join("sample.txt"), lines.join("\n") + "\n").unwrap();
+
+    // Zero context: no `--` separator
+    let zero_ctx = stdout(
+        pi(tmp.path())
+            .args(["grep", "-e", "target_", "-p", "sample.txt"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!zero_ctx.contains("--\n"), "zero_ctx={zero_ctx}");
+
+    // With context: `--` separator between non-contiguous hunks + centered windowing + 1-based char column
+    let out = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "target_",
+                "-p",
+                "sample.txt",
+                "-C",
+                "1",
+                "--max-columns",
+                "40",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let content = val["content"].as_str().unwrap();
+    assert!(content.contains("--\n"), "expected hunk separator: {content}");
+    let matches = val["details"]["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    // "αβγ " is 4 chars, so target_one starts at 1-based char column 5
+    assert_eq!(matches[0]["column"], 5);
+    // Second match text in details is windowed around target_two
+    let m2_text = matches[1]["text"].as_str().unwrap();
+    assert!(m2_text.contains("target_two"), "m2_text={m2_text}");
+    assert!(m2_text.chars().count() <= 40);
+}
+
+#[test]
+fn grep_smart_case_word_types_and_must_also_match() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("app.ts"),
+        "export const FooBar = 1;\nexport const foo = 2;\n// marker_a\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("other.py"),
+        "FooBar = 1\nfoobar = 2\n",
+    )
+    .unwrap();
+    fs::write(tmp.path().join("readme.md"), "foo\n").unwrap();
+
+    // smart_case: lowercase pattern matches case-insensitively; uppercase matches case-sensitively
+    let sc_lower = stdout(
+        pi(tmp.path())
+            .args(["grep", "--json", "-S", "-e", "foobar", "-p", "."])
+            .output()
+            .unwrap(),
+    );
+    let sc_lower_v: serde_json::Value = serde_json::from_str(&sc_lower).unwrap();
+    assert_eq!(sc_lower_v["details"]["totalMatches"], 3);
+
+    let sc_upper = stdout(
+        pi(tmp.path())
+            .args(["grep", "--json", "-S", "-e", "FooBar", "-p", "."])
+            .output()
+            .unwrap(),
+    );
+    let sc_upper_v: serde_json::Value = serde_json::from_str(&sc_upper).unwrap();
+    assert_eq!(sc_upper_v["details"]["totalMatches"], 2);
+
+    // word + type alias + must_also_match
+    let wt = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "-w",
+                "-t",
+                "typescript",
+                "-e",
+                "foo",
+                "--must-also-match",
+                "marker_a",
+                "-p",
+                ".",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let wt_v: serde_json::Value = serde_json::from_str(&wt).unwrap();
+    assert_eq!(wt_v["details"]["totalMatches"], 1);
+    assert_eq!(wt_v["details"]["files"][0], "./app.ts");
+}
+
+#[test]
+fn grep_oversized_binary_and_zero_match_hints() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("big.txt"), "needle ".repeat(200)).unwrap();
+    fs::write(tmp.path().join("bin.dat"), b"needle\x00\x01\x02").unwrap();
+    fs::write(tmp.path().join("case.txt"), "UpperNeedle\n").unwrap();
+    fs::write(tmp.path().join(".hidden.txt"), "HiddenNeedle\n").unwrap();
+
+    // max-filesize skips big.txt, binary_detection skips bin.dat
+    let out = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--max-filesize",
+                "100",
+                "-e",
+                "needle",
+                "-p",
+                ".",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(val["details"]["totalMatches"], 0);
+    assert_eq!(val["details"]["skippedOversized"], 1);
+    assert_eq!(val["details"]["binaryFilesSkipped"], 1);
+    assert!(
+        val["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("ignore_case: true")
+    );
+
+    // Hidden probe
+    let hidden_out = stdout(
+        pi(tmp.path())
+            .args(["grep", "--json", "-e", "HiddenNeedle", "-p", "."])
+            .output()
+            .unwrap(),
+    );
+    let hidden_v: serde_json::Value = serde_json::from_str(&hidden_out).unwrap();
+    assert!(
+        hidden_v["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("hidden: true")
+    );
+}
+
+#[test]
+fn grep_relevance_sort_and_lossless_json_budget_pagination() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("src")).unwrap();
+    fs::create_dir_all(tmp.path().join("tests")).unwrap();
+    fs::write(tmp.path().join("Cargo.lock"), "widget_sym\n").unwrap();
+    fs::write(tmp.path().join("tests/widget_test.rs"), "fn t() { widget_sym(); }\n").unwrap();
+    fs::write(tmp.path().join("src/caller.rs"), "fn c() { widget_sym(); }\n").unwrap();
+    fs::write(tmp.path().join("src/def.rs"), "pub fn widget_sym() {}\n").unwrap();
+
+    let rel = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--sort",
+                "relevance",
+                "-e",
+                "widget_sym",
+                "-p",
+                ".",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let rel_v: serde_json::Value = serde_json::from_str(&rel).unwrap();
+    let files: Vec<&str> = rel_v["details"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            "./src/def.rs",
+            "./src/caller.rs",
+            "./tests/widget_test.rs",
+            "./Cargo.lock"
+        ]
+    );
+
+    // Lossless JSON byte-budget pagination
+    let many_lines: String = (1..=40)
+        .map(|i| format!("let item_{i:02} = \"paginated_token_{i:02}_padding_padding\";\n"))
+        .collect();
+    fs::write(tmp.path().join("many.rs"), many_lines).unwrap();
+
+    let page1 = stdout(
+        pi(tmp.path())
+            .args([
+                "--max-output-bytes",
+                "600",
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "paginated_token_",
+                "-p",
+                "many.rs",
+                "-B",
+                "0",
+                "-A",
+                "0",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let p1: serde_json::Value = serde_json::from_str(&page1).unwrap();
+    assert_eq!(p1["details"]["truncated"], true);
+    assert_eq!(p1["details"]["limitReached"], true);
+    assert!(p1["details"]["recoveryPath"].is_null());
+    let k1 = p1["details"]["matchCount"].as_u64().unwrap();
+    assert!(k1 > 0 && k1 < 40);
+    assert_eq!(p1["details"]["matches"].as_array().unwrap().len(), k1 as usize);
+
+    let page2 = stdout(
+        pi(tmp.path())
+            .args([
+                "--max-output-bytes",
+                "600",
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "paginated_token_",
+                "-p",
+                "many.rs",
+                "-B",
+                "0",
+                "-A",
+                "0",
+                "--skip",
+                &k1.to_string(),
+            ])
+            .output()
+            .unwrap(),
+    );
+    let p2: serde_json::Value = serde_json::from_str(&page2).unwrap();
+    let first_p2_line = p2["details"]["matches"][0]["line"].as_u64().unwrap();
+    assert_eq!(first_p2_line, k1 + 1);
+}
+
+#[test]
+fn grep_ast_exclude_comments_definitions_only_and_scope_context() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("lib.rs"),
+        "\
+pub mod api {
+    // comment mentioning compute
+    pub fn compute(x: i32) -> i32 {
+        let val = x + 1;
+        val
+    }
+    pub fn caller() -> i32 {
+        compute(41)
+    }
+}
+",
+    )
+    .unwrap();
+
+    // --exclude-comments keeps definition + call, preserves context
+    let no_cmt = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--exclude-comments",
+                "-C",
+                "1",
+                "-e",
+                "compute",
+                "-p",
+                "lib.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let no_cmt_v: serde_json::Value = serde_json::from_str(&no_cmt).unwrap();
+    assert_eq!(no_cmt_v["details"]["totalMatches"], 2);
+    assert!(no_cmt_v["content"].as_str().unwrap().contains("let val = x + 1;"));
+
+    // --definitions-only keeps only line 3
+    let defs = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--definitions-only",
+                "-e",
+                "compute",
+                "-p",
+                "lib.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let defs_v: serde_json::Value = serde_json::from_str(&defs).unwrap();
+    assert_eq!(defs_v["details"]["totalMatches"], 1);
+    assert_eq!(defs_v["details"]["matches"][0]["line"], 3);
+    assert_eq!(defs_v["details"]["matches"][0]["kind"], "definition");
+
+    // --scope-context emits `⋮` and populates `scope` in JSON
+    let scoped = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--scope-context",
+                "-e",
+                "val",
+                "-p",
+                "lib.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let scoped_v: serde_json::Value = serde_json::from_str(&scoped).unwrap();
+    let content = scoped_v["content"].as_str().unwrap();
+    assert!(content.contains("pub mod api {"), "content={content}");
+    assert!(content.contains("pub fn compute("), "content={content}");
+    assert!(content.contains("⋮\n"), "content={content}");
+    let first_match = &scoped_v["details"]["matches"][0];
+    assert_eq!(first_match["kind"], "code");
+    assert_eq!(first_match["scope"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn grep_same_line_multi_span_zero_match_hint_suppression_and_multiline_alignment() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(
+        tmp.path().join("multi.rs"),
+        "\
+/* foo */ pub fn foo() {}
+pub fn target() {}
+// only_comment_bar comment_only_baz
+fn caller() {
+    only_comment_bar();
+}
+",
+    )
+    .unwrap();
+
+    // 1. Same-line `/* foo */ pub fn foo() {}` with --exclude-comments and --definitions-only
+    let excl = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--exclude-comments",
+                "-e",
+                "foo",
+                "-p",
+                "multi.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let excl_v: serde_json::Value = serde_json::from_str(&excl).unwrap();
+    assert_eq!(excl_v["details"]["totalMatches"], 1);
+    assert_eq!(excl_v["details"]["matches"][0]["line"], 1);
+    assert_eq!(excl_v["details"]["matches"][0]["kind"], "definition");
+    assert_eq!(excl_v["details"]["matches"][0]["column"], 18);
+
+    let defs = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--definitions-only",
+                "-e",
+                "foo",
+                "-p",
+                "multi.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let defs_v: serde_json::Value = serde_json::from_str(&defs).unwrap();
+    assert_eq!(defs_v["details"]["totalMatches"], 1);
+    assert_eq!(defs_v["details"]["matches"][0]["line"], 1);
+    assert_eq!(defs_v["details"]["matches"][0]["kind"], "definition");
+    assert_eq!(defs_v["details"]["matches"][0]["column"], 18);
+
+    // 2. Zero-match query with --exclude-comments / --definitions-only / --must-also-match
+    // where lowercase pattern exists in comments/calls -> hint must be null
+    for extra_args in [
+        vec!["--exclude-comments", "-e", "comment_only_baz"],
+        vec!["--exclude-comments", "-e", "COMMENT_ONLY_BAZ"],
+        vec!["--definitions-only", "-e", "only_comment_bar"],
+        vec!["--must-also-match", "never_present_marker", "-e", "only_comment_bar"],
+        vec!["--definitions-only", "-e", "ONLY_COMMENT_BAR"],
+        vec!["--must-also-match", "never_present_marker", "-e", "ONLY_COMMENT_BAR"],
+    ] {
+        let mut cmd = pi(tmp.path());
+        cmd.args(["grep", "--json", "--no-hash", "-p", "multi.rs"]);
+        cmd.args(&extra_args);
+        let out = stdout(cmd.output().unwrap());
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["details"]["totalMatches"], 0, "args={extra_args:?}");
+        assert!(
+            v["details"]["hint"].is_null(),
+            "expected null hint for {extra_args:?}, got {}",
+            v["details"]["hint"]
+        );
+    }
+
+    // 3. Multiline pattern (`-e '\npub fn target'`) aligns line, column, and text
+    let ml = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "\\npub fn target",
+                "-p",
+                "multi.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let ml_v: serde_json::Value = serde_json::from_str(&ml).unwrap();
+    assert_eq!(ml_v["details"]["totalMatches"], 1);
+    let m0 = &ml_v["details"]["matches"][0];
+    assert_eq!(m0["line"], 2);
+    assert_eq!(m0["column"], 1);
+    assert_eq!(m0["text"], "pub fn target() {}");
+}
+
+#[test]
+fn grep_hyphen_patterns_anchors_scope_budget_binary_probe_and_eof_context() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Hyphen-prefixed patterns ("->" and "--no-hash")
+    fs::write(
+        tmp.path().join("flags.txt"),
+        "const f = (x) => x -> y;\nconst args = [\"--no-hash\"];\n",
+    )
+    .unwrap();
+    for pat in ["->", "--no-hash"] {
+        let out = stdout(
+            pi(tmp.path())
+                .args(["grep", "--json", "--no-hash", "-e", pat, "-p", "flags.txt"])
+                .output()
+                .unwrap(),
+        );
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["details"]["totalMatches"], 1, "pat={pat}");
+    }
+
+    // 2. $-anchored pattern with --definitions-only / --exclude-comments and ^-anchored --must-also-match
+    fs::write(
+        tmp.path().join("anchors.rs"),
+        "// comment_end\npub fn def_end() {}\ninterior_marker\n",
+    )
+    .unwrap();
+    let dollar_def = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--definitions-only",
+                "-e",
+                "def_end\\(\\) \\{\\}$",
+                "--must-also-match",
+                "^interior_marker$",
+                "-p",
+                "anchors.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let dollar_def_v: serde_json::Value = serde_json::from_str(&dollar_def).unwrap();
+    assert_eq!(dollar_def_v["details"]["totalMatches"], 1);
+    assert_eq!(dollar_def_v["details"]["matches"][0]["kind"], "definition");
+
+    let dollar_cmt = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--exclude-comments",
+                "-e",
+                "comment_end$",
+                "-p",
+                "anchors.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let dollar_cmt_v: serde_json::Value = serde_json::from_str(&dollar_cmt).unwrap();
+    assert_eq!(dollar_cmt_v["details"]["totalMatches"], 0);
+
+    // 3. Post-collation --scope-context + tight --max-output-bytes on multi-span line
+    let mut scoped_src = String::from("pub mod outer {\n    /* sym */ pub fn sym() {}\n");
+    for i in 0..30 {
+        scoped_src.push_str(&format!("    pub fn extra_{i:02}() {{ let sym = {i}; let _ = sym; }}\n"));
+    }
+    scoped_src.push_str("}\n");
+    fs::write(tmp.path().join("scoped.rs"), scoped_src).unwrap();
+    let budget_out = stdout(
+        pi(tmp.path())
+            .args([
+                "--max-output-bytes",
+                "512",
+                "grep",
+                "--json",
+                "--no-hash",
+                "--scope-context",
+                "-e",
+                "sym",
+                "-p",
+                "scoped.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let budget_v: serde_json::Value = serde_json::from_str(&budget_out).unwrap();
+    assert_eq!(budget_v["details"]["truncated"], true);
+    let first = &budget_v["details"]["matches"][0];
+    assert_eq!(first["kind"], "definition");
+    assert_eq!(first["column"], 22);
+    assert_eq!(first["scope"].as_array().unwrap().len(), 1);
+    assert_eq!(first["scope"][0]["line"], 1);
+
+    // 4. >64KB binary file with ASCII header match before \x00 -> zero-match probe returns hint == null
+    let mut bin_data = b"ASCII_HEADER_NEEDLE\n".to_vec();
+    bin_data.resize(70_000, b'a');
+    bin_data.push(0);
+    bin_data.extend_from_slice(b"tail");
+    fs::write(tmp.path().join("large.bin"), bin_data).unwrap();
+    let bin_out = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "-e",
+                "ascii_header_needle",
+                "-p",
+                "large.bin",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let bin_v: serde_json::Value = serde_json::from_str(&bin_out).unwrap();
+    assert_eq!(bin_v["details"]["totalMatches"], 0);
+    assert!(
+        bin_v["details"]["hint"].is_null(),
+        "expected null hint for binary file, got {}",
+        bin_v["details"]["hint"]
+    );
+
+    // 5. recompute_context on newline-terminated file with --exclude-comments -A 2 -> no phantom EOF line
+    fs::write(
+        tmp.path().join("eof.rs"),
+        "// cmt_needle\nfn keep_needle() {}\n",
+    )
+    .unwrap();
+    let eof_out = stdout(
+        pi(tmp.path())
+            .args([
+                "grep",
+                "--json",
+                "--no-hash",
+                "--exclude-comments",
+                "-A",
+                "2",
+                "-e",
+                "needle",
+                "-p",
+                "eof.rs",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let eof_v: serde_json::Value = serde_json::from_str(&eof_out).unwrap();
+    let eof_content = eof_v["content"].as_str().unwrap();
+    assert!(!eof_content.contains(" 3|"), "phantom EOF line in: {eof_content}");
+}

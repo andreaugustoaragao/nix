@@ -41,13 +41,33 @@ const CodeSearchOutputSchema = Type.Object({
     Type.Object({
       path: Type.String(),
       line: Type.Integer(),
+      column: Type.Integer(),
       text: Type.String(),
+      kind: Type.Optional(
+        Type.Union([
+          Type.Literal("definition"),
+          Type.Literal("code"),
+          Type.Literal("comment"),
+          Type.Literal("string"),
+        ]),
+      ),
+      scope: Type.Optional(
+        Type.Array(
+          Type.Object({
+            line: Type.Integer(),
+            text: Type.String(),
+          }),
+        ),
+      ),
     }),
   ),
   limitReached: Type.Boolean(),
   truncated: Type.Boolean(),
   recoveryPath: Type.Union([Type.String(), Type.Null()]),
   missingPaths: Type.Array(Type.String()),
+  hint: Type.Union([Type.String(), Type.Null()]),
+  skippedOversized: Type.Integer(),
+  binaryFilesSkipped: Type.Integer(),
 });
 
 interface CodeSearchDetails {
@@ -59,11 +79,21 @@ interface CodeSearchDetails {
   filesSearched?: number;
   files?: string[];
   fileMatches?: Record<string, number>;
-  matches?: Array<{ path: string; line: number; text: string }>;
+  matches?: Array<{
+    path: string;
+    line: number;
+    column: number;
+    text: string;
+    kind?: "definition" | "code" | "comment" | "string";
+    scope?: Array<{ line: number; text: string }>;
+  }>;
   limitReached?: boolean;
   truncated?: boolean;
   recoveryPath?: string | null;
   missingPaths?: string[];
+  hint?: string | null;
+  skippedOversized?: number;
+  binaryFilesSkipped?: number;
   error?: string;
 }
 
@@ -78,12 +108,14 @@ export default function (pi: ExtensionAPI) {
     label: "Code Search",
     description:
       "Fast parallel regex or literal search across files/directories via pi-rs (ripgrep-backed). " +
-      "Skips `.git/` and respects `.gitignore` by default. Supports include/exclude globs (`globs`), " +
-      "literal matching (`fixed_strings`), and compact filename-only counts (`files_only`). " +
-      "Matches render as `*LINE|TEXT`, context as ` LINE|TEXT`, grouped under `# path`.",
-    promptSnippet: "Fast parallel regex/literal code search with glob filters and pagination",
+      "Skips `.git/` and respects `.gitignore` by default. Supports glob/type filters (`globs`, `types`), " +
+      "literal matching (`fixed_strings`), `smart_case`/`word`, relevance sorting (`sort`), boolean file " +
+      "intersection (`must_also_match`), and tree-sitter AST filtering (`definitions_only`, `exclude_comments`, " +
+      "`scope_context`). Matches render as `*LINE|TEXT`, context as ` LINE|TEXT`, grouped under `# path`.",
+    promptSnippet: "Fast parallel regex/literal/AST-aware code search with ranking, filters, and pagination",
     promptGuidelines: [
-      "Use code_search for repository text/regex searches (with globs, fixed_strings, or files_only) instead of shelling out to grep or rg via bash.",
+      "Use code_search for repository text/regex searches (with globs, types, fixed_strings, definitions_only, exclude_comments, scope_context, or files_only) instead of shelling out to grep or rg via bash.",
+      "For structural AST metavariable queries (matching syntax trees with $VAR / $$$ wildcards), load ast_grep via tool_search.",
     ],
     annotations: {
       readOnlyHint: true,
@@ -103,6 +135,12 @@ export default function (pi: ExtensionAPI) {
             "Optional include/exclude glob filters (prefix `!` to exclude, e.g. `['*.ts', '!*.test.ts']`).",
         }),
       ),
+      types: Type.Optional(
+        Type.Array(Type.String(), {
+          description:
+            "Optional file type filters (prefix `!` to exclude; canonical names like `ts`, `rust`, `go`, `py`, `nix`).",
+        }),
+      ),
       fixed_strings: Type.Optional(
         Type.Boolean({ description: "Match `pattern` literally without regex parsing (default false)." }),
       ),
@@ -111,6 +149,12 @@ export default function (pi: ExtensionAPI) {
       ),
       ignore_case: Type.Optional(
         Type.Boolean({ description: "Case-insensitive matching (default false)." }),
+      ),
+      smart_case: Type.Optional(
+        Type.Boolean({ description: "Case-insensitive unless pattern has uppercase (default false)." }),
+      ),
+      word: Type.Optional(
+        Type.Boolean({ description: "Match whole words only (default false)." }),
       ),
       hidden: Type.Optional(
         Type.Boolean({ description: "Include hidden dotfiles/directories; `.git` is always skipped (default false)." }),
@@ -152,6 +196,25 @@ export default function (pi: ExtensionAPI) {
           maximum: 1000,
         }),
       ),
+      sort: Type.Optional(
+        Type.Union([Type.Literal("relevance"), Type.Literal("mtime"), Type.Literal("path")], {
+          description: "File ordering mode: `relevance` (default), `mtime`, or `path`.",
+        }),
+      ),
+      must_also_match: Type.Optional(
+        Type.Array(Type.String(), {
+          description: "Additional regex patterns that must also match somewhere in the same file.",
+        }),
+      ),
+      scope_context: Type.Optional(
+        Type.Boolean({ description: "Include enclosing AST scope headers above matched lines (default false)." }),
+      ),
+      exclude_comments: Type.Optional(
+        Type.Boolean({ description: "Exclude matches inside comments via tree-sitter AST (default false)." }),
+      ),
+      definitions_only: Type.Optional(
+        Type.Boolean({ description: "Keep only matches on symbol definitions via tree-sitter AST (default false)." }),
+      ),
     }),
     outputSchema: CodeSearchOutputSchema,
     renderCall(args, theme) {
@@ -159,7 +222,16 @@ export default function (pi: ExtensionAPI) {
       const flags = [
         args.fixed_strings ? "-F" : "",
         args.files_only ? "-l" : "",
+        args.ignore_case ? "-i" : "",
+        args.smart_case ? "-S" : "",
+        args.word ? "-w" : "",
         args.globs?.length ? `globs:${args.globs.join(",")}` : "",
+        args.types?.length ? `types:${args.types.join(",")}` : "",
+        args.sort && args.sort !== "relevance" ? `sort:${args.sort}` : "",
+        args.must_also_match?.length ? `must:${args.must_also_match.length}` : "",
+        args.scope_context ? "--scope-context" : "",
+        args.exclude_comments ? "--exclude-comments" : "",
+        args.definitions_only ? "--definitions-only" : "",
       ].filter(Boolean);
       const suffix = flags.length ? ` ${theme.fg("muted", flags.join(" "))}` : "";
       return new Text(
@@ -178,7 +250,12 @@ export default function (pi: ExtensionAPI) {
       const fileCount = details?.fileCount ?? 0;
       const summary =
         totalMatches === 0
-          ? theme.fg("dim", `0 matches (${details?.filesSearched ?? 0} files scanned)`)
+          ? theme.fg(
+              "dim",
+              details?.hint
+                ? `${details.hint} (${details.filesSearched ?? 0} files scanned)`
+                : `0 matches (${details?.filesSearched ?? 0} files scanned)`,
+            )
           : theme.fg(
               "success",
               `${matchCount}${totalMatches > matchCount ? `/${totalMatches}` : ""} match${totalMatches === 1 ? "" : "es"} in ${fileCount} file${fileCount === 1 ? "" : "s"}`,
@@ -189,14 +266,19 @@ export default function (pi: ExtensionAPI) {
     },
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      const args: string[] = ["grep", "--json", "--no-hash", "-e", params.pattern];
-      for (const p of params.paths) args.push("-p", normalizePath(p));
+      const args: string[] = ["grep", "--json", "--no-hash", `--pattern=${params.pattern}`];
+      for (const p of params.paths) args.push(`--path=${normalizePath(p)}`);
       if (params.globs) {
-        for (const g of params.globs) args.push("-g", g);
+        for (const g of params.globs) args.push(`--glob=${g}`);
+      }
+      if (params.types) {
+        for (const t of params.types) args.push(`--type=${t}`);
       }
       if (params.fixed_strings) args.push("-F");
       if (params.files_only) args.push("-l");
       if (params.ignore_case) args.push("-i");
+      if (params.smart_case) args.push("-S");
+      if (params.word) args.push("-w");
       if (params.hidden) args.push("--hidden");
       if (params.no_gitignore) args.push("--no-gitignore");
       if (!params.files_only) {
@@ -206,6 +288,13 @@ export default function (pi: ExtensionAPI) {
       if (params.limit !== undefined) args.push("--limit", String(params.limit));
       if (params.skip !== undefined) args.push("--skip", String(params.skip));
       if (params.per_file_cap !== undefined) args.push("--per-file-cap", String(params.per_file_cap));
+      args.push("--sort", params.sort ?? "relevance");
+      if (params.must_also_match) {
+        for (const m of params.must_also_match) args.push(`--must-also-match=${m}`);
+      }
+      if (params.scope_context) args.push("--scope-context");
+      if (params.exclude_comments) args.push("--exclude-comments");
+      if (params.definitions_only) args.push("--definitions-only");
 
       let stdout: string;
       try {
@@ -218,7 +307,9 @@ export default function (pi: ExtensionAPI) {
         stdout = res.stdout;
       } catch (err: unknown) {
         signal?.throwIfAborted();
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg =
+          (err as { stderr?: string })?.stderr?.trim() ||
+          (err instanceof Error ? err.message : String(err));
         return {
           content: [{ type: "text", text: `code_search failed: ${msg}` }],
           isError: true,
