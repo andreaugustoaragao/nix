@@ -33,20 +33,21 @@ function instantiateProvider(mod: unknown, exportName: string): SearchProvider {
 }
 
 const PROVIDER_ENV_VARS = [
-	"ANTHROPIC_API_KEY",
+	"SEARXNG_ENDPOINT",
+	"BRAVE_API_KEY",
 	"TAVILY_API_KEY",
+	"KAGI_API_KEY",
+	"EXA_API_KEY",
+	"JINA_API_KEY",
+	"SYNTHETIC_API_KEY",
+	"SYNTHETIC_KEY",
 	"PERPLEXITY_API_KEY",
 	"PERPLEXITY_COOKIES",
-	"BRAVE_API_KEY",
-	"JINA_API_KEY",
+	"ANTHROPIC_API_KEY",
 	"KIMI_API_KEY",
 	"MOONSHOT_API_KEY",
 	"ZAI_API_KEY",
 	"GLM_API_KEY",
-	"KAGI_API_KEY",
-	"SYNTHETIC_API_KEY",
-	"SYNTHETIC_KEY",
-	"SEARXNG_ENDPOINT",
 ] as const;
 
 /** Cheap startup check: true iff at least one search provider env var is set. */
@@ -116,9 +117,22 @@ const PROVIDER_META: Partial<Record<SearchProviderId, ProviderMeta>> = {
 		label: "SearXNG",
 		load: async () => instantiateProvider(await import("./providers/searxng"), "SearXNGProvider"),
 	},
+	exa: {
+		id: "exa",
+		label: "Exa",
+		load: async () => instantiateProvider(await import("./providers/exa"), "ExaProvider"),
+	},
+	duckduckgo: {
+		id: "duckduckgo",
+		label: "DuckDuckGo",
+		load: async () => instantiateProvider(await import("./providers/duckduckgo"), "DuckDuckGoProvider"),
+	},
 };
 
 const instanceCache = new Map<SearchProviderId, SearchProvider>();
+// Singleflight map so concurrent tool calls never race jiti's dynamic import()
+// and observe a partially initialized module exports object.
+const pendingLoads = new Map<SearchProviderId, Promise<SearchProvider>>();
 
 /** Cheap, sync metadata accessor — never triggers a provider load. */
 export function getSearchProviderLabel(id: SearchProviderId): string {
@@ -127,31 +141,43 @@ export function getSearchProviderLabel(id: SearchProviderId): string {
 
 /**
  * Resolve and cache a provider instance. First call for a given id loads the
- * underlying module; subsequent calls return the cached singleton.
+ * underlying module; subsequent or concurrent calls share the same promise/singleton.
  */
 export async function getSearchProvider(id: SearchProviderId): Promise<SearchProvider> {
 	const cached = instanceCache.get(id);
 	if (cached) return cached;
+	const pending = pendingLoads.get(id);
+	if (pending) return pending;
 	const meta = PROVIDER_META[id];
 	if (!meta) {
 		throw new Error(`Unknown search provider: ${id}`);
 	}
-	const provider = await meta.load();
-	instanceCache.set(id, provider);
-	return provider;
+	const loadPromise = meta
+		.load()
+		.then((provider) => {
+			instanceCache.set(id, provider);
+			return provider;
+		})
+		.finally(() => {
+			pendingLoads.delete(id);
+		});
+	pendingLoads.set(id, loadPromise);
+	return loadPromise;
 }
 
 export const SEARCH_PROVIDER_ORDER: SearchProviderId[] = [
-	"anthropic",
-	"tavily",
-	"perplexity",
+	"searxng",
 	"brave",
+	"tavily",
+	"kagi",
+	"exa",
 	"jina",
+	"synthetic",
+	"duckduckgo",
+	"perplexity",
+	"anthropic",
 	"kimi",
 	"zai",
-	"kagi",
-	"synthetic",
-	"searxng",
 ];
 
 /** Preferred provider set via settings (default: auto) */
@@ -164,23 +190,29 @@ export function setPreferredSearchProvider(provider: SearchProviderId | "auto"):
 
 /**
  * Determine which providers are configured and currently available.
- * Each candidate is loaded (and its `isAvailable()` called) only as the chain
- * is walked, so unconfigured providers never pay the load cost.
+ * Honors `PI_WEB_SEARCH_PROVIDER` when `preferredProvider` is `"auto"`.
  */
 export async function resolveProviderChain(
 	preferredProvider: SearchProviderId | "auto" = preferredProvId,
 ): Promise<SearchProvider[]> {
 	const providers: SearchProvider[] = [];
+	const envPreferred = (process.env.PI_WEB_SEARCH_PROVIDER ?? "").trim().toLowerCase();
+	const effectivePreferred: SearchProviderId | "auto" =
+		preferredProvider !== "auto"
+			? preferredProvider
+			: envPreferred && envPreferred in PROVIDER_META
+				? (envPreferred as SearchProviderId)
+				: "auto";
 
-	if (preferredProvider !== "auto") {
-		const provider = await getSearchProvider(preferredProvider);
+	if (effectivePreferred !== "auto") {
+		const provider = await getSearchProvider(effectivePreferred);
 		if (await provider.isAvailable()) {
 			providers.push(provider);
 		}
 	}
 
 	for (const id of SEARCH_PROVIDER_ORDER) {
-		if (id === preferredProvider) continue;
+		if (id === effectivePreferred) continue;
 		const provider = await getSearchProvider(id);
 		if (await provider.isAvailable()) {
 			providers.push(provider);

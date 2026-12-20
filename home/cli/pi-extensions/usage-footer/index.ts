@@ -29,6 +29,7 @@ import {
 import { homedir } from "node:os";
 import { basename, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { detectWorktreeTopologySync, type WorktreeTopology } from "../lib/worktree.ts";
 import {
 	formatHudSessionRight,
 	renderHudCanvas,
@@ -59,24 +60,32 @@ export type FooterMode = "hud" | "text" | "native";
  * Compute the safe column budget for the Kitty HUD image.
  *
  * When `exact` is true (sub-pixel cell dimensions derived from `CSI 14 t`),
- * the PNG matches the terminal's true GPU grid and fills `width` columns flush.
- * Otherwise, integer `CSI 16 t` rounding (up to ±0.5 px per axis on fractional-DPI
- * displays) can make a height-fitted `r=2` image 3–5% wider than `width` columns;
- * reserving that quantization margin prevents right-edge cropping without distorting
- * the aspect ratio.
+ * reserve a small ~2% safety margin because `CSI 14 t` can include pane
+ * padding or leftover sub-cell pixels on fractional-DPI / zoomed terminals,
+ * slightly widening `report.widthPx / termCols` relative to the true Kitty
+ * cell grid. Otherwise, integer `CSI 16 t` rounding (up to ±0.5 px per axis)
+ * can make a height-fitted `r=2` image 4–9% wider than `width` columns;
+ * reserving that quantization margin prevents right-edge cropping without
+ * distorting the aspect ratio.
  */
 export function safeHudColumns(width: number, cell: CellDimensions, exact: boolean): number {
-	if (exact || width < 20) return width;
+	if (width < 20) return width;
+	if (exact) {
+		const exactCols = Math.floor(width * 0.98);
+		return Math.max(12, width >= 40 ? Math.min(width - 2, exactCols) : exactCols);
+	}
 	const w = Math.max(4, cell.widthPx);
 	const h = Math.max(8, cell.heightPx);
 	const worstRatio = ((w - 0.5) / (h + 0.5)) / (w / h);
-	const factor = Math.max(0.94, Math.min(0.96, worstRatio));
+	const factor = Math.max(0.90, Math.min(0.96, worstRatio));
 	return Math.max(12, Math.floor(width * factor));
 }
 
+const WINDOW_PIXEL_SIZE_RE = /\x1b\[4;(\d+);(\d+)t/;
+
 /** Parse a `CSI 14 t` window pixel dimension reply (`ESC [ 4 ; heightPx ; widthPx t`). */
 export function parseWindowPixelSizeReport(data: string): { widthPx: number; heightPx: number } | undefined {
-	const match = data.match(/^\x1b\[4;(\d+);(\d+)t$/);
+	const match = data.match(WINDOW_PIXEL_SIZE_RE);
 	if (!match) return undefined;
 	const heightPx = Number.parseInt(match[1]!, 10);
 	const widthPx = Number.parseInt(match[2]!, 10);
@@ -235,7 +244,9 @@ function formatDetails(
 					.filter(Boolean)
 					.join(" ")
 		: "";
-	lines.push(clean([shortCwd, branch, gitText, session.getSessionName()].filter(Boolean).join(GAP)));
+	const wt = detectWorktreeTopologySync(cwd);
+	const wtTag = wt?.isLinkedWorktree ? `wt:${wt.slug}` : "";
+	lines.push(clean([shortCwd, wtTag, branch, gitText, session.getSessionName()].filter(Boolean).join(GAP)));
 	lines.push(
 		clean(
 			model
@@ -355,6 +366,16 @@ export default function (pi: ExtensionAPI) {
 		return getCapabilities().images === "kitty";
 	}
 
+	let cachedWtCwd = "";
+	let cachedWt: WorktreeTopology | null = null;
+	function getWorktreeForCwd(cwd: string): WorktreeTopology | null {
+		if (cwd !== cachedWtCwd) {
+			cachedWtCwd = cwd;
+			cachedWt = detectWorktreeTopologySync(cwd);
+		}
+		return cachedWt;
+	}
+
 	function buildWorkspaceInfo(
 		width: number,
 		ctx: ExtensionContext,
@@ -362,6 +383,8 @@ export default function (pi: ExtensionAPI) {
 	): WorkspaceInfo {
 		const cwd = ctx.sessionManager.getCwd();
 		const folder = clean(cwd === homedir() ? "~" : basename(cwd) || cwd) || "?";
+		const wt = getWorktreeForCwd(cwd);
+		const worktreeSlug = wt?.isLinkedWorktree ? clean(wt.slug) || undefined : undefined;
 		const branch = clean(data.getGitBranch() ?? "") || undefined;
 		const sessionName = clean(ctx.sessionManager.getSessionName() ?? "") || undefined;
 		const model = ctx.model;
@@ -379,6 +402,7 @@ export default function (pi: ExtensionAPI) {
 		const statusText = activeTool ? clean(activeTool.name) : clean(extensionStatus?.[1] ?? "");
 		return {
 			folder,
+			worktreeSlug,
 			branch,
 			git: gitProbe.get(),
 			sessionName,
@@ -408,7 +432,9 @@ export default function (pi: ExtensionAPI) {
 
 		const rightWidth = visibleWidth(right);
 		const leftBudget = rightWidth ? Math.max(0, width - rightWidth - 2) : width;
-		const folderText = theme.fg("text", fit(ws.folder, Math.min(leftBudget, 32)));
+		const folderPrefix = ws.worktreeSlug ? theme.fg("accent", "wt:") : "";
+		const folderCap = Math.max(1, Math.min(leftBudget, 32) - (ws.worktreeSlug ? 3 : 0));
+		const folderText = folderPrefix + theme.fg("text", fit(ws.folder, folderCap));
 		let left = getCapabilities().hyperlinks ? hyperlink(folderText, pathToFileURL(cwd).href) : folderText;
 		const addLeft = (text: string, separator: string) => {
 			if (text && visibleWidth(left + separator + text) <= leftBudget) left += separator + text;
@@ -505,7 +531,8 @@ export default function (pi: ExtensionAPI) {
 								tui.requestRender();
 							}
 						}
-						return { consume: true };
+						const remaining = input.replace(WINDOW_PIXEL_SIZE_RE, "");
+						return remaining.length === 0 ? { consume: true } : { data: remaining };
 					})
 				: undefined;
 
@@ -547,7 +574,7 @@ export default function (pi: ExtensionAPI) {
 						sessionId,
 						entryCount,
 						model,
-						metrics: measureSession(session, model),
+						metrics: measureSession(session, model, (p, id) => currentCtx.modelRegistry?.find(p, id)?.cost),
 						context: currentCtx.getContextUsage(),
 					};
 				}
@@ -758,12 +785,14 @@ export default function (pi: ExtensionAPI) {
 		const output = event.message.usage?.output ?? 0;
 		const capturedCost = pendingGatewayCost;
 		pendingGatewayCost = 0;
-		const reportedTotal = event.message.usage?.cost?.total ?? 0;
-		if (capturedCost > 0 && reportedTotal === 0) {
+		const reportedCost = event.message.usage?.cost;
+		const reportedTotal = reportedCost?.total ?? 0;
+		if (capturedCost > 0 && !reportedCost?.totalFromProvider) {
 			pi.appendEntry(COST_ENTRY_TYPE, {
 				cost: capturedCost,
-				provider: ctx.model?.provider,
-				model: ctx.model?.id,
+				...(reportedTotal > 0 ? { replacedCost: reportedTotal } : {}),
+				provider: event.message.provider || ctx.model?.provider,
+				model: event.message.model || ctx.model?.id,
 			});
 		}
 		resetLiveStream();
@@ -827,7 +856,7 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 
-		const metrics = measureSession(ctx.sessionManager, ctx.model);
+		const metrics = measureSession(ctx.sessionManager, ctx.model, (p, id) => ctx.modelRegistry?.find(p, id)?.cost);
 		ctx.ui.notify(
 			formatDetails(
 				ctx,

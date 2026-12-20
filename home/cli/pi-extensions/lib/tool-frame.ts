@@ -1,5 +1,5 @@
 import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, truncateToWidth, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, type Component, type TuiMouseEvent } from "@earendil-works/pi-tui";
 
 type FrameBus = ExtensionAPI["events"];
 const ANNOUNCE = "tool-frame:scrollable";
@@ -90,6 +90,42 @@ export function trimBlankRows(lines: readonly string[]): readonly string[] {
 	return start || end < lines.length ? lines.slice(start, end) : lines;
 }
 
+/** Render an internal labeled horizontal rule (e.g. `─ Output ─────────`). */
+export function sectionRule(label: string, width: number, theme: Theme, tone: ThemeColor = "borderMuted"): string {
+	if (width < 4) return "";
+	const tag = truncateToWidth(label, Math.max(1, width - 4), "…");
+	const used = visibleWidth(tag) + 3; // "─ " + tag + " "
+	const tail = Math.max(0, width - used);
+	return theme.fg(tone, "─ ") + theme.fg("muted", tag) + theme.fg(tone, " " + "─".repeat(tail));
+}
+
+export interface CalloutOptions {
+	title: string;
+	summary?: string;
+	tone: ThemeColor;
+	lines: readonly string[];
+	width: number;
+	indent?: number;
+}
+
+/** Render an OMP-style left-accent severity callout (`│` bar + compact header). */
+export function calloutBox(theme: Theme, options: CalloutOptions): string[] {
+	const pad = " ".repeat(Math.max(0, options.indent ?? 0));
+	const avail = Math.max(8, options.width - pad.length);
+	const icon = options.tone === "error" ? "✗" : options.tone === "warning" ? "!" : "i";
+	const headerText =
+		theme.fg(options.tone, `${icon} `) +
+		theme.style(options.title, { fg: options.tone, bold: true }) +
+		(options.summary ? theme.fg("muted", ` · ${options.summary}`) : "");
+	const out: string[] = [pad + truncateToWidth(headerText, avail, "…")];
+	const bodyW = Math.max(4, avail - 2);
+	const bar = theme.fg(options.tone, "│ ");
+	for (const raw of options.lines) {
+		out.push(pad + bar + truncateToWidth(raw, bodyW, "…"));
+	}
+	return out;
+}
+
 type FrameOptions = {
 	events: FrameBus;
 	theme: Theme;
@@ -100,6 +136,7 @@ type FrameOptions = {
 	rows: number;
 	tone?: ThemeColor;
 	title: string | (() => string);
+	footer?: string | (() => string);
 	header?: (width: number) => string;
 	body: (width: number) => readonly string[];
 	invalidate?: () => void;
@@ -112,7 +149,7 @@ type FrameOptions = {
 // here would not be in Pi's layout tree. Slice the rows and handle wheel events
 // through Pi's public Component API instead.
 export function toolFrame(options: FrameOptions): Component {
-	const { events, theme, viewport, redraw, rows, title, header, body } = options;
+	const { events, theme, viewport, redraw, rows, title, footer, header, body } = options;
 	let panelWidth = 0;
 	let bodyStart = 0;
 	let drawn = 0;
@@ -121,6 +158,7 @@ export function toolFrame(options: FrameOptions): Component {
 		invalidate: () => options.invalidate?.(),
 		render(width) {
 			const label = () => typeof title === "string" ? title : title();
+			const footerLabel = () => (typeof footer === "function" ? footer() : footer ?? "");
 			const panel = Math.min(width - 2 * options.padding, options.maxWidth ?? 106);
 			if (panel < 10) {
 				panelWidth = drawn = 0;
@@ -141,21 +179,32 @@ export function toolFrame(options: FrameOptions): Component {
 			panelWidth = panel;
 			const indent = " ".repeat(options.padding);
 			const border = (s: string) => theme.fg(viewport.selected && viewport.scrollable ? "accent" : options.tone ?? "borderMuted", s);
-			const rule = (left: string, right: string) => indent + border(left + "─".repeat(inner + 2) + right);
+			const borderRule = (left: string, right: string, embedded: string) => {
+				const span = inner + 2;
+				const cleanEmbedded = embedded ? truncateToWidth(embedded, Math.max(1, span - 4), "…") : "";
+				if (!cleanEmbedded) return indent + border(left + "─".repeat(span) + right);
+				const used = visibleWidth(cleanEmbedded) + 3; // "─ " + text + " "
+				const tail = Math.max(0, span - used);
+				return indent + border(`${left}─ `) + cleanEmbedded + border(` ${"─".repeat(tail)}${right}`);
+			};
 			const row = (s: string, thumb = false) => indent + border("│ ") + truncateToWidth(s, inner, "…", true) +
 				" " + (thumb ? theme.fg("accent", "┃") : border("│"));
-			const out = [rule("╭", "╮"), row(theme.bold(label())), rule("├", "┤")];
+			const out = [borderRule("╭", "╮", theme.bold(label()))];
 			if (header) out.push(row(header(inner)));
 			bodyStart = out.length;
 			drawn = viewport.page;
 			const thumbSize = viewport.scrollable ? Math.max(1, Math.floor(drawn * drawn / lines.length)) : 0;
 			const thumbTop = viewport.maxOffset ? Math.round(viewport.offset / viewport.maxOffset * (drawn - thumbSize)) : 0;
 			for (let i = 0; i < drawn; i++) out.push(row(lines[viewport.offset + i]!, i >= thumbTop && i < thumbTop + thumbSize));
+			const footerParts: string[] = [];
+			const extraFooter = footerLabel();
+			if (extraFooter) footerParts.push(extraFooter);
 			if (viewport.scrollable) {
-				const range = `${viewport.offset + 1}–${viewport.offset + drawn} / ${lines.length}`;
-				out.push(rule("├", "┤"), row(theme.fg("muted", `${range} · ${inner < 32 ? "↕" : "Wheel / Alt+PgUp/Down"}`)));
+				const range = `${viewport.offset + 1}–${viewport.offset + drawn}/${lines.length}`;
+				footerParts.push(inner < 36 ? `${range} ↕` : `${range} · Wheel / Alt+PgUp/Down`);
 			}
-			out.push(rule("╰", "╯"));
+			const bottomMeta = footerParts.length > 0 ? theme.fg("muted", footerParts.join(" · ")) : "";
+			out.push(borderRule("╰", "╯", bottomMeta));
 			return out;
 		},
 		handleMouse(event: TuiMouseEvent) {
@@ -165,13 +214,13 @@ export function toolFrame(options: FrameOptions): Component {
 				return { handled: true }; // At a frame boundary, let Pi scroll the transcript.
 			}
 			if (event.type !== "click" || event.button !== "left") return;
-			if (event.y === 1 && options.onTitleClick) {
+			if (event.y === 0 && options.onTitleClick) {
 				options.onTitleClick();
 				return { handled: true };
 			}
 			const index = event.y - bodyStart;
 			if (index >= 0 && index < drawn && options.onRowClick?.(index + viewport.offset)) return { handled: true };
-			if (viewport.scrollable && event.y > 1) {
+			if (viewport.scrollable && event.y > 0) {
 				events.emit(SELECT, viewport);
 				return { handled: true };
 			}

@@ -34,6 +34,17 @@ import { SearchProvider } from "./base";
 
 const DEFAULT_NUM_RESULTS = 10;
 const MAX_NUM_RESULTS = 20;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+function isValidHttpUrl(raw: string): boolean {
+	if (!/^https?:\/\/[^/\s]/i.test(raw)) return false;
+	try {
+		const parsed = new URL(raw);
+		return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
 
 /** Map our recency filter to SearXNG time_range parameter.
  *  SearXNG only supports day/month/year, so week maps to month. */
@@ -208,10 +219,12 @@ async function callSearXNGSearch(
 	auth: SearXNGAuth | null,
 ): Promise<SearXNGResponse> {
 	const { url, headers } = buildRequest(endpoint, params, auth);
+	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+	const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
 
 	const response = await fetch(url, {
 		headers,
-		signal: params.signal,
+		signal,
 	});
 
 	if (!response.ok) {
@@ -260,9 +273,11 @@ export async function searchSearXNG(params: {
 	);
 
 	const sources: SearchSource[] = [];
+	const seenUrls = new Set<string>();
 
 	for (const result of response.results ?? []) {
-		if (!result.url) continue;
+		if (!result.url || !isValidHttpUrl(result.url) || seenUrls.has(result.url)) continue;
+		seenUrls.add(result.url);
 		const publishedDate = result.publishedDate ?? result.published_date;
 		sources.push({
 			title: result.title ?? result.url,

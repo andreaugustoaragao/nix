@@ -1,0 +1,516 @@
+/**
+ * Pi extension: hybrid session-brief context cues for multi-agent workflows.
+ *
+ * - Always-visible 1-line cue strip above the editor: status/idle-age, short
+ *   session topic, completed milestone count, and `Alt+S brief` hint.
+ * - Expandable overlay (`/brief` or `Alt+S`): goal, current state / waiting-on,
+ *   completed milestones (LLM + work_plan + git commits), and touched files.
+ * - Background fast-LLM summarizer on `agent_end`, persisted per branch.
+ * - Syncs terminal title, Pi session name (OSC 7501), and optional `hc label`
+ *   (`pi.topic`, `pi.state`) without clobbering manual names or `herdr.name`.
+ */
+
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import {
+	buildSessionContext,
+	convertToLlm,
+	type ExtensionAPI,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { execFile } from "node:child_process";
+import {
+	BRIEF_MAX_TOKENS,
+	SESSION_BRIEF_ENTRY_KEY,
+	buildBriefContext,
+	cleanText,
+	extractSessionFacts,
+	fallbackTopic,
+	formatTerminalTitle,
+	inferAttention,
+	parseBriefResponse,
+	resolveBriefReasoning,
+	selectBriefModel,
+	truncateText,
+	type BriefRuntimeState,
+	type PersistedBrief,
+	type SessionFacts,
+} from "./model.ts";
+import { BriefOverlayComponent, renderCompactStrip, type BriefViewData } from "./ui.ts";
+
+export * from "./model.ts";
+export * from "./ui.ts";
+
+const WIDGET_KEY = "session-brief:strip";
+const AGE_TICK_MS = 30_000;
+const DEFAULT_BRIEF_TIMEOUT_MS = 12_000;
+
+function extractReplyText(reply: AssistantMessage): string {
+	const parts: string[] = [];
+	for (const item of reply.content) {
+		if (item.type === "text" && item.text.trim()) {
+			parts.push(item.text);
+		}
+	}
+	return parts.join("\n").trim();
+}
+
+function summarizeToolArgs(toolName: string, rawArgs: unknown): string {
+	const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
+	if (toolName === "bash" && typeof args.command === "string") {
+		return cleanText(args.command.split(/\r?\n/, 1)[0] ?? "");
+	}
+	if ((toolName === "read" || toolName === "edit" || toolName === "write" || toolName === "ast_edit") && typeof args.path === "string") {
+		return cleanText(args.path);
+	}
+	if (toolName === "code_search" && typeof args.pattern === "string") {
+		return cleanText(`/${args.pattern}/`);
+	}
+	if (toolName === "subagent") {
+		if (typeof args.label === "string") return cleanText(args.label);
+		if (Array.isArray(args.tasks)) return `${args.tasks.length} parallel`;
+	}
+	return "";
+}
+
+function readSavedBrief(ctx: ExtensionContext): PersistedBrief | undefined {
+	const entries = ctx.sessionManager.getBranch();
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
+		if (!entry || entry.type !== "custom" || entry.customType !== SESSION_BRIEF_ENTRY_KEY) continue;
+		const data = entry.data as Partial<PersistedBrief> | undefined;
+		if (!data || typeof data !== "object" || typeof data.topic !== "string" || !data.topic.trim()) {
+			return undefined;
+		}
+		return {
+			topic: truncateText(data.topic, 48),
+			goal: typeof data.goal === "string" ? truncateText(data.goal, 220) : data.topic,
+			completed: Array.isArray(data.completed)
+				? data.completed.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+				: [],
+			now: typeof data.now === "string" ? truncateText(data.now, 220) : "",
+			waitingOn: typeof data.waitingOn === "string" && data.waitingOn.trim() ? data.waitingOn : undefined,
+			updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now(),
+			turnCountAtUpdate: typeof data.turnCountAtUpdate === "number" ? data.turnCountAtUpdate : 0,
+			source: data.source === "manual" || data.source === "deterministic" ? data.source : "llm",
+			modelLabel: typeof data.modelLabel === "string" ? data.modelLabel : undefined,
+		};
+	}
+	return undefined;
+}
+
+export default function (pi: ExtensionAPI) {
+	let brief: PersistedBrief | undefined;
+	let facts: SessionFacts = extractSessionFacts([]);
+	let runtime: BriefRuntimeState = { running: false };
+	let modelOverride = process.env.PI_SESSION_BRIEF_MODEL?.trim() || undefined;
+	let lastStatus = "ready";
+	let lastAutoSessionName: string | undefined;
+	let lastTitleSynced: string | undefined;
+	let lastHerdrKey: string | undefined;
+
+	let mounted = false;
+	let redraw: (() => void) | undefined;
+	let ageTimer: ReturnType<typeof setInterval> | undefined;
+	let inFlight: AbortController | undefined;
+	let overlayOpen = false;
+
+	const cancelInFlight = () => {
+		if (inFlight) {
+			inFlight.abort();
+			inFlight = undefined;
+		}
+		runtime.refreshing = false;
+	};
+
+	const stopAgeTimer = () => {
+		if (ageTimer) {
+			clearInterval(ageTimer);
+			ageTimer = undefined;
+		}
+	};
+
+	const syncFacts = (ctx: ExtensionContext) => {
+		facts = extractSessionFacts(ctx.sessionManager.getBranch(), ctx.cwd);
+	};
+
+	const buildViewData = (ctx: ExtensionContext): BriefViewData => ({
+		cwd: ctx.cwd,
+		facts,
+		brief,
+		runtime,
+		attention: inferAttention(facts, brief, runtime),
+		modelLabel: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+	});
+
+	const syncTitleAndHerdr = (ctx: ExtensionContext) => {
+		const view = buildViewData(ctx);
+		const topic = view.brief?.topic || fallbackTopic(view.facts, view.cwd);
+		const title = formatTerminalTitle(topic, view.attention, view.cwd);
+
+		if (ctx.hasUI && title !== lastTitleSynced) {
+			lastTitleSynced = title;
+			ctx.ui.setTitle(title);
+		}
+
+		// Feed OSC 7501 session name only if user has not set a custom /name.
+		if (view.facts.turnCount > 0 || view.brief) {
+			const currentName = pi.getSessionName?.();
+			if (!currentName || currentName === lastAutoSessionName) {
+				if (currentName !== topic) {
+					lastAutoSessionName = topic;
+					pi.setSessionName(topic);
+				}
+			}
+		}
+
+		const termId = process.env.HC_TERMINAL_ID?.trim();
+		if (termId && process.env.PI_SESSION_BRIEF_HERDR !== "0") {
+			const herdrKey = `${termId}|${topic}|${view.attention.kind}`;
+			if (herdrKey !== lastHerdrKey) {
+				lastHerdrKey = herdrKey;
+				execFile(
+					"hc",
+					["label", termId, `pi.topic=${topic}`, `pi.state=${view.attention.kind}`],
+					{ timeout: 2000 },
+					() => {
+						// Best-effort label sync; ignore missing socket or transient errors.
+					},
+				);
+			}
+		}
+	};
+
+	const refreshWidget = (ctx: ExtensionContext) => {
+		if (ctx.mode !== "tui" || !ctx.hasUI) return;
+		const shouldShow =
+			!runtime.hidden && (facts.turnCount > 0 || Boolean(brief) || runtime.running);
+
+		if (!shouldShow) {
+			stopAgeTimer();
+			if (mounted) {
+				ctx.ui.setWidget(WIDGET_KEY, undefined);
+				mounted = false;
+				redraw = undefined;
+			}
+			return;
+		}
+
+		if (!mounted) {
+			mounted = true;
+			ctx.ui.setWidget(
+				WIDGET_KEY,
+				(tui, theme) => {
+					redraw = () => tui.requestRender();
+					return {
+						invalidate() {},
+						render: (width) => renderCompactStrip(width, theme, buildViewData(ctx)),
+					};
+				},
+				{ placement: "aboveEditor" },
+			);
+		}
+
+		if (!ageTimer) {
+			ageTimer = setInterval(() => redraw?.(), AGE_TICK_MS);
+			if (typeof ageTimer === "object" && ageTimer && "unref" in ageTimer) {
+				(ageTimer as { unref: () => void }).unref();
+			}
+		}
+		redraw?.();
+	};
+
+	const persistBrief = (next: PersistedBrief) => {
+		brief = next;
+		try {
+			pi.appendEntry(SESSION_BRIEF_ENTRY_KEY, structuredClone(next));
+		} catch {
+			// Ignore persistence errors in read-only or ephemeral sessions.
+		}
+	};
+
+	const refreshBrief = async (ctx: ExtensionContext, force = false) => {
+		cancelInFlight();
+		syncFacts(ctx);
+		if (facts.turnCount === 0 && !force) return;
+
+		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+		const model = selectBriefModel(available, ctx.model, modelOverride);
+		if (!model || !ctx.modelRegistry?.streamSimple) {
+			lastStatus =
+				modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
+					? "disabled"
+					: "skipped (no model)";
+			return;
+		}
+
+		const sessionContext = buildSessionContext(
+			ctx.sessionManager.getEntries(),
+			ctx.sessionManager.getLeafId(),
+		);
+		const llmMessages = convertToLlm(sessionContext.messages);
+		if (llmMessages.length === 0) return;
+
+		const briefContext = buildBriefContext(facts, brief, llmMessages);
+		const reasoning = resolveBriefReasoning(model, ctx.thinkingLevel);
+		const anchorSessionId = ctx.sessionManager.getSessionId();
+		const anchorLeafId = ctx.sessionManager.getLeafId();
+		const controller = new AbortController();
+		inFlight = controller;
+		runtime.refreshing = true;
+		redraw?.();
+
+		const startedAt = Date.now();
+		try {
+			const signal = AbortSignal.any([
+				controller.signal,
+				AbortSignal.timeout(DEFAULT_BRIEF_TIMEOUT_MS),
+			]);
+			const stream = ctx.modelRegistry.streamSimple(model, briefContext, {
+				signal,
+				maxTokens: BRIEF_MAX_TOKENS,
+				toolChoice: "none",
+				disableContinuation: true,
+				cacheRetention: "none",
+				...(reasoning ? { reasoning } : {}),
+			});
+			const reply = await stream.result();
+			const elapsed = Date.now() - startedAt;
+
+			if (inFlight !== controller || controller.signal.aborted) return;
+			if (
+				ctx.sessionManager.getSessionId() !== anchorSessionId ||
+				ctx.sessionManager.getLeafId() !== anchorLeafId
+			) {
+				lastStatus = `stale branch (${elapsed}ms)`;
+				return;
+			}
+
+			if (reply.stopReason !== "stop") {
+				lastStatus = `stopReason=${reply.stopReason} (${elapsed}ms)`;
+				return;
+			}
+
+			const parsed = parseBriefResponse(extractReplyText(reply));
+			if (!parsed) {
+				lastStatus = `unparsed reply (${elapsed}ms)`;
+				return;
+			}
+
+			const nextBrief: PersistedBrief = {
+				topic: brief?.source === "manual" ? brief.topic : parsed.topic,
+				goal: parsed.goal,
+				completed: parsed.completed,
+				now: parsed.now,
+				waitingOn: parsed.waitingOn,
+				updatedAt: Date.now(),
+				turnCountAtUpdate: facts.turnCount,
+				source: brief?.source === "manual" ? "manual" : "llm",
+				modelLabel: `${model.provider}/${model.id}`,
+			};
+			persistBrief(nextBrief);
+			lastStatus = `updated via ${model.provider}/${model.id} (${elapsed}ms)`;
+			syncTitleAndHerdr(ctx);
+			refreshWidget(ctx);
+		} catch (err) {
+			const elapsed = Date.now() - startedAt;
+			lastStatus = `error (${elapsed}ms): ${err instanceof Error ? err.message : String(err)}`;
+		} finally {
+			if (inFlight === controller) inFlight = undefined;
+			runtime.refreshing = false;
+			redraw?.();
+		}
+	};
+
+	const openOverlay = async (ctx: ExtensionContext) => {
+		if (!ctx.hasUI || ctx.mode !== "tui" || overlayOpen) return;
+		overlayOpen = true;
+		try {
+			syncFacts(ctx);
+			await ctx.ui.custom<void>(
+				(tui, theme, _kb, done) =>
+					new BriefOverlayComponent(
+						tui,
+						theme,
+						() => buildViewData(ctx),
+						() => {
+							void refreshBrief(ctx, true);
+						},
+						() => done(),
+					),
+				{
+					overlay: true,
+					overlayOptions: {
+						width: "82%",
+						maxHeight: "80%",
+						anchor: "center",
+					},
+				},
+			);
+		} finally {
+			overlayOpen = false;
+		}
+	};
+
+	const restoreFromBranch = (ctx: ExtensionContext) => {
+		cancelInFlight();
+		runtime = { running: false, hidden: runtime.hidden };
+		brief = readSavedBrief(ctx);
+		syncFacts(ctx);
+		syncTitleAndHerdr(ctx);
+		refreshWidget(ctx);
+	};
+
+	pi.on("session_start", (_, ctx) => {
+		lastAutoSessionName = undefined;
+		lastTitleSynced = undefined;
+		lastHerdrKey = undefined;
+		restoreFromBranch(ctx);
+	});
+
+	pi.on("session_tree", (_, ctx) => {
+		restoreFromBranch(ctx);
+	});
+
+	pi.on("session_shutdown", (_, ctx) => {
+		cancelInFlight();
+		stopAgeTimer();
+		if (ctx.mode === "tui" && ctx.hasUI && mounted) {
+			ctx.ui.setWidget(WIDGET_KEY, undefined);
+		}
+		mounted = false;
+		redraw = undefined;
+	});
+
+	pi.on("agent_start", (_, ctx) => {
+		cancelInFlight();
+		runtime.running = true;
+		runtime.phase = "Working";
+		runtime.activeTool = undefined;
+		runtime.activeToolSummary = undefined;
+		syncFacts(ctx);
+		syncTitleAndHerdr(ctx);
+		refreshWidget(ctx);
+	});
+
+	pi.on("message_update", (event) => {
+		if (!runtime.running) return;
+		const e = event.assistantMessageEvent;
+		if (e.type === "thinking_start") runtime.phase = "Thinking";
+		else if (e.type === "thinking_end" || e.type === "text_start") runtime.phase = "Working";
+		redraw?.();
+	});
+
+	pi.on("tool_execution_start", (e) => {
+		if (!runtime.running) return;
+		runtime.activeTool = e.toolName;
+		runtime.activeToolSummary = summarizeToolArgs(e.toolName, e.args);
+		redraw?.();
+	});
+
+	pi.on("tool_execution_end", () => {
+		if (!runtime.running) return;
+		runtime.activeTool = undefined;
+		runtime.activeToolSummary = undefined;
+		redraw?.();
+	});
+
+	pi.on("agent_end", (_, ctx) => {
+		runtime.running = false;
+		runtime.phase = undefined;
+		runtime.activeTool = undefined;
+		runtime.activeToolSummary = undefined;
+		syncFacts(ctx);
+		syncTitleAndHerdr(ctx);
+		refreshWidget(ctx);
+		void refreshBrief(ctx);
+	});
+
+	pi.registerShortcut("alt+s", {
+		description: "Open Session Brief overlay",
+		handler: async (ctx) => {
+			await openOverlay(ctx);
+		},
+	});
+
+	pi.registerCommand("brief", {
+		description: "Session brief: [refresh|show|hide|title <text>|model <spec>|status]",
+		handler: async (args, ctx) => {
+			const trimmed = args.trim();
+			const [sub = "", ...rest] = trimmed.split(/\s+/);
+			const cmd = sub.toLowerCase();
+
+			if (!cmd) {
+				if (ctx.hasUI && ctx.mode === "tui") {
+					await openOverlay(ctx);
+				} else {
+					syncFacts(ctx);
+					const topic = brief?.topic || fallbackTopic(facts, ctx.cwd);
+					ctx.ui.notify(`Session brief: ${topic} (${facts.userTurns} turns)`, "info");
+				}
+				return;
+			}
+
+			if (cmd === "refresh") {
+				await refreshBrief(ctx, true);
+				ctx.ui.notify(`Session brief: ${lastStatus}`, "info");
+				return;
+			}
+
+			if (cmd === "show") {
+				runtime.hidden = false;
+				refreshWidget(ctx);
+				return;
+			}
+
+			if (cmd === "hide") {
+				runtime.hidden = true;
+				refreshWidget(ctx);
+				return;
+			}
+
+			if (cmd === "title") {
+				const nextTopic = truncateText(rest.join(" "), 48);
+				if (!nextTopic) {
+					ctx.ui.notify("Usage: /brief title <short topic>", "warning");
+					return;
+				}
+				syncFacts(ctx);
+				persistBrief({
+					topic: nextTopic,
+					goal: brief?.goal || facts.firstUserPrompt || nextTopic,
+					completed: brief?.completed ?? [],
+					now: brief?.now || "Ready for next instruction.",
+					waitingOn: brief?.waitingOn,
+					updatedAt: Date.now(),
+					turnCountAtUpdate: facts.turnCount,
+					source: "manual",
+					modelLabel: brief?.modelLabel,
+				});
+				syncTitleAndHerdr(ctx);
+				refreshWidget(ctx);
+				ctx.ui.notify(`Session topic set to "${nextTopic}"`, "info");
+				return;
+			}
+
+			if (cmd === "model") {
+				const spec = rest.join(" ").trim();
+				if (!spec) {
+					ctx.ui.notify(`Session brief model: ${modelOverride ?? "auto (fast)"}`, "info");
+					return;
+				}
+				modelOverride = spec === "auto" ? undefined : spec;
+				ctx.ui.notify(`Session brief model set to ${modelOverride ?? "auto (fast)"}`, "info");
+				return;
+			}
+
+			if (cmd === "status") {
+				syncFacts(ctx);
+				const topic = brief?.topic || fallbackTopic(facts, ctx.cwd);
+				ctx.ui.notify(`Brief "${topic}" · ${lastStatus}`, "info");
+				return;
+			}
+
+			ctx.ui.notify("Usage: /brief [refresh|show|hide|title <text>|model <spec>|status]", "info");
+		},
+	});
+}

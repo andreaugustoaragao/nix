@@ -22,13 +22,15 @@ LOCAL_PROVIDER = dict(
                  samplingParams=dict(chat_template_kwargs=dict(enable_thinking=False)))])
 CATALOG = json.loads((ROOT / 'home/services/litellm-models.json').read_text())
 ROUTE_METADATA = {
-    'gemini-4-neon': dict(cost=dict(input=3.0, output=15.0, cacheRead=0.15, cacheWrite=0.0), promptCache=dict(short=300)),
-    'gpt-6.2-sol': dict(cost=dict(input=2.0, output=10.0, cacheRead=0.1, cacheWrite=2.5), promptCache=dict(short=300)),
-    'gpt-6.2-astra': dict(promptCache=dict(short=300)),
+    'gemini-4-carbon': dict(promptCache=dict(short=300)),
+    'gemini-4-hydrogen': dict(promptCache=dict(short=300)),
+    'gemini-4-neon': dict(promptCache=dict(short=300)),
+    'gpt-6.2-sol': dict(promptCache=dict(short=300)),
+    'gpt-6.3-astra': dict(promptCache=dict(short=300)),
 }
 CLOUD_PROVIDER = dict(baseUrl='@@LITELLM_BASE_URL@@', api='openai-completions',
                       apiKey='!cat /run/secrets/litellm_api_key', compat=dict(supportsDeveloperRole=False),
-                      models=[{**m, 'cost': COST, **ROUTE_METADATA.get(m['id'], {})} for m in CATALOG['models']])
+                      models=[{'cost': COST, **m, **ROUTE_METADATA.get(m['id'], {})} for m in CATALOG['models']])
 
 
 def digest(value):

@@ -13,6 +13,15 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
 import {
+	WORKTREES_DIR_NAME,
+	createSubagentWorktree,
+	detectWorktreeTopologySync,
+	isPathWithin,
+	pruneOrphanSubagentWorktrees,
+	summarizeAndCleanupWorktree,
+	type CreatedSubagentWorktree,
+} from "../lib/worktree.ts";
+import {
 	discoverAgentProfiles,
 	formatProfileList,
 	isPathInside,
@@ -20,6 +29,7 @@ import {
 import {
 	mapWithConcurrency,
 	resolveModelAndThinking,
+	resolveParentModelAndThinking,
 	runSubagentProcess,
 	substitutePrevious,
 	type ResolvedRunSpec,
@@ -90,6 +100,19 @@ const RunOverridesFields = {
 	cwd: Type.Optional(
 		Type.String({
 			description: "Optional working directory (relative to session cwd or absolute).",
+		}),
+	),
+	worktree: Type.Optional(
+		Type.Boolean({
+			description:
+				"Run inside an isolated git worktree under <repo>/.worktrees/ on branch wt/subagent-...; auto-removed if clean, kept with diff summary if dirty or committed.",
+		}),
+	),
+	worktreeBaseRef: Type.Optional(
+		Type.String({
+			minLength: 1,
+			maxLength: 120,
+			description: "Optional git ref/commit to branch the subagent worktree from (default HEAD).",
 		}),
 	),
 	mcp: Type.Optional(
@@ -347,10 +370,25 @@ interface PreparedTask {
 	needsConfirmReason?: string;
 }
 
+function formatWorktreeNote(run: LiveSubagentRun): string {
+	const wt = run.worktree;
+	if (!wt) return "";
+	if (!wt.kept) {
+		return `\n\n[worktree] clean (0 commits, 0 dirty files) — auto-removed (${wt.branch})`;
+	}
+	const parts: string[] = [
+		`[worktree] kept at ${wt.path} (branch: ${wt.branch}, commits: ${wt.commitCount}, dirty: ${wt.dirtyCount})`,
+	];
+	if (wt.warning) parts.push(`warning: ${wt.warning}`);
+	if (wt.commitSummary) parts.push(`commits:\n${wt.commitSummary}`);
+	if (wt.diffStat) parts.push(`diff --stat:\n${wt.diffStat}`);
+	return `\n\n${parts.join("\n")}`;
+}
+
 function formatRunOutputForParent(run: LiveSubagentRun, header?: string): string {
 	const text = run.finalText.trim();
 	const capped = truncateUtf8Bytes(text, PER_TASK_OUTPUT_CAP);
-	const body = capped.text || (run.errorMessage ? `Error: ${run.errorMessage}` : "(no output)");
+	const body = (capped.text || (run.errorMessage ? `Error: ${run.errorMessage}` : "(no output)")) + formatWorktreeNote(run);
 	const prefix = header ? `${header}\n` : "";
 	if (run.status === "done") return `${prefix}${body}`;
 	const note = run.errorMessage ? `[${run.status}: ${run.errorMessage}]` : `[${run.status}]`;
@@ -475,6 +513,9 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			latestCtx = ctx;
 			store.reconstructFromBranch(ctx.sessionManager.getBranch());
 			syncDock(ctx);
+			queueMicrotask(() => {
+				void pruneOrphanSubagentWorktrees(ctx.cwd).catch(() => {});
+			});
 		});
 
 		pi.on("session_tree", (_event, ctx) => {
@@ -575,11 +616,17 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			ctx: ExtensionContext,
 		): { prepared: PreparedTask[]; error?: string } => {
 			const sessionTrusted = ctx.isProjectTrusted();
+			const sessionTopo = detectWorktreeTopologySync(ctx.cwd);
+			const sessionWorktreesDir = sessionTopo?.mainRepoRoot
+				? path.join(sessionTopo.mainRepoRoot, WORKTREES_DIR_NAME)
+				: null;
 			const prepared: PreparedTask[] = [];
 
 			for (const item of items) {
 				const effectiveCwd = path.resolve(ctx.cwd, item.cwd ?? ".");
-				const insideSession = isPathInside(effectiveCwd, ctx.cwd);
+				const insideSession =
+					isPathInside(effectiveCwd, ctx.cwd) ||
+					(sessionWorktreesDir !== null && isPathWithin(effectiveCwd, sessionWorktreesDir));
 				const untrustedCwd = !sessionTrusted || !insideSession;
 
 				let profile: AgentProfile | undefined;
@@ -621,8 +668,11 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			background = false,
 		): { run: LiveSubagentRun; spec: ResolvedRunSpec } => {
 			const { item, effectiveCwd, profile, untrustedCwd } = prepared;
-			const parentModel = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
-			const parentThinking = pi.getThinkingLevel() as ThinkingLevel | undefined;
+			const { parentModel, parentThinking } = resolveParentModelAndThinking(
+				ctx.model,
+				ctx.sessionManager?.getBranch?.(),
+				pi.getThinkingLevel() as ThinkingLevel | undefined,
+			);
 
 			const { model, thinking } = resolveModelAndThinking({
 				callModel: item.model,
@@ -915,13 +965,22 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 								tools: params.tools,
 								systemPrompt: params.systemPrompt,
 								cwd: params.cwd,
+								worktree: params.worktree,
+								worktreeBaseRef: params.worktreeBaseRef,
 								mcp: params.mcp,
 								timeoutSec: params.timeoutSec,
 							},
 						]
 					: hasParallel
-						? params.tasks!
-						: params.chain!;
+						? params.tasks!.map((item) => ({
+								...item,
+								worktree: item.worktree ?? params.worktree,
+								worktreeBaseRef: item.worktreeBaseRef ?? params.worktreeBaseRef,
+							}))
+						: params.chain!.map((item) => ({
+								...item,
+								worktreeBaseRef: item.worktreeBaseRef ?? params.worktreeBaseRef,
+							}));
 
 				const scope: AgentScope = (params.agentScope as AgentScope | undefined) ?? "both";
 				const { prepared, error: prepError } = prepareTasks(rawItems, scope, ctx);
@@ -980,12 +1039,77 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 					});
 				};
 
+				const runWithWorktree = async (
+					run: LiveSubagentRun,
+					spec: ResolvedRunSpec,
+					item: TaskItem,
+					execOpts: RunProcessOptions,
+					sharedWorktree?: CreatedSubagentWorktree,
+				): Promise<void> => {
+					let ownWorktree: CreatedSubagentWorktree | undefined;
+					if (sharedWorktree && item.worktree !== false) {
+						run.cwd = sharedWorktree.effectiveCwd;
+						spec.cwd = sharedWorktree.effectiveCwd;
+						run.worktree = {
+							path: sharedWorktree.worktreePath,
+							branch: sharedWorktree.branch,
+							kept: true,
+							commitCount: 0,
+							dirtyCount: 0,
+						};
+					} else if (item.worktree === true) {
+						try {
+							ownWorktree = await createSubagentWorktree({
+								baseCwd: spec.cwd,
+								runId: run.id,
+								label: run.label ?? run.agent,
+								baseRef: item.worktreeBaseRef,
+							});
+							run.cwd = ownWorktree.effectiveCwd;
+							spec.cwd = ownWorktree.effectiveCwd;
+							run.worktree = {
+								path: ownWorktree.worktreePath,
+								branch: ownWorktree.branch,
+								kept: true,
+								commitCount: 0,
+								dirtyCount: 0,
+							};
+						} catch (err) {
+							run.status = "failed";
+							run.phase = "failed";
+							run.endedAt = Date.now();
+							run.errorMessage = err instanceof Error ? err.message : String(err);
+							run.currentAction = "Worktree setup failed";
+							store.notify();
+							return;
+						}
+					}
+
+					try {
+						await executeChild(run, spec, execOpts);
+					} finally {
+						if (ownWorktree) {
+							const outcome = await summarizeAndCleanupWorktree(ownWorktree);
+							run.worktree = {
+								path: outcome.worktreePath,
+								branch: outcome.branch,
+								kept: outcome.kept,
+								commitCount: outcome.commitCount,
+								dirtyCount: outcome.dirtyCount,
+								diffStat: outcome.diffStat,
+								commitSummary: outcome.commitSummary,
+								warning: outcome.warning,
+							};
+						}
+					}
+				};
+
 				if (mode === "single") {
 					const { run, spec } = buildRunAndSpec(prepared[0]!, prepared[0]!.item.task, ctx, undefined, isBackground);
 					store.add(run);
 
 					const runJob = async () => {
-						await executeChild(run, spec, {
+						await runWithWorktree(run, spec, prepared[0]!.item, {
 							signal: isBackground ? undefined : signal,
 							env: options.env,
 							onEvent: () => emitPartial([run]),
@@ -1026,14 +1150,17 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				}
 
 				if (mode === "parallel") {
-					const entries = prepared.map((p) => buildRunAndSpec(p, p.item.task, ctx, undefined, isBackground));
+					const entries = prepared.map((p) => ({
+						prepared: p,
+						...buildRunAndSpec(p, p.item.task, ctx, undefined, isBackground),
+					}));
 					const runs = entries.map((e) => e.run);
 					for (const run of runs) store.add(run);
 					emitPartial(runs);
 
 					const runJob = async () => {
-						await mapWithConcurrency(entries, MAX_CONCURRENCY, async ({ run, spec }) => {
-							await executeChild(run, spec, {
+						await mapWithConcurrency(entries, MAX_CONCURRENCY, async ({ prepared: p, run, spec }) => {
+							await runWithWorktree(run, spec, p.item, {
 								signal: isBackground ? undefined : signal,
 								env: options.env,
 								onEvent: () => emitPartial(runs),
@@ -1073,6 +1200,27 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				}
 
 				// Chain mode (sequential, fail-fast on first non-done step)
+				const finalizeSharedChainWorktree = async (
+					sharedWt: CreatedSubagentWorktree | undefined,
+					runsList: readonly LiveSubagentRun[],
+				) => {
+					if (!sharedWt) return;
+					const outcome = await summarizeAndCleanupWorktree(sharedWt);
+					const last = runsList[runsList.length - 1];
+					if (last) {
+						last.worktree = {
+							path: outcome.worktreePath,
+							branch: outcome.branch,
+							kept: outcome.kept,
+							commitCount: outcome.commitCount,
+							dirtyCount: outcome.dirtyCount,
+							diffStat: outcome.diffStat,
+							commitSummary: outcome.commitSummary,
+							warning: outcome.warning,
+						};
+					}
+				};
+
 				if (isBackground) {
 					// Pre-allocate step 1 run immediately so the dock & return payload have a concrete handle.
 					const first = buildRunAndSpec(prepared[0]!, prepared[0]!.item.task, ctx, 1, true);
@@ -1080,30 +1228,61 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 					store.add(first.run);
 
 					const runChainBg = async () => {
-						let previousOutput = "";
-						for (let i = 0; i < prepared.length; i++) {
-							const current =
-								i === 0
-									? first
-									: buildRunAndSpec(
-											prepared[i]!,
-											substitutePrevious(prepared[i]!.item.task, previousOutput),
-											ctx,
-											i + 1,
-											true,
-										);
-							if (i > 0) {
-								completedRuns.push(current.run);
-								store.add(current.run);
+						let sharedChainWt: CreatedSubagentWorktree | undefined;
+						if (params.worktree === true) {
+							try {
+								sharedChainWt = await createSubagentWorktree({
+									baseCwd: prepared[0]!.effectiveCwd,
+									runId: first.run.id,
+									label: params.label ?? "chain",
+									baseRef: params.worktreeBaseRef,
+								});
+							} catch (err) {
+								first.run.status = "failed";
+								first.run.phase = "failed";
+								first.run.endedAt = Date.now();
+								first.run.errorMessage = err instanceof Error ? err.message : String(err);
+								store.notify();
+								const formatted = formatBatchResult("chain", completedRuns, prepared.length);
+								deliverBackgroundResult("chain", completedRuns, formatted.text);
+								return;
 							}
-							await executeChild(current.run, current.spec, {
-								env: options.env,
-								onEvent: () => store.notify(),
-							});
-							recordRunCost(current.run);
+						}
+						try {
+							let previousOutput = "";
+							for (let i = 0; i < prepared.length; i++) {
+								const current =
+									i === 0
+										? first
+										: buildRunAndSpec(
+												prepared[i]!,
+												substitutePrevious(prepared[i]!.item.task, previousOutput),
+												ctx,
+												i + 1,
+												true,
+											);
+								if (i > 0) {
+									completedRuns.push(current.run);
+									store.add(current.run);
+								}
+								await runWithWorktree(
+									current.run,
+									current.spec,
+									prepared[i]!.item,
+									{
+										env: options.env,
+										onEvent: () => store.notify(),
+									},
+									sharedChainWt,
+								);
+								recordRunCost(current.run);
+								store.notify();
+								if (current.run.status !== "done") break;
+								previousOutput = current.run.finalText.trim();
+							}
+						} finally {
+							await finalizeSharedChainWorktree(sharedChainWt, completedRuns);
 							store.notify();
-							if (current.run.status !== "done") break;
-							previousOutput = current.run.finalText.trim();
 						}
 						const formatted = formatBatchResult("chain", completedRuns, prepared.length);
 						deliverBackgroundResult("chain", completedRuns, formatted.text);
@@ -1124,27 +1303,55 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 
 				const completedRuns: LiveSubagentRun[] = [];
 				let previousOutput = "";
-
-				for (let i = 0; i < prepared.length; i++) {
-					const p = prepared[i]!;
-					const stepTask = substitutePrevious(p.item.task, previousOutput);
-					const { run, spec } = buildRunAndSpec(p, stepTask, ctx, i + 1, false);
-					completedRuns.push(run);
-					store.add(run);
-					emitPartial(completedRuns);
-
-					await executeChild(run, spec, {
-						signal,
-						env: options.env,
-						onEvent: () => emitPartial(completedRuns),
-					});
-					recordRunCost(run);
-					store.notify();
-
-					if (run.status !== "done") {
-						break;
+				let sharedChainWt: CreatedSubagentWorktree | undefined;
+				if (params.worktree === true) {
+					try {
+						sharedChainWt = await createSubagentWorktree({
+							baseCwd: prepared[0]!.effectiveCwd,
+							runId: store.allocateId(),
+							label: params.label ?? "chain",
+							baseRef: params.worktreeBaseRef,
+						});
+					} catch (err) {
+						return {
+							content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+							details: { mode, runs: [] },
+							isError: true,
+						};
 					}
-					previousOutput = run.finalText.trim();
+				}
+
+				try {
+					for (let i = 0; i < prepared.length; i++) {
+						const p = prepared[i]!;
+						const stepTask = substitutePrevious(p.item.task, previousOutput);
+						const { run, spec } = buildRunAndSpec(p, stepTask, ctx, i + 1, false);
+						completedRuns.push(run);
+						store.add(run);
+						emitPartial(completedRuns);
+
+						await runWithWorktree(
+							run,
+							spec,
+							p.item,
+							{
+								signal,
+								env: options.env,
+								onEvent: () => emitPartial(completedRuns),
+							},
+							sharedChainWt,
+						);
+						recordRunCost(run);
+						store.notify();
+
+						if (run.status !== "done") {
+							break;
+						}
+						previousOutput = run.finalText.trim();
+					}
+				} finally {
+					await finalizeSharedChainWorktree(sharedChainWt, completedRuns);
+					store.notify();
 				}
 
 				const formatted = formatBatchResult("chain", completedRuns, prepared.length);

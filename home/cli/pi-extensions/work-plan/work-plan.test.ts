@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-const nodeModulesDir = process.env.PI_EXTENSION_NODE_MODULES;
-if (!nodeModulesDir) {
+const modules = process.env.PI_EXTENSION_NODE_MODULES;
+if (!modules) {
 	throw new Error("PI_EXTENSION_NODE_MODULES must point to the pinned Pi node_modules");
 }
-const requireFromPi = createRequire(`${nodeModulesDir}/package.json`);
-const tuiMod = await import(pathToFileURL(requireFromPi.resolve("@earendil-works/pi-tui")).href);
+registerHooks({
+	resolve(specifier, context, next) {
+		try {
+			return next(specifier, context);
+		} catch (error) {
+			if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) throw error;
+			return next(specifier, { ...context, parentURL: pathToFileURL(join(modules, "..", "package.json")).href });
+		}
+	},
+});
+
+const tuiMod = await import("@earendil-works/pi-tui");
+const indexMod = await import("./index.ts");
 const panelMod = await import("./panel.ts");
 const frameMod = await import("../lib/tool-frame.ts");
 
@@ -23,31 +35,31 @@ function fakeTheme() {
 }
 
 test("selectExpandedGroups shows full plan before progress, then collapses completed groups", () => {
-	const plan = {
+	const plan: import("./panel.ts").Plan = {
 		title: "Release",
 		groups: [
 			{
 				name: "I. Prepare",
 				steps: [
-					{ text: "Step A", status: "pending" as const },
-					{ text: "Step B", status: "pending" as const },
+					{ text: "Step A", status: "pending" },
+					{ text: "Step B", status: "pending" },
 				],
 			},
 			{
 				name: "II. Build",
 				steps: [
-					{ text: "Step C", status: "pending" as const },
-					{ text: "Step D", status: "pending" as const },
-					{ text: "Step E", status: "pending" as const },
+					{ text: "Step C", status: "pending" },
+					{ text: "Step D", status: "pending" },
+					{ text: "Step E", status: "pending" },
 				],
 			},
 			{
 				name: "III. Ship",
 				steps: [
-					{ text: "Step F", status: "pending" as const },
-					{ text: "Step G", status: "pending" as const },
-					{ text: "Step H", status: "pending" as const },
-					{ text: "Step I", status: "pending" as const },
+					{ text: "Step F", status: "pending" },
+					{ text: "Step G", status: "pending" },
+					{ text: "Step H", status: "pending" },
+					{ text: "Step I", status: "pending" },
 				],
 			},
 		],
@@ -129,4 +141,27 @@ test("toolFrame embeds title in top border, metadata in bottom border, and callo
 	});
 	assert.equal(callout[0], "✗ Advisor · 1 blocker");
 	assert.equal(callout[1], "│ Hold release until receipt check passes.");
+});
+
+test("renderKeyHints renders right-aligned keybindings without duplicating footer status", () => {
+	const theme = fakeTheme();
+	const keys: Record<string, string> = {
+		"app.message.followUp": "alt+enter",
+		"tui.input.submit": "enter",
+		"app.interrupt": "escape",
+	};
+	const busy = indexMod.renderKeyHints(80, theme as never, true, (id) => keys[id] ?? "");
+	assert.equal(busy.length, 1);
+	assert.match(busy[0]!, /^\s+Queue alt\+enter\s+Steer enter\s+Stop escape$/);
+	assert.doesNotMatch(busy[0]!, /Main|medium|◇/);
+	assert.ok(tuiMod.visibleWidth(busy[0]!) <= 80);
+
+	const idle = indexMod.renderKeyHints(80, theme as never, false, (id) => keys[id] ?? "");
+	assert.equal(idle.length, 1);
+	assert.match(idle[0]!, /^\s+Send enter$/);
+	assert.ok(tuiMod.visibleWidth(idle[0]!) <= 80);
+
+	const narrow = indexMod.renderKeyHints(16, theme as never, true, (id) => keys[id] ?? "");
+	assert.equal(narrow.length, 1);
+	assert.ok(tuiMod.visibleWidth(narrow[0]!) <= 16);
 });

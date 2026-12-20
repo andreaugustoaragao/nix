@@ -68,7 +68,7 @@
       options = [
         "subvol=@home-aragao"
         "compress=zstd:1"
-        "noatime"
+        "relatime"
         "space_cache=v2"
         "discard=async"
       ];

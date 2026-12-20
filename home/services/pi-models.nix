@@ -69,6 +69,8 @@ let
       litellm = [
         "d28ad4cc92b9ea14d5514c2d320b966ab34fb0559bb0f771eb5f93b176492d03"
         "4d71af80e4b319763a3754e0cb6b490b8c07f9461d7bf6c77b572552ec0f8b80"
+        "192a3f810f5d9a74b8313a7827b0d9a357bb9ac9ce0a9d6c028283df9eafee57"
+        "e4ff78e5c790ae77cee3dca7be3032094d86497b2c36023fbb4770e1129ead6"
         (builtins.hashString "sha256" (
           builtins.toJSON (import ./litellm.nix { }).services.piModels.providers.litellm
         ))

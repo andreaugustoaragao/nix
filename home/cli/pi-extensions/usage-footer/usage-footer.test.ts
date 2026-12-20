@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateSync } from "node:zlib";
@@ -384,6 +384,43 @@ test("guardrail: hud.ts and index.ts contain zero hardcoded RGB or CSS color lit
 	}
 });
 
+test("guardrail: every consumer of usage-footer:cost:v1 accounts for replacedCost", () => {
+	const repoRoot = resolve(HERE, "../../../..");
+	const consumers: string[] = [];
+	const scanDir = (dir: string) => {
+		if (!existsSync(dir)) return;
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".worktrees") continue;
+				scanDir(full);
+				continue;
+			}
+			if (!/\.(?:ts|js|go|py)$/.test(entry.name)) continue;
+			if (/(?:\.test\.|_test\.)/.test(entry.name)) continue;
+			const src = readFileSync(full, "utf8");
+			const readsCostEntry =
+				/\bcustomType\s*===?\s*(?:COST_ENTRY_TYPE|["']usage-footer:cost:v1["'])/.test(src) ||
+				/\bCustomType\s*==\s*["']usage-footer:cost:v1["']/.test(src) ||
+				/["']customType["']\]?\s*==\s*["']usage-footer:cost:v1["']/.test(src);
+			if (!readsCostEntry) continue;
+			const rel = relative(repoRoot, full);
+			consumers.push(rel);
+			assert.match(
+				src,
+				/\breplacedCost\b/,
+				`${rel} reads usage-footer:cost:v1 without accounting for replacedCost (would double-count LiteLLM overrides)`,
+			);
+		}
+	};
+	scanDir(join(repoRoot, "home"));
+	scanDir(join(repoRoot, "pkgs"));
+	assert.ok(
+		consumers.length >= 3,
+		`expected at least 3 usage-footer:cost:v1 consumers (telemetry.ts, subagent/runner.ts, pi-usage-audit/main.go), found: ${consumers.join(", ")}`,
+	);
+});
+
 test("parseGitPorcelain counts staged, modified, untracked, ahead, and behind", () => {
 	const parsed = parseGitPorcelain(
 		[
@@ -742,10 +779,31 @@ test("extension renders unified 2-row HUD, tracks live theme switches, handles c
 	assert.equal(appended[0]!.type, COST_ENTRY_TYPE);
 	assert.equal((appended[0]!.data as { cost: number }).cost, 0.0123);
 
+	handlers.get("after_provider_response")?.({ status: 200, headers: { "x-litellm-response-cost": "0.015" } }, ctx);
+	handlers.get("message_start")?.({ message: { role: "assistant" } }, ctx);
+	handlers.get("message_end")?.(
+		{
+			message: {
+				role: "assistant",
+				provider: "litellm",
+				model: "gemini-4-hydrogen",
+				usage: { output: 100, cost: { total: 0.02, totalFromProvider: false } },
+			},
+		},
+		ctx,
+	);
+	assert.equal(appended.length, 2);
+	assert.equal((appended[1]!.data as { cost: number }).cost, 0.015);
+	assert.equal((appended[1]!.data as { replacedCost?: number }).replacedCost, 0.02);
+	assert.equal((appended[1]!.data as { model?: string }).model, "gemini-4-hydrogen");
+
 	handlers.get("after_provider_response")?.({ status: 200, headers: { "x-litellm-response-cost": "0.02" } }, ctx);
 	handlers.get("message_start")?.({ message: { role: "assistant" } }, ctx);
-	handlers.get("message_end")?.({ message: { role: "assistant", usage: { output: 100, cost: { total: 0.02 } } } }, ctx);
-	assert.equal(appended.length, 1);
+	handlers.get("message_end")?.(
+		{ message: { role: "assistant", usage: { output: 100, cost: { total: 0.02, totalFromProvider: true } } } },
+		ctx,
+	);
+	assert.equal(appended.length, 2);
 
 	handlers.get("session_shutdown")?.({}, ctx);
 });
@@ -761,8 +819,12 @@ test("safeHudColumns reserves integer CSI 16 t quantization margin and CSI 14 t 
 	// Without CSI 14 t, reserve quantization margin so integer CSI 16 t cannot crop the right edge.
 	const safe150 = extensionMod.safeHudColumns(150, { widthPx: 14, heightPx: 33 }, false);
 	assert.ok(safe150 >= 140 && safe150 <= 144, `expected safe150 in [140, 144], got ${safe150}`);
-	// With CSI 14 t exact fractional cell dimensions, fill the full column budget flush.
-	assert.equal(extensionMod.safeHudColumns(150, { widthPx: 13.367, heightPx: 33 }, true), 150);
+	// Smaller logical cells (e.g. 9x18) need a deeper quantization margin (~92%).
+	const safeLogical = extensionMod.safeHudColumns(150, { widthPx: 9, heightPx: 18 }, false);
+	assert.ok(safeLogical >= 135 && safeLogical <= 139, `expected safeLogical in [135, 139], got ${safeLogical}`);
+	// With CSI 14 t exact fractional cell dimensions, still reserve ~2% right margin against pane padding/zoom.
+	assert.equal(extensionMod.safeHudColumns(150, { widthPx: 13.367, heightPx: 33 }, true), 147);
+	assert.equal(extensionMod.safeHudColumns(138, { widthPx: 14.84, heightPx: 33.71 }, true), 135);
 
 	// Live extension CSI 14 t flow: consumes report, updates cell dimensions, and emits full c=150,r=2.
 	const handlers = new Map<string, (...args: unknown[]) => unknown>();
@@ -830,11 +892,13 @@ test("safeHudColumns reserves integer CSI 16 t quantization margin and CSI 14 t 
 	const beforeCols = Number.parseInt(/,c=(\d+),/.exec(beforeSeq)?.[1] ?? "0", 10);
 	assert.ok(beforeCols >= 140 && beforeCols <= 144, `expected conservative c in [140, 144], got ${beforeCols}`);
 
-	// Once CSI 14 t replies with exact pixel area (2005x1155 -> 13.367x33), HUD fills full c=150 flush.
+	// Once CSI 14 t replies with exact pixel area (2005x1155 -> 13.367x33), HUD widens while keeping right margin.
 	assert.deepEqual(inputListener?.("\x1b[4;1155;2005t"), { consume: true });
 	assert.equal(renders, 1);
 	const afterSeq = hud.render(150)[0]!;
-	assert.match(afterSeq, /,c=150,r=2,/);
+	assert.match(afterSeq, /,c=147,r=2,/);
+	// Coalesced CSI 16 t + CSI 14 t chunks strip only CSI 14 t so CSI 16 t still reaches pi-tui.
+	assert.deepEqual(inputListener?.("\x1b[6;33;14t\x1b[4;1155;2005t"), { data: "\x1b[6;33;14t" });
 	assert.equal(inputListener?.("normal-key"), undefined);
 
 	hud.dispose?.();
@@ -916,12 +980,56 @@ test("extractStreamCost, extractHeaderCost, and persisted cost entries", () => {
 					},
 				},
 				{ type: "custom", customType: COST_ENTRY_TYPE, data: { cost: 0.0185 } },
+				{
+					type: "message",
+					timestamp: "2026-12-08T05:01:00.000Z",
+					message: {
+						role: "assistant",
+						usage: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: 0.05 } },
+					},
+				},
+				{ type: "custom", customType: COST_ENTRY_TYPE, data: { cost: 0.0315, replacedCost: 0.05 } },
 			],
 		} as never,
 		sampleModel,
 	);
-	assert.equal(metrics.totalTokens, 10_200);
-	assert.ok(Math.abs(metrics.cost - 0.0185) < 1e-9);
+	assert.equal(metrics.totalTokens, 10_800);
+	assert.ok(Math.abs(metrics.cost - 0.05) < 1e-9);
+
+	// Virtual model (`cost` all zeros) computes per-turn cache savings from dispatched physical models
+	const virtualModel = { ...sampleModel, id: "orchestrator", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+	const catalogCosts: Record<string, typeof sampleModel.cost> = {
+		"litellm/gemini-4-neon": { input: 3.0, output: 15.0, cacheRead: 0.15, cacheWrite: 0 },
+		"litellm/gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+	};
+	const virtualMetrics = measureSession(
+		{
+			getEntries: () => [
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						provider: "litellm",
+						model: "gemini-4-neon",
+						usage: { input: 1000, output: 100, cacheRead: 1_000_000, cacheWrite: 0, cost: { total: 0 } },
+					},
+				},
+				{
+					type: "message",
+					message: {
+						role: "assistant",
+						provider: "litellm",
+						model: "gemini-4-hydrogen",
+						usage: { input: 1000, output: 100, cacheRead: 1_000_000, cacheWrite: 0, cost: { total: 0 } },
+					},
+				},
+			],
+		} as never,
+		virtualModel,
+		(p, id) => catalogCosts[`${p}/${id}`],
+	);
+	// (3.0 - 0.15) + (1.5 - 0.075) = 2.85 + 1.425 = 4.275 USD saved
+	assert.ok(Math.abs(virtualMetrics.cacheSavingsUsd - 4.275) < 1e-9);
 });
 
 test("optional DUMP_FOOTER_PREVIEWS renders composite PNG inspection sheets", () => {
@@ -977,4 +1085,16 @@ test("optional DUMP_FOOTER_PREVIEWS renders composite PNG inspection sheets", ()
 		}
 		writeFileSync(join(outDir, `${kind}.png`), sheet.toPngBuffer());
 	}
+});
+
+test("HUD renders linked worktree badge distinctly when worktreeSlug is set", () => {
+	const base = makeSampleSnapshot();
+	const theme = makeTheme("gruvbox-dark");
+	const normal = renderHudCanvas(120, { widthPx: 10, heightPx: 20 }, theme, base)!;
+	const linked = renderHudCanvas(120, { widthPx: 10, heightPx: 20 }, theme, {
+		...base,
+		workspace: { ...base.workspace, worktreeSlug: "feat-wt" },
+	})!;
+	assert.ok(linked.pngBase64.length > 100);
+	assert.notEqual(linked.pngBase64, normal.pngBase64);
 });

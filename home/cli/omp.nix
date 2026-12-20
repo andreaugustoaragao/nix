@@ -142,8 +142,8 @@ let
       task = "cursor/composer-2.5-fast:auto,litellm/gemini-4-hydrogen:auto";
       commit = "cursor/composer-2.5-fast:low,litellm/gpt-6-luna:low";
       widget = "cursor/composer-2.5:low,litellm/gpt-6-luna";
-      slow = "litellm/gpt-6.2-astra:xhigh";
-      advisor = "litellm/gpt-6.2-astra:high,litellm/gemini-4-carbon:high";
+      slow = "litellm/gpt-6.3-astra:xhigh";
+      advisor = "litellm/gpt-6.3-astra:high,litellm/gemini-4-carbon:high";
       judge = "litellm/gpt-6.1-terra:low";
       tiny = "litellm/gpt-6-luna";
       web = "web/exa";
@@ -191,7 +191,7 @@ let
     task.isolation.enabled = true;
     task.agentModelOverrides = {
       sonic = "cursor/composer-2.5-fast:medium,litellm/gemini-4-hydrogen:medium";
-      reviewer = "litellm/gpt-6.2-astra:high,litellm/gemini-4-carbon:high";
+      reviewer = "litellm/gpt-6.3-astra:high,litellm/gemini-4-carbon:high";
     };
     retry.fallbackChains = {
       default = [
@@ -200,7 +200,7 @@ let
         "litellm/gemini-4-hydrogen:high"
       ];
       plan = [
-        "litellm/gpt-6.2-astra:xhigh"
+        "litellm/gpt-6.3-astra:xhigh"
         "litellm/gemini-4-neon:xhigh"
       ];
       slow = [
@@ -212,7 +212,7 @@ let
         "litellm/gpt-6.2-sol:high"
         "cursor/grok-4.7-fast:medium"
       ];
-      "litellm/gpt-6.2-astra:high" = [
+      "litellm/gpt-6.3-astra:high" = [
         "litellm/gemini-4-carbon:high"
         "litellm/gpt-6.2-sol:high"
         "cursor/grok-4.7-fast:medium"
@@ -237,6 +237,7 @@ let
         "local/lfm2.5-230m"
       ];
       web = [
+        "web/searxng"
         "web/perplexity"
         "web/parallel"
         "web/duckduckgo"

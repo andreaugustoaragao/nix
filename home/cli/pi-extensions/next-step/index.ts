@@ -1,13 +1,31 @@
 /**
- * OMP-style dimmed "suggested next step" ghost text inside the Pi prompt.
+ * OMP-style dimmed "suggested next step" composer predictions inside Pi.
  *
  * Wraps whatever editor is active (including `pi-vim`'s `VimEditor`) without
- * altering its keybindings or cursor mode. When the editor is empty and a
- * suggestion is available, renders it dimmed after the cursor; pressing Tab or
- * Right Arrow accepts it into the editor buffer.
+ * altering its keybindings or cursor mode. After each completed turn, runs an
+ * ephemeral side turn on the active session's model and full cache-warm
+ * context (same system prompt, active tools, and compaction-aware transcript)
+ * asking for up to 4 distinct next messages in the user's voice.
+ *
+ * UX (matching OMP's composer predictions):
+ * - Shows the first prediction matching the current single-line draft prefix
+ *   as dimmed ghost text after the cursor.
+ * - `Tab` or `Right Arrow` inserts the remaining suffix (never submits).
+ * - Pressing `Tab` again immediately after inserting cycles through the other
+ *   predicted alternatives.
+ * - Typing a non-matching draft hides the ghost text without destroying the
+ *   turn's predictions; backspacing back to empty or a matching prefix reveals
+ *   them again until the next turn starts.
  */
 
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Api, AssistantMessage, Context, Message, Model, ThinkingLevel, Tool } from "@earendil-works/pi-ai";
+import {
+	CustomEditor,
+	buildSessionContext,
+	convertToLlm,
+	type ExtensionAPI,
+	type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import {
 	CURSOR_MARKER,
 	matchesKey,
@@ -18,159 +36,466 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 
-const WORK_PLAN_KEY = "work-plan:v1";
+const PREDICTION_ENTRY_KEY = "next-step:v1";
 const WRAPPED_FACTORY = Symbol("next-step:wrapped-editor-factory");
-const MAX_SUGGESTION_LEN = 96;
+const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
+const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
+
+/** Reply the prediction prompt asks for when the model has no confident guess. */
+export const COMPOSER_PREDICTION_SKIP_REPLY = "NO_PREDICTION";
+/** Most alternatives one request asks for and the composer offers. */
+export const MAX_PREDICTION_CHOICES = 4;
+/** Longer replies are rambling, not a message the user would type; drop them. */
+const MAX_PREDICTION_LENGTH = 500;
+/** Output cap matching OMP — leaves room for a short reasoning pass + choices. */
+export const COMPOSER_PREDICTION_MAX_TOKENS = 4096;
+const DEFAULT_PREDICTION_TIMEOUT_MS = 15_000;
+const MIN_PREDICTION_TIMEOUT_MS = 2_000;
+
+/** One pair of double quotes or backticks around a whole reply line. */
+const WRAPPING_QUOTES = /^(?:"([^"]*)"|“([^“”]*)”|`([^`]*)`)$/;
+/** Accidental list markers some models emit despite prompt instructions. */
+const LIST_MARKER = /^\s*(?:[-*•]|\d{1,2}[.)])\s+/;
+/** Bare XML/HTML wrapper tags echoed from the prompt (e.g. `<composer-prediction>`). */
+const BARE_XML_TAG = /^<\/?[a-z][a-z0-9_-]*\s*\/?>$/i;
+/** Markdown code fence lines (e.g. ``` or ```text). */
+const CODE_FENCE = /^```[a-z0-9_-]*$/i;
+/** Non-alphanumeric characters collapsed during case/punctuation deduplication. */
+const NON_WORD = /[^\p{L}\p{N}]+/gu;
+
+/** Ordered substrings used when the user explicitly opts into `/suggest model fast`. */
+const FAST_MODEL_PATTERNS = [
+	"flash-lite",
+	"haiku",
+	"flash",
+	"gemma",
+	"mini",
+	"nano",
+	"small",
+];
 
 type EditorFactory = NonNullable<Parameters<ExtensionContext["ui"]["setEditorComponent"]>[0]>;
 
 function cleanLine(text: string): string {
 	return stripTerminalSequences(text)
 		.replace(/[\r\n\t\p{Cc}]+/gu, " ")
-		.replace(/[`*_]+/g, "")
 		.replace(/\s+/g, " ")
 		.trim();
 }
 
-function capSuggestion(text: string): string | undefined {
-	const cleaned = cleanLine(text);
-	if (!cleaned || cleaned.length < 2) return undefined;
-	if (cleaned.length <= MAX_SUGGESTION_LEN) return cleaned;
-	return `${cleaned.slice(0, MAX_SUGGESTION_LEN - 1).trimEnd()}…`;
+function parseTimeoutMs(raw: string | undefined): number {
+	if (!raw) return DEFAULT_PREDICTION_TIMEOUT_MS;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n < MIN_PREDICTION_TIMEOUT_MS) return DEFAULT_PREDICTION_TIMEOUT_MS;
+	return Math.floor(n);
 }
 
 /**
- * Extract a deterministic, zero-cost suggested next user prompt from the last
- * assistant message text and/or an incomplete `work_plan` on the branch.
+ * Render OMP's static composer-prediction instruction block.
  */
-export function deriveNextStep(
-	assistantText: string | undefined,
-	workPlanData?: unknown,
-): string | undefined {
-	const text = (assistantText ?? "").trim();
-	if (text) {
-		// 1. Explicit slash command hint like "Run `/reload`"
-		const slashHint = /\brun\s+`?(\/[a-z][a-z0-9-]*(?:\s+[a-z0-9._/-]+)?)`?/i.exec(text);
-		if (slashHint?.[1]) {
-			return capSuggestion(slashHint[1]);
-		}
+export function renderComposerPredictionPrompt(maxChoices = MAX_PREDICTION_CHOICES): string {
+	const multi = maxChoices > 1;
+	const header = multi
+		? `Predict the user's next message in this conversation. Reply with up to ${maxChoices} different messages they might send next, one per line, most likely first, each exactly as the user would type it.`
+		: "Predict the user's next message in this conversation. Reply with that message only, exactly as the user would type it.";
+	const formatRules = multi
+		? [
+				"- Make each line a different next step or intent, never a rewording of another line. Include only plausible ones; fewer lines is fine.",
+				"- One message per line. No XML tags, numbering, bullets, quotes, preamble, or markdown.",
+				"- Keep each short; usually under 20 words.",
+			]
+		: [
+				"- One line. No XML tags, quotes, preamble, or markdown.",
+				"- Keep it short; usually under 20 words.",
+			];
 
-		// 2. Retro "Suggested follow-ups (not executed)" concrete proposal
-		const followUpIdx = text.search(/Suggested follow-ups\s*\(not executed\)/i);
-		if (followUpIdx >= 0) {
-			const tail = text.slice(followUpIdx);
-			const bullets = tail.match(/^\s*[-*]\s+(.+)$/gm) ?? [];
-			const proposals: string[] = [];
-			for (const raw of bullets) {
-				const body = raw.replace(/^\s*[-*]\s+/, "").trim();
-				if (/\bNone\b\.?$/i.test(body)) continue;
-				const stripped = body
-					.replace(/^\*\*\[[^\]]+\]\s*/i, "")
-					.replace(/^\[[^\]]+\]\s*/i, "")
-					.replace(/^(?:Determinism|Automation\s*&\s*cost|Guardrail)\s*[—:-]\s*/i, "")
-					.replace(/\*\*/g, "")
-					.split(/[—:]/)[0]
-					?.trim();
-				if (stripped && stripped.length >= 4 && !/^none$/i.test(stripped)) {
-					proposals.push(stripped);
-				}
-			}
-			if (proposals.length >= 2) return capSuggestion("yes to both");
-			if (proposals.length === 1) return capSuggestion(`yes, ${proposals[0]}`);
-		}
+	return [
+		"<composer-prediction>",
+		header,
+		"- Write as the user: their voice, language, tone, and typical length, judged only from messages they typed themselves. Mirror how they phrase requests.",
+		"- Follow up on the latest assistant reply: approve, redirect, ask for the next step, or report a result.",
+		...formatRules,
+		'- The user is the person at the keyboard. Messages attributed to another agent, session, or tool are relayed, not theirs: `<irc>` blocks, and pasted notes headed with a sender (e.g. "Note from the build session: …", "From LEAD: …"). Never predict a relay or write in its sender\'s voice.',
+		`- No confident guess: reply exactly ${COMPOSER_PREDICTION_SKIP_REPLY}`,
+		"</composer-prediction>",
+	].join("\n");
+}
 
-		// 3. Direct closing offer/question ("Want me to ...?", "Should I ...?", "Want to ...?")
-		const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-		const tailBlock = lines.slice(-4).join(" ");
-		const offer = /(?:want me to|should i|would you like me to|want to)\s+([^?.!]{3,80})\?/i.exec(tailBlock);
-		if (offer?.[1]) {
-			const action = cleanLine(offer[1]);
-			if (/^(?:do|add|implement|fix|apply)\s+(?:that|it|them|this)$/i.test(action)) {
-				return "yes, go ahead";
-			}
-			return capSuggestion(`yes, ${action}`);
-		}
+/**
+ * Normalize one prediction line (OMP-style), or `undefined` when skipped/unusable.
+ * Never truncates valid predictions with `…` — the renderer truncates visually
+ * to terminal width while Tab inserts the full clean text.
+ */
+export function parseComposerPrediction(reply: string): string | undefined {
+	let text = cleanLine(reply);
+	const quoted = WRAPPING_QUOTES.exec(text);
+	if (quoted) text = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").trim();
+	if (
+		!text ||
+		text.length < 2 ||
+		BARE_XML_TAG.test(text) ||
+		CODE_FENCE.test(text) ||
+		text.includes(COMPOSER_PREDICTION_SKIP_REPLY) ||
+		text.length > MAX_PREDICTION_LENGTH
+	) {
+		return undefined;
+	}
+	return text;
+}
+
+/**
+ * Normalize a multi-line alternatives reply (one message per line, most likely
+ * first) into at most `max` distinct predictions, or `undefined` when declined.
+ */
+export function parseComposerPredictions(reply: string, max = MAX_PREDICTION_CHOICES): string[] | undefined {
+	const unwrapped = reply.replace(/<\/?composer-prediction>/gi, "");
+	const lines = unwrapped
+		.split(/\r?\n/)
+		.map((raw) => raw.replace(LIST_MARKER, ""))
+		.filter((line) => {
+			const trimmed = line.trim();
+			return trimmed.length > 0 && !BARE_XML_TAG.test(trimmed) && !CODE_FENCE.test(trimmed);
+		});
+	const choices: string[] = [];
+	const seen = new Set<string>();
+	for (let i = 0; i < lines.length; i++) {
+		if (choices.length >= max) break;
+		const line = lines[i]!;
+		// A skip in place of the most likely message declines the whole prediction.
+		if (choices.length === 0 && line.includes(COMPOSER_PREDICTION_SKIP_REPLY)) return undefined;
+		const text = parseComposerPrediction(line);
+		if (!text) continue;
+		// Drop leading preamble like "Here are some options:" despite the prompt.
+		if (i === 0 && i < lines.length - 1 && text.endsWith(":")) continue;
+		const key = text.toLowerCase().replace(NON_WORD, " ").trim() || text;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		choices.push(text);
+	}
+	return choices.length > 0 ? choices : undefined;
+}
+
+/**
+ * Pick the model for background composer predictions.
+ *
+ * Defaults to the active session model (matching OMP) so predictions use the
+ * same intelligence and read the warm prompt cache from the just-finished turn.
+ * Explicit overrides: `off`/`none` disables; `fast` picks a small/fast model;
+ * `<provider>/<id>` or `<id>` pins a specific model.
+ */
+export function selectPredictionModel(
+	available: readonly Model<Api>[],
+	activeModel: Model<Api> | undefined,
+	override?: string,
+): Model<Api> | undefined {
+	const spec = (override ?? "").trim();
+	const lower = spec.toLowerCase();
+	if (lower === "off" || lower === "none") return undefined;
+
+	if (!spec || lower === "auto" || lower === "session") {
+		return activeModel ?? available[0];
 	}
 
-	// 4. Incomplete work_plan on the current branch
-	if (workPlanData && typeof workPlanData === "object" && "groups" in workPlanData && Array.isArray(workPlanData.groups)) {
-		let stepNum = 0;
-		for (const group of workPlanData.groups as Array<{ steps?: Array<{ text?: string; status?: string }> }>) {
-			for (const step of group.steps ?? []) {
-				stepNum++;
-				if (step.status === "active" || step.status === "pending") {
-					if (typeof step.text === "string" && step.text.trim()) {
-						return capSuggestion(`continue step ${stepNum}: ${step.text}`);
-					}
-				}
+	if (lower === "fast") {
+		const sameProvider = activeModel
+			? available.filter((m) => m.provider === activeModel.provider)
+			: [];
+		const pools = sameProvider.length > 0 ? [sameProvider, available] : [available];
+		for (const pool of pools) {
+			for (const pattern of FAST_MODEL_PATTERNS) {
+				const match = pool.find((m) => m.id.toLowerCase().includes(pattern));
+				if (match) return match;
 			}
 		}
+		return activeModel ?? available[0];
 	}
 
-	return undefined;
+	const slash = spec.indexOf("/");
+	if (slash > 0) {
+		const provider = spec.slice(0, slash);
+		const id = spec.slice(slash + 1);
+		const exact = available.find((m) => m.provider === provider && m.id === id);
+		if (exact) return exact;
+	}
+	const fuzzy = available.find(
+		(m) => m.id.toLowerCase() === lower || `${m.provider}/${m.id}`.toLowerCase() === lower,
+	);
+	return fuzzy ?? activeModel ?? available[0];
+}
+
+/**
+ * Choose the reasoning effort for the prediction side turn:
+ * - Non-reasoning models or session thinking `"off"`: omit (`undefined`).
+ * - Reasoning active on session: `"minimal"` (lowest non-off effort, clamped
+ *   per model by Pi's adapters, keeping thinking enabled so prior thinking
+ *   blocks remain valid on strict providers like Anthropic).
+ */
+export function resolvePredictionReasoning(
+	model: Model<Api>,
+	sessionThinkingLevel: string | undefined,
+): ThinkingLevel | undefined {
+	if (!model.reasoning || sessionThinkingLevel === "off") return undefined;
+	return "minimal";
+}
+
+/**
+ * Build the active tool declarations matching what the main agent loop sends,
+ * so the provider prompt prefix matches for prompt-cache hits.
+ */
+function buildActiveTools(pi: ExtensionAPI): Tool[] | undefined {
+	const activeNames = new Set(pi.getActiveTools());
+	if (activeNames.size === 0) return undefined;
+	const tools: Tool[] = [];
+	for (const info of pi.getAllTools()) {
+		if (!activeNames.has(info.name)) continue;
+		tools.push({
+			name: info.name,
+			description: info.description,
+			parameters: info.parameters,
+		});
+	}
+	return tools.length > 0 ? tools : undefined;
+}
+
+/**
+ * Check whether the session transcript ends on a completed assistant turn
+ * suitable for predicting the user's next message.
+ */
+export function isPredictableTranscript(messages: readonly Message[]): boolean {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i]!;
+		if (msg.role === "system") continue;
+		if (msg.role !== "assistant") return false;
+		return msg.stopReason === "stop" || msg.stopReason === "length";
+	}
+	return false;
+}
+
+/**
+ * Build an ephemeral side-turn `Context` over the full compaction-aware
+ * session transcript, system prompt, and active tools (matching OMP's
+ * cache-warm `runEphemeralTurn`).
+ */
+export function buildSessionPredictionContext(
+	systemPrompt: string,
+	llmMessages: readonly Message[],
+	tools: readonly Tool[] | undefined,
+	maxChoices = MAX_PREDICTION_CHOICES,
+): Context | undefined {
+	if (!isPredictableTranscript(llmMessages)) return undefined;
+	return {
+		systemPrompt: systemPrompt || undefined,
+		tools: tools && tools.length > 0 ? [...tools] : undefined,
+		messages: [
+			...llmMessages,
+			{
+				role: "user",
+				content: renderComposerPredictionPrompt(maxChoices),
+				timestamp: Date.now(),
+			},
+		],
+	};
 }
 
 /**
  * Overlay a dimmed ghost suggestion onto an empty editor content line while
  * preserving CURSOR_MARKER / software reverse-video cursor and exact `width`.
  */
-export function injectGhostLine(line: string, width: number, suggestion: string): string {
-	if (width < 6 || !suggestion) return line;
-	const hasMarker = line.includes(CURSOR_MARKER);
+export function injectGhostLine(
+	line: string,
+	width: number,
+	suggestion: string,
+	hintOverride?: string,
+): string {
+	return injectGhostSuffix(line, width, suggestion, 0, hintOverride);
+}
+
+/**
+ * Overlay a dimmed ghost suffix after the cursor on a single-line editor row
+ * (empty or partially typed prefix), preserving CURSOR_MARKER, reverse cursor,
+ * and exact terminal `width`.
+ */
+export function injectGhostSuffix(
+	line: string,
+	width: number,
+	suffix: string,
+	prefixLen = 0,
+	hintOverride?: string,
+): string {
+	if (width < 6 || (!suffix && !hintOverride)) return line;
+
+	const markerIdx = line.indexOf(CURSOR_MARKER);
+	const hasMarker = markerIdx >= 0;
+	const before = hasMarker ? line.slice(0, markerIdx) : prefixLen === 0 ? "" : line;
+	const after = hasMarker ? line.slice(markerIdx + CURSOR_MARKER.length) : line;
+	const beforeW = visibleWidth(before);
+	const remW = width - beforeW;
+	if (remW < 3) return line;
+
+	const hasFakeCursor = after.includes(FAKE_CURSOR_START) && after.includes(FAKE_CURSOR_END);
+	const hasReverseCursor = after.includes("\x1b[7m");
+	const defaultHint =
+		prefixLen === 0 ? (remW >= 30 ? "  Tab ⇥" : "") : remW >= 20 ? "  ⇥" : "";
+	const hint = hintOverride !== undefined ? (remW >= hintOverride.length + (suffix ? 6 : 2) ? hintOverride : "") : defaultHint;
+	const hintW = visibleWidth(hint);
 	const marker = hasMarker ? CURSOR_MARKER : "";
-	const hasReverseCursor = line.includes("\x1b[7m");
-	const hint = width >= 30 ? "  Tab ⇥" : "";
-	const hintW = hint.length;
-	const maxGhostW = Math.max(1, width - hintW - 1);
-	const ghost = truncateToWidth(suggestion, maxGhostW, "…");
+
+	if (!suffix) {
+		// No suffix (e.g., cycling hint after accepting a full choice); append dim hint at right edge.
+		const cursorBlock = hasFakeCursor
+			? `${FAKE_CURSOR_START} ${FAKE_CURSOR_END}`
+			: hasReverseCursor
+				? "\x1b[7m \x1b[0m"
+				: "";
+		const cursorW = cursorBlock ? 1 : 0;
+		const pad = Math.max(0, remW - cursorW - hintW);
+		return `${before}${marker}${cursorBlock}${" ".repeat(pad)}${hint ? `\x1b[2m${hint}\x1b[22m` : ""}`;
+	}
+
+	const reserve = prefixLen === 0 && hintW > 0 ? 1 : 0;
+	const maxGhostW = Math.max(1, remW - hintW - reserve);
+	const ghost = truncateToWidth(suffix, maxGhostW, "…");
 	const ghostW = visibleWidth(ghost);
+
+	if (hasFakeCursor) {
+		const first = ghost.slice(0, 1) || " ";
+		const rest = ghost.slice(1);
+		const pad = Math.max(0, remW - ghostW - hintW);
+		return `${before}${marker}${FAKE_CURSOR_START}${first}${FAKE_CURSOR_END}${rest ? `\x1b[2m${rest}\x1b[22m` : ""}${" ".repeat(pad)}${hint ? `\x1b[2m${hint}\x1b[22m` : ""}`;
+	}
 
 	if (hasReverseCursor) {
 		const first = ghost.slice(0, 1) || " ";
 		const rest = ghost.slice(1);
-		const pad = Math.max(0, width - ghostW - hintW);
-		return `${marker}\x1b[7m${first}\x1b[0m${rest ? `\x1b[2m${rest}\x1b[22m` : ""}${" ".repeat(pad)}${hint ? `\x1b[2m${hint}\x1b[22m` : ""}`;
+		const pad = Math.max(0, remW - ghostW - hintW);
+		return `${before}${marker}\x1b[7m${first}\x1b[0m${rest ? `\x1b[2m${rest}\x1b[22m` : ""}${" ".repeat(pad)}${hint ? `\x1b[2m${hint}\x1b[22m` : ""}`;
 	}
 
-	const pad = Math.max(0, width - ghostW - hintW);
-	return `${marker}\x1b[2m${ghost}\x1b[22m${" ".repeat(pad)}${hint ? `\x1b[2m${hint}\x1b[22m` : ""}`;
+	const pad = Math.max(0, remW - ghostW - hintW);
+	return `${before}${marker}\x1b[2m${ghost}\x1b[22m${" ".repeat(pad)}${hint ? `\x1b[2m${hint}\x1b[22m` : ""}`;
+}
+
+function normalizeChoices(raw: string | readonly string[] | undefined): readonly string[] {
+	if (!raw) return [];
+	if (typeof raw === "string") return raw ? [raw] : [];
+	return raw.filter((c) => c.length > 0);
+}
+
+function isCursorAtEnd(target: EditorComponent, text: string): boolean {
+	if (text.includes("\n")) return false;
+	const withCursor = target as EditorComponent & { getCursor?: () => { line: number; col: number } };
+	if (typeof withCursor.getCursor !== "function") return true;
+	const cursor = withCursor.getCursor();
+	return cursor.line === 0 && cursor.col === text.length;
 }
 
 export function wrapEditorWithGhostText(
 	inner: EditorComponent,
 	tui: TUI,
-	getSuggestion: () => string | undefined,
-	clearSuggestion: () => void,
+	getSuggestion: () => string | readonly string[] | undefined,
+	clearSuggestion?: () => void,
 ): EditorComponent {
+	let insertedIndex: number | undefined;
+
+	const findShown = (
+		target: EditorComponent,
+	): { index: number; choice: string; suffix: string; total: number } | undefined => {
+		const choices = normalizeChoices(getSuggestion());
+		if (choices.length === 0) return undefined;
+		const typed = target.getText();
+		if (!isCursorAtEnd(target, typed)) return undefined;
+		// After inserting an exact choice, don't immediately re-offer a longer one as suffix.
+		if (insertedIndex !== undefined && typed === choices[insertedIndex]) return undefined;
+		const index = choices.findIndex((choice) => typed.length < choice.length && choice.startsWith(typed));
+		if (index < 0) return undefined;
+		const choice = choices[index]!;
+		return { index, choice, suffix: choice.slice(typed.length), total: choices.length };
+	};
+
+	const findCycleIndex = (target: EditorComponent): { index: number; total: number; choices: readonly string[] } | undefined => {
+		const choices = normalizeChoices(getSuggestion());
+		if (choices.length < 2) return undefined;
+		const typed = target.getText();
+		if (!isCursorAtEnd(target, typed)) return undefined;
+		const index = choices.indexOf(typed);
+		if (index < 0) return undefined;
+		return { index, total: choices.length, choices };
+	};
+
 	return new Proxy(inner, {
 		get(target, prop) {
 			if (prop === "handleInput") {
 				return (data: string) => {
-					const suggestion = getSuggestion();
-					if (suggestion && target.getText().length === 0) {
-						if (matchesKey(data, "tab") || matchesKey(data, "right")) {
-							clearSuggestion();
-							target.setText(suggestion);
+					const isTab = matchesKey(data, "tab");
+					const isRight = matchesKey(data, "right");
+
+					if (isTab || isRight) {
+						const shown = findShown(target);
+						if (shown) {
+							target.setText(shown.choice);
+							if (shown.total <= 1) {
+								insertedIndex = undefined;
+								clearSuggestion?.();
+							} else {
+								insertedIndex = shown.index;
+							}
 							tui.requestRender();
 							return;
 						}
+						// Tab again over an inserted alternative cycles through all choices.
+						if (isTab) {
+							const cycle = findCycleIndex(target);
+							if (cycle) {
+								const nextIdx = (cycle.index + 1) % cycle.total;
+								insertedIndex = nextIdx;
+								target.setText(cycle.choices[nextIdx]!);
+								tui.requestRender();
+								return;
+							}
+						}
 					}
+
 					target.handleInput(data);
-					if (target.getText().length > 0 && getSuggestion()) {
-						clearSuggestion();
+					const afterText = target.getText();
+					const choices = normalizeChoices(getSuggestion());
+					if (insertedIndex !== undefined && afterText !== choices[insertedIndex]) {
+						insertedIndex = undefined;
 					}
 				};
 			}
 			if (prop === "render") {
 				return (width: number) => {
 					const lines = target.render(width);
-					const suggestion = getSuggestion();
-					if (!suggestion || target.getText().length > 0 || lines.length < 3) {
-						return lines;
+					if (lines.length < 3) return lines;
+
+					const shown = findShown(target);
+					if (shown) {
+						const typed = target.getText();
+						const hint =
+							typed.length === 0
+								? shown.total > 1
+									? `  Tab ⇥ (1/${shown.total})`
+									: "  Tab ⇥"
+								: undefined;
+						const next = lines.slice();
+						next[1] = injectGhostSuffix(lines[1]!, width, shown.suffix, typed.length, hint);
+						return next;
 					}
-					const next = lines.slice();
-					next[1] = injectGhostLine(lines[1]!, width, suggestion);
-					return next;
+
+					const cycle = findCycleIndex(target);
+					if (cycle && insertedIndex !== undefined) {
+						const next = lines.slice();
+						next[1] = injectGhostSuffix(
+							lines[1]!,
+							width,
+							"",
+							target.getText().length,
+							`  Tab ${cycle.index + 1}/${cycle.total} ↻`,
+						);
+						return next;
+					}
+
+					return lines;
 				};
 			}
 			const value = Reflect.get(target, prop, target);
@@ -185,40 +510,84 @@ export function wrapEditorWithGhostText(
 	});
 }
 
-function extractLastAssistantText(ctx: ExtensionContext): { text?: string; workPlan?: unknown } {
+function extractAssistantReplyText(message: AssistantMessage): string {
+	return message.content
+		.filter((b): b is { type: "text"; text: string } => b.type === "text")
+		.map((b) => b.text)
+		.join("\n");
+}
+
+function extractSavedPrediction(ctx: ExtensionContext): readonly string[] | undefined {
 	const branch = ctx.sessionManager.getBranch();
-	let text: string | undefined;
-	let workPlan: unknown;
 	for (let i = branch.length - 1; i >= 0; i--) {
-		const entry = branch[i] as { type?: string; customType?: string; data?: unknown; message?: { role?: string; content?: unknown } };
-		if (workPlan === undefined && entry.type === "custom" && entry.customType === WORK_PLAN_KEY) {
-			workPlan = entry.data;
-		}
-		if (text === undefined && entry.type === "message" && entry.message?.role === "assistant") {
-			const content = entry.message.content;
-			if (typeof content === "string") {
-				text = content;
-			} else if (Array.isArray(content)) {
-				text = content
-					.filter((b): b is { type: string; text?: string } => Boolean(b && typeof b === "object" && (b as { type?: string }).type === "text"))
-					.map((b) => b.text ?? "")
-					.join("\n");
+		const entry = branch[i] as {
+			type?: string;
+			customType?: string;
+			data?: { choices?: unknown };
+		};
+		if (entry.type === "custom" && entry.customType === PREDICTION_ENTRY_KEY) {
+			const saved = entry.data?.choices;
+			if (Array.isArray(saved)) {
+				const clean = saved.filter((s): s is string => typeof s === "string" && s.trim().length > 0);
+				if (clean.length > 0) return clean;
 			}
+			return undefined;
 		}
-		if (text !== undefined && workPlan !== undefined) break;
+		// Stop looking past the latest real conversation message or compaction boundary.
+		if (entry.type === "message" || entry.type === "compaction" || entry.type === "branch_summary") {
+			return undefined;
+		}
 	}
-	return { text, workPlan };
+	return undefined;
 }
 
 export default function (pi: ExtensionAPI) {
-	let suggestion: string | undefined;
+	let choices: string[] = [];
 	let activeTui: TUI | undefined;
+	let activeEditor: EditorComponent | undefined;
+	let inFlight: AbortController | undefined;
+	let wrapTimer: ReturnType<typeof setTimeout> | undefined;
+	let modelOverride: string | undefined = process.env.PI_NEXT_STEP_MODEL;
+	const timeoutMs = parseTimeoutMs(process.env.PI_NEXT_STEP_TIMEOUT_MS);
+	let lastStatus = "idle";
 
-	const setSuggestion = (next: string | undefined) => {
-		const normalized = next ? capSuggestion(next) : undefined;
-		if (normalized === suggestion) return;
-		suggestion = normalized;
+	const cancelInFlight = () => {
+		inFlight?.abort();
+		inFlight = undefined;
+	};
+
+	const clearWrapTimer = () => {
+		if (wrapTimer) {
+			clearTimeout(wrapTimer);
+			wrapTimer = undefined;
+		}
+	};
+
+	const setChoices = (next: readonly string[] | undefined, persist = false) => {
+		const normalized = (next ?? [])
+			.map((s) => parseComposerPrediction(s))
+			.filter((s): s is string => Boolean(s))
+			.slice(0, MAX_PREDICTION_CHOICES);
+		if (persist && normalized.length > 0) {
+			try {
+				pi.appendEntry(PREDICTION_ENTRY_KEY, { choices: normalized });
+			} catch {
+				// Ignore persistence errors on read-only / ephemeral sessions.
+			}
+		}
+		if (
+			normalized.length === choices.length &&
+			normalized.every((val, i) => val === choices[i])
+		) {
+			return;
+		}
+		choices = normalized;
 		activeTui?.requestRender();
+	};
+
+	const clearAll = () => {
+		cancelInFlight();
+		setChoices(undefined);
 	};
 
 	const ensureWrapped = (ctx: ExtensionContext) => {
@@ -230,51 +599,207 @@ export default function (pi: ExtensionAPI) {
 		const wrapped: EditorFactory = (tui, theme, keybindings) => {
 			activeTui = tui;
 			const inner = baseFactory(tui, theme, keybindings);
-			return wrapEditorWithGhostText(inner, tui, () => suggestion, () => {
-				suggestion = undefined;
-			});
+			const editor = wrapEditorWithGhostText(inner, tui, () => choices);
+			activeEditor = editor;
+			return editor;
 		};
 		(wrapped as unknown as Record<symbol, unknown>)[WRAPPED_FACTORY] = true;
 		ctx.ui.setEditorComponent(wrapped);
 	};
 
+	const scheduleWrap = (ctx: ExtensionContext, restoreAfterWrap = false) => {
+		clearWrapTimer();
+		// Macrotask runs after all awaited `session_start` handlers (including pi-vim) finish.
+		wrapTimer = setTimeout(() => {
+			wrapTimer = undefined;
+			ensureWrapped(ctx);
+			if (!restoreAfterWrap || ctx.mode !== "tui") return;
+			if (activeEditor && activeEditor.getText().length > 0) return;
+			const saved = extractSavedPrediction(ctx);
+			if (saved) {
+				lastStatus = `restored ${saved.length} choice(s) from branch`;
+				setChoices(saved);
+			}
+		}, 0);
+	};
+
+	const runPrediction = async (ctx: ExtensionContext) => {
+		cancelInFlight();
+		if (ctx.mode !== "tui") return;
+		ensureWrapped(ctx);
+		if (!ctx.isIdle() || ctx.hasPendingMessages()) {
+			lastStatus = "skipped (agent busy or pending messages)";
+			return;
+		}
+		if (activeEditor && activeEditor.getText().length > 0) {
+			lastStatus = "skipped (non-empty draft)";
+			return;
+		}
+
+		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+		const model = selectPredictionModel(available, ctx.model, modelOverride);
+		if (!model || !ctx.modelRegistry?.streamSimple) {
+			lastStatus = modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
+				? "disabled"
+				: "skipped (no model)";
+			return;
+		}
+
+		const sessionContext = buildSessionContext(
+			ctx.sessionManager.getEntries(),
+			ctx.sessionManager.getLeafId(),
+		);
+		const llmMessages = convertToLlm(sessionContext.messages);
+		const tools = buildActiveTools(pi);
+		const predContext = buildSessionPredictionContext(
+			ctx.getSystemPrompt(),
+			llmMessages,
+			tools,
+			MAX_PREDICTION_CHOICES,
+		);
+		if (!predContext) {
+			lastStatus = "skipped (last turn not a completed assistant reply)";
+			return;
+		}
+
+		const sameModel = Boolean(ctx.model && model.provider === ctx.model.provider && model.id === ctx.model.id);
+		const reasoning = resolvePredictionReasoning(model, ctx.thinkingLevel);
+		const anchorLeafId = ctx.sessionManager.getLeafId();
+		const anchorSessionId = ctx.sessionManager.getSessionId();
+		const controller = new AbortController();
+		inFlight = controller;
+		const startedAt = Date.now();
+		lastStatus = `running (${model.provider}/${model.id}${reasoning ? `, reasoning=${reasoning}` : ""})…`;
+
+		try {
+			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
+			const stream = ctx.modelRegistry.streamSimple(model, predContext, {
+				signal,
+				maxTokens: COMPOSER_PREDICTION_MAX_TOKENS,
+				toolChoice: "none",
+				disableContinuation: true,
+				...(reasoning ? { reasoning } : {}),
+				...(sameModel
+					? { sessionId: anchorSessionId }
+					: { cacheRetention: "none" as const }),
+			});
+			const reply = await stream.result();
+			const elapsed = Date.now() - startedAt;
+			if (inFlight !== controller || controller.signal.aborted) {
+				lastStatus = `aborted after ${elapsed}ms`;
+				return;
+			}
+			if (
+				ctx.sessionManager.getSessionId() !== anchorSessionId ||
+				ctx.sessionManager.getLeafId() !== anchorLeafId
+			) {
+				lastStatus = `stale branch after ${elapsed}ms`;
+				return;
+			}
+			if (!ctx.isIdle() || ctx.hasPendingMessages()) {
+				lastStatus = `dropped (agent resumed, ${elapsed}ms)`;
+				return;
+			}
+
+			const cacheNote = reply.usage?.cacheRead ? `, cacheRead=${reply.usage.cacheRead}` : "";
+			if (reply.stopReason === "stop") {
+				const rawText = extractAssistantReplyText(reply);
+				const parsed = parseComposerPredictions(rawText, MAX_PREDICTION_CHOICES);
+				if (parsed && parsed.length > 0) {
+					lastStatus = `offered ${parsed.length} choice(s) via ${model.provider}/${model.id} (${elapsed}ms${cacheNote})`;
+					setChoices(parsed, true);
+					return;
+				}
+				if (rawText.includes(COMPOSER_PREDICTION_SKIP_REPLY)) {
+					lastStatus = `declined (${COMPOSER_PREDICTION_SKIP_REPLY}, ${elapsed}ms${cacheNote})`;
+					return;
+				}
+				lastStatus = `empty/unparsed reply (${elapsed}ms${cacheNote})`;
+			} else {
+				lastStatus = `stopReason=${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""} (${elapsed}ms${cacheNote})`;
+			}
+		} catch (err) {
+			const elapsed = Date.now() - startedAt;
+			lastStatus = `error (${elapsed}ms): ${err instanceof Error ? err.message : String(err)}`;
+		} finally {
+			if (inFlight === controller) inFlight = undefined;
+		}
+	};
+
 	pi.events.on("next-step:set", (data: unknown) => {
-		setSuggestion(typeof data === "string" ? data : undefined);
+		cancelInFlight();
+		if (typeof data === "string") setChoices([data]);
+		else if (Array.isArray(data)) setChoices(data.filter((x): x is string => typeof x === "string"));
+		else setChoices(undefined);
 	});
 
 	pi.on("session_start", (_, ctx) => {
-		suggestion = undefined;
-		// Defer one microtask so extensions like pi-vim install their editor first.
-		queueMicrotask(() => ensureWrapped(ctx));
+		clearAll();
+		scheduleWrap(ctx, true);
 	});
 
 	pi.on("session_tree", (_, ctx) => {
-		suggestion = undefined;
-		ensureWrapped(ctx);
+		clearAll();
+		scheduleWrap(ctx, true);
+	});
+
+	pi.on("session_shutdown", () => {
+		clearWrapTimer();
+		clearAll();
 	});
 
 	pi.on("agent_start", () => {
-		suggestion = undefined;
+		clearAll();
 	});
 
 	pi.on("agent_end", (_, ctx) => {
 		if (ctx.mode !== "tui") return;
-		ensureWrapped(ctx);
-		const { text, workPlan } = extractLastAssistantText(ctx);
-		setSuggestion(deriveNextStep(text, workPlan));
+		void runPrediction(ctx);
 	});
 
 	pi.registerCommand("suggest", {
-		description: "Set or clear the dimmed next-step prompt suggestion (/suggest <text|clear>)",
+		description: "Manage next-step predictions (/suggest <status|refresh|clear|model <session|fast|provider/id|off>|text>)",
 		handler: async (args, ctx) => {
 			const trimmed = args.trim();
 			if (!trimmed || trimmed.toLowerCase() === "clear") {
-				setSuggestion(undefined);
+				clearAll();
 				ctx.ui.notify("Cleared next-step suggestion.", "info");
 				return;
 			}
+			if (trimmed.toLowerCase() === "status") {
+				const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+				const resolved = selectPredictionModel(available, ctx.model, modelOverride);
+				const wrapped = Boolean((ctx.ui.getEditorComponent?.() as unknown as Record<symbol, unknown> | undefined)?.[WRAPPED_FACTORY]);
+				ctx.ui.notify(
+					`next-step: ${lastStatus} | model=${resolved ? `${resolved.provider}/${resolved.id}` : "off"} | wrapped=${wrapped} | choices=${choices.length}${choices.length ? ` [${choices.join(" | ")}]` : ""}`,
+					"info",
+				);
+				return;
+			}
+			if (trimmed.toLowerCase() === "refresh" || trimmed.toLowerCase() === "run") {
+				ctx.ui.notify("Refreshing next-step predictions…", "info");
+				void runPrediction(ctx);
+				return;
+			}
+			if (/^model(?:\s+|$)/i.test(trimmed)) {
+				const spec = trimmed.replace(/^model\s*/i, "").trim();
+				if (!spec) {
+					const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+					const resolved = selectPredictionModel(available, ctx.model, modelOverride);
+					ctx.ui.notify(
+						`Next-step model: ${modelOverride ?? "session"} (resolved: ${resolved ? `${resolved.provider}/${resolved.id}` : "disabled"})`,
+						"info",
+					);
+					return;
+				}
+				modelOverride = spec.toLowerCase() === "auto" || spec.toLowerCase() === "session" ? undefined : spec;
+				if (spec.toLowerCase() === "off" || spec.toLowerCase() === "none") clearAll();
+				ctx.ui.notify(`Next-step prediction model set to ${spec}.`, "info");
+				return;
+			}
+			cancelInFlight();
 			ensureWrapped(ctx);
-			setSuggestion(trimmed);
+			setChoices([trimmed]);
 		},
 	});
 }

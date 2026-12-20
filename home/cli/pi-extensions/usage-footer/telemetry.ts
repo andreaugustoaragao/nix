@@ -144,15 +144,20 @@ export function formatDuration(ms: number): string {
  * Scan session entries once per leaf change to compute token totals,
  * context composition, cache hit history, estimated cache savings, and tool outcomes.
  */
+export type ModelCostLookup = (provider: string, modelId: string) => Model<Api>["cost"] | undefined;
+
 export function measureSession(
 	session: ExtensionContext["sessionManager"],
 	model: Model<Api> | undefined,
+	resolveModelCost?: ModelCostLookup,
 ): SessionMetrics {
 	let input = 0;
 	let output = 0;
 	let cacheRead = 0;
 	let cacheWrite = 0;
 	let cost = 0;
+	let perMessageCacheSavingsUsd = 0;
+	let unresolvedCacheRead = 0;
 	let latestCacheHit: number | undefined;
 	const recentCacheHits: number[] = [];
 	const latestPrompt = { cacheRead: 0, input: 0, cacheWrite: 0, output: 0 };
@@ -171,8 +176,12 @@ export function measureSession(
 		if (entry.type === "compaction") compactions += 1;
 
 		if (entry.type === "custom" && entry.customType === COST_ENTRY_TYPE && entry.data && typeof entry.data === "object") {
-			const recorded = positiveFinite((entry.data as Record<string, unknown>).cost);
-			if (recorded !== undefined) cost += recorded;
+			const data = entry.data as Record<string, unknown>;
+			const recorded = positiveFinite(data.cost);
+			if (recorded !== undefined) {
+				const replaced = positiveFinite(data.replacedCost) ?? 0;
+				cost += recorded - replaced;
+			}
 			continue;
 		}
 
@@ -193,6 +202,21 @@ export function measureSession(
 					latestPrompt.input = usage.input;
 					latestPrompt.cacheWrite = usage.cacheWrite;
 					latestPrompt.output = usage.output;
+				}
+				if (usage.cacheRead > 0) {
+					const msgProvider = typeof message.provider === "string" ? message.provider : undefined;
+					const msgModel = typeof message.model === "string" ? message.model : undefined;
+					const resolved =
+						msgProvider && msgModel
+							? (resolveModelCost?.(msgProvider, msgModel) ??
+								(model?.provider === msgProvider && model?.id === msgModel ? model.cost : undefined))
+							: undefined;
+					const delta = resolved ? resolved.input - resolved.cacheRead : 0;
+					if (delta > 0) {
+						perMessageCacheSavingsUsd += (usage.cacheRead * delta) / 1_000_000;
+					} else {
+						unresolvedCacheRead += usage.cacheRead;
+					}
 				}
 			} else if (message.role === "toolResult") {
 				usage = message.usage;
@@ -219,11 +243,12 @@ export function measureSession(
 	const overallCacheHit = totalPrompt > 0 ? (100 * cacheRead) / totalPrompt : undefined;
 
 	// Estimate USD saved by prompt caching versus full uncached input rate.
-	let cacheSavingsUsd = 0;
-	if (cacheRead > 0 && model?.cost) {
+	let cacheSavingsUsd = perMessageCacheSavingsUsd;
+	const fallbackReads = perMessageCacheSavingsUsd > 0 ? unresolvedCacheRead : cacheRead;
+	if (fallbackReads > 0 && model?.cost) {
 		const deltaPerMillion = model.cost.input - model.cost.cacheRead;
 		if (deltaPerMillion > 0) {
-			cacheSavingsUsd = (cacheRead * deltaPerMillion) / 1_000_000;
+			cacheSavingsUsd += (fallbackReads * deltaPerMillion) / 1_000_000;
 		}
 	}
 
@@ -233,7 +258,7 @@ export function measureSession(
 		cacheRead,
 		cacheWrite,
 		totalTokens: input + output + cacheRead + cacheWrite,
-		cost,
+		cost: Math.max(0, cost),
 		cacheSavingsUsd,
 		latestCacheHit,
 		overallCacheHit,

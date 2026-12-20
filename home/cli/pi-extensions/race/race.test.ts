@@ -283,9 +283,16 @@ test("pricing resolution: cacheWrite===0 yields w=1.0 (never 0) and handles lite
   });
   assert.deepEqual(litellmGemini4, { readRatio: 0.05, writeRatio: 1.0 });
 
+  const litellmGpt63 = engine.resolvePricingRatios({
+    provider: "litellm",
+    id: "gpt-6.3-astra",
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  });
+  assert.deepEqual(litellmGpt63, { readRatio: 0.05, writeRatio: 1.25 });
+
   const litellmGemini3 = engine.resolvePricingRatios({
     provider: "litellm",
-    id: "gemini-3.5-flash",
+    id: "gemini-3.8-flash",
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
   assert.deepEqual(litellmGemini3, { readRatio: 0.10, writeRatio: 1.0 });

@@ -512,11 +512,13 @@
           omp = pkgs.callPackage ./pkgs/omp.nix { };
           herdr = pkgs.callPackage ./pkgs/herdr.nix { };
           herdr-core = pkgs.callPackage ./pkgs/herdr-core.nix { };
+          mr-boxington = pkgs.callPackage ./pkgs/mr-boxington.nix { };
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
           nix-flake-check = pkgs.callPackage ./pkgs/nix-flake-check.nix { };
           nix-hygiene = pkgs.callPackage ./pkgs/nix-hygiene.nix { };
           pi-race-bench = pkgs.callPackage ./pkgs/pi-race-bench.nix { };
           pi-usage-audit = pkgs.callPackage ./pkgs/pi-usage-audit { };
+          pi-wt = pkgs.callPackage ./pkgs/pi-wt.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           vault-checkpoint = pkgs.callPackage ./pkgs/vault-checkpoint.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
@@ -1228,11 +1230,20 @@
                   assert.deepEqual(result.errors, []);
                   assert.equal(result.extensions.length, names.length);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["ast_edit", "ast_grep", "code_search", "code_summary", "context7", "lsp", "nixos"]);
+                  assert.deepEqual(tools, ["ask_user", "ast_edit", "ast_grep", "code_search", "code_summary", "context7", "lsp", "nixos", "session_search"]);
+                  // Verify co-located directory extensions resolve ../lib/worktree.ts via symlinks with zero spawns.
+                  for (const dirExt of ["subagent", "usage-footer", "orchestrator"]) {
+                    const linkPath = join(process.cwd(), "ext-links", dirExt);
+                    await symlink(join(bundle, dirExt), linkPath);
+                    const dirRes = await loadExtensions([join(linkPath, "index.ts")], process.cwd());
+                    assert.deepEqual(dirRes.errors, [], "Failed loading bundled " + dirExt);
+                    assert.equal(dirRes.extensions.length, 1);
+                  }
                   assert.equal(spawns, 0);
                   console.log(JSON.stringify({ check: "A3b", bundle, loaded: names, registered: tools, spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/worktree.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/pi-rs-tools.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tool-ergonomics.test.ts
@@ -1242,8 +1253,66 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/gpg-unlock/gpg-unlock.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/web-and-docs.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/subagent/subagent.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/work-plan/work-plan.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/next-step/next-step.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/session-brief/session-brief.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/minimal-ui.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/enhancements.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/orchestrator/orchestrator.test.ts
                 touch "$out"
               '';
+          retire-hm-backups =
+            let
+              retireScript = import ./home/cli/retire-hm-backups.nix { inherit pkgs; };
+              fakeStoreTarget = pkgs.writeTextDir "SKILL.md" "managed";
+              fakeStoreFile = pkgs.writeText "managed.js" "// managed";
+            in
+            pkgs.runCommand "check-retire-hm-backups" { } ''
+              set -euo pipefail
+              tmp="$(mktemp -d)"
+              trap 'rm -rf "$tmp"' EXIT
+
+              # Missing root exits cleanly.
+              ${retireScript} "$tmp/missing" "$tmp/archive"
+
+              root="$tmp/root"
+              archive="$tmp/archive"
+              mkdir -p "$root/rex.hm-backup" "$root/user-dir" "$root/user-dir.hm-backup"
+
+              # 1. Store-symlinked directory + .hm-backup dir -> retired.
+              ln -s "${fakeStoreTarget}" "$root/rex"
+              printf 'old skill\n' > "$root/rex.hm-backup/SKILL.md"
+
+              # 2. Store-symlinked file + .hm-backup file -> retired.
+              ln -s "${fakeStoreFile}" "$root/herdr-preview.js"
+              printf 'old preview\n' > "$root/herdr-preview.js.hm-backup"
+
+              # 3. Orphaned .hm-backup with no canonical sibling -> retired.
+              printf 'orphaned\n' > "$root/agent-hub.ts.hm-backup"
+
+              # 4. User-owned non-store canonical + .hm-backup -> untouched.
+              printf 'keep\n' > "$root/user-dir/SKILL.md"
+              printf 'keep backup\n' > "$root/user-dir.hm-backup/SKILL.md"
+
+              ${retireScript} "$root" "$archive"
+
+              test ! -e "$root/rex.hm-backup"
+              test ! -e "$root/herdr-preview.js.hm-backup"
+              test ! -e "$root/agent-hub.ts.hm-backup"
+              test -L "$root/rex"
+              test -L "$root/herdr-preview.js"
+              test -f "$root/user-dir.hm-backup/SKILL.md"
+
+              test -f "$archive/rex"/backup.*/backup/SKILL.md
+              test -f "$archive/herdr-preview.js"/backup.*/backup
+              test -f "$archive/agent-hub.ts"/backup.*/backup
+              test ! -e "$archive/user-dir"
+
+              # Idempotent second run.
+              ${retireScript} "$root" "$archive"
+              test -f "$root/user-dir.hm-backup/SKILL.md"
+              touch "$out"
+            '';
           omp-elevate =
             pkgs.runCommand "check-omp-elevate"
               (

@@ -44,6 +44,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Buffer } from "node:buffer";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
 import { readFile, writeFile, stat, rename as fsRename, mkdir, readdir, rm } from "node:fs/promises";
 import { resolve as resolvePath, dirname, join as joinPath, relative as relativePath, isAbsolute } from "node:path";
 
@@ -1355,6 +1356,37 @@ const ACTIONS = [
 ] as const;
 type Action = (typeof ACTIONS)[number];
 
+const AUTO_DIAGNOSTICS_TIMEOUT_MS = 1800;
+const AUTO_DIAGNOSTICS_MAX_ERRORS = 10;
+// TypeScript error codes triggered solely by an absent local `node_modules/`
+// (e.g., Nix-checked extension trees whose types live in the Nix store).
+const TS_MISSING_DEPS_ROOT_CODES = new Set([2307, 2580, 2591]);
+const TS_MISSING_DEPS_CASCADE_CODES = new Set([2307, 2580, 2591, 7006]);
+
+/**
+ * Format LSP error diagnostics appended automatically after `edit`/`write`.
+ * Filters to errors only (`severity === 1` or omitted) to avoid warning noise,
+ * and drops missing-`node_modules` cascade errors when the project root has no
+ * local `node_modules/` directory.
+ */
+export function formatAutoDiagnostics(
+  diags: readonly LspDiagnostic[],
+  relpath: string,
+  options?: { missingNodeModules?: boolean },
+): string | undefined {
+  let errors = diags.filter(d => d.severity === undefined || d.severity === 1);
+  if (options?.missingNodeModules) {
+    const hasMissingDepsRoot = errors.some(d => typeof d.code === "number" && TS_MISSING_DEPS_ROOT_CODES.has(d.code));
+    if (hasMissingDepsRoot) {
+      errors = errors.filter(d => typeof d.code !== "number" || !TS_MISSING_DEPS_CASCADE_CODES.has(d.code));
+    }
+  }
+  if (errors.length === 0) return undefined;
+  const shown = errors.slice(0, AUTO_DIAGNOSTICS_MAX_ERRORS).map(d => fmtDiagnostic(d, relpath));
+  const extra = errors.length > shown.length ? `\n… and ${errors.length - shown.length} more error(s)` : "";
+  return `\n[LSP auto-diagnostics — ${errors.length} error(s) in ${relpath}]\n${shown.join("\n")}${extra}`;
+}
+
 // ─── Extension entry point ─────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
@@ -2255,5 +2287,65 @@ export default function (pi: ExtensionAPI) {
       }
       } finally { for (const release of releases.values()) release(); }
     },
+  });
+
+  // Auto-append new LSP errors directly onto `edit` and `write` results so the
+  // model sees type/syntax breakage immediately without spending a check turn.
+  pi.on("tool_result", async (event, ctx) => {
+    if (process.env.PI_LSP_AUTO_DIAGNOSTICS === "0") return;
+    if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
+    const rawPath = isRecord(event.input) && typeof event.input.path === "string" ? event.input.path : "";
+    if (!rawPath) return;
+
+    const filepath = resolvePath(ctx.cwd, rawPath);
+    const spec = findServerForFile(filepath);
+    if (!spec || !spec.bin.startsWith("/")) return;
+
+    const sessionPool = pool;
+    const timeout = AbortSignal.timeout(AUTO_DIAGNOSTICS_TIMEOUT_MS);
+    let release: (() => void) | undefined;
+    try {
+      const root = await getProjectRoot(filepath);
+      const client = await raceSignal(
+        sessionPool.getClient(spec, root, (c) => {
+          release = c.retainOperation();
+        }),
+        timeout,
+      );
+      const uri = fileToUri(filepath);
+      const waiterController = new AbortController();
+      const waiter = client.waitForNextDiagnostics(
+        uri,
+        AUTO_DIAGNOSTICS_TIMEOUT_MS,
+        combinedSignal(timeout, waiterController.signal),
+      );
+      void waiter.catch(() => {});
+      try {
+        await client.ensureOpen(filepath, spec.languageId);
+        if (client.isTypeScriptServer) {
+          await client.refreshTypeScriptDiagnostics(uri, AUTO_DIAGNOSTICS_TIMEOUT_MS, timeout);
+        } else {
+          await waiter;
+        }
+      } finally {
+        waiterController.abort();
+      }
+      const missingNodeModules =
+        client.isTypeScriptServer &&
+        !existsSync(joinPath(root, "node_modules")) &&
+        !existsSync(joinPath(dirname(filepath), "node_modules"));
+      const block = formatAutoDiagnostics(
+        client.getDiagnostics(uri),
+        formatRelativePath(filepath, ctx.cwd),
+        { missingNodeModules },
+      );
+      if (!block) return;
+      return { content: [...event.content, { type: "text", text: block }] };
+    } catch {
+      // Never break or slow down an edit/write if the language server is cold or busy.
+      return;
+    } finally {
+      release?.();
+    }
   });
 }

@@ -51,3 +51,33 @@ _Avoid_: work app, intake dashboard
 **Local Scratch**:
 The gitignored `.scratch/` directory at the repo root holding private local markdown specs, tickets, and wayfinder maps for this public repository.
 _Avoid_: issue dir, notes folder
+
+**Safety Net**:
+The tool-call guardrail that intercepts destructive commands, sensitive credential reads, and linked-worktree write escapes before execution.
+_Avoid_: blocker, hook filter
+
+**Safety Grant**:
+A narrowly scoped, user-approved exception to a **Safety Net** rule—bound to a specific repository and target scope, never applicable to catastrophic system-wiping rules—that lives either for the current session or persistently across sessions.
+_Avoid_: whitelist, bypass, blanket permission
+
+## Orchestrator
+
+**Orchestrator**:
+The intra-turn virtual model (`litellm/orchestrator`) that routes each LLM request between **Planner** and **Executor** within a single agent run.
+_Avoid_: router model, dual-model wrapper
+
+**Planner**:
+The read-only reasoning role of the **Orchestrator** that inspects context, initiates an **Execution Brief** via a **Handoff**, and verifies completed work during final review.
+_Avoid_: architect phase, review mode
+
+**Executor**:
+The write-capable implementation role of the **Orchestrator** that carries out an **Execution Brief**, runs verification checks, and returns control via a **Handoff**.
+_Avoid_: worker model, coder phase
+
+**Handoff**:
+A solo `model-only` tool transition (`orchestrator_handoff`) between **Planner** and **Executor** (`execute`, `replan`, or `review`) rendered as a single-line timeline receipt with optional inline inspection.
+_Avoid_: handoff JSON, plan block
+
+**Execution Brief**:
+The structured payload of an `execute` **Handoff** (one-line summary, concrete steps, verification checks, and optional replan triggers) that stays collapsed behind its receipt unless inspected.
+_Avoid_: JSON plan, handoff payload

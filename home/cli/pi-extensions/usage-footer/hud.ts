@@ -28,6 +28,7 @@ export interface MetricHit {
 
 export interface WorkspaceInfo {
 	folder: string;
+	worktreeSlug?: string;
 	branch?: string;
 	git?: GitStatusSummary;
 	sessionName?: string;
@@ -527,8 +528,9 @@ function drawWorkspaceZone(
 	const folderBudget = ws.branch
 		? Math.min(row1LeftMax - left, Math.max(1.5 * u, (row1LeftMax - left) * 0.56))
 		: row1LeftMax - left;
-	const folderFit = canvas.truncateText(ws.folder, folderBudget, folderH, 0.11, t.heroWeight);
-	const curX = left + canvas.drawText(folderFit, left, top, folderH, t.heroStroke, p.text, 1, 0.11, t.heroWeight);
+	const folderLabel = ws.worktreeSlug ? `wt:${ws.folder}` : ws.folder;
+	const folderFit = canvas.truncateText(folderLabel, folderBudget, folderH, 0.11, t.heroWeight);
+	const curX = left + canvas.drawText(folderFit, left, top, folderH, t.heroStroke, ws.worktreeSlug ? p.blue : p.text, 1, 0.11, t.heroWeight);
 
 	if (ws.branch) {
 		const dotR = Math.max(1.3, 0.045 * u);
@@ -606,8 +608,8 @@ export function renderHudCanvas(
 ): RenderedHudCanvas | undefined {
 	if (cols < 12) return undefined;
 	const rows = 2;
-	const nativeW = Math.max(64, Math.round(cols * cell.widthPx));
-	const nativeH = Math.max(24, Math.round(rows * cell.heightPx));
+	const nativeW = Math.max(64, Math.floor(cols * cell.widthPx));
+	const nativeH = Math.max(24, Math.ceil(rows * cell.heightPx));
 	// 2x supersample 1x-DPI terminals (cellH < 28, nativeH < 56) up to 240 cols;
 	// HiDPI/Retina terminals (nativeH >= 56) already have physical pixel density
 	// and exact analytic TrueType coverage, keeping Kitty PNG payloads ~4x smaller.
@@ -968,11 +970,13 @@ export function renderTextTelemetry(width: number, theme: Theme, snap: HudSnapsh
 				: m.totalTokens > 0
 					? `${formatTokens(m.totalTokens)} tok`
 					: "";
+	const activeCount = snap.live.activeTools.length;
 	const sessionPart =
-		costText || m.toolErrors > 0
+		costText || m.toolErrors > 0 || activeCount > 0
 			? [
 					costText ? theme.fg("text", costText) : "",
 					m.input + m.output > 0 ? theme.fg("muted", `↑${formatTokens(m.input)} ↓${formatTokens(m.output)}`) : "",
+					activeCount > 0 ? theme.fg("accent", `⚙ ${activeCount}`) : "",
 					m.toolErrors > 0 ? theme.fg("error", `${m.toolErrors} err`) : "",
 				]
 					.filter(Boolean)

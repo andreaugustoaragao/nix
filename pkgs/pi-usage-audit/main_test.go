@@ -21,7 +21,8 @@ func TestRunAuditAggregatesSessionsAndMetrics(t *testing.T) {
 		`{"type":"session","version":3,"id":"abc","cwd":"/repo"}`,
 		`{"type":"message","message":{"role":"system","sections":{"project_context":"hello world","skills":"<skills/>"}}}`,
 		`{"type":"custom","customType":"usage-footer:cost:v1","data":{"cost":0.25}}`,
-		`{"type":"message","message":{"role":"assistant","stopReason":"toolUse","usage":{"input":1000,"output":200,"cacheRead":9000,"cacheWrite":0,"cost":{"total":0}},"content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"git status && git diff"}},{"type":"toolCall","id":"c2","name":"edit","arguments":{"path":"a.ts"}},{"type":"toolCall","id":"c3","name":"codemode","arguments":{"code":"return 1"}}]}}`,
+		`{"type":"message","message":{"role":"assistant","stopReason":"toolUse","usage":{"input":1000,"output":200,"cacheRead":9000,"cacheWrite":0,"cost":{"total":0.10}},"content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"git status && git diff"}},{"type":"toolCall","id":"c2","name":"edit","arguments":{"path":"a.ts"}},{"type":"toolCall","id":"c3","name":"codemode","arguments":{"code":"return 1"}}]}}`,
+		`{"type":"custom","customType":"usage-footer:cost:v1","data":{"cost":0.05,"replacedCost":0.10}}`,
 		`{"type":"message","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","isError":false,"content":[{"type":"text","text":"M a.ts\n[... 500 chars omitted (lines 2-10 of 20). Full output: /home/u/.local/share/pi-rs/tee/abc.log.gz ...]\n[full output: /home/u/.local/share/pi-rs/tee/abc.log.gz]"}]}}`,
 		`{"type":"message","message":{"role":"toolResult","toolCallId":"c2","toolName":"edit","isError":false,"content":[{"type":"text","text":"Successfully replaced 1 block.\nChanged lines (- old, + new):\n-a\n+b"}]}}`,
 		`{"type":"message","message":{"role":"toolResult","toolCallId":"c3","toolName":"codemode","isError":true,"content":[{"type":"text","text":"Script failed\nFull output: /tmp/pi-codemode-1.txt"}]}}`,
@@ -61,8 +62,8 @@ func TestRunAuditAggregatesSessionsAndMetrics(t *testing.T) {
 	if rep.Turns != 1 || rep.Compactions != 1 {
 		t.Fatalf("unexpected turns=%d compactions=%d", rep.Turns, rep.Compactions)
 	}
-	if rep.TotalCostUSD < 0.249 || rep.TotalCostUSD > 0.251 {
-		t.Fatalf("expected cost 0.25, got %v", rep.TotalCostUSD)
+	if rep.TotalCostUSD < 0.299 || rep.TotalCostUSD > 0.301 {
+		t.Fatalf("expected cost 0.30, got %v", rep.TotalCostUSD)
 	}
 	if rep.Tokens.CacheHitPct < 89.9 || rep.Tokens.CacheHitPct > 90.1 {
 		t.Fatalf("expected 90%% cache hit, got %v", rep.Tokens.CacheHitPct)

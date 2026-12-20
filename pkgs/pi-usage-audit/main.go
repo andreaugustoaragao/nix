@@ -86,7 +86,8 @@ type rawEntry struct {
 }
 
 type costData struct {
-	Cost float64 `json:"cost"`
+	Cost         float64 `json:"cost"`
+	ReplacedCost float64 `json:"replacedCost"`
 }
 
 type rawMessage struct {
@@ -279,7 +280,11 @@ func runAudit(opts auditOptions) (*Report, error) {
 				if entry.CustomType == "usage-footer:cost:v1" {
 					var cd costData
 					if json.Unmarshal(entry.Data, &cd) == nil && cd.Cost > 0 {
-						rep.TotalCostUSD += cd.Cost
+						delta := cd.Cost
+						if cd.ReplacedCost > 0 {
+							delta -= cd.ReplacedCost
+						}
+						rep.TotalCostUSD += delta
 					}
 				}
 			case "message":

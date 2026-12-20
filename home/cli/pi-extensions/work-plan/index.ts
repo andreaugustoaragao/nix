@@ -1,8 +1,8 @@
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { clean, isComplete, panel, progress, stepsOf, type Action, type Plan, type Status } from "./panel.ts";
+import { clean, isComplete, panel, progress, stepsOf, type Action, type ActiveToolInfo, type Plan, type Status } from "./panel.ts";
 
 const KEY = "work-plan:v1";
 const statuses = ["pending", "active", "done", "blocked"] as const;
@@ -46,14 +46,59 @@ function demoPlan() {
 	return p;
 }
 
+function summarizeToolCall(toolName: string, rawArgs: unknown): string {
+	const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
+	if (toolName === "bash" && typeof args.command === "string") {
+		const firstLine = args.command.trim().split(/\r?\n/, 1)[0] ?? "";
+		return firstLine ? `$ ${clean(firstLine)}` : "";
+	}
+	if (toolName === "elevate" && Array.isArray(args.argv)) {
+		return clean(`sudo ${args.argv.map(String).join(" ")}`);
+	}
+	if ((toolName === "read" || toolName === "edit" || toolName === "write") && typeof args.path === "string") {
+		return clean(args.path);
+	}
+	if (toolName === "code_search" && typeof args.pattern === "string") {
+		return clean(`/${args.pattern}/`);
+	}
+	if (toolName === "subagent") {
+		if (typeof args.label === "string") return clean(args.label);
+		if (typeof args.task === "string") return clean(args.task);
+		if (Array.isArray(args.tasks)) return `${args.tasks.length} parallel tasks`;
+		if (Array.isArray(args.chain)) return `${args.chain.length}-step chain`;
+	}
+	return "";
+}
+
+export type KeyHintAction = Parameters<ReturnType<typeof getKeybindings>["getKeys"]>[0];
+
+export function renderKeyHints(
+	width: number,
+	theme: Pick<Theme, "fg">,
+	busy: boolean,
+	getKey: (id: KeyHintAction) => string,
+): string[] {
+	const text = (s: string) => theme.fg("muted", s);
+	const pill = (name: string, k: string) => k ? text(`${name} `) + theme.fg("accent", k) : "";
+	const right = (
+		busy
+			? [pill("Queue", getKey("app.message.followUp")), pill("Steer", getKey("tui.input.submit")), pill("Stop", getKey("app.interrupt"))]
+			: [pill("Send", getKey("tui.input.submit"))]
+	).filter(Boolean).join("    ");
+	if (!right) return [];
+	const rightW = visibleWidth(right);
+	if (width <= rightW + 1) return [truncateToWidth(right, width, "…")];
+	return [" ".repeat(width - rightW - 1) + right];
+}
+
 export default function (pi: ExtensionAPI) {
-	let plan: Plan | undefined, demo: Plan | undefined, folded = false, offset: number | undefined;
+	let plan: Plan | undefined, demo: Plan | undefined, folded = false, expandAll = false, offset: number | undefined;
 	let redraw: (() => void) | undefined, tick: ReturnType<typeof setInterval> | undefined;
 	let started: number | undefined, calls = 0, phase = "Working", mounted = false;
 	let visibleStart = 0, maxScroll = 0;
 	// Completed plans stay on the branch; showing one is a temporary view choice.
 	let reviewingCompleted: Plan | undefined;
-	const executing = new Set<string>();
+	const executing = new Map<string, ActiveToolInfo>();
 	const display = () => demo ?? plan;
 	const visiblePlan = () => {
 		const current = display();
@@ -72,9 +117,11 @@ export default function (pi: ExtensionAPI) {
 			mounted = true;
 			ctx.ui.setWidget(KEY, (tui, theme) => {
 				redraw = () => tui.requestRender();
-				return panel(tui, theme, () => ({ plan: visiblePlan(), demo: !!demo && started === undefined, folded, offset,
+				return panel(tui, theme, () => ({ plan: visiblePlan(), demo: !!demo && started === undefined, folded, expandAll, offset,
 					running: started !== undefined, elapsed: started === undefined ? 0 : performance.now() - started, calls,
-					phase: executing.size ? "Using tools" : phase }),
+					phase: executing.size ? "Using tools" : phase,
+					activeTools: [...executing.values()],
+					nowMs: Date.now() }),
 					(a) => { void control(a, ctx); }, (n) => { offset = n; redraw?.(); },
 					() => { const s = pi.getSettings(); return s.terminal?.showImages !== false && !s.images?.blockImages; },
 					(start, max) => { visibleStart = start; maxScroll = max; });
@@ -84,22 +131,14 @@ export default function (pi: ExtensionAPI) {
 				render(width) {
 					if (!visiblePlan()) return [];
 					const keys = getKeybindings();
-					const busy = started !== undefined;
-					const text = (s: string) => theme.fg("muted", s);
-					const key = (id: Parameters<typeof keys.getKeys>[0]) => keys.getKeys(id)[0] ?? "";
-					const pill = (name: string, k: string) => k ? text(`${name} `) + theme.fg("accent", k) : "";
-					const left = text("◇  ") + theme.bold("Main") + text(`  ·  ${pi.getThinkingLevel()}`);
-					const right = (busy ? [pill("Queue", key("app.message.followUp")), pill("Steer", key("tui.input.submit")), pill("Stop", key("app.interrupt"))] : [pill("Send", key("tui.input.submit"))]).filter(Boolean).join("    ");
-					if (width <= visibleWidth(right) + 3) return [truncateToWidth(right, width, "…")];
-					const shown = truncateToWidth(left, width - visibleWidth(right) - 2, "…");
-					return [shown + " ".repeat(width - visibleWidth(shown) - visibleWidth(right) - 1) + right];
+					return renderKeyHints(width, theme, started !== undefined, (id) => keys.getKeys(id)[0] ?? "");
 				},
 			}), { placement: "belowEditor" });
 		}
 		clock(); redraw?.();
 	}
 	function sync(ctx: ExtensionContext) {
-		plan = demo = reviewingCompleted = undefined; folded = false; offset = undefined;
+		plan = demo = reviewingCompleted = undefined; folded = false; expandAll = false; offset = undefined;
 		const entries = ctx.sessionManager.getBranch();
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const e = entries[i]!;
@@ -117,7 +156,8 @@ export default function (pi: ExtensionAPI) {
 			if (current && isComplete(current)) reviewingCompleted = undefined;
 			else folded = !folded;
 		}
-		else if (a === "exit") { demo = undefined; offset = undefined; folded = false; }
+		else if (a === "expand") { expandAll = !expandAll; offset = undefined; }
+		else if (a === "exit") { demo = undefined; offset = undefined; folded = false; expandAll = false; }
 		else if (a === "next" && demo) {
 			const steps = stepsOf(demo), i = steps.findIndex((s) => s.status === "active");
 			if (i < 0) demo = demoPlan();
@@ -153,16 +193,22 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("tool_execution_start", (e) => {
 		if (started === undefined || e.toolName === "work_plan") return;
-		executing.add(e.toolCallId); calls++;
+		executing.set(e.toolCallId, {
+			name: e.toolName,
+			summary: summarizeToolCall(e.toolName, e.args),
+			startedAt: Date.now(),
+		});
+		calls++;
+		redraw?.();
 	});
-	pi.on("tool_execution_end", (e) => { executing.delete(e.toolCallId); });
+	pi.on("tool_execution_end", (e) => { executing.delete(e.toolCallId); redraw?.(); });
 	// End each working interval before Pi starts a retry or compaction indicator.
 	pi.on("agent_end", (_, ctx) => { started = undefined; calls = 0; executing.clear(); refresh(ctx); });
 	pi.registerTool<typeof schema, { summary: string }>({
 		name: "work_plan", label: "Work plan", parameters: schema, executionMode: "sequential",
 		description: "Maintain a visible, grouped checklist for multi-stage tasks. create(title, groups:[{name, steps:string[]}]) replaces the plan; update(step,status) sets one step by its 1-based number; list returns the current plan. Creating a plan does not execute it.",
 		promptSnippet: "Show and update a grouped work plan for substantial multi-stage work",
-		promptGuidelines: ["Use work_plan for multi-stage tasks with distinct deliverables, or when the user asks to see a plan. Skip it for simple questions. Mark steps active when starting, done only after completing them, and blocked when appropriate."],
+		promptGuidelines: ["Use work_plan for multi-stage tasks with distinct deliverables, or when the user asks to see a plan. Skip it for simple questions. Mark steps active when starting, done only after completing them, and blocked when appropriate. Do not repeat the work_plan checklist verbatim in prose."],
 		async execute(_id, args, signal, _onUpdate, ctx) {
 			signal?.throwIfAborted();
 			if (args.action === "create") {
@@ -187,21 +233,23 @@ export default function (pi: ExtensionAPI) {
 		renderCall: () => ({ render: () => [], invalidate() {} }),
 		renderResult(result, options, theme, ctx) {
 			const text = result.content.find((item) => item.type === "text")?.text ?? "";
-			// The dock already shows the update. Keep its receipt in the transcript
-			// for Ctrl+O, instead of repeating the same heading after each step.
+			// The dock already shows the plan. Keep transcript receipts compact so
+			// Ctrl+O never renders a duplicate full checklist above the live dock.
 			if (mounted && !options.expanded && !ctx.isError) return { render: () => [], invalidate() {} };
-			return new Text(theme.fg(ctx.isError ? "error" : "muted", options.expanded || ctx.isError ? text : `Plan · ${result.details?.summary ?? "updated"}`), ctx.outputPad, 0);
+			return new Text(theme.fg(ctx.isError ? "error" : "muted", ctx.isError ? text : `Plan · ${result.details?.summary ?? "updated"}`), ctx.outputPad, 0);
 		},
 	});
 	pi.registerCommand("work-plan", {
-		description: "Work plan: demo, next, exit, show, hide, up, down, follow, clear",
+		description: "Work plan: demo, next, exit, show, hide, expand, auto, up, down, follow, clear",
 		handler: async (args, ctx) => {
 			if (ctx.mode !== "tui") return;
 			const cmd = args.trim().toLowerCase();
-			if (cmd === "demo") { demo = demoPlan(); folded = false; offset = undefined; }
+			if (cmd === "demo") { demo = demoPlan(); folded = false; expandAll = false; offset = undefined; }
 			else if (cmd === "exit" || cmd === "next") { if (demo) await control(cmd, ctx); return; }
 			else if (!display()) { ctx.ui.notify("No plan yet. Try /work-plan demo or ask Pi to plan a multi-stage task.", "info"); return; }
 			else if (cmd === "clear") { if (demo) await control("exit", ctx); else await control(cmd, ctx); return; }
+			else if (cmd === "expand" || cmd === "all") { expandAll = true; folded = false; offset = undefined; }
+			else if (cmd === "auto" || cmd === "compact") { expandAll = false; folded = false; offset = undefined; }
 			else if (["up", "down", "follow", "show"].includes(cmd) || (!cmd && !visiblePlan())) {
 				const current = display()!;
 				reviewingCompleted = isComplete(current) ? current : undefined;
@@ -210,7 +258,7 @@ export default function (pi: ExtensionAPI) {
 				if (cmd === "up" || cmd === "down") offset = Math.max(0, Math.min(maxScroll, visibleStart + (cmd === "up" ? -3 : 3)));
 			}
 			else if (cmd === "hide" || !cmd) { reviewingCompleted = undefined; folded = cmd === "hide" || !folded; }
-			else { ctx.ui.notify("Use /work-plan demo|next|exit|show|hide|up|down|follow|clear", "info"); return; }
+			else { ctx.ui.notify("Use /work-plan demo|next|exit|show|hide|expand|auto|up|down|follow|clear", "info"); return; }
 			refresh(ctx);
 		},
 	});

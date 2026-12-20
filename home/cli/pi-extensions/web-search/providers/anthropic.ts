@@ -32,9 +32,15 @@ import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
 import { isApiKeyAvailable } from "./utils";
 
-const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
+const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 const ANTHROPIC_VERSION = "2023-06-01";
 const WEB_SEARCH_TOOL_TYPE = "web_search_20250305";
+const REQUEST_TIMEOUT_MS = 15_000;
+
+function resolveAnthropicMessagesUrl(): string {
+	const base = (process.env.ANTHROPIC_BASE_URL ?? DEFAULT_ANTHROPIC_BASE_URL).trim().replace(/\/+$/, "");
+	return base.endsWith("/v1/messages") ? base : `${base}/v1/messages`;
+}
 
 const DEFAULT_MODEL = "claude-haiku-4-5";
 const DEFAULT_MAX_TOKENS = 1024;
@@ -93,9 +99,12 @@ export async function searchAnthropic(params: SearchParams): Promise<SearchRespo
 		],
 	};
 
-	const response = await fetch(ANTHROPIC_API_URL, {
+	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+	const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
+
+	const response = await fetch(resolveAnthropicMessagesUrl(), {
 		method: "POST",
-		signal: params.signal,
+		signal,
 		headers: {
 			"Content-Type": "application/json",
 			"x-api-key": apiKey,

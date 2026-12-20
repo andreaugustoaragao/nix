@@ -196,7 +196,7 @@ test("buildChildArgs enforces depth/tool exclusions, --no-approve, --no-mcp, mcp
 	const toolsIdx = args1.indexOf("--tools");
 	assert.equal(args1[toolsIdx + 1], "read,code_search");
 	const exclIdx = args1.indexOf("--exclude-tools");
-	assert.equal(args1[exclIdx + 1], "subagent,work_plan,elevate,gpg_unlock");
+	assert.equal(args1[exclIdx + 1], types.EXCLUDED_CHILD_TOOLS.join(","));
 	assert.equal(args1[args1.length - 2], "--");
 	assert.equal(args1[args1.length - 1], "Task: @file-like -flag prompt");
 
@@ -227,11 +227,11 @@ test("resolveModelAndThinking inherits parent thinking only when model is not ov
 	assert.deepEqual(inherited, { model: "litellm/gemini-4-neon", thinking: "high" });
 
 	const overridden = runnerMod.resolveModelAndThinking({
-		callModel: "litellm/gemini-3.5-flash",
+		callModel: "litellm/gemini-3.8-flash",
 		parentModel: "litellm/gemini-4-neon",
 		parentThinking: "high",
 	});
-	assert.deepEqual(overridden, { model: "litellm/gemini-3.5-flash", thinking: undefined });
+	assert.deepEqual(overridden, { model: "litellm/gemini-3.8-flash", thinking: undefined });
 
 	const explicitBoth = runnerMod.resolveModelAndThinking({
 		callModel: "litellm/gemini-4-carbon",
@@ -240,6 +240,69 @@ test("resolveModelAndThinking inherits parent thinking only when model is not ov
 		parentThinking: "high",
 	});
 	assert.deepEqual(explicitBoth, { model: "litellm/gemini-4-carbon", thinking: "medium" });
+});
+
+test("resolveParentModelAndThinking unwraps virtual parent models to the latest healthy physical response", () => {
+	assert.deepEqual(
+		runnerMod.resolveParentModelAndThinking(
+			{ api: "openai-completions", provider: "litellm", id: "gemini-4-neon" },
+			[],
+			"medium",
+		),
+		{ parentModel: "litellm/gemini-4-neon", parentThinking: "medium" },
+	);
+	assert.deepEqual(
+		runnerMod.resolveParentModelAndThinking(
+			{ api: "pi-virtual", provider: "litellm", id: "orchestrator" },
+			[],
+			"high",
+		),
+		{ parentModel: undefined, parentThinking: undefined },
+	);
+	const branch = [
+		{
+			type: "message",
+			id: "m1",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			message: {
+				role: "assistant",
+				api: "openai-completions",
+				provider: "litellm",
+				model: "gemini-4-hydrogen",
+				thinkingLevel: "low",
+				stopReason: "toolUse",
+				content: [],
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				timestamp: 1,
+			},
+		},
+		{
+			type: "message",
+			id: "m2",
+			parentId: "m1",
+			timestamp: "2026-01-01T00:00:01.000Z",
+			message: {
+				role: "assistant",
+				api: "openai-completions",
+				provider: "litellm",
+				model: "gemini-4-neon",
+				thinkingLevel: "high",
+				stopReason: "error",
+				content: [],
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				timestamp: 2,
+			},
+		},
+	] as never;
+	assert.deepEqual(
+		runnerMod.resolveParentModelAndThinking(
+			{ api: "pi-virtual", provider: "litellm", id: "orchestrator" },
+			branch,
+			"high",
+		),
+		{ parentModel: "litellm/gemini-4-hydrogen", parentThinking: "low" },
+	);
 });
 
 test("substitutePrevious preserves $& and $$ sequences verbatim", () => {
@@ -329,6 +392,17 @@ test("applyJsonEvent tracks live thinking, tools, streaming text, usage, and usa
 		1160,
 	);
 	assert.equal(run.usage.cost, 0.0125);
+
+	// Gateway cost override replaces a prior catalog estimate without double-counting.
+	runnerMod.applyJsonEvent(
+		run,
+		{
+			type: "entry_appended",
+			entry: { type: "custom", customType: types.COST_ENTRY_TYPE, data: { cost: 0.02, replacedCost: 0.0125 } },
+		},
+		1170,
+	);
+	assert.ok(Math.abs(run.usage.cost - 0.02) < 1e-9);
 });
 
 test("runSubagentProcess streams real child JSONL events, supports per-run cancel, and enforces timeout", async () => {
@@ -810,6 +884,12 @@ test("real Pi loadExtensions loads subagent directory extension with zero spawns
 		t.skip("PI_EXTENSION_NODE_MODULES not set");
 		return;
 	}
+	const prevDepth = process.env.PI_SUBAGENT_DEPTH;
+	process.env.PI_SUBAGENT_DEPTH = "0";
+	t.after(() => {
+		if (prevDepth === undefined) delete process.env.PI_SUBAGENT_DEPTH;
+		else process.env.PI_SUBAGENT_DEPTH = prevDepth;
+	});
 	let spawns = 0;
 	const originalSpawn = cp.spawn;
 	(cp as any).spawn = () => {
@@ -864,5 +944,126 @@ test("guardrail: every Pi extension tool using TUI overlays or widgets is listed
 	};
 
 	scanDir(extensionsRoot);
-	assert.deepEqual(discoveredInteractiveTools.sort(), ["elevate", "gpg_unlock", "subagent", "work_plan"]);
+	assert.deepEqual(discoveredInteractiveTools.sort(), [
+		"ask_user",
+		"elevate",
+		"gpg_unlock",
+		"session_search",
+		"subagent",
+		"work_plan",
+	]);
+});
+
+test("subagent worktree isolation creates isolated worktrees, auto-removes clean runs, keeps dirty runs, and shares chain worktrees", async () => {
+	const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-subagent-wt-"));
+	const gitEnv = {
+		...process.env,
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CONFIG_SYSTEM: "/dev/null",
+		GIT_AUTHOR_NAME: "Test",
+		GIT_AUTHOR_EMAIL: "test@example.com",
+		GIT_COMMITTER_NAME: "Test",
+		GIT_COMMITTER_EMAIL: "test@example.com",
+	};
+	cp.execFileSync("git", ["init", "-b", "main"], { cwd: repo, env: gitEnv });
+	fs.writeFileSync(path.join(repo, "README.md"), "base\n", "utf8");
+	cp.execFileSync("git", ["add", "."], { cwd: repo, env: gitEnv });
+	cp.execFileSync("git", ["commit", "-m", "init"], { cwd: repo, env: gitEnv });
+	const realRepo = fs.realpathSync(repo);
+
+	let toolDef: any;
+	const fakeApi: any = {
+		registerTool: (def: any) => { toolDef = def; },
+		registerCommand: () => {},
+		registerShortcut: () => {},
+		registerMessageRenderer: () => {},
+		on: () => {},
+		appendEntry: () => {},
+		sendMessage: () => {},
+		getThinkingLevel: () => "medium",
+	};
+	const fakeCtx: any = {
+		cwd: realRepo,
+		mode: "tui",
+		hasUI: true,
+		model: { provider: "litellm", id: "gemini-4-neon" },
+		isProjectTrusted: () => true,
+		sessionManager: { getBranch: () => [] },
+		ui: {
+			setWidget: () => {},
+			confirm: async () => true,
+			notify: () => {},
+			custom: async () => {},
+		},
+	};
+
+	const seenCwds: string[] = [];
+	const extension = extMod.createSubagentExtension({
+		env: {},
+		runProcess: async (run, spec) => {
+			seenCwds.push(spec.cwd);
+			if (spec.task.includes("DIRTY")) {
+				fs.writeFileSync(path.join(spec.cwd, "changed.txt"), "hello\n", "utf8");
+			}
+			if (spec.task.includes("STEP1")) {
+				fs.writeFileSync(path.join(spec.cwd, "step1.txt"), "from-step1\n", "utf8");
+			}
+			if (spec.task.includes("STEP2")) {
+				assert.ok(fs.existsSync(path.join(spec.cwd, "step1.txt")), "chain step 2 must see step 1 edits");
+			}
+			run.status = "done";
+			run.phase = "done";
+			run.exitCode = 0;
+			run.finalText = `ok:${spec.task}`;
+			run.endedAt = Date.now();
+			return run;
+		},
+	});
+	extension(fakeApi);
+
+	try {
+		// 1. Clean single run -> auto-removed
+		const cleanRes = await toolDef.execute("wt-1", { task: "clean", worktree: true, label: "check" }, undefined, undefined, fakeCtx);
+		assert.equal(cleanRes.isError, false);
+		assert.equal(cleanRes.details.runs[0].worktree.kept, false);
+		assert.equal(fs.existsSync(cleanRes.details.runs[0].worktree.path), false);
+		assert.match(cleanRes.content[0].text, /\[worktree\] clean .* auto-removed/);
+
+		// 2. Dirty single run -> kept
+		const dirtyRes = await toolDef.execute("wt-2", { task: "DIRTY", worktree: true, label: "impl" }, undefined, undefined, fakeCtx);
+		assert.equal(dirtyRes.isError, false);
+		assert.equal(dirtyRes.details.runs[0].worktree.kept, true);
+		assert.equal(dirtyRes.details.runs[0].worktree.dirtyCount, 1);
+		assert.equal(fs.existsSync(dirtyRes.details.runs[0].worktree.path), true);
+		assert.match(dirtyRes.content[0].text, /\[worktree\] kept at/);
+
+		// 3. Parallel tasks with top-level worktree: true -> distinct isolated worktrees
+		seenCwds.length = 0;
+		const parRes = await toolDef.execute(
+			"wt-3",
+			{ worktree: true, tasks: [{ task: "p1", label: "a" }, { task: "p2", label: "b" }] },
+			undefined,
+			undefined,
+			fakeCtx,
+		);
+		assert.equal(parRes.isError, false);
+		assert.equal(new Set(seenCwds).size, 2);
+		assert.ok(seenCwds.every((c) => c.startsWith(path.join(realRepo, ".worktrees"))));
+
+		// 4. Chain with top-level worktree: true -> shared worktree across steps, kept when dirty
+		seenCwds.length = 0;
+		const chainRes = await toolDef.execute(
+			"wt-4",
+			{ worktree: true, chain: [{ task: "STEP1" }, { task: "STEP2" }] },
+			undefined,
+			undefined,
+			fakeCtx,
+		);
+		assert.equal(chainRes.isError, false);
+		assert.equal(seenCwds.length, 2);
+		assert.equal(seenCwds[0], seenCwds[1]);
+		assert.equal(chainRes.details.runs[1].worktree.kept, true);
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
 });

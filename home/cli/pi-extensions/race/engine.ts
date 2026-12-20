@@ -399,7 +399,7 @@ export function resolvePricingRatios(
     if (id.includes("gemini") || id.includes("gemma") || provider.includes("google")) {
       return { readRatio: 0.10, writeRatio: 1.0 };
     }
-    if (/(?:^|[-_/])gpt-6\.[12](?:\b|[-_])/.test(id)) {
+    if (/(?:^|[-_/])gpt-6\.[123](?:\b|[-_])/.test(id)) {
       return { readRatio: 0.05, writeRatio: 1.25 };
     }
     if (/(?:^|[-_/])(gpt|codex|o[134])/.test(id) || id.includes("deepseek")) {

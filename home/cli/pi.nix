@@ -17,8 +17,10 @@ let
   # x86_64-linux, aarch64-linux, and aarch64-darwin.
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
+  enableLiteLLM = !personalOnly && (!isServer || isCloudAgent);
   piRs = pkgs.callPackage ./pi-rs { };
   piUsageAudit = pkgs.callPackage ../../pkgs/pi-usage-audit { };
+  piWt = pkgs.callPackage ../../pkgs/pi-wt.nix { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
   piElevateExtension = pkgs.runCommand "pi-elevate-extension" { } ''
     cp -r ${./pi-extensions/elevate} "$out"
@@ -33,12 +35,6 @@ let
       --replace-fail __PI_GPG_BIN__ "${pkgs.gnupg}/bin/gpg" \
       --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
       --replace-fail __PI_GIT_BIN__ "${lib.getExe pkgs.git}"
-  '';
-  piUsageFooterExtension = pkgs.runCommand "pi-usage-footer-extension" { } ''
-    cp -r ${./pi-extensions/usage-footer} "$out"
-    chmod -R u+w "$out"
-    mkdir -p "$out/fonts"
-    ln -s "${pkgs.inter}/share/fonts/truetype/Inter.ttc" "$out/fonts/Inter.ttc"
   '';
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   localModels = config.services.piModels.providers.llama-cpp.models or [ ];
@@ -560,20 +556,29 @@ let
   # Keep extensions and their relative imports co-located after Pi resolves
   # Home Manager symlinks. The same registry drives copying, TS checks and links.
   managedSources = {
+    "ask-user.ts" = ./pi-extensions/ask-user.ts;
     "ast-edit.ts" = astEditExtension;
     "ast-grep.ts" = astGrepExtension;
+    "btw.ts" = ./pi-extensions/btw.ts;
     "code-search.ts" = codeSearchExtension;
     "code-summary.ts" = codeSummaryExtension;
     "codemode-ui.ts" = ./pi-extensions/codemode-ui.ts;
+    "context-view.ts" = ./pi-extensions/context-view.ts;
     "context7.ts" = context7Extension;
+    "inline-skills.ts" = ./pi-extensions/inline-skills.ts;
     "lib/lifecycle.ts" = ./pi-extensions/lib/lifecycle.ts;
     "lib/tool-frame.ts" = ./pi-extensions/lib/tool-frame.ts;
+    "lib/worktree.ts" = ./pi-extensions/lib/worktree.ts;
     "lsp.ts" = lspExtension;
     "mcp-nixos.ts" = ./pi-extensions/mcp-nixos.ts;
     "minimal-ui.ts" = ./pi-extensions/minimal-ui.ts;
     "pi-rs-rewrite.ts" = piRsRewriteExtension;
+    "plan-mode.ts" = ./pi-extensions/plan-mode.ts;
+    "safety-net.ts" = ./pi-extensions/safety-net.ts;
+    "session-search.ts" = ./pi-extensions/session-search.ts;
     "throughput.ts" = ./pi-extensions/throughput.ts;
     "tool-ergonomics.ts" = ./pi-extensions/tool-ergonomics.ts;
+    "worktree-context.ts" = ./pi-extensions/worktree-context.ts;
   };
   enabledSources =
     if config.my.agentHarness.piMinimalUi.enable then
@@ -602,6 +607,14 @@ let
         cp ${src} "$out/${name}"
       '') managedSources
     )}
+    # Co-locate directory extensions that import ../lib/*.ts so symlinks
+    # under ~/.pi/agent/extensions/ resolve relative imports natively with zero rewrites.
+    cp -r ${./pi-extensions/orchestrator} "$out/orchestrator"
+    cp -r ${./pi-extensions/subagent} "$out/subagent"
+    cp -r ${./pi-extensions/usage-footer} "$out/usage-footer"
+    chmod -R u+w "$out/orchestrator" "$out/subagent" "$out/usage-footer"
+    mkdir -p "$out/usage-footer/fonts"
+    ln -s "${pkgs.inter}/share/fonts/truetype/Inter.ttc" "$out/usage-footer/fonts/Inter.ttc"
     substituteInPlace "$out/codemode-ui.ts" \
       --replace-fail __PI_PRETTIER_MODULE__ "${pkgs.prettier}/lib/node_modules/prettier/index.mjs"
     substituteInPlace "$out/lsp.ts" --replace-fail '"./pi-extensions/lib/lifecycle.ts"' '"./lib/lifecycle.ts"'
@@ -618,6 +631,7 @@ let
     home.sessionVariables = {
       PI_SKIP_VERSION_CHECK = "1";
       PI_RS_MAX_OUTPUT_BYTES = "16000";
+      PI_GIT_BIN = lib.getExe pkgs.git;
     };
 
     home.packages = [
@@ -625,6 +639,7 @@ let
       piTask
       piRs # PATH backend for the code-* extensions
       piUsageAudit
+      piWt
     ]
     ++ lib.optional isLinux piElevateAskpass;
 
@@ -686,17 +701,31 @@ let
       chmod 0600 "$target"
     '';
 
+    home.activation.retirePiExtensionBackups = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+      run ${import ./retire-hm-backups.nix { inherit pkgs; }} \
+        ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/extensions"} \
+        ${lib.escapeShellArg "${config.xdg.stateHome}/nix-skill-adoption/hm-backups/.pi/agent/extensions"}
+    '';
+
     home.file.".pi/agent/extensions/tsconfig.json".source = "${piManagedExtensions}/tsconfig.json";
     home.file.".pi/agent/node_modules".source = "${pi}/lib/node_modules";
 
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
 
+    # Antigravity-style intra-turn Planner + Executor virtual model (`litellm/orchestrator`).
+    # Gated to LiteLLM hosts so keyless/server hosts never synthesize a virtual-only `litellm` provider.
+    home.file.".pi/agent/extensions/orchestrator" = lib.mkIf enableLiteLLM {
+      source = "${piManagedExtensions}/orchestrator";
+    };
+
     # Footer status-bar / UI directory extensions.
-    home.file.".pi/agent/extensions/usage-footer".source = piUsageFooterExtension;
+    home.file.".pi/agent/extensions/usage-footer".source = "${piManagedExtensions}/usage-footer";
     home.file.".pi/agent/extensions/work-plan".source = ./pi-extensions/work-plan;
+    home.file.".pi/agent/extensions/next-step".source = ./pi-extensions/next-step;
+    home.file.".pi/agent/extensions/session-brief".source = ./pi-extensions/session-brief;
     home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
-    home.file.".pi/agent/extensions/subagent".source = ./pi-extensions/subagent;
+    home.file.".pi/agent/extensions/subagent".source = "${piManagedExtensions}/subagent";
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {
       source = piElevateExtension;
     };
@@ -725,14 +754,12 @@ let
     # only active provider wildcards in the cycle. The local wildcard selects
     # Qwen4 on the workstation and Bonsai 2 on VM hosts using mac-work.
     services.piModels.enabledModels =
-      lib.optionals (!personalOnly && (!isServer || isCloudAgent)) [ "litellm/*" ]
+      lib.optionals enableLiteLLM [ "litellm/*" ]
       ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
 
-    services.piModels.defaultModel = lib.mkIf (
-      !personalOnly && (!isServer || isCloudAgent)
-    ) "litellm/gemini-4-neon";
+    services.piModels.defaultModel = lib.mkIf enableLiteLLM "litellm/gemini-4-neon";
 
-    services.piModels.modelThinkingLevels = lib.mkIf (!personalOnly && (!isServer || isCloudAgent)) {
+    services.piModels.modelThinkingLevels = lib.mkIf enableLiteLLM {
       "litellm/gemini-4-neon" = "medium";
     };
     assertions = [
@@ -747,12 +774,18 @@ let
       }
     ];
 
+    # Disclosed reference for local Pi commands/shortcuts/knobs (single source of
+    # truth in docs/pi-extensions.md, symlinked so the pointer works from any cwd).
+    home.file.".pi/agent/docs/extensions.md".source = ../../docs/pi-extensions.md;
+
     # Global pi context file. Loaded into every pi session's system prompt.
     # See: pi-coding-agent/README.md (Context Files).
     home.file.".pi/agent/AGENTS.md".text = ''
       Never estimate time, hours, effort, or duration. If asked, refuse and
       offer concrete scope instead (files touched, comparable prior work,
       decision points, unknowns).
+
+      For local Pi slash commands, shortcuts, or extension env vars, read `~/.pi/agent/docs/extensions.md`.
 
       # Pi subagents
 

@@ -40,12 +40,12 @@ Budget: `large` (`xhigh` for judgment/panels, `high` for code/explorers).
 | `bug-fix` | `litellm/gpt-6.2-sol:high` |
 | `perf-issue` | `litellm/gpt-6.2-sol:high` |
 | `hillclimb` | `litellm/gpt-6.2-sol:high` |
-| `judgment and prose` | `litellm/gpt-6.2-astra:xhigh` |
-| `how` | `litellm/gpt-6.2-astra:xhigh` |
-| `arena runners` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
-| `arena cross-judge pool` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
+| `judgment and prose` | `litellm/gpt-6.3-astra:xhigh` |
+| `how` | `litellm/gpt-6.3-astra:xhigh` |
+| `arena runners` | `litellm/gpt-6.3-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
+| `arena cross-judge pool` | `litellm/gpt-6.3-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 | `swarm workers` | `litellm/gemini-4-hydrogen:high` |
-| `interrogate reviewers` | `litellm/gpt-6.2-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
+| `interrogate reviewers` | `litellm/gpt-6.3-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 
 ### Model families and cross-family judging
 
@@ -58,12 +58,12 @@ suffix before classifying family:
 - `composer`: `composer-*`
 - `claude`: `claude-*`
 
-OMP panels pair `openai` (`litellm/gpt-6.2-astra:xhigh`) and `gemini`
+OMP panels pair `openai` (`litellm/gpt-6.3-astra:xhigh`) and `gemini`
 (`litellm/gemini-4-neon:xhigh`). For Arena Phase C cross-judging:
 
 - A `gemini` parent (default `litellm/gemini-4-neon:high`) selects
-  `litellm/gpt-6.2-astra:xhigh`.
-- An `openai` parent (`litellm/gpt-6.2-*`) selects `litellm/gemini-4-neon:xhigh`.
+  `litellm/gpt-6.3-astra:xhigh`.
+- An `openai` parent (`litellm/gpt-6.*`) selects `litellm/gemini-4-neon:xhigh`.
 
 Allowed pstack families in OMP: **`openai`** and **`gemini`** only.
 

@@ -44,14 +44,14 @@ for routine code/exploration).
 | `bug-fix` | `gpt-6.1-sol` | `gpt-6.2-sol` |
 | `perf-issue` | `gpt-6.1-sol` | `gpt-6.2-sol` |
 | `hillclimb` | `gpt-6.1-sol` | `gpt-6.2-sol` |
-| `judgment and prose` | `gpt-6-astra` | `gpt-6.2-astra` |
-| `how` | `gpt-6-astra` | `gpt-6.2-astra` |
-| `arena runners` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.2-astra`, `gpt-6.2-sol` |
+| `judgment and prose` | `gpt-6-astra` | `gpt-6.3-astra` |
+| `how` | `gpt-6-astra` | `gpt-6.3-astra` |
+| `arena runners` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.3-astra`, `gpt-6.2-sol` |
 | `arena cross-judge pool` | *(none — OpenAI-only; see below)* | *(none — OpenAI-only; see below)* |
 | `swarm workers` | `gpt-6.1-sol` | `gpt-6.2-sol` |
-| `interrogate reviewers` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.2-astra`, `gpt-6.2-sol` |
+| `interrogate reviewers` | `gpt-6-astra`, `gpt-6.1-sol` | `gpt-6.3-astra`, `gpt-6.2-sol` |
 
-Provider split: ChatGPT `codex-openai` accounts reject `gpt-6.2-*` IDs, so use
+Provider split: ChatGPT `codex-openai` accounts reject `gpt-6.{2,3}-*` IDs, so use
 the `codex-openai` column on native OpenAI auth and the `codex-webai` column on
 LiteLLM.
 

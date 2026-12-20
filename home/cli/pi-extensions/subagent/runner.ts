@@ -9,7 +9,7 @@ import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { JsonAgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	COST_ENTRY_TYPE,
 	DEPTH_ENV_VAR,
@@ -19,6 +19,7 @@ import {
 	MAX_STDERR_BYTES,
 	MAX_TIMELINE_ITEMS,
 	PER_TASK_OUTPUT_CAP,
+	PROFILE_ENV_VAR,
 	cleanSingleLine,
 	formatToolSummary,
 	getCurrentDepth,
@@ -108,6 +109,45 @@ export function hasExplicitThinkingSuffix(model: string | undefined): boolean {
 	if (colonIdx <= 0) return false;
 	const suffix = model.slice(colonIdx + 1).trim().toLowerCase();
 	return isValidThinkingLevel(suffix);
+}
+
+/**
+ * Unwrap virtual parent models (e.g. `litellm/orchestrator`) to the latest
+ * non-errored physical assistant response on the branch so children inherit a
+ * concrete physical pair instead of starting nested virtual routing.
+ */
+export function resolveParentModelAndThinking(
+	model: { api?: string; provider: string; id: string } | undefined,
+	branch: readonly SessionEntry[] | undefined,
+	thinkingLevel: ThinkingLevel | undefined,
+): { parentModel?: string; parentThinking?: ThinkingLevel } {
+	if (!model) return { parentModel: undefined, parentThinking: thinkingLevel };
+	if (model.api !== "pi-virtual" && `${model.provider}/${model.id}` !== "litellm/orchestrator") {
+		return { parentModel: `${model.provider}/${model.id}`, parentThinking: thinkingLevel };
+	}
+	if (branch) {
+		for (let i = branch.length - 1; i >= 0; i--) {
+			const entry = branch[i];
+			if (entry?.type !== "message") continue;
+			const msg = entry.message;
+			if (
+				msg.role === "assistant" &&
+				msg.api !== "pi-virtual" &&
+				msg.stopReason !== "error" &&
+				msg.stopReason !== "aborted"
+			) {
+				const routedThinking =
+					"thinkingLevel" in msg && typeof msg.thinkingLevel === "string" && isValidThinkingLevel(msg.thinkingLevel)
+						? (msg.thinkingLevel as ThinkingLevel)
+						: undefined;
+				return {
+					parentModel: `${msg.provider}/${msg.model}`,
+					parentThinking: routedThinking,
+				};
+			}
+		}
+	}
+	return { parentModel: undefined, parentThinking: undefined };
 }
 
 /** Resolve effective model & thinking level honoring inheritance rules. */
@@ -402,7 +442,9 @@ export function applyJsonEvent(run: LiveSubagentRun, rawEvent: unknown, now = Da
 			if (entry?.type === "custom" && entry.customType === COST_ENTRY_TYPE && entry.data) {
 				const cost = entry.data.cost;
 				if (typeof cost === "number" && Number.isFinite(cost) && cost > 0) {
-					run.usage.cost += cost;
+					const replaced = entry.data.replacedCost;
+					const replacedCost = typeof replaced === "number" && Number.isFinite(replaced) && replaced > 0 ? replaced : 0;
+					run.usage.cost = Math.max(0, run.usage.cost + cost - replacedCost);
 					return true;
 				}
 			}
@@ -520,6 +562,7 @@ export async function runSubagentProcess(
 		const childEnv: NodeJS.ProcessEnv = {
 			...(options.env ?? process.env),
 			[DEPTH_ENV_VAR]: String(getCurrentDepth(options.env ?? process.env) + 1),
+			[PROFILE_ENV_VAR]: spec.agent ?? "",
 		};
 
 		const outcome = await new Promise<{

@@ -5,38 +5,16 @@ let
   # Both clients use this catalog; embedding endpoints cannot run agents.
   catalog = builtins.fromJSON (builtins.readFile ./litellm-models.json);
 
-  # Observed WebAI/LiteLLM per-million-token rates and prompt-cache lifetimes
-  # for primary agent routes. Declaring both unlocks Pi 1.10's cacheWarming,
-  # cache-miss notices, and usage-footer cache-savings estimates while
-  # avoiding duplicate COST_ENTRY_TYPE records.
+  # Prompt-cache lifetimes for primary agent routes. Per-million-token
+  # Standard rates live directly in litellm-models.json. Declaring both
+  # unlocks Pi 1.10's cacheWarming, cache-miss notices, and usage-footer
+  # cache-savings estimates while avoiding duplicate COST_ENTRY_TYPE records.
   routeMetadata = {
-    "gemini-4-neon" = {
-      cost = {
-        input = 3.0;
-        output = 15.0;
-        cacheRead = 0.15;
-        cacheWrite = 0.0;
-      };
-      promptCache = {
-        short = 300;
-      };
-    };
-    "gpt-6.2-sol" = {
-      cost = {
-        input = 2.0;
-        output = 10.0;
-        cacheRead = 0.1;
-        cacheWrite = 2.5;
-      };
-      promptCache = {
-        short = 300;
-      };
-    };
-    "gpt-6.2-astra" = {
-      promptCache = {
-        short = 300;
-      };
-    };
+    "gemini-4-carbon".promptCache.short = 300;
+    "gemini-4-hydrogen".promptCache.short = 300;
+    "gemini-4-neon".promptCache.short = 300;
+    "gpt-6.2-sol".promptCache.short = 300;
+    "gpt-6.3-astra".promptCache.short = 300;
   };
 
   defaultCost = {
@@ -57,10 +35,10 @@ in
       compat.supportsDeveloperRole = false;
       models = map (
         model:
-        model
-        // {
+        {
           cost = defaultCost;
         }
+        // model
         // (routeMetadata.${model.id} or { })
       ) catalog.models;
     };

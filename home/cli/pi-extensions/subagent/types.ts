@@ -12,8 +12,16 @@ export const DOCK_WIDGET_KEY = "subagent:dock:v1";
 export const BG_RESULT_MESSAGE_TYPE = "subagent:bg:v1";
 export const COST_ENTRY_TYPE = "usage-footer:cost:v1";
 export const DEPTH_ENV_VAR = "PI_SUBAGENT_DEPTH";
+export const PROFILE_ENV_VAR = "PI_SUBAGENT_PROFILE";
 
-export const EXCLUDED_CHILD_TOOLS = ["subagent", "work_plan", "elevate", "gpg_unlock"] as const;
+export const EXCLUDED_CHILD_TOOLS = [
+	"subagent",
+	"work_plan",
+	"elevate",
+	"gpg_unlock",
+	"ask_user",
+	"session_search",
+] as const;
 export const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export const MAX_PARALLEL_TASKS = 8;
@@ -81,6 +89,17 @@ export interface UsageStats {
 	turns: number;
 }
 
+export interface SubagentWorktreeSummary {
+	path: string;
+	branch: string;
+	kept: boolean;
+	commitCount: number;
+	dirtyCount: number;
+	diffStat?: string;
+	commitSummary?: string;
+	warning?: string;
+}
+
 export interface SubagentRunSummary {
 	id: number;
 	agent: string;
@@ -88,6 +107,7 @@ export interface SubagentRunSummary {
 	source: ProfileSource;
 	task: string;
 	cwd: string;
+	worktree?: SubagentWorktreeSummary;
 	model?: string;
 	thinking?: ThinkingLevel;
 	mcp: boolean;
@@ -323,6 +343,7 @@ export function toRunSummary(run: LiveSubagentRun | SubagentRunSummary, textCap 
 		source: run.source,
 		task: run.task,
 		cwd: run.cwd,
+		worktree: run.worktree ? { ...run.worktree } : undefined,
 		model: run.model,
 		thinking: run.thinking,
 		mcp: run.mcp,

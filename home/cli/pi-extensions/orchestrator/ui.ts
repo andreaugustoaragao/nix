@@ -1,0 +1,266 @@
+import type {
+	AgentToolResult,
+	ExtensionAPI,
+	Theme,
+	ThemeColor,
+	ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
+
+type HandoffRenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
+import {
+	stripTerminalSequences,
+	truncateToWidth,
+	wrapTextWithAnsi,
+	type Component,
+} from "@earendil-works/pi-tui";
+import { FrameViewport, sectionRule, toolFrame } from "../lib/tool-frame.ts";
+import type { HandoffAction } from "./protocol.ts";
+
+export const TRANSITION_RECEIPT_TYPE = "orchestrator.receipt.v1";
+
+export interface HandoffToolDetails {
+	action: HandoffAction;
+	accepted: boolean;
+	error?: string;
+	summary?: string;
+	steps?: string[];
+	verification?: string[];
+	replanTriggers?: string[];
+	skipReview?: boolean;
+	reason?: string;
+	checksRun?: string[];
+}
+
+export interface TransitionReceiptDetails {
+	kind: "auto-replan" | "fallback-review";
+	failures?: number;
+	finalReview?: boolean;
+}
+
+interface RenderState {
+	view?: FrameViewport;
+}
+
+const EMPTY: Component = { render: () => [], invalidate() {} };
+
+function clean(text: string): string {
+	return stripTerminalSequences(text).replace(/\s+/g, " ").replace(/\p{Cc}/gu, "").trim();
+}
+
+function clip(text: string, max: number): string {
+	const normalized = clean(text);
+	if (normalized.length <= max) return normalized;
+	return `${normalized.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
+}
+
+function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+	return `${count} ${count === 1 ? singular : pluralWord}`;
+}
+
+function bulletLine(
+	theme: Theme,
+	dotTone: ThemeColor,
+	verbTone: ThemeColor,
+	label: string,
+	tail?: string,
+): string {
+	const parts = [theme.fg(dotTone, "•"), theme.bold(theme.fg(verbTone, label))];
+	if (tail) parts.push(theme.fg("muted", tail));
+	return parts.join(" ");
+}
+
+function actionHeading(action: string | undefined): string {
+	if (action === "replan") return "Replan to Planner";
+	if (action === "review") return "Handoff to Planner review";
+	return "Handoff to Executor";
+}
+
+export function formatCollapsedReceipt(
+	details: HandoffToolDetails | undefined,
+	args: Record<string, unknown>,
+	options: { isPartial: boolean; isError: boolean },
+	theme: Theme,
+): string {
+	const action = details?.action ?? (typeof args.action === "string" ? args.action : undefined);
+	if (options.isPartial) {
+		return bulletLine(theme, "warning", "warning", `${actionHeading(action)} …`);
+	}
+	if (options.isError || details?.accepted === false) {
+		const reason = details?.error ? clip(details.error, 72) : undefined;
+		return bulletLine(theme, "error", "error", "Handoff rejected", reason ? `· ${reason}` : undefined);
+	}
+
+	if (action === "replan") {
+		const reason = details?.reason ?? (typeof args.reason === "string" ? args.reason : "");
+		return bulletLine(theme, "warning", "warning", "Replan to Planner", reason ? `· ${clip(reason, 84)}` : undefined);
+	}
+
+	if (action === "review") {
+		const summary = details?.summary ?? (typeof args.summary === "string" ? args.summary : "");
+		const checks = details?.checksRun ?? (Array.isArray(args.checksRun) ? args.checksRun : []);
+		const tailParts = [summary ? `· ${clip(summary, 72)}` : ""];
+		if (checks.length > 0) tailParts.push(`(${plural(checks.length, "check")})`);
+		return bulletLine(theme, "accent", "warning", "Handoff to Planner review", tailParts.filter(Boolean).join(" "));
+	}
+
+	const summary = details?.summary ?? (typeof args.summary === "string" ? args.summary : "");
+	const steps = details?.steps ?? (Array.isArray(args.steps) ? args.steps : []);
+	const verification = details?.verification ?? (Array.isArray(args.verification) ? args.verification : []);
+	const skipReview = details?.skipReview ?? args.skipReview === true;
+	const counts = [
+		plural(steps.length, "step"),
+		plural(verification.length, "check"),
+		...(skipReview ? ["no review"] : []),
+	].join(" · ");
+	const tailParts = [summary ? `· ${clip(summary, 72)}` : "", `(${counts})`].filter(Boolean);
+	return bulletLine(theme, "accent", "warning", "Handoff to Executor", tailParts.join(" "));
+}
+
+function pushWrapped(out: string[], text: string, width: number, prefix = ""): void {
+	const avail = Math.max(8, width - prefix.length);
+	const wrapped = wrapTextWithAnsi(clean(text), avail);
+	const continuation = " ".repeat(prefix.length);
+	for (let i = 0; i < wrapped.length; i++) {
+		out.push((i === 0 ? prefix : continuation) + wrapped[i]!);
+	}
+}
+
+export function buildBriefLines(details: HandoffToolDetails, width: number, theme: Theme): string[] {
+	const lines: string[] = [];
+	if (!details.accepted || details.error) {
+		lines.push(sectionRule("Error", width, theme, "error"));
+		pushWrapped(lines, details.error ?? "Handoff rejected.", width);
+		return lines;
+	}
+
+	if (details.action === "execute") {
+		if (details.summary) {
+			lines.push(sectionRule("Execution Brief", width, theme));
+			pushWrapped(lines, details.summary, width);
+		}
+		if (details.steps?.length) {
+			lines.push(sectionRule(`Steps (${details.steps.length})`, width, theme));
+			details.steps.forEach((step, idx) => pushWrapped(lines, step, width, `${idx + 1}. `));
+		}
+		if (details.verification?.length) {
+			lines.push(sectionRule(`Verification (${details.verification.length})`, width, theme));
+			details.verification.forEach((check) => pushWrapped(lines, check, width, "• "));
+		}
+		if (details.replanTriggers?.length) {
+			lines.push(sectionRule("Replan Triggers", width, theme));
+			details.replanTriggers.forEach((trigger) => pushWrapped(lines, trigger, width, "• "));
+		}
+		if (details.skipReview) {
+			lines.push(sectionRule("Review", width, theme));
+			pushWrapped(lines, "Skipped (trivial mechanical change; Executor replies directly).", width);
+		}
+		return lines;
+	}
+
+	if (details.action === "replan") {
+		lines.push(sectionRule("Reason", width, theme, "warning"));
+		pushWrapped(lines, details.reason ?? "Escalated to Planner.", width);
+		return lines;
+	}
+
+	if (details.summary) {
+		lines.push(sectionRule("Summary", width, theme));
+		pushWrapped(lines, details.summary, width);
+	}
+	if (details.checksRun?.length) {
+		lines.push(sectionRule(`Checks Run (${details.checksRun.length})`, width, theme));
+		details.checksRun.forEach((check) => pushWrapped(lines, check, width, "• "));
+	}
+	return lines;
+}
+
+export function createHandoffRenderers(events: ExtensionAPI["events"]) {
+	return {
+		renderShell: "self" as const,
+		renderCall(args: Record<string, unknown>, theme: Theme, context: HandoffRenderContext): Component {
+			if (!context.isPartial) return EMPTY;
+			return {
+				invalidate() {},
+				render(width: number): string[] {
+					const indent = " ".repeat(Math.max(0, context.outputPad));
+					const avail = Math.max(1, width - indent.length);
+					const line = formatCollapsedReceipt(undefined, args, { isPartial: true, isError: false }, theme);
+					return [indent + truncateToWidth(line, avail, "…")];
+				},
+			};
+		},
+		renderResult(
+			result: AgentToolResult<HandoffToolDetails>,
+			options: { expanded: boolean; isPartial: boolean },
+			theme: Theme,
+			context: HandoffRenderContext,
+		): Component {
+			if (options.isPartial) return EMPTY;
+			const state = context.state as RenderState;
+			const details = result.details;
+
+			if (options.expanded && details) {
+				const view = (state.view ??= new FrameViewport());
+				const tone: ThemeColor =
+					context.isError || !details.accepted ? "error" : details.action === "replan" ? "warning" : "borderMuted";
+				return toolFrame({
+					events,
+					theme,
+					viewport: view,
+					redraw: context.invalidate,
+					padding: context.outputPad,
+					rows: 14,
+					tone,
+					title: theme.fg("toolTitle", actionHeading(details.action)),
+					footer: "click or ctrl+o to collapse",
+					body: (width) => buildBriefLines(details, width, theme),
+				});
+			}
+
+			state.view?.hide();
+			return {
+				invalidate() {},
+				render(width: number): string[] {
+					const indent = " ".repeat(Math.max(0, context.outputPad));
+					const avail = Math.max(1, width - indent.length);
+					const line = formatCollapsedReceipt(
+						details,
+						(context.args ?? {}) as Record<string, unknown>,
+						{ isPartial: false, isError: context.isError },
+						theme,
+					);
+					return [indent + truncateToWidth(line, avail, "…")];
+				},
+			};
+		},
+	};
+}
+
+export function formatFallbackReceipt(details: TransitionReceiptDetails | undefined, theme: Theme): string {
+	if (details?.kind === "auto-replan") {
+		const count = details.failures ?? 3;
+		return bulletLine(
+			theme,
+			"warning",
+			"warning",
+			"Auto-replan to Planner",
+			`(${plural(count, "failed tool call")})`,
+		);
+	}
+	return bulletLine(
+		theme,
+		"accent",
+		"warning",
+		details?.finalReview ? "Handoff to Planner review (final)" : "Handoff to Planner review",
+	);
+}
+
+export function registerTransitionMessageRenderer(pi: ExtensionAPI): void {
+	pi.registerMessageRenderer<TransitionReceiptDetails>(TRANSITION_RECEIPT_TYPE, (message, _options, theme) => ({
+		invalidate() {},
+		render(width: number): string[] {
+			const line = formatFallbackReceipt(message.details, theme);
+			return [truncateToWidth(line, Math.max(1, width), "…")];
+		},
+	}));
+}

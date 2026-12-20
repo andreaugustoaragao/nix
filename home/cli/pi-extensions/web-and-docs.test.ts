@@ -29,6 +29,12 @@ const SEARCH_ENV_KEYS = [
 	"SYNTHETIC_API_KEY",
 	"SYNTHETIC_KEY",
 	"SEARXNG_ENDPOINT",
+	"EXA_API_KEY",
+	"EXA_MCP_ENDPOINT",
+	"PI_WEB_SEARCH_PROVIDER",
+	"PI_WEB_SEARCH_CACHE",
+	"PI_WEB_SEARCH_CACHE_DIR",
+	"PI_WEB_SEARCH_DDG_MIN_SPACING_MS",
 ] as const;
 
 function withCleanSearchEnv<T>(overrides: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
@@ -49,29 +55,21 @@ function withCleanSearchEnv<T>(overrides: Record<string, string | undefined>, fn
 	});
 }
 
-test("web_search skips registration without provider env vars and enforces isError + jiti interop when configured", async () => {
+test("web_search registers with keyless DuckDuckGo fallback, deduplicates concurrent provider loads, and enforces isError", async () => {
 	const wsPath = join(here, "web-search/index.ts");
 
-	// 1. No provider keys -> zero tools registered.
+	// 1. Even with no provider env vars, web_search registers (keyless DuckDuckGo fallback)
+	// with Pi 1.10 metadata and enforces isError: true on invalid pinned providers.
 	await withCleanSearchEnv({}, async () => {
 		const loaded = await loadExtensions([wsPath], process.cwd());
 		assert.deepEqual(loaded.errors, []);
 		assert.equal(loaded.extensions.length, 1);
-		assert.equal(loaded.extensions[0]!.tools.size, 0);
-	});
-
-	// 2. Provider key set -> registers with Pi 1.10 metadata, instantiates provider
-	// cleanly under jiti, and sets isError: true on error paths.
-	await withCleanSearchEnv({ ANTHROPIC_API_KEY: "sk-test-fixture" }, async () => {
-		const loaded = await loadExtensions([wsPath], process.cwd());
-		assert.deepEqual(loaded.errors, []);
 		const entry = loaded.extensions[0]!.tools.get("web_search");
-		assert.ok(entry, "web_search should register when a provider key is set");
+		assert.ok(entry, "web_search should register with keyless DuckDuckGo fallback");
 		assert.ok(entry.definition.promptSnippet, "web_search missing promptSnippet");
 		assert.equal(entry.definition.annotations?.readOnlyHint, true);
 		assert.equal(entry.definition.annotations?.openWorldHint, true);
 
-		// Invalid pinned provider must return isError: true.
 		const badProv = await entry.definition.execute(
 			"ws-bad",
 			{ query: "test", provider: "nonexistent-provider" },
@@ -80,21 +78,246 @@ test("web_search skips registration without provider env vars and enforces isErr
 			{} as any,
 		);
 		assert.equal((badProv as any).isError, true);
-
-		// Clear env before execute so resolveProviderChain() dynamically imports
-		// every provider (exercising instantiateProvider CJS/ESM interop) and
-		// returns no_providers with isError: true without touching the network.
-		delete process.env.ANTHROPIC_API_KEY;
-		const noProv = await entry.definition.execute(
-			"ws-none",
-			{ query: "test" },
-			undefined,
-			undefined,
-			{} as any,
-		);
-		assert.equal((noProv as any).isError, true);
-		assert.equal((noProv.details as any)?.error, "no_providers");
 	});
+
+	// 2. Concurrent web_search calls through jiti must not race on provider loading,
+	// must follow structured-first order (Exa -> DuckDuckGo -> Anthropic),
+	// fall back from failing Exa MCP (429) to DDG HTML -> Lite, and trip 429 circuit breaker.
+	const sampleDdgHtml = `
+		<div class="result results_links">
+			<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpi.dev%2Fpackages&amp;rut=abc">Pi <b>Packages</b></a>
+			<a class="result__snippet">Browse community extensions &amp; themes.</a>
+			<div class="result__extras__url"><span>2026-11-15T12:00:00</span></div>
+		</div>
+		<div class="result result--ad">
+			<a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Sponsored</a>
+		</div>
+	`;
+	const sampleDdgLite = `
+		<table>
+			<tr><td>1. <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fpi.dev%2Flite" class='result-link'>Pi Lite Result</a></td></tr>
+			<tr><td class='result-snippet'>Lite fallback snippet.</td></tr>
+		</table>
+	`;
+	const origFetch = globalThis.fetch;
+	let exaAttempts = 0;
+	let ddgHtmlAttempts = 0;
+	let ddgLiteAttempts = 0;
+	let ddgActive = 0;
+	let ddgMaxConcurrent = 0;
+	globalThis.fetch = (async (input: string | URL | Request) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		if (url.includes("mcp.exa.ai")) {
+			exaAttempts++;
+			return new Response("rate limit exceeded", { status: 429, headers: { "retry-after": "180" } });
+		}
+		if (url.includes("html.duckduckgo.com")) {
+			ddgActive++;
+			ddgMaxConcurrent = Math.max(ddgMaxConcurrent, ddgActive);
+			try {
+				ddgHtmlAttempts++;
+				if (ddgHtmlAttempts === 2) {
+					// Simulate HTTP 202 bot challenge triggering Lite fallback
+					return new Response("anomaly-modal", { status: 202, headers: { "Content-Type": "text/html" } });
+				}
+				return new Response(sampleDdgHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+			} finally {
+				ddgActive--;
+			}
+		}
+		if (url.includes("lite.duckduckgo.com")) {
+			ddgLiteAttempts++;
+			return new Response(sampleDdgLite, { status: 200, headers: { "Content-Type": "text/html" } });
+		}
+		throw new Error(`Unexpected fetch URL in test: ${url}`);
+	}) as typeof fetch;
+
+	try {
+		await withCleanSearchEnv(
+			{
+				ANTHROPIC_API_KEY: "sk-test-fixture",
+				PI_WEB_SEARCH_CACHE: "0",
+				PI_WEB_SEARCH_DDG_MIN_SPACING_MS: "0",
+			},
+			async () => {
+				const loaded = await loadExtensions([wsPath], process.cwd());
+				assert.deepEqual(loaded.errors, []);
+				const entry = loaded.extensions[0]!.tools.get("web_search")!;
+				const results = await Promise.all([
+					entry.definition.execute("ws-c1", { query: "pi packages" }, undefined, undefined, {} as any),
+					entry.definition.execute("ws-c2", { query: "pi themes" }, undefined, undefined, {} as any),
+					entry.definition.execute("ws-c3", { query: "pi extensions" }, undefined, undefined, {} as any),
+				]);
+				for (const res of results) {
+					assert.notEqual((res as any).isError, true, `Expected fallback success, got: ${JSON.stringify(res)}`);
+					assert.equal((res.details as any)?.provider, "duckduckgo");
+					const text = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+					assert.ok(text.includes("Pi Packages") || text.includes("Pi Lite Result"));
+					assert.ok(!text.includes("Sponsored"));
+				}
+				// DDG concurrency is capped at 1, so sequential calls trip Exa on the first call and skip it thereafter.
+				assert.ok(exaAttempts >= 1 && exaAttempts <= 3);
+				assert.equal(ddgHtmlAttempts, 3);
+				assert.equal(ddgLiteAttempts, 1);
+				assert.equal(ddgMaxConcurrent, 1);
+
+				// Subsequent call after Exa tripped on 429 skips Exa immediately.
+				const exaBefore = exaAttempts;
+				const afterTrip = await entry.definition.execute(
+					"ws-c4",
+					{ query: "pi circuit breaker" },
+					undefined,
+					undefined,
+					{} as any,
+				);
+				assert.notEqual((afterTrip as any).isError, true);
+				assert.deepEqual((afterTrip.details as any)?.tried, ["DuckDuckGo"]);
+				assert.equal(exaAttempts, exaBefore);
+				assert.equal(ddgHtmlAttempts, 4);
+			},
+		);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test("web_search supports Exa MCP SSE/JSON, empty-result failover, disk TTL cache, and singleflight dedupe", async () => {
+	const wsPath = join(here, "web-search/index.ts");
+	const { mkdtemp, rm } = await import("node:fs/promises");
+	const { tmpdir } = await import("node:os");
+	const cacheDir = await mkdtemp(join(tmpdir(), "pi-ws-cache-"));
+
+	const ssePayload = [
+		"event: message",
+		`data: ${JSON.stringify({
+			jsonrpc: "2.0",
+			id: 1,
+			result: {
+				content: [
+					{
+						type: "text",
+						text: [
+							"Title: SearXNG Search API",
+							"URL: https://docs.searxng.org/dev/search_api",
+							"Published: 2026-11-01T00:00:00.000Z",
+							"Author: N/A",
+							"Highlights:",
+							"SearXNG supports JSON format via format=json.",
+						].join("\n"),
+					},
+				],
+			},
+		})}`,
+	].join("\n");
+
+	const origFetch = globalThis.fetch;
+	let searxCalls = 0;
+	let exaCalls = 0;
+	globalThis.fetch = (async (input: string | URL | Request) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		if (url.startsWith("http://127.0.0.1:18888")) {
+			searxCalls++;
+			// Return empty results so chain fails over to Exa MCP
+			return new Response(JSON.stringify({ results: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		if (url.includes("mcp.exa.ai")) {
+			exaCalls++;
+			await new Promise((r) => setTimeout(r, 25));
+			return new Response(ssePayload, {
+				status: 200,
+				headers: { "Content-Type": "text/event-stream" },
+			});
+		}
+		throw new Error(`Unexpected fetch URL in cache/dedupe test: ${url}`);
+	}) as typeof fetch;
+
+	try {
+		await withCleanSearchEnv(
+			{
+				SEARXNG_ENDPOINT: "http://127.0.0.1:18888",
+				PI_WEB_SEARCH_CACHE: "1",
+				PI_WEB_SEARCH_CACHE_DIR: cacheDir,
+			},
+			async () => {
+				const loaded = await loadExtensions([wsPath], process.cwd());
+				assert.deepEqual(loaded.errors, []);
+				const entry = loaded.extensions[0]!.tools.get("web_search")!;
+
+				// Concurrent identical queries share one singleflight execution and populate disk cache.
+				const [r1, r2] = await Promise.all([
+					entry.definition.execute("ws-sf1", { query: "  SearXNG JSON   API " }, undefined, undefined, {} as any),
+					entry.definition.execute("ws-sf2", { query: "searxng json api" }, undefined, undefined, {} as any),
+				]);
+				assert.notEqual((r1 as any).isError, true);
+				assert.notEqual((r2 as any).isError, true);
+				assert.equal(searxCalls, 1, "SearXNG empty-result failover should run once via singleflight");
+				assert.equal(exaCalls, 1, "Exa MCP should run once via singleflight");
+				assert.equal((r1.details as any)?.provider, "exa");
+				assert.deepEqual((r1.details as any)?.tried, ["SearXNG", "Exa"]);
+				assert.ok(((r1.content as Array<{ text?: string }>)[0]?.text ?? "").includes("https://docs.searxng.org/dev/search_api"));
+
+				// Second invocation (and fresh extension reload) hits disk TTL cache with zero network calls.
+				const r3 = await entry.definition.execute("ws-c-hit", { query: "searxng json api" }, undefined, undefined, {} as any);
+				assert.equal((r3.details as any)?.cached, true);
+				assert.equal(searxCalls, 1);
+				assert.equal(exaCalls, 1);
+
+				const reloaded = await loadExtensions([wsPath], process.cwd());
+				const entry2 = reloaded.extensions[0]!.tools.get("web_search")!;
+				const r4 = await entry2.definition.execute("ws-disk-hit", { query: "SEARXNG JSON API" }, undefined, undefined, {} as any);
+				assert.equal((r4.details as any)?.cached, true);
+				assert.equal((r4.details as any)?.provider, "exa");
+				assert.equal(searxCalls, 1);
+				assert.equal(exaCalls, 1);
+			},
+		);
+
+		// SearXNG filters malformed hostless URLs (e.g. http:///go/v1/...) while keeping valid HTTP(S) URLs.
+		globalThis.fetch = (async (input: string | URL | Request) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			if (url.startsWith("http://127.0.0.1:18888")) {
+				return new Response(
+					JSON.stringify({
+						results: [
+							{ title: "Bad Redirect", url: "http:///go/v1/broken", content: "bad" },
+							{ title: "Valid Page", url: "https://wiki.nixos.org/wiki/SearXNG", content: "good" },
+						],
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			throw new Error(`Unexpected fetch URL in SearXNG URL filter test: ${url}`);
+		}) as typeof fetch;
+
+		await withCleanSearchEnv(
+			{
+				SEARXNG_ENDPOINT: "http://127.0.0.1:18888",
+				PI_WEB_SEARCH_CACHE: "0",
+			},
+			async () => {
+				const loaded = await loadExtensions([wsPath], process.cwd());
+				const entry = loaded.extensions[0]!.tools.get("web_search")!;
+				const res = await entry.definition.execute(
+					"ws-searx-url-filter",
+					{ query: "nixos searxng", provider: "searxng" },
+					undefined,
+					undefined,
+					{} as any,
+				);
+				assert.notEqual((res as any).isError, true);
+				assert.equal((res.details as any)?.sources, 1);
+				const text = (res.content as Array<{ text?: string }>)[0]?.text ?? "";
+				assert.ok(text.includes("https://wiki.nixos.org/wiki/SearXNG"));
+				assert.ok(!text.includes("http:///go/v1/broken"));
+			},
+		);
+	} finally {
+		globalThis.fetch = origFetch;
+		await rm(cacheDir, { recursive: true, force: true });
+	}
 });
 
 test("context7 registers deferred with Pi 1.10 metadata and returns isError: true on validation errors", async () => {

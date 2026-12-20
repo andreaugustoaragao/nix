@@ -113,8 +113,8 @@ in
   xdg.configFile = lib.optionalAttrs ompEnabled {
     "herdr-core/templates/dev-review.md".text = ''
       ---
-      description: Independent read-only code review with OMP (gpt-6.2-astra, xhigh effort, LSP enabled).
-      command: omp --model litellm/gpt-6.2-astra --thinking xhigh --tools read,grep,glob,ast_grep,lsp --no-extensions
+      description: Independent read-only code review with OMP (gpt-6.3-astra, xhigh effort, LSP enabled).
+      command: omp --model litellm/gpt-6.3-astra --thinking xhigh --tools read,grep,glob,ast_grep,lsp --no-extensions
       ---
       ${builtins.readFile ./herdr-helpers/reviewer.md}
     '';
