@@ -28,6 +28,13 @@ let
     else
       pkgs.callPackage ../../pkgs/rust-toolchain.nix { };
   ubTools = pkgs.callPackage ../../pkgs/ub-tools.nix { };
+  hasMrBoxington = pkgs.stdenv.hostPlatform.system != "x86_64-darwin";
+  mrBoxington = pkgs.callPackage ../../pkgs/mr-boxington.nix { };
+  mbxShimDir =
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      "$HOME/Library/Application Support/mbx/bin"
+    else
+      "${config.xdg.dataHome}/mbx/bin";
 
   # Script to install goplay (Go Playground client) via go install
   install-goplay = pkgs.writeShellScriptBin "install-goplay" ''
@@ -120,6 +127,9 @@ in
         cargo-tarpaulin # Code coverage tool
         cargo-criterion # Benchmarking
         sccache # Shared Rust/C/C++ compilation cache (opt-in via RUSTC_WRAPPER=sccache)
+      ]
+      ++ lib.optionals hasMrBoxington [ mrBoxington ]
+      ++ [
 
         # Shell & Docker Development
         shellcheck # Shell script analysis
@@ -283,7 +293,7 @@ in
       # endpoint is configured per harness via `services.piModels` and `local-pi`.
 
       # Development paths
-      PATH = "$PATH:$HOME/.local/bin:${config.xdg.dataHome}/go/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin";
+      PATH = "${lib.optionalString hasMrBoxington "${mbxShimDir}:"}$PATH:$HOME/.local/bin:${config.xdg.dataHome}/go/bin:$HOME/.cargo/bin:$HOME/.npm-global/bin";
     }
     //
       lib.optionalAttrs
@@ -310,7 +320,11 @@ in
           fi
         done
       '';
-
+    }
+    // lib.optionalAttrs hasMrBoxington {
+      setupMbx = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        run env -u MISE_SHELL ${lib.getExe mrBoxington} setup >/dev/null || true
+      '';
     };
   };
 

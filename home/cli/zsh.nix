@@ -30,6 +30,20 @@ in
       # non-interactive shells still read. Without this, each command
       # prints "command not found: dump_zsh_state".
       source ${./dump-zsh-state.zsh}
+
+      if [[ -d "${
+        if isDarwin then
+          "$HOME/Library/Application Support/mbx/bin"
+        else
+          "\${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+      }" ]]; then
+        export PATH="${
+          if isDarwin then
+            "$HOME/Library/Application Support/mbx/bin"
+          else
+            "\${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin"
+        }:$PATH"
+      fi
     '';
 
     # On Darwin, Homebrew installs to /opt/homebrew (Apple Silicon) and

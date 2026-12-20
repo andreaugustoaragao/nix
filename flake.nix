@@ -539,6 +539,7 @@
             ];
           };
           graphify = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/graphify.nix { };
+          mr-boxington = pkgs.callPackage ./pkgs/mr-boxington.nix { };
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/vaultctl.nix { };

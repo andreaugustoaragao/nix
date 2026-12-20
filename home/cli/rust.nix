@@ -44,53 +44,56 @@ let
   };
 in
 {
-  config = lib.mkIf (hostName == "prl-dev-vm") {
-    home = {
-      packages = [
-        pkgs.mold
+  config = lib.mkMerge [
+    (lib.mkIf (hostName == "prl-dev-vm" || hostName == "workstation") {
+      home = {
+        packages = [
+          pkgs.mold
+        ];
+
+        file.".cargo/config.toml".text = ''
+          [target.${rustcTarget}]
+          linker = "${lib.getExe moldCc}"
+        '';
+      };
+    })
+    (lib.mkIf (hostName == "prl-dev-vm") {
+      home.packages = [
         pkgs.cargo-sweep
         pkgs.cargo-cache
         pkgs.duperemove
         rustStorageGc
       ];
 
-      file.".cargo/config.toml".text = ''
-        [build]
-        rustc-wrapper = "${lib.getExe pkgs.sccache}"
-
-        [target.${rustcTarget}]
-        linker = "${lib.getExe moldCc}"
-      '';
-    };
-
-    systemd.user = {
-      services.rust-storage-gc = {
-        Unit = {
-          Description = "Clean Cargo checkouts and deduplicate Btrfs project extents";
+      systemd.user = {
+        services.rust-storage-gc = {
+          Unit = {
+            Description = "Clean Cargo checkouts and deduplicate Btrfs project extents";
+          };
+          Service = {
+            Type = "oneshot";
+            ExecStart = lib.getExe rustStorageGc;
+            Nice = 19;
+            IOSchedulingClass = "idle";
+            CPUWeight = 10;
+            IOWeight = 10;
+          };
         };
-        Service = {
-          Type = "oneshot";
-          ExecStart = lib.getExe rustStorageGc;
-          Nice = 19;
-          IOSchedulingClass = "idle";
-          CPUWeight = 10;
-          IOWeight = 10;
+
+        timers.rust-storage-gc = {
+          Unit = {
+            Description = "Weekly Cargo checkout cleanup and Btrfs deduplication";
+          };
+          Timer = {
+            OnCalendar = "weekly";
+            Persistent = true;
+            RandomizedDelaySec = "30m";
+          };
+          Install = {
+            WantedBy = [ "timers.target" ];
+          };
         };
       };
-
-      timers.rust-storage-gc = {
-        Unit = {
-          Description = "Weekly Cargo checkout cleanup and Btrfs deduplication";
-        };
-        Timer = {
-          OnCalendar = "weekly";
-          Persistent = true;
-          RandomizedDelaySec = "30m";
-        };
-        Install = {
-          WantedBy = [ "timers.target" ];
-        };
-      };
-    };
-  };
+    })
+  ];
 }
