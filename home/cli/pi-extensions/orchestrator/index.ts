@@ -71,6 +71,7 @@ interface Run {
 	recoveredThisTurn: boolean;
 	failedCalls: Set<string>;
 	seenResultIds: Set<string>;
+	pendingTransition?: { phase: Phase; skipReview: boolean };
 }
 
 function createRun(locked = false): Run {
@@ -110,7 +111,6 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	let run: Run | undefined;
 	let deferred = false;
 	let lastStatus: string | undefined;
-	let turnToolCallCount = 0;
 
 	const isSelected = (ctx: ExtensionContext) => ctx.model?.provider === PROVIDER && ctx.model.id === MODEL;
 	const isActive = (ctx: ExtensionContext) => isSelected(ctx) && !deferred;
@@ -150,7 +150,6 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	const reset = (ctx: ExtensionContext) => {
 		run = undefined;
 		deferred = false;
-		turnToolCallCount = 0;
 		setHud(ctx, undefined);
 	};
 
@@ -261,7 +260,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		name: HANDOFF_TOOL,
 		label: "Orchestrator Handoff",
 		description:
-			"Transition between Orchestrator phases (execute: Planner -> Executor; replan: Executor -> Planner; review: Executor -> Planner review). Must be the sole tool call in its turn.",
+			"Transition between Orchestrator phases (execute: Planner -> Executor; replan: Executor -> Planner; review: Executor -> Planner review). At most one call per turn; takes effect after any sibling tool calls in the turn finish.",
 		parameters: HandoffSchema,
 		exposure: "model-only",
 		defaultActive: false,
@@ -281,8 +280,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			if (!isActive(ctx) || !run) {
 				return rejectedHandoff(payload.action, `${HANDOFF_TOOL} is only available when ${PROVIDER}/${MODEL} is selected.`);
 			}
-			if (turnToolCallCount > 1) {
-				return rejectedHandoff(payload.action, `${HANDOFF_TOOL} must be the sole tool call in its turn.`);
+			if (run.pendingTransition) {
+				return rejectedHandoff(payload.action, `Only one ${HANDOFF_TOOL} call is allowed per turn.`);
 			}
 
 			const locked = isPlanMode(ctx);
@@ -303,13 +302,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				}
 				if (run.reviews > 0) run.repairs++;
 				run.handoffs++;
-				run.phase = "execute";
-				run.skipReview = Boolean(payload.skipReview);
-				run.failures = 0;
-				run.recoveredThisTurn = false;
-				run.failedCalls.clear();
-				run.seenResultIds.clear();
-				syncStatus(ctx);
+				run.pendingTransition = { phase: "execute", skipReview: Boolean(payload.skipReview) };
 				return {
 					content: [{ type: "text", text: transitionNote("execute", { skipReview: payload.skipReview }) }],
 					details: {
@@ -328,12 +321,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				if (run.phase !== "execute") {
 					return rejectedHandoff("replan", 'action "replan" is only valid during Executor phase.');
 				}
-				run.phase = "plan";
-				run.skipReview = false;
-				run.failures = 0;
-				run.recoveredThisTurn = false;
-				run.failedCalls.clear();
-				syncStatus(ctx);
+				run.pendingTransition = { phase: "plan", skipReview: false };
 				return {
 					content: [{ type: "text", text: transitionNote("plan", { planOnly: locked }) }],
 					details: {
@@ -352,13 +340,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				return rejectedHandoff("review", "Review budget exhausted.");
 			}
 			run.reviews++;
-			run.skipReview = false;
-			run.phase = "review";
-			run.failures = 0;
-			run.recoveredThisTurn = false;
-			run.failedCalls.clear();
-			run.seenResultIds.clear();
-			syncStatus(ctx);
+			run.pendingTransition = { phase: "review", skipReview: false };
 			const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || locked;
 			return {
 				content: [{ type: "text", text: transitionNote("review", { finalReview }) }],
@@ -382,7 +364,6 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		// Static protocol section keeps `messages[0]` and `params.tools` 100% prefix-cache-invariant across phases.
 		event.systemPromptOptions.sections.orchestrator = STATIC_PROTOCOL;
 		run = createRun(isPlanMode(ctx));
-		turnToolCallCount = 0;
 		syncStatus(ctx);
 	});
 
@@ -391,15 +372,11 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (!isActive(ctx) || !run || event.message.role !== "user") return;
 		run.phase = "plan";
 		run.skipReview = false;
+		run.pendingTransition = undefined;
 		run.failures = 0;
 		run.recoveredThisTurn = false;
 		run.failedCalls.clear();
 		syncStatus(ctx);
-	});
-
-	pi.on("message_end", (event, ctx) => {
-		if (!isActive(ctx) || event.message.role !== "assistant") return;
-		turnToolCallCount = event.message.content.filter((b) => b.type === "toolCall").length;
 	});
 
 	pi.on("tool_call", (event, ctx) => {
@@ -492,12 +469,24 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	};
 
 	pi.on("turn_end", (event, ctx) => {
-		turnToolCallCount = 0;
 		if (!isActive(ctx) || !run) return;
 		if (event.outcome !== "completed" || event.message.role !== "assistant") {
+			run.pendingTransition = undefined;
 			run.recoveredThisTurn = false;
 			run.failedCalls.clear();
 			run.seenResultIds.clear();
+			return;
+		}
+
+		if (run.pendingTransition) {
+			run.phase = run.pendingTransition.phase;
+			run.skipReview = run.pendingTransition.skipReview;
+			run.pendingTransition = undefined;
+			run.failures = 0;
+			run.recoveredThisTurn = false;
+			run.failedCalls.clear();
+			run.seenResultIds.clear();
+			syncStatus(ctx);
 			return;
 		}
 

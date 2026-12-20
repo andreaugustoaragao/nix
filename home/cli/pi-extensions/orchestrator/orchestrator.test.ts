@@ -244,11 +244,11 @@ test("prefix-invariant tool schemas across phases; Planner blocks writes, tool h
 	assert.equal(preserved("other.settle"), 1);
 });
 
-test("solo-call and phase guards reject invalid orchestrator_handoff calls", async (t) => {
+test("sibling tool calls with orchestrator_handoff succeed and defer phase flip to turn_end; duplicate handoff and phase guards reject", async (t) => {
 	const f = await fixture(t);
 	await f.prompt(
 		"Test guards",
-		// Sibling tool call in the same turn is rejected
+		// Sibling read-only tool call + execute handoff in the same turn is allowed and transitions at turn_end
 		reply(
 			[
 				fauxToolCall("read", { path: "missing.txt" }),
@@ -261,14 +261,22 @@ test("solo-call and phase guards reject invalid orchestrator_handoff calls", asy
 			],
 			{ stopReason: "toolUse" },
 		),
-		// Planner cannot call replan
-		handoffReplan("Not in executor"),
-		// Valid solo execute
-		handoffExecute(),
-		// Executor cannot call execute
+		// Executor cannot call execute, and duplicate handoffs in one turn reject the second
 		handoffExecute("Nested execute"),
-		// Valid solo review
-		handoffReview("Done", ["checked"]),
+		// Sibling bash + review handoff in one turn is allowed and transitions at turn_end
+		reply(
+			[
+				fauxToolCall("read", { path: "missing.txt" }),
+				fauxToolCall(HANDOFF_TOOL, {
+					action: "review",
+					summary: "Done",
+					checksRun: ["checked"],
+				}),
+			],
+			{ stopReason: "toolUse" },
+		),
+		// Planner review cannot call replan
+		handoffReplan("Not in executor"),
 		reply("Finished"),
 	);
 
@@ -276,22 +284,20 @@ test("solo-call and phase guards reject invalid orchestrator_handoff calls", asy
 		f.requests.map((r) => r.status),
 		[
 			"Planner (neon)",
-			"Planner (neon)",
-			"Planner (neon)",
 			"Executor (hydrogen)",
 			"Executor (hydrogen)",
+			"Planner review (neon)",
 			"Planner review (neon)",
 		],
 	);
 	const toolResults = f.session.messages.filter(
 		(m): m is Extract<typeof m, { role: "toolResult" }> => m.role === "toolResult" && m.toolName === HANDOFF_TOOL,
 	);
-	assert.equal(toolResults.length, 5);
-	assert.equal(toolResults[0]!.isError, true);
+	assert.equal(toolResults.length, 4);
+	assert.equal(toolResults[0]!.isError, false);
 	assert.equal(toolResults[1]!.isError, true);
 	assert.equal(toolResults[2]!.isError, false);
 	assert.equal(toolResults[3]!.isError, true);
-	assert.equal(toolResults[4]!.isError, false);
 });
 
 test("failure accounting: ignores exit-1 rg search misses, resets on passing mutation, escalates on 3 real failures, and emits fallback receipts", async (t) => {
