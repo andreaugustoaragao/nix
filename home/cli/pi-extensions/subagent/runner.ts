@@ -12,6 +12,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { JsonAgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	COST_ENTRY_TYPE,
+	DEFAULT_TIMEOUT_SEC,
 	DEPTH_ENV_VAR,
 	EXCLUDED_CHILD_TOOLS,
 	KILL_ESCALATION_MS,
@@ -20,6 +21,7 @@ import {
 	MAX_TIMELINE_ITEMS,
 	PER_TASK_OUTPUT_CAP,
 	PROFILE_ENV_VAR,
+	SLOW_REASONING_TIMEOUT_SEC,
 	cleanSingleLine,
 	formatToolSummary,
 	getCurrentDepth,
@@ -173,6 +175,46 @@ export function resolveModelAndThinking(opts: {
 	}
 
 	return { model, thinking: undefined };
+}
+
+export function isSlowReasoningModel(model: string | undefined): boolean {
+	if (!model) return false;
+	let id = model.trim().toLowerCase();
+	if (!id) return false;
+	const slash = id.indexOf("/");
+	if (slash >= 0) id = id.slice(slash + 1);
+	const colon = id.lastIndexOf(":");
+	if (colon > 0 && isValidThinkingLevel(id.slice(colon + 1))) {
+		id = id.slice(0, colon);
+	}
+	return (
+		id === "gemini-4-carbon" ||
+		id.startsWith("gemini-4-carbon-") ||
+		/^o[13]($|-)/.test(id) ||
+		id === "gpt-5-pro" ||
+		id.startsWith("gpt-5-pro-")
+	);
+}
+
+/** Resolve effective timeout in seconds: call override > profile > slow reasoning model (1800s) > 600s. */
+export function resolveDefaultTimeoutSec(
+	model?: string,
+	profileTimeoutSec?: number,
+	callTimeoutSec?: number,
+): number {
+	if (callTimeoutSec !== undefined) return callTimeoutSec;
+	if (profileTimeoutSec !== undefined) return profileTimeoutSec;
+	if (isSlowReasoningModel(model)) return SLOW_REASONING_TIMEOUT_SEC;
+	return DEFAULT_TIMEOUT_SEC;
+}
+
+/** Build the child's appended system prompt including a concise soft time-budget directive. */
+export function buildEffectiveSystemPrompt(
+	spec: Pick<ResolvedRunSpec, "systemPrompt" | "timeoutSec">,
+): string {
+	const budgetDirective = `[Time budget: ${spec.timeoutSec}s — wrap up early and emit your structured findings before the hard timeout if running long.]`;
+	const base = spec.systemPrompt?.trim();
+	return base ? `${base}\n\n${budgetDirective}` : budgetDirective;
 }
 
 /** Build the exact CLI argument list for a child `pi --mode json` subprocess. */
@@ -540,11 +582,10 @@ export async function runSubagentProcess(
 		run.currentAction = "Starting pi…";
 		options.onEvent?.();
 
-		if (spec.systemPrompt && spec.systemPrompt.trim().length > 0) {
-			const tmp = await writeTempPromptFile(spec.agent, spec.systemPrompt.trim());
-			tmpDir = tmp.dir;
-			promptFilePath = tmp.filePath;
-		}
+		const effectivePrompt = buildEffectiveSystemPrompt(spec);
+		const tmp = await writeTempPromptFile(spec.agent, effectivePrompt);
+		tmpDir = tmp.dir;
+		promptFilePath = tmp.filePath;
 
 		if (perRunAbort.signal.aborted) {
 			run.status = "aborted";
@@ -685,8 +726,12 @@ export async function runSubagentProcess(
 			run.currentAction = "Completed";
 		}
 
-		// Preserve partial streamed text if child exited before a final `message_end`.
-		if (!run.finalText.trim() && run.liveText.trim()) {
+		// Preserve partial streamed text if child exited before a final `message_end`
+		// (or timed out mid-stream after an earlier turn's `message_end`).
+		if (
+			(!run.finalText.trim() && run.liveText.trim()) ||
+			(cancelReason === "timeout" && run.liveText.trim().length > run.finalText.trim().length)
+		) {
 			run.finalText = run.liveText;
 		}
 		const capped = truncateUtf8Bytes(run.finalText, PER_TASK_OUTPUT_CAP);

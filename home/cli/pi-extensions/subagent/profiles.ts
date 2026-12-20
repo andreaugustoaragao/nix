@@ -9,7 +9,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { type AgentProfile, type AgentScope, isValidThinkingLevel } from "./types.ts";
+import {
+	MAX_TIMEOUT_SEC,
+	MIN_TIMEOUT_SEC,
+	type AgentProfile,
+	type AgentScope,
+	isValidThinkingLevel,
+} from "./types.ts";
 
 export interface ProfileDiscoveryResult {
 	profiles: AgentProfile[];
@@ -107,6 +113,17 @@ export function parseAgentProfile(
 		else if (lower === "false" || lower === "no") mcp = false;
 	}
 
+	let timeoutSec: number | undefined;
+	if (scalars.timeoutsec !== undefined) {
+		const raw = scalars.timeoutsec.trim();
+		if (/^\d+$/.test(raw)) {
+			const parsed = Number.parseInt(raw, 10);
+			if (Number.isInteger(parsed) && parsed >= MIN_TIMEOUT_SEC && parsed <= MAX_TIMEOUT_SEC) {
+				timeoutSec = parsed;
+			}
+		}
+	}
+
 	const model = scalars.model?.trim() || undefined;
 
 	return {
@@ -116,6 +133,7 @@ export function parseAgentProfile(
 		model,
 		thinking,
 		mcp,
+		timeoutSec,
 		systemPrompt: body,
 		source,
 		filePath,
@@ -218,6 +236,7 @@ export function formatProfileList(profiles: readonly AgentProfile[]): string {
 			if (p.model) meta.push(`model=${p.model}`);
 			if (p.thinking) meta.push(`thinking=${p.thinking}`);
 			if (p.mcp) meta.push("mcp");
+			if (p.timeoutSec) meta.push(`timeout=${p.timeoutSec}s`);
 			if (p.tools?.length) meta.push(`tools=${p.tools.join(",")}`);
 			return `- ${p.name} (${meta.join(", ")}): ${p.description}`;
 		})

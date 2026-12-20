@@ -1069,3 +1069,98 @@ test("subagent worktree isolation creates isolated worktrees, auto-removes clean
 		fs.rmSync(repo, { recursive: true, force: true });
 	}
 });
+
+test("parseAgentProfile parses valid timeoutSec and ignores invalid or out-of-range values", () => {
+	const validMin = profilesMod.parseAgentProfile(
+		"---\nname: a\ndescription: d\ntimeoutSec: 5\n---\nBody",
+		"/tmp/a.md",
+		"user",
+	);
+	assert.equal(validMin?.timeoutSec, 5);
+
+	const validMax = profilesMod.parseAgentProfile(
+		"---\nname: b\ndescription: d\ntimeoutSec: 3600\n---\nBody",
+		"/tmp/b.md",
+		"user",
+	);
+	assert.equal(validMax?.timeoutSec, 3600);
+
+	for (const bad of ["4", "3601", "0", "-10", "12.5", "120s", "abc", ""]) {
+		const p = profilesMod.parseAgentProfile(
+			`---\nname: bad\ndescription: d\ntimeoutSec: ${bad}\n---\nBody`,
+			"/tmp/bad.md",
+			"user",
+		);
+		assert.equal(p?.timeoutSec, undefined, `expected timeoutSec=${JSON.stringify(bad)} to be ignored`);
+	}
+});
+
+test("resolveDefaultTimeoutSec follows call > profile > slow-model 1800 > 600 priority", () => {
+	// Default non-slow model -> 600
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-neon", undefined, undefined), 600);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec(undefined, undefined, undefined), 600);
+
+	// Slow reasoning models -> 1800
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-carbon", undefined, undefined), 1800);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-carbon:high", undefined, undefined), 1800);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("openai/o1", undefined, undefined), 1800);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("openai/o3", undefined, undefined), 1800);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("openai/gpt-5-pro", undefined, undefined), 1800);
+
+	// Profile overrides slow-model and default
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-neon", 900, undefined), 900);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-carbon", 450, undefined), 450);
+
+	// Call overrides profile, slow-model, and default
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-carbon", 900, 120), 120);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-neon", 900, 30), 30);
+});
+
+test("runner injects soft time-budget directive into appended system prompt and preserves partial output on timeout", async () => {
+	const withoutBase = runnerMod.buildEffectiveSystemPrompt({ timeoutSec: 900 });
+	assert.match(withoutBase, /\[Time budget: 900s — wrap up early/);
+
+	const withBase = runnerMod.buildEffectiveSystemPrompt({
+		systemPrompt: "Be thorough.",
+		timeoutSec: 1800,
+	});
+	assert.ok(withBase.startsWith("Be thorough.\n\n[Time budget: 1800s"));
+
+	let capturedPromptFileContent = "";
+	const mockScript = `
+const fs = require("node:fs");
+const idx = process.argv.indexOf("--append-system-prompt");
+const promptText = idx >= 0 ? fs.readFileSync(process.argv[idx + 1], "utf8") : "";
+const write = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+write({ type: "session", version: 3, id: "s-timeout" });
+write({ type: "agent_start" });
+write({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "Partial findings: " + promptText.split("\\n").pop() } });
+setTimeout(() => process.exit(0), 30000);
+`;
+	const run = makeLiveRun({ id: 99 });
+	await runnerMod.runSubagentProcess(
+		run,
+		{
+			task: "inspect",
+			agent: "reviewer",
+			cwd: process.cwd(),
+			mcp: false,
+			systemPrompt: "Custom reviewer prompt",
+			timeoutSec: 0.15,
+			untrustedCwd: false,
+		},
+		{
+			invocationOverride: (piArgs) => {
+				const idx = piArgs.indexOf("--append-system-prompt");
+				if (idx >= 0 && piArgs[idx + 1]) {
+					capturedPromptFileContent = fs.readFileSync(piArgs[idx + 1]!, "utf8");
+				}
+				return { command: process.execPath, args: ["-e", mockScript, "--", ...piArgs] };
+			},
+			killEscalationMs: 150,
+		},
+	);
+	assert.match(capturedPromptFileContent, /^Custom reviewer prompt\n\n\[Time budget: 0\.15s/);
+	assert.equal(run.status, "timeout");
+	assert.match(run.finalText, /Partial findings: \[Time budget: 0\.15s/);
+});

@@ -29,6 +29,7 @@ export const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high",
 export const MAX_PARALLEL_TASKS = 8;
 export const MAX_CONCURRENCY = 4;
 export const DEFAULT_TIMEOUT_SEC = 600;
+export const SLOW_REASONING_TIMEOUT_SEC = 1800;
 export const MIN_TIMEOUT_SEC = 5;
 export const MAX_TIMEOUT_SEC = 3600;
 
@@ -64,6 +65,7 @@ export interface AgentProfile {
 	model?: string;
 	thinking?: ThinkingLevel;
 	mcp?: boolean;
+	timeoutSec?: number;
 	systemPrompt: string;
 	source: "user" | "project";
 	filePath: string;

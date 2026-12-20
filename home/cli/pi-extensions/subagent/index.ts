@@ -29,6 +29,7 @@ import {
 } from "./profiles.ts";
 import {
 	mapWithConcurrency,
+	resolveDefaultTimeoutSec,
 	resolveModelAndThinking,
 	resolveParentModelAndThinking,
 	runSubagentProcess,
@@ -726,7 +727,7 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				(part): part is string => Boolean(part),
 			);
 			const systemPrompt = promptParts.length > 0 ? promptParts.join("\n\n") : undefined;
-			const timeoutSec = item.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
+			const timeoutSec = resolveDefaultTimeoutSec(model, profile?.timeoutSec, item.timeoutSec);
 
 			const run: LiveSubagentRun = {
 				id: store.allocateId(),
