@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import * as http from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ProviderLimiter, SearchCache, SingleflightGroup, computeSearchCacheKey } from "./web-search/cache.ts";
 
 const modules = process.env.PI_EXTENSION_NODE_MODULES;
 const managed = process.env.PI_MANAGED_EXTENSIONS;
@@ -478,5 +482,114 @@ test("Exa 429 without retry-after trips circuit breaker, falls back to DuckDuckG
 		);
 	} finally {
 		globalThis.fetch = origFetch;
+	}
+});
+
+test("SingleflightGroup propagates abort only when all waiters abort", async () => {
+	const sf = new SingleflightGroup<string>();
+	let observedSignal: AbortSignal | undefined;
+	let releaseFlight!: () => void;
+	const gate = new Promise<void>((r) => {
+		releaseFlight = r;
+	});
+
+	// Sole caller aborts -> flightSignal must abort.
+	const ac1 = new AbortController();
+	const p1 = sf.run("k1", ac1.signal, async (flightSignal) => {
+		observedSignal = flightSignal;
+		await gate;
+		return "ok";
+	});
+	ac1.abort(new Error("caller1 aborted"));
+	await assert.rejects(p1, /caller1 aborted/);
+	assert.equal(observedSignal?.aborted, true, "sole caller abort must cancel flightSignal");
+	releaseFlight();
+
+	// Two callers: first aborts, second stays -> flightSignal must NOT abort until second also aborts.
+	let observedSignal2: AbortSignal | undefined;
+	let releaseFlight2!: () => void;
+	const gate2 = new Promise<void>((r) => {
+		releaseFlight2 = r;
+	});
+	const acA = new AbortController();
+	const acB = new AbortController();
+	const pA = sf.run("k2", acA.signal, async (flightSignal) => {
+		observedSignal2 = flightSignal;
+		await gate2;
+		return "ok2";
+	});
+	const pB = sf.run("k2", acB.signal, async () => "unreachable");
+	acA.abort(new Error("A aborted"));
+	await assert.rejects(pA, /A aborted/);
+	assert.equal(observedSignal2?.aborted, false, "remaining waiter must keep flightSignal alive");
+	releaseFlight2();
+	assert.equal(await pB, "ok2");
+});
+
+test("ProviderLimiter clear() cancels pending timers and SearchCache survives corrupt disk JSON", async () => {
+	const limiter = new ProviderLimiter();
+	await limiter.run("duckduckgo", undefined, async () => "first");
+	const ac = new AbortController();
+	const queued = limiter.run("duckduckgo", ac.signal, async () => "second");
+	ac.abort(new Error("cancelled"));
+	await assert.rejects(queued, /cancelled/);
+	limiter.clear();
+
+	const dir = await mkdtemp(join(tmpdir(), "ws-cache-corrupt-"));
+	try {
+		await withCleanSearchEnv({ PI_WEB_SEARCH_CACHE_DIR: dir }, async () => {
+			const cache = new SearchCache();
+			const key = computeSearchCacheKey({ query: "corrupt" });
+			await writeFile(join(dir, `${key}.json`), "{not valid json", "utf8");
+			const hit = await cache.get(key, 60_000);
+			assert.equal(hit, null);
+		});
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("web_search works against a real local HTTP SearXNG server without fetch monkey-patching", async () => {
+	const wsPath = join(here, "web-search/index.ts");
+	const server = http.createServer((_req, res) => {
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(
+			JSON.stringify({
+				results: [
+					{
+						title: "Local SearXNG Result",
+						url: "https://example.org/local",
+						content: "Served over real loopback HTTP.",
+					},
+				],
+			}),
+		);
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const addr = server.address() as { port: number };
+	try {
+		await withCleanSearchEnv(
+			{
+				SEARXNG_ENDPOINT: `http://127.0.0.1:${addr.port}`,
+				PI_WEB_SEARCH_CACHE: "off",
+			},
+			async () => {
+				const loaded = await loadExtensions([wsPath], process.cwd());
+				assert.deepEqual(loaded.errors, []);
+				const entry = loaded.extensions[0]!.tools.get("web_search")!;
+				const res = await entry.definition.execute(
+					"ws-real-http",
+					{ query: "local searxng", provider: "searxng" },
+					undefined,
+					undefined,
+					{} as any,
+				);
+				assert.notEqual((res as any).isError, true);
+				assert.equal((res.details as any)?.provider, "searxng");
+				assert.equal((res.details as any)?.sources, 1);
+			},
+		);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
 });

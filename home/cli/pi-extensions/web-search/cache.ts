@@ -132,18 +132,52 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
 	});
 }
 
-export class SingleflightGroup<T> {
-	private readonly inflight = new Map<string, Promise<T>>();
+interface FlightEntry<T> {
+	promise: Promise<T>;
+	controller: AbortController;
+	waiters: number;
+}
 
-	run(key: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
-		let shared = this.inflight.get(key);
-		if (!shared) {
-			shared = fn().finally(() => {
+export class SingleflightGroup<T> {
+	private readonly inflight = new Map<string, FlightEntry<T>>();
+
+	run(key: string, signal: AbortSignal | undefined, fn: (flightSignal: AbortSignal) => Promise<T>): Promise<T> {
+		let entry = this.inflight.get(key);
+		if (!entry) {
+			const controller = new AbortController();
+			const promise = fn(controller.signal).finally(() => {
 				this.inflight.delete(key);
 			});
-			this.inflight.set(key, shared);
+			entry = { promise, controller, waiters: 0 };
+			this.inflight.set(key, entry);
 		}
-		return raceWithAbort(shared, signal);
+
+		entry.waiters++;
+		let released = false;
+		const releaseWaiter = (reason?: unknown) => {
+			if (released) return;
+			released = true;
+			entry!.waiters = Math.max(0, entry!.waiters - 1);
+			if (entry!.waiters === 0 && !entry!.controller.signal.aborted) {
+				entry!.controller.abort(reason ?? new DOMException("Aborted", "AbortError"));
+			}
+		};
+
+		if (signal?.aborted) {
+			releaseWaiter(signal.reason);
+			return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+		}
+
+		const onAbort = () => releaseWaiter(signal?.reason);
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		return raceWithAbort(entry.promise, signal).finally(() => {
+			signal?.removeEventListener("abort", onAbort);
+			if (!released) {
+				released = true;
+				entry!.waiters = Math.max(0, entry!.waiters - 1);
+			}
+		});
 	}
 }
 
@@ -187,12 +221,22 @@ export class ProviderLimiter {
 		return state;
 	}
 
+	clear(): void {
+		for (const state of this.states.values()) {
+			if (state.timer) {
+				clearTimeout(state.timer);
+				state.timer = null;
+			}
+		}
+		this.states.clear();
+	}
+
 	private drain(id: SearchProviderId): void {
 		const state = this.getState(id);
 		const cfg = getLimiterConfig(id);
 
 		while (state.queue.length > 0 && state.active < cfg.concurrency) {
-			const now = Date.now();
+			const now = performance.now();
 			const waitMs = cfg.minSpacingMs > 0 ? state.lastStartAt + cfg.minSpacingMs - now : 0;
 			if (waitMs > 0) {
 				if (!state.timer) {
@@ -200,12 +244,13 @@ export class ProviderLimiter {
 						state.timer = null;
 						this.drain(id);
 					}, waitMs);
+					(state.timer as unknown as { unref?: () => void }).unref?.();
 				}
 				return;
 			}
 			const next = state.queue.shift()!;
 			state.active++;
-			state.lastStartAt = Date.now();
+			state.lastStartAt = performance.now();
 			next();
 		}
 	}

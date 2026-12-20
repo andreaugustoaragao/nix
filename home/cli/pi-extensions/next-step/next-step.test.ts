@@ -375,7 +375,8 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 
 	handlers.get("agent_end")!({}, fakeCtx);
 	handlers.get("agent_settled")!({ aborted: false }, fakeCtx);
-	await new Promise((r) => setTimeout(r, 10));
+	await Promise.resolve();
+	await Promise.resolve();
 
 	assert.equal(streamCalls.length, 1);
 	const call = streamCalls[0]!;
@@ -398,7 +399,8 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 
 	// Aborted settlement does not trigger a prediction.
 	handlers.get("agent_settled")!({ aborted: true }, fakeCtx);
-	await new Promise((r) => setTimeout(r, 10));
+	await Promise.resolve();
+	await Promise.resolve();
 	assert.equal(streamCalls.length, 1);
 });
 
