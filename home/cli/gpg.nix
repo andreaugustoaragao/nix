@@ -41,6 +41,54 @@ let
     add_key "/home/${owner.name}/.ssh/id_rsa_personal" "/run/secrets/ssh_passphrase_personal"
     add_key "/home/${owner.name}/.ssh/id_rsa_work"     "/run/secrets/ssh_passphrase_work"
   '';
+
+  gpgPresetKeysScript = pkgs.writeShellScript "gpg-preset-keys" ''
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.gnupg
+        pkgs.gawk
+        pkgs.coreutils
+      ]
+    }:$PATH"
+    LIBEXEC="${pkgs.gnupg}/libexec"
+
+    # Wait briefly for gpg-agent's socket instead of an unconditional sleep.
+    for _ in $(seq 1 20); do
+      gpg-connect-agent /bye >/dev/null 2>&1 && break
+      sleep 0.1
+    done
+
+    preset_key() {
+      local email="$1" passphrase_file="$2"
+      [[ -n "$email" ]] || return 0
+      [[ -f "$passphrase_file" ]] || return 0
+      local passphrase
+      passphrase=$(cat "$passphrase_file" 2>/dev/null)
+      [[ -n "$passphrase" && "$passphrase" != "placeholder" ]] || return 0
+      gpg --list-secret-keys "$email" >/dev/null 2>&1 || return 0
+      gpg --list-secret-keys --with-colons --with-keygrip "$email" \
+        | awk -F: '/^grp:/ {print $10}' \
+        | while IFS= read -r grip; do
+            "$LIBEXEC/gpg-preset-passphrase" --preset --passphrase "$passphrase" "$grip"
+          done
+    }
+
+    # Work email comes from sops (kept out of /nix/store). On an
+    # unprovisioned host the file is absent or contains the
+    # "placeholder" sentinel; in that case work_email stays empty
+    # and preset_key no-ops on the early return above.
+    work_email=""
+    WORK_EMAIL_FILE="/run/secrets/git_email_work"
+    if [[ -f "$WORK_EMAIL_FILE" ]]; then
+      candidate="$(cat "$WORK_EMAIL_FILE" 2>/dev/null)"
+      if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
+        work_email="$candidate"
+      fi
+    fi
+
+    preset_key "andrearag@gmail.com" "/run/secrets/gpg_passphrase_personal"
+    preset_key "$work_email" "/run/secrets/gpg_passphrase_work"
+  '';
 in
 {
   # GPG configuration with secure settings
@@ -138,7 +186,7 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
-  # Auto-preset GPG passphrases after gpg-agent starts
+  # Auto-preset GPG passphrases after gpg-agent starts, reloads, or restarts
   systemd.user.services.gpg-preset-keys = {
     Unit = {
       Description = "Preset GPG passphrases from SOPS secrets";
@@ -148,60 +196,20 @@ in
         "sops-nix.service"
       ];
       Wants = [ "gpg-agent.service" ];
+      PartOf = [ "gpg-agent.service" ];
+      ReloadPropagatedFrom = [ "gpg-agent.service" ];
     };
     Service = {
       Type = "oneshot";
-      ExecStart = "${pkgs.writeShellScript "gpg-preset-keys" ''
-        export PATH="${
-          lib.makeBinPath [
-            pkgs.gnupg
-            pkgs.gawk
-            pkgs.coreutils
-          ]
-        }:$PATH"
-        LIBEXEC="${pkgs.gnupg}/libexec"
-
-        # Wait briefly for gpg-agent's socket instead of an unconditional sleep.
-        for _ in $(seq 1 20); do
-          gpg-connect-agent /bye >/dev/null 2>&1 && break
-          sleep 0.1
-        done
-
-        preset_key() {
-          local email="$1" passphrase_file="$2"
-          [[ -n "$email" ]] || return 0
-          [[ -f "$passphrase_file" ]] || return 0
-          local passphrase
-          passphrase=$(cat "$passphrase_file" 2>/dev/null)
-          [[ -n "$passphrase" && "$passphrase" != "placeholder" ]] || return 0
-          gpg --list-secret-keys "$email" >/dev/null 2>&1 || return 0
-          gpg --list-secret-keys --with-colons --with-keygrip "$email" \
-            | awk -F: '/^grp:/ {print $10}' \
-            | while IFS= read -r grip; do
-                "$LIBEXEC/gpg-preset-passphrase" --preset --passphrase "$passphrase" "$grip"
-              done
-        }
-
-        # Work email comes from sops (kept out of /nix/store). On an
-        # unprovisioned host the file is absent or contains the
-        # "placeholder" sentinel; in that case work_email stays empty
-        # and preset_key no-ops on the early return above.
-        work_email=""
-        WORK_EMAIL_FILE="/run/secrets/git_email_work"
-        if [[ -f "$WORK_EMAIL_FILE" ]]; then
-          candidate="$(cat "$WORK_EMAIL_FILE" 2>/dev/null)"
-          if [[ -n "$candidate" && "$candidate" != "placeholder" ]]; then
-            work_email="$candidate"
-          fi
-        fi
-
-        preset_key "andrearag@gmail.com" "/run/secrets/gpg_passphrase_personal"
-        preset_key "$work_email" "/run/secrets/gpg_passphrase_work"
-      ''}";
+      ExecStart = "${gpgPresetKeysScript}";
+      ExecReload = "${gpgPresetKeysScript}";
       RemainAfterExit = true;
     };
     Install = {
-      WantedBy = [ "default.target" ];
+      WantedBy = [
+        "default.target"
+        "gpg-agent.service"
+      ];
     };
   };
 
@@ -282,6 +290,10 @@ in
           echo "$WORK_KEYID:6:" | ${pkgs.gnupg}/bin/gpg --batch --import-ownertrust 2>/dev/null || true
         fi
       fi
+    fi
+
+    if [[ -z "''${DRY_RUN:-}" ]] && ${pkgs.gnupg}/bin/gpg-connect-agent /bye >/dev/null 2>&1; then
+      ${gpgPresetKeysScript} || true
     fi
   '';
 }
