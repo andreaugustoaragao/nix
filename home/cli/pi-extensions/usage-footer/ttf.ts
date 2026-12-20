@@ -1133,7 +1133,17 @@ export function tryLoadFromDir(dir: string): FontFamily | null {
 	const canonical = tryLoadStaticSet(dir, "bundled", ["regular.ttf", "medium.ttf", "semibold.ttf"]);
 	if (canonical) return canonical;
 
-	// 2. Inter.ttc collection (faces 0=Regular, 10=Medium, 12=SemiBold in Inter 4.1)
+	// 2. Fira Code static TTFs (Nerd Font or standard)
+	const firaNerd = tryLoadStaticSet(dir, "FiraCode", [
+		"FiraCodeNerdFont-Regular.ttf",
+		"FiraCodeNerdFont-Medium.ttf",
+		"FiraCodeNerdFont-SemiBold.ttf",
+	]);
+	if (firaNerd) return firaNerd;
+	const fira = tryLoadStaticSet(dir, "FiraCode", ["FiraCode-Regular.ttf", "FiraCode-Medium.ttf", "FiraCode-SemiBold.ttf"]);
+	if (fira) return fira;
+
+	// 3. Inter.ttc collection (faces 0=Regular, 10=Medium, 12=SemiBold in Inter 4.1)
 	const interTtc = join(dir, "Inter.ttc");
 	if (existsSync(interTtc)) {
 		try {

@@ -619,7 +619,7 @@
               pkgs.python3
             ];
             PI_EXTENSION_NODE_MODULES = "${(pkgs.callPackage ./pkgs/agent-binaries { }).pi}/lib/node_modules";
-            PI_HUD_FONT_DIR = "${pkgs.inter}/share/fonts/truetype";
+            PI_HUD_FONT_DIR = "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode";
           };
           rust-worker = pkgs.callPackage ./pkgs/rust-worker-shell.nix { };
         }
@@ -1188,7 +1188,7 @@
                     piRs = self.packages.${system}.pi-rs;
                   };
                   PI_RS_BIN = "${self.packages.${system}.pi-rs}/bin/pi-rs";
-                  PI_HUD_FONT_DIR = "${pkgs.inter}/share/fonts/truetype";
+                  PI_HUD_FONT_DIR = "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode";
                 }
                 // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
                   PI_ELEVATE_ASKPASS_BIN = "${pkgs.callPackage ./pkgs/pi-elevate { }}/bin/pi-elevate-askpass";

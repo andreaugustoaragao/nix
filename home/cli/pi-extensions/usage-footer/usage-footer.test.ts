@@ -340,7 +340,10 @@ test("TrueType font rasterizer renders smooth analytic anti-aliased glyphs and f
 		);
 	}
 
-	// OpenType GPOS PairPos kerning tightens classic diagonal/overhang pairs.
+	// OpenType GPOS PairPos kerning tightens classic diagonal/overhang pairs on proportional fonts,
+	// while monospace fonts keep uniform glyph advances.
+	const isMonospace =
+		Math.abs(family.semibold.getAdvancePx("i".codePointAt(0)!, 24) - family.semibold.getAdvancePx("W".codePointAt(0)!, 24)) < 1e-6;
 	for (const [left, right] of [
 		["V", "A"],
 		["T", "o"],
@@ -349,10 +352,14 @@ test("TrueType font rasterizer renders smooth analytic anti-aliased glyphs and f
 		const lGid = family.semibold.getGlyphId(left.codePointAt(0)!);
 		const rGid = family.semibold.getGlyphId(right.codePointAt(0)!);
 		const kUnits = family.semibold.getKerningUnits(lGid, rGid);
-		assert.ok(kUnits < 0, `expected negative GPOS kerning for "${left}${right}", got ${kUnits}`);
 		const pairW: number = family.semibold.measureText(left + right, 24);
 		const sumW: number = family.semibold.measureText(left, 24) + family.semibold.measureText(right, 24);
-		assert.ok(pairW < sumW, `expected "${left}${right}" (${pairW}) < "${left}"+"${right}" (${sumW})`);
+		if (isMonospace) {
+			assert.ok(Math.abs(pairW - sumW) < 1e-6, `expected monospace "${left}${right}" (${pairW}) == "${left}"+"${right}" (${sumW})`);
+		} else {
+			assert.ok(kUnits < 0, `expected negative GPOS kerning for "${left}${right}", got ${kUnits}`);
+			assert.ok(pairW < sumW, `expected "${left}${right}" (${pairW}) < "${left}"+"${right}" (${sumW})`);
+		}
 	}
 
 	// Graceful fallback to vector stroke renderer when no font directory exists.
