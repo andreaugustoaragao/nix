@@ -116,17 +116,32 @@ in
     # --noprofile --norc -c "exec -l fish"`) launch fish without a zsh
     # wrapper, so we re-export the var in fish syntax here. Path must
     # match darwin/sops.nix's keyFile.
-    shellInit = lib.mkIf isDarwin ''
-      set -gx SOPS_AGE_KEY_FILE $HOME/.config/sops/age/keys.txt
-      if test -d /opt/homebrew
-        set -gx HOMEBREW_PREFIX /opt/homebrew
-        set -gx HOMEBREW_CELLAR /opt/homebrew/Cellar
-        set -gx HOMEBREW_REPOSITORY /opt/homebrew
-        # Append after Nix profiles so Homebrew formulae (`brew`, `borders`,
-        # `mac-menu`) are reachable without shadowing Nix-managed tools.
-        fish_add_path --global --append --path /opt/homebrew/bin /opt/homebrew/sbin
-      end
-    '';
+    shellInit =
+      if isDarwin then
+        ''
+          set -gx SOPS_AGE_KEY_FILE $HOME/.config/sops/age/keys.txt
+          if test -d /opt/homebrew
+            set -gx HOMEBREW_PREFIX /opt/homebrew
+            set -gx HOMEBREW_CELLAR /opt/homebrew/Cellar
+            set -gx HOMEBREW_REPOSITORY /opt/homebrew
+            # Append after Nix profiles so Homebrew formulae (`brew`, `borders`,
+            # `mac-menu`) are reachable without shadowing Nix-managed tools.
+            fish_add_path --global --append --path /opt/homebrew/bin /opt/homebrew/sbin
+          end
+          if test -d "$HOME/Library/Application Support/mbx/bin"
+            fish_add_path --global --prepend --path "$HOME/Library/Application Support/mbx/bin"
+          end
+        ''
+      else
+        ''
+          set -l mbx_data_home "$HOME/.local/share"
+          if set -q XDG_DATA_HOME; and test -n "$XDG_DATA_HOME"
+            set mbx_data_home "$XDG_DATA_HOME"
+          end
+          if test -d "$mbx_data_home/mbx/bin"
+            fish_add_path --global --prepend --path "$mbx_data_home/mbx/bin"
+          end
+        '';
 
     interactiveShellInit = appearance.render ''
       # Any-nix-shell integration for better nix-shell experience

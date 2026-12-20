@@ -3,16 +3,12 @@
   lib,
   pkgs,
   hostName,
-  isWorkstation ? false,
-  isVm ? false,
-  isDarwinHost ? false,
   ...
 }:
 
 let
-  mrBoxington = pkgs.callPackage ../../pkgs/mr-boxington.nix { };
+  rustToolchain = pkgs.callPackage ../../pkgs/rust-toolchain.nix { };
   rustcTarget = pkgs.stdenv.hostPlatform.rust.rustcTarget;
-  enableMbx = isWorkstation || isVm || isDarwinHost;
 
   # Use target.<triple>.linker instead of target.<triple>.rustflags because
   # Cargo treats target-level rustflags and project [build].rustflags as
@@ -23,52 +19,63 @@ let
       exec ${pkgs.stdenv.cc}/bin/cc -B${pkgs.mold}/bin -fuse-ld=mold "$@"
     '';
   };
+  rustStorageGc = pkgs.writeShellApplication {
+    name = "rust-storage-gc";
+    runtimeInputs = [
+      rustToolchain
+      pkgs.cargo-cache
+      pkgs.duperemove
+      pkgs.coreutils
+    ];
+    text = ''
+      set -euo pipefail
+
+      # /home/aragao is mounted noatime, so `cargo sweep --time` cannot tell
+      # recently read fingerprints from stale ones. Keep the automated job
+      # safe: prune re-extractable Cargo checkouts and deduplicate identical
+      # Btrfs extents across worktrees.
+      projects_dir="${config.home.homeDirectory}/projects"
+      cache_dir="${config.xdg.cacheHome}"
+      mkdir -p "$cache_dir"
+
+      cargo cache --autoclean || true
+
+      if [[ -d "$projects_dir" ]]; then
+        duperemove -rdh --hashfile="$cache_dir/duperemove-projects.hash" "$projects_dir" || true
+      fi
+    '';
+  };
 in
 {
   config = lib.mkMerge [
-    (lib.mkIf enableMbx {
-      home = {
-        packages = [ mrBoxington ];
-
-        # Prepend mbx's Cargo shim directory so plain `cargo` commands (interactive
-        # shells, Pi bash tool, and parallel subagents) transparently use mbx.
-        sessionPath = [ "${config.xdg.dataHome}/mbx/bin" ];
-
-        # Refresh mbx's Cargo shim and rust-analyzer check override on every
-        # activation so mbx-target never points at a garbage-collected store path.
-        activation.mbxSetup = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-          XDG_DATA_HOME="${config.xdg.dataHome}" \
-          XDG_CONFIG_HOME="${config.xdg.configHome}" \
-          XDG_CACHE_HOME="${config.xdg.cacheHome}" \
-            ${lib.getExe mrBoxington} setup --yes >/dev/null
-        '';
-      };
-    })
-
-    (lib.mkIf (hostName == "prl-dev-vm") {
+    (lib.mkIf (hostName == "prl-dev-vm" || hostName == "workstation") {
       home = {
         packages = [
           pkgs.mold
-          pkgs.cargo-sweep
-          pkgs.cargo-cache
         ];
 
-        # Do not set build.rustc-wrapper = sccache here: mr-boxington manages
-        # compilation caching + per-worktree target directories natively.
         file.".cargo/config.toml".text = ''
           [target.${rustcTarget}]
           linker = "${lib.getExe moldCc}"
         '';
       };
+    })
+    (lib.mkIf (hostName == "prl-dev-vm") {
+      home.packages = [
+        pkgs.cargo-sweep
+        pkgs.cargo-cache
+        pkgs.duperemove
+        rustStorageGc
+      ];
 
       systemd.user = {
         services.rust-storage-gc = {
           Unit = {
-            Description = "Enforce mr-boxington disk budget and prune stale Cargo targets";
+            Description = "Clean Cargo checkouts and deduplicate Btrfs project extents";
           };
           Service = {
             Type = "oneshot";
-            ExecStart = "${lib.getExe mrBoxington} gc";
+            ExecStart = lib.getExe rustStorageGc;
             Nice = 19;
             IOSchedulingClass = "idle";
             CPUWeight = 10;
@@ -78,7 +85,7 @@ in
 
         timers.rust-storage-gc = {
           Unit = {
-            Description = "Weekly mr-boxington cache and managed target GC";
+            Description = "Weekly Cargo checkout cleanup and Btrfs deduplication";
           };
           Timer = {
             OnCalendar = "weekly";
