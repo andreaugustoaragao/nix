@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { HudSnapshot } from "./hud.ts";
 
 const modules = process.env.PI_EXTENSION_NODE_MODULES;
 if (!modules) {
@@ -201,7 +202,7 @@ const sampleModel = {
 	cost: { input: 5, output: 15, cacheRead: 0.5, cacheWrite: 6.25 },
 } as unknown as Model<Api>;
 
-function makeSampleSnapshot(now = 1_760_000_000_000) {
+function makeSampleSnapshot(now = 1_760_000_000_000): HudSnapshot {
 	return {
 		workspace: {
 			folder: "nix",
@@ -227,6 +228,8 @@ function makeSampleSnapshot(now = 1_760_000_000_000) {
 			overallCacheHit: 93.0,
 			recentCacheHits: [42, 68, 79, 86, 91, 93, 95, 88, 92, 96, 94, 91, 95, 94.2],
 			latestPrompt: { cacheRead: 68_000, input: 16_000, cacheWrite: 2_400, output: 7_200 },
+			cacheMisses: 0,
+			cacheMissTokens: 0,
 			turns: 14,
 			compactions: 0,
 			toolCalls: 18,
