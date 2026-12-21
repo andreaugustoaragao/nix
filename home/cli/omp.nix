@@ -150,7 +150,7 @@ let
       advisor = "litellm/gpt-6.3-astra:high,litellm/gemini-4-carbon:high";
       judge = "litellm/gpt-6.1-terra:low";
       tiny = "litellm/gpt-6-luna";
-      web = "web/exa";
+      web = "web/searxng";
       pstack_code = "litellm/gpt-6.2-sol:high";
       pstack_explore = "litellm/gemini-4-hydrogen:high";
       pstack_gemini = "litellm/gemini-4-neon:xhigh";
@@ -241,7 +241,7 @@ let
         "local/lfm2.5-230m"
       ];
       web = [
-        "web/searxng"
+        "web/exa"
         "web/perplexity"
         "web/parallel"
         "web/duckduckgo"
