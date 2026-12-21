@@ -6,10 +6,13 @@ const { visibleWidth } = await import("@earendil-works/pi-tui");
 const outlineMod = await import("./index.ts");
 const {
 	OUTLINE_ENTRY_KEY,
+	buildHerdrOutlinePayload,
 	buildOutlinePrompt,
+	detectOutlineHost,
 	extractTurns,
 	filterOutlineTurns,
 	parseOutlineResponse,
+	renderOutlineHtml,
 	resolveOutlineTurns,
 	selectOutlineModel,
 	summarizeTurnDeterministic,
@@ -208,4 +211,34 @@ test("outline extension skips when disabled and registers shortcut/command other
 	assert.deepEqual(commands, ["outline"]);
 	assert.ok(events.includes("agent_end"));
 	assert.equal(OUTLINE_ENTRY_KEY, "outline:v1");
+});
+
+test("detectOutlineHost identifies herdr, tern, rex, and fallback tui", () => {
+	assert.equal(detectOutlineHost({ HC_TERMINAL_ID: "t1" }), "herdr");
+	assert.equal(detectOutlineHost({ TERN_PANE: "p1" }), "tern");
+	assert.equal(detectOutlineHost({ TERN_WINDOW_KEY: "w1" }), "tern");
+	assert.equal(detectOutlineHost({ REX_BLOCK: "b1" }), "rex");
+	assert.equal(detectOutlineHost({}), "tui");
+});
+
+test("buildHerdrOutlinePayload caps payload and keeps turn metadata", () => {
+	const items = resolveOutlineTurns(extractTurns(sampleBranch, "/repo"), {});
+	const payload = buildHerdrOutlinePayload(items, 12345);
+	assert.equal(payload.v, 1);
+	assert.equal(payload.count, 2);
+	assert.equal(payload.updatedAt, 12345);
+	assert.equal(payload.turns[0]!.tools, 1);
+	assert.equal(payload.turns[1]!.files, 1);
+});
+
+test("renderOutlineHtml renders cards and escapes untrusted HTML", () => {
+	const xssBranch = [
+		{ type: "message", id: "x1", message: { role: "user", content: "<script>alert(1)</script>" } },
+		{ type: "message", id: "x2", message: { role: "assistant", content: "- Safe <b>bullet</b>" } },
+	];
+	const items = resolveOutlineTurns(extractTurns(xssBranch, "/repo"), {});
+	const html = renderOutlineHtml(items, { sessionId: "s1", cwd: "/repo", updatedAt: 1700000000000 });
+	assert.ok(html.includes('class="card"'));
+	assert.ok(!html.includes("<script>alert(1)</script>"));
+	assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 });

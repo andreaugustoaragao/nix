@@ -57,6 +57,7 @@
     "pi-extensions/session-brief/index.ts",
     "pi-extensions/session-brief/session-brief.test.ts",
     "pi-extensions/outline/model.ts",
+    "pi-extensions/outline/host.ts",
     "pi-extensions/outline/ui.ts",
     "pi-extensions/outline/index.ts",
     "pi-extensions/outline/outline.test.ts",

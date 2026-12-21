@@ -10,8 +10,16 @@
  *   or wide split-pane layout), and tree navigation jump (`g`).
  */
 
+import { execFile } from "node:child_process";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	buildHerdrOutlinePayload,
+	detectOutlineHost,
+	openHostCard,
+	renderOutlineHtml,
+	writeOutlineHtml,
+} from "./host.ts";
 import {
 	OUTLINE_ENTRY_KEY,
 	OUTLINE_MAX_TOKENS,
@@ -27,6 +35,7 @@ import {
 import { OutlineOverlayComponent } from "./ui.ts";
 
 export * from "./model.ts";
+export * from "./host.ts";
 export * from "./ui.ts";
 
 const DEFAULT_OUTLINE_TIMEOUT_MS = 15_000;
@@ -67,6 +76,62 @@ export default function (pi: ExtensionAPI) {
 	let refreshing = false;
 	let lastStatus = "idle";
 	let overlayRequestRender: (() => void) | undefined;
+	let lastHerdrKey = "";
+	let htmlCardActive = false;
+
+	const syncHostOutputs = (ctx: ExtensionContext) => {
+		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
+		const resolved = resolveOutlineTurns(turns, savedSummaries);
+		const host = detectOutlineHost();
+		if (host === "herdr" && process.env.PI_OUTLINE_HERDR !== "0") {
+			const termId = process.env.HC_TERMINAL_ID?.trim();
+			if (termId) {
+				const payload = buildHerdrOutlinePayload(resolved);
+				const json = JSON.stringify(payload);
+				const key = `${termId}|${json}`;
+				if (key !== lastHerdrKey) {
+					lastHerdrKey = key;
+					execFile("hc", ["label", termId, `pi.outline=${json}`], { timeout: 2000 }, () => {
+						// Best-effort label sync; ignore missing socket or transient errors.
+					});
+				}
+			}
+		}
+		if (htmlCardActive) {
+			try {
+				const html = renderOutlineHtml(resolved, {
+					sessionId: ctx.sessionManager.getSessionId(),
+					cwd: ctx.cwd,
+					updatedAt: Date.now(),
+				});
+				writeOutlineHtml(ctx.sessionManager.getSessionId(), html);
+			} catch {
+				// Ignore write failures.
+			}
+		}
+	};
+
+	const openCard = async (ctx: ExtensionContext, notifyPath = true) => {
+		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
+		const resolved = resolveOutlineTurns(turns, savedSummaries);
+		const html = renderOutlineHtml(resolved, {
+			sessionId: ctx.sessionManager.getSessionId(),
+			cwd: ctx.cwd,
+			updatedAt: Date.now(),
+		});
+		const filePath = writeOutlineHtml(ctx.sessionManager.getSessionId(), html);
+		htmlCardActive = true;
+		const host = detectOutlineHost();
+		const res = await openHostCard(host, filePath);
+		if (res.opened) {
+			ctx.ui.notify(`Outline card opened via ${res.method}`, "info");
+			return true;
+		}
+		if (notifyPath) {
+			ctx.ui.notify(`Outline card written to ${filePath}`, "info");
+		}
+		return false;
+	};
 
 	const cancelInFlight = () => {
 		if (inFlight) {
@@ -167,6 +232,7 @@ export default function (pi: ExtensionAPI) {
 				updates[item.userEntryId] = item;
 			}
 			persistSummaries(updates);
+			syncHostOutputs(ctx);
 			lastStatus = `updated ${parsed.length} turn(s) (${elapsed}ms)`;
 		} catch (err) {
 			if (inFlight === controller && !controller.signal.aborted) {
@@ -247,33 +313,54 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_e, ctx) => {
 		cancelInFlight();
 		syncFromBranch(ctx);
+		syncHostOutputs(ctx);
 	});
 	pi.on("session_tree", (_e, ctx) => {
 		cancelInFlight();
 		syncFromBranch(ctx);
+		syncHostOutputs(ctx);
 	});
 	pi.on("session_shutdown", () => {
 		cancelInFlight();
 	});
 	pi.on("agent_end", async (_e, ctx) => {
 		if (ctx.mode !== "tui") return;
+		syncHostOutputs(ctx);
 		await summarizeUnsummarized(ctx, false);
 	});
 
+	const openAdaptive = async (ctx: ExtensionContext | ExtensionCommandContext) => {
+		syncHostOutputs(ctx);
+		const host = detectOutlineHost();
+		if (host === "tern" || host === "rex") {
+			const opened = await openCard(ctx, false);
+			if (opened) return;
+		}
+		await openOverlay(ctx);
+	};
+
 	pi.registerShortcut("alt+o", {
-		description: "Open conversation Outline navigator overlay",
+		description: "Open conversation Outline navigator (host-aware)",
 		handler: async (ctx) => {
-			await openOverlay(ctx);
+			await openAdaptive(ctx);
 		},
 	});
 
 	pi.registerCommand("outline", {
-		description: "Conversation outline: [refresh|model <spec>|status]",
+		description: "Conversation outline: [tui|card|html|refresh|model <spec>|status]",
 		handler: async (args, ctx) => {
 			const trimmed = args.trim();
 			const lower = trimmed.toLowerCase();
 			if (!trimmed) {
+				await openAdaptive(ctx);
+				return;
+			}
+			if (lower === "tui") {
 				await openOverlay(ctx);
+				return;
+			}
+			if (lower === "card" || lower === "html") {
+				await openCard(ctx, true);
 				return;
 			}
 			if (lower === "refresh") {
@@ -291,12 +378,12 @@ export default function (pi: ExtensionAPI) {
 				const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
 				const llmCount = turns.filter((t) => savedSummaries[t.userEntryId]?.source === "llm").length;
 				ctx.ui.notify(
-					`Outline: ${turns.length} turns (${llmCount} LLM-summarized) · ${lastStatus} · model=${modelOverride ?? "auto"}`,
+					`Outline: ${turns.length} turns (${llmCount} LLM-summarized) · host=${detectOutlineHost()} · ${lastStatus} · model=${modelOverride ?? "auto"}`,
 					"info",
 				);
 				return;
 			}
-			ctx.ui.notify("Usage: /outline [refresh|model <spec>|status]", "warning");
+			ctx.ui.notify("Usage: /outline [tui|card|html|refresh|model <spec>|status]", "warning");
 		},
 	});
 }

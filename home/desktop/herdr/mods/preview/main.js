@@ -218,10 +218,12 @@ export default class Preview extends View {
       .cursor_pointer().text_size(12).bg(active ? t.selected : t.raised).text_color(active ? t.accent : t.foreground)
       .hover(s => s.bg(t.hover)).on_click(action).child(text);
     const source = this.source === "agent";
+    const isOutline = this.source === "outline";
     const reader = source ? this.agentReader : this.fileReader;
     const filename = this.fileReader.file.split(/[\\/]/).pop();
     let piBrief = null;
-    if (source && this.agent?.address) {
+    let piOutline = null;
+    if ((source || isOutline) && this.agent?.address) {
       const term = terminals().find((item) => item.address === this.agent.address);
       const rawBrief = term?.labels?.["pi.brief"];
       if (rawBrief) {
@@ -230,7 +232,16 @@ export default class Preview extends View {
           if (parsed && typeof parsed === "object") piBrief = parsed;
         } catch {}
       }
+      const rawOutline = term?.labels?.["pi.outline"];
+      if (rawOutline) {
+        try {
+          const parsed = JSON.parse(rawOutline);
+          if (parsed && typeof parsed === "object" && Array.isArray(parsed.turns)) piOutline = parsed;
+        } catch {}
+      }
     }
+    const outlineTurns = Array.isArray(piOutline?.turns) ? piOutline.turns : [];
+    const outlineCount = Number(piOutline?.count ?? outlineTurns.length);
     const briefCompleted = Array.isArray(piBrief?.completed) ? piBrief.completed : [];
     const briefDone = Number(piBrief?.doneCount ?? briefCompleted.length);
     return v_flex().id("herdr-preview").size_full().min_w(0).min_h(0)
@@ -245,12 +256,15 @@ export default class Preview extends View {
       .on_drop((event, cx) => { if (event.paths?.length) this.openFile(event.paths[0], null, cx); })
       .child(h_flex().px(12).py(10).gap(6).items_center()
         .child(button("agent", "Agent", (_e, cx) => { this.source = "agent"; this.nextRead = 0; cx.notify(); }, source))
-        .child(button("file", "File", (_e, cx) => { this.source = "file"; this.generation++; this.loading = false; cx.notify(); }, !source))
-        .when(!source, el => el.child(div().id("preview-filename").flex_1().min_w(0).ml(4).truncate()
+        .when(Boolean(piOutline), el => el.child(
+          button("outline", `Outline (${outlineCount})`, (_e, cx) => { this.source = "outline"; cx.notify(); }, isOutline),
+        ))
+        .child(button("file", "File", (_e, cx) => { this.source = "file"; this.generation++; this.loading = false; cx.notify(); }, !source && !isOutline))
+        .when(!source && !isOutline, el => el.child(div().id("preview-filename").flex_1().min_w(0).ml(4).truncate()
           .text_size(12).text_color(t.muted)
           .tooltip(this.fileReader.machine ? this.fileReader.machine + ":" + this.fileReader.file : this.fileReader.file)
           .child(filename || "No file selected")))
-        .when(!source && Boolean(this.fileReader.file) && !this.fileReader.machine, el => el.child(
+        .when(!source && !isOutline && Boolean(this.fileReader.file) && !this.fileReader.machine, el => el.child(
           button("open", "Open", (_e, cx) => { cx.stop_propagation(); this.openExternal(cx); })
             .flex_none()
             .tooltip("Open in default application (xdg-open)")))
@@ -315,7 +329,34 @@ export default class Preview extends View {
             .when(!this.questionExpanded, text => text.overflow_hidden())
             .child(this.questionExpanded ? this.question : this.question.replace(/\s+/g, " ")))))
       .when(source && Boolean(this.error), el => el.child(div().p(14).text_size(12).text_color(t.blocked).child(this.error)))
-      .child(source && reader.text === null
+      .child(isOutline
+        ? v_flex().id("preview-outline-list").flex_1().min_w(0).min_h(0).overflow_scroll().px(12).pb(12).gap(8)
+          .children(outlineTurns.map((turn, idx) =>
+            v_flex().id(`preview-outline-card-${idx}`).flex_none().min_w(0).px(10).py(8).gap(4)
+              .rounded(8).bg(t.raised).border_1().border_color(turn.err ? (t.blocked ?? t.border) : t.border)
+              .cursor_pointer().hover(s => s.bg(t.hover))
+              .on_click((_e, cx) => {
+                this.source = "agent";
+                const target = Number(turn.i) - 1;
+                if (Number.isFinite(target) && target >= 0 && target < this.replies.length) {
+                  this.selectReply(target, cx);
+                } else {
+                  cx.notify();
+                }
+              })
+              .child(h_flex().gap(7).items_center().min_w(0)
+                .child(div().flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.accent).text_size(10).font_semibold().text_color(t.surface).child(String(turn.i ?? idx + 1)))
+                .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(turn.topic || `Turn ${turn.i ?? idx + 1}`))
+                .when(Boolean(turn.tools), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.tools}t`)))
+                .when(Boolean(turn.files), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.files}f`)))
+                .when(Boolean(turn.err), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.blocked ?? t.foreground).child("err"))))
+              .when(Array.isArray(turn.bullets) && turn.bullets.length > 0, card => card.child(
+                v_flex().gap(2).pl(4).children(turn.bullets.map((b) =>
+                  div().text_size(11).text_color(t.muted).child(`• ${b}`),
+                )),
+              )),
+          ))
+        : source && reader.text === null
         ? v_flex().flex_1().p(24).gap(10)
           .child(div().text_size(16).font_semibold().child(this.agent ? "Waiting for assistant output" : "Select an agent"))
           .child(div().text_size(12).text_color(t.muted).child("Markdown and Mermaid from the selected agent appear here. Use the reply slider to browse earlier output."))
