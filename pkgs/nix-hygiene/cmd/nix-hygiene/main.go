@@ -28,6 +28,7 @@ var (
 	directPiSingleTsExtRe      = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
 	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
 	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
+	mpvVoWlshmRe               = regexp.MustCompile(`--vo(?:=|\s+)wlshm\b`)
 	crossChannelUnwrappedRe    = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
 	buildGoModuleCallRe        = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
 	goModuleSrcPathRe          = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
@@ -171,6 +172,12 @@ func checkNixFiles(root string) []string {
 					rel, lineno,
 				))
 			}
+			if mpvVoWlshmRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-mpv-vo-wlshm] Do not pass `--vo=wlshm` to mpv; `vo_wlshm` allocates unbounded memfd/shmem buffers when `wl_buffer.release` stalls. Use `--vo=gpu --gpu-context=wayland` instead.",
+					rel, lineno,
+				))
+			}
 			if crossChannelUnwrappedRe.MatchString(code) {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-cross-channel-unwrapped] Do not pass `unstable-pkgs.*-unwrapped` into a stable `programs.<name>.package` wrapper; use the same nixpkgs channel for both.",
@@ -203,6 +210,12 @@ func checkNixFiles(root string) []string {
 			if deprecatedHyprctlKeywordRe.MatchString(raw) {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-deprecated-hyprctl-keyword] Use `hyprctl eval hl...` (Hyprland 0.57 Lua IPC) instead of `hyprctl keyword`.",
+					rel, i+1,
+				))
+			}
+			if mpvVoWlshmRe.MatchString(raw) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-mpv-vo-wlshm] Do not pass `--vo=wlshm` to mpv; `vo_wlshm` allocates unbounded memfd/shmem buffers when `wl_buffer.release` stalls. Use `--vo=gpu --gpu-context=wayland` instead.",
 					rel, i+1,
 				))
 			}
