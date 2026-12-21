@@ -253,7 +253,7 @@ test("resolveParentModelAndThinking unwraps virtual parent models to the latest 
 	);
 	assert.deepEqual(
 		runnerMod.resolveParentModelAndThinking(
-			{ api: "pi-virtual", provider: "litellm", id: "orchestrator" },
+			{ api: "pi-virtual", provider: "pi", id: "orchestrator" },
 			[],
 			"high",
 		),
@@ -297,7 +297,7 @@ test("resolveParentModelAndThinking unwraps virtual parent models to the latest 
 	] as never;
 	assert.deepEqual(
 		runnerMod.resolveParentModelAndThinking(
-			{ api: "pi-virtual", provider: "litellm", id: "orchestrator" },
+			{ api: "pi-virtual", provider: "pi", id: "orchestrator" },
 			branch,
 			"high",
 		),

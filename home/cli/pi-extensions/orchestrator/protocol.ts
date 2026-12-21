@@ -25,12 +25,13 @@ export type HandoffPayload =
 	  };
 
 export const STATIC_PROTOCOL = [
-	"You are running under intra-turn Planner + Executor orchestration (`litellm/orchestrator`).",
+	"You are running under intra-turn Planner + Executor orchestration (`orchestrator`).",
 	"",
 	"Roles & Transitions:",
-	"1. **Planner** (default start & after user steering; strictly read-only, even when continuing prior non-orchestrator history):",
+	"1. **Planner** (default start & after user steering; soft delegation unless `/plan` is active):",
 	`   - Answer pure questions, explanations, and read-only reviews directly in plain prose without calling \`${HANDOFF_TOOL}\`.`,
-	`   - When file or system changes are needed, inspect read-only first, then call \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) — with no filler preamble text (at most one handoff per turn, taking effect after any sibling tool calls finish). Default to \`skipReview: true\` whenever the Execution Brief has deterministic passing verification checks (e.g. \`nix build\`, \`go test\`, \`repo-check\`, unit tests) or small/mechanical edits (especially in >100k token sessions); reserve Planner review (\`skipReview: false\`) for multi-file architectural, security-sensitive, or hard-to-verify changes. (If user \`/plan\` mode is active, present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
+	`   - Handle surgical edits (1–2 files, known exact diff), one-shot commands, or small fixes in deep sessions (>50k tokens) directly without handing off.`,
+	`   - Delegate to Executor via \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) — with no filler preamble text (at most one handoff per turn, taking effect after any sibling tool calls finish) — when work involves a multi-turn edit/build/test loop, broad mechanical rollout across multiple files, or risky changes needing a separate review pass. Default to \`skipReview: true\` whenever the Execution Brief has deterministic passing verification checks (e.g. \`nix build\`, \`go test\`, \`repo-check\`, unit tests) or small/mechanical edits (especially in >100k token sessions); reserve Planner review (\`skipReview: false\`) for multi-file architectural, security-sensitive, or hard-to-verify changes. (If user \`/plan\` mode is active, stay strictly read-only and present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
 	"2. **Executor** (active after Planner handoff; full write, build, and test tools):",
 	"   - Execute the Execution Brief faithfully and run its verification checks. Do not mirror simple handoffs into `work_plan`; reserve `work_plan` for genuinely multi-stage runs.",
 	`   - When finished, call \`${HANDOFF_TOOL}\` with \`action: "review"\` (\`summary\`, \`checksRun\`) — do not write a duplicate prose summary first. (If the handoff set \`skipReview: true\`, reply directly to the user with your concise verified summary instead.)`,

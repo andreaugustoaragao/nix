@@ -18,7 +18,7 @@ import {
 	type TransitionReceiptDetails,
 } from "./ui.ts";
 
-const PROVIDER = "litellm";
+const PROVIDER = "pi";
 const MODEL = "orchestrator";
 const MAX_REVIEWS = 2; // One initial review + at most one targeted repair + final verdict.
 const MAX_HANDOFFS = 4; // Hard cap on plan/review -> execute transitions per user prompt.
@@ -386,7 +386,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (!isActive(ctx)) return;
 		const phase = run?.phase ?? "plan";
 		const locked = isPlanMode(ctx);
-		if (phase === "execute" && !locked) return;
+		if (!locked && phase !== "review") return;
 
 		const args = (event.input ?? {}) as Record<string, unknown>;
 		if (readOnly(event.toolName, args, lookupAnnotations(event.toolName))) return;
@@ -397,15 +397,9 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				reason: "Planner (/plan enabled) is read-only. Present your plan directly to the user and wait for `/plan off`.",
 			};
 		}
-		if (phase === "review") {
-			return {
-				block: true,
-				reason: `Planner review is read-only (do not retry mutating tools). Inspect changes read-only, then summarize or call ${HANDOFF_TOOL}(action: "execute").`,
-			};
-		}
 		return {
 			block: true,
-			reason: `Planner phase is read-only (do not retry mutating tools). Explore read-only first, then call ${HANDOFF_TOOL}(action: "execute") for the Executor.`,
+			reason: `Planner review is read-only (do not retry mutating tools). Inspect changes read-only, then summarize or call ${HANDOFF_TOOL}(action: "execute").`,
 		};
 	});
 
@@ -578,7 +572,10 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		reset(ctx);
 		syncHandoffTool(ctx);
 	});
-	pi.on("session_shutdown", (_e, ctx) => reset(ctx));
+	pi.on("session_shutdown", (_e, ctx) => {
+		reset(ctx);
+		pi.unregisterVirtualModel(PROVIDER, MODEL);
+	});
 	pi.on("model_select", (e, ctx) => {
 		if (e.model.provider === PROVIDER && e.model.id === MODEL) {
 			if (!ctx.isIdle()) {

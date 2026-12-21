@@ -230,8 +230,8 @@ assert lib.assertMsg (lib.all
 ) "Pi model scopes and defaults must not reference retired anthropic/* entries.";
 assert lib.assertMsg (lib.all (
   home:
-  home.services.piModels.defaultModel == "litellm/orchestrator"
-  && home.services.piModels.modelThinkingLevels."litellm/orchestrator" == "medium"
+  home.services.piModels.defaultModel == "pi/orchestrator"
+  && home.services.piModels.modelThinkingLevels."pi/orchestrator" == "medium"
   && home.services.piModels.modelThinkingLevels."litellm/gemini-4-neon" == "medium"
   &&
     lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"

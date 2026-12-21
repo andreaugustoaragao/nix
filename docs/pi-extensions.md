@@ -7,7 +7,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 | Command / Key | Extension | Purpose |
 | --- | --- | --- |
 | `/plan [on\|off\|status]`, `Ctrl+Alt+P` | `plan-mode.ts` | Toggle read-only Plan Mode (blocks `edit`, `write`, `ast_edit`, `elevate`, `codemode`, mutating `lsp`, mutating `bash`); persists per branch. |
-| `/orchestrator [status\|planner <spec>\|executor <spec>\|reset]` | `orchestrator` | Inspect or override Planner/Executor model pairing for the `litellm/orchestrator` virtual model; persists per branch. |
+| `/orchestrator [status\|planner <spec>\|executor <spec>\|reset]` | `orchestrator` | Inspect or override Planner/Executor model pairing for the `pi/orchestrator` virtual model; persists per branch. |
 | `/skills`, `$<name>`, mid-line `/skill:<name>` | `inline-skills.ts` | Autocomplete and expand multiple skills anywhere in a prompt (start, mid-sentence, or multi-line), or multi-select via `/skills`. |
 | `/btw <question>` | `btw.ts` | Stream an ephemeral side-channel answer against recent session context without appending to history or busting prompt cache. |
 | `/context` | `context-view.ts` | Inspect context-window share across system prompt sections, active tool schemas, live branch turns, and heaviest tool results. |
@@ -22,8 +22,8 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 
 ## Environment Knobs
 
-- `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `litellm/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-4-hydrogen` executor). Mid-run switches to `litellm/orchestrator` defer activation until the next prompt; handoffs with deterministic verification checks or small/mechanical edits default to `skipReview: true`.
-- `PI_NEXT_STEP_MODEL` — override prediction model for `next-step` (`provider/id`, `session`, `fast`, or `off`; defaults to the active session model, unwrapping virtual models like `litellm/orchestrator`).
+- `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `pi/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-4-hydrogen` executor). Mid-run switches to `pi/orchestrator` defer activation until the next prompt; handoffs with deterministic verification checks or small/mechanical edits default to `skipReview: true`.
+- `PI_NEXT_STEP_MODEL` — override prediction model for `next-step` (`provider/id`, `session`, `fast`, or `off`; defaults to the active session model, unwrapping virtual models like `pi/orchestrator`).
 - `PI_SESSION_BRIEF_MODEL` — override summarizer model for `session-brief` (`provider/id`, `auto`, `fast`, `session`, or `off`; defaults to fastest available model).
 - `PI_SESSION_BRIEF_HERDR=0` — disable `hc label` (`pi.topic`, `pi.state`, `pi.brief`) sync in `session-brief` when running inside `herdr-core`.
 - `PI_OSC26=1` — opt-in emission of OSC 26 (Terminal Agent Protocol v1) metadata (`SessionTitle`, `Status`, `Detail`, `TaskProgress`, `TaskList`) from `session-brief`.

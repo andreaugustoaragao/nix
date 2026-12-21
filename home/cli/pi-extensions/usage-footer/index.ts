@@ -254,7 +254,7 @@ function formatDetails(
 	lines.push(
 		clean(
 			model
-				? `${model.provider}/${model.id}${model.reasoning ? ` · thinking ${thinkingLevel}` : ""}`
+				? `${model.api === "pi-virtual" ? model.id : `${model.provider}/${model.id}`}${model.reasoning ? ` · thinking ${thinkingLevel}` : ""}`
 				: "No model",
 		),
 	);
@@ -394,9 +394,11 @@ export default function (pi: ExtensionAPI) {
 		const model = ctx.model;
 		const modelLabel = clean(
 			model
-				? data.getAvailableProviderCount() > 1 && width >= 115
-					? `${model.provider}/${model.id}`
-					: model.id
+				? model.api === "pi-virtual"
+					? model.id
+					: data.getAvailableProviderCount() > 1 && width >= 115
+						? `${model.provider}/${model.id}`
+						: model.id
 				: "No model",
 		);
 		const level = pi.getThinkingLevel();

@@ -114,7 +114,7 @@ export function hasExplicitThinkingSuffix(model: string | undefined): boolean {
 }
 
 /**
- * Unwrap virtual parent models (e.g. `litellm/orchestrator`) to the latest
+ * Unwrap virtual parent models (e.g. `pi/orchestrator`) to the latest
  * non-errored physical assistant response on the branch so children inherit a
  * concrete physical pair instead of starting nested virtual routing.
  */
@@ -124,7 +124,7 @@ export function resolveParentModelAndThinking(
 	thinkingLevel: ThinkingLevel | undefined,
 ): { parentModel?: string; parentThinking?: ThinkingLevel } {
 	if (!model) return { parentModel: undefined, parentThinking: thinkingLevel };
-	if (model.api !== "pi-virtual" && `${model.provider}/${model.id}` !== "litellm/orchestrator") {
+	if (model.api !== "pi-virtual" && `${model.provider}/${model.id}` !== "pi/orchestrator") {
 		return { parentModel: `${model.provider}/${model.id}`, parentThinking: thinkingLevel };
 	}
 	if (branch) {

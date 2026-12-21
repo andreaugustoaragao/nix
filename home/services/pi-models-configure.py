@@ -147,6 +147,11 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
     if "litellm/*" in desired["enabledModels"] and isinstance(settings.get("enabledModels"), list):
         settings["enabledModels"] = [x for x in settings["enabledModels"] if not model_of(x).startswith("litellm/")] + ["litellm/*"]
         managed_scopes.append("litellm/*")
+    if "pi/orchestrator" in desired["enabledModels"] and isinstance(settings.get("enabledModels"), list):
+        settings["enabledModels"] = ["pi/orchestrator"] + [
+            x for x in settings["enabledModels"] if model_of(x) not in ("pi/orchestrator", "litellm/orchestrator")
+        ]
+        managed_scopes.append("pi/orchestrator")
     if not had_enabled and desired["enabledModels"]:
         settings["enabledModels"] = list(desired["enabledModels"])
         managed_scopes = [x for x in ("litellm/*", LOCAL_SCOPE) if x in desired["enabledModels"]]

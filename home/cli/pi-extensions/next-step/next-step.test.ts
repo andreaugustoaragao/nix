@@ -405,7 +405,7 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 });
 
 test("selectPredictionModel unwraps virtual orchestrator model to latest physical assistant model on branch", () => {
-	const virtualModel = { api: "pi-virtual", provider: "litellm", id: "orchestrator", reasoning: true };
+	const virtualModel = { api: "pi-virtual", provider: "pi", id: "orchestrator", reasoning: true };
 	const neon = { api: "pi-messages", provider: "litellm", id: "gemini-4-neon", reasoning: true };
 	const hydrogen = { api: "pi-messages", provider: "litellm", id: "gemini-4-hydrogen", reasoning: true };
 	const branch = [
@@ -481,7 +481,7 @@ test("next-step + orchestrator real AgentSession integration: agent_settled timi
 			throw new Error(e.error);
 		},
 	});
-	const virtual = models.getModel("litellm", "orchestrator")!;
+	const virtual = models.getModel("pi", "orchestrator")!;
 	await models.refresh({ allowNetwork: false });
 	await session.setModel(virtual);
 

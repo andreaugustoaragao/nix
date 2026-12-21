@@ -415,7 +415,7 @@ test("extractSessionFacts ignores errored file mutations and selectBriefModel ex
 	);
 	assert.deepEqual(facts.touchedFiles, ["ok.ts"]);
 
-	const virtual = { api: "pi-virtual", provider: "litellm", id: "orchestrator" };
+	const virtual = { api: "pi-virtual", provider: "pi", id: "orchestrator" };
 	const neon = { api: "pi-messages", provider: "litellm", id: "gemini-4-neon" };
 	const resolved = briefMod.selectBriefModel([virtual, neon] as never, virtual as never, "session");
 	assert.equal(resolved?.id, "gemini-4-neon");

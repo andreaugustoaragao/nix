@@ -130,7 +130,7 @@ async function fixture(t: TestContext, env: Record<string, string | undefined> =
 			errors.push(e.error);
 		},
 	});
-	const virtual = models.getModel("litellm", "orchestrator")!;
+	const virtual = models.getModel("pi", "orchestrator")!;
 	await models.refresh({ allowNetwork: false });
 	await session.setModel(virtual);
 	session.setThinkingLevel("high");
@@ -194,7 +194,7 @@ test("legacy JSON-in-prose no longer triggers handoffs", async (t) => {
 	assert.equal(f.requests[0]!.model, planner);
 });
 
-test("prefix-invariant tool schemas across phases; Planner blocks writes, tool hands off, review verifies & bounds repairs", async (t) => {
+test("prefix-invariant tool schemas across phases; Planner soft-delegates, review blocks writes & bounds repairs", async (t) => {
 	const f = await fixture(t, {}, (pi) => {
 		pi.on("turn_end", (e) => ({ entries: [...e.entries, { type: "custom", customType: "other.turn", data: 1 }] }));
 		pi.on("agent_before_settle", (e) => ({
@@ -205,15 +205,19 @@ test("prefix-invariant tool schemas across phases; Planner blocks writes, tool h
 
 	await f.prompt(
 		"Update the note",
-		writeNote("forbidden"),
+		writeNote("direct"),
 		async () => {
-			assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "original");
+			assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "direct");
 			return handoffExecute();
 		},
 		writeNote("first"),
 		tool("read", { path: "note.txt" }),
 		handoffReview("Checked first version"),
-		handoffExecute("Repair note.txt", ["write repaired"], ["read note.txt"]), // Review pass 1 requests one targeted repair
+		writeNote("forbidden-in-review"),
+		async () => {
+			assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "first");
+			return handoffExecute("Repair note.txt", ["write repaired"], ["read note.txt"]); // Review pass 1 requests one targeted repair
+		},
 		writeNote("repaired"),
 		handoffReview("Repaired"),
 		tool("read", { path: "note.txt" }), // Review pass 2 can inspect read-only...
@@ -223,7 +227,7 @@ test("prefix-invariant tool schemas across phases; Planner blocks writes, tool h
 
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, planner, executor, executor, executor, planner, executor, executor, planner, planner, planner],
+		[planner, planner, executor, executor, executor, planner, planner, executor, executor, planner, planner, planner],
 	);
 	assert.equal(f.requests[5]!.status, "Planner review (neon)");
 
@@ -240,7 +244,7 @@ test("prefix-invariant tool schemas across phases; Planner blocks writes, tool h
 
 	const preserved = (name: string) =>
 		f.sm.getBranch().filter((e) => e.type === "custom" && e.customType === name).length;
-	assert.equal(preserved("other.turn"), 11);
+	assert.equal(preserved("other.turn"), 12);
 	assert.equal(preserved("other.settle"), 1);
 });
 
@@ -408,7 +412,7 @@ test("env defaults, branch overrides, /orchestrator reset, rejected specs, direc
 	const parent = f.sm.getLeafId()!;
 	await cmd("planner litellm/gemini-4-neon:low");
 	const overrideLeaf = f.sm.getLeafId()!;
-	for (const invalid of ["litellm/orchestrator", "litellm/missing", "litellm/alternate:typo"]) {
+	for (const invalid of ["pi/orchestrator", "litellm/missing", "litellm/alternate:typo"]) {
 		await cmd(`planner ${invalid}`);
 		assert.equal(f.sm.getLeafId(), overrideLeaf);
 	}
@@ -481,8 +485,9 @@ test("readOnly policy: quote-aware bash (rejecting uniq/version/eval holes), def
 	assert.equal(readOnly("mcp__rw", {}, { readOnlyHint: false }), false);
 	assert.equal(readOnly("mcp__unknown", {}), false);
 
-	// Nested codemode tool_call enforcement through live ExtensionRunner
+	// Nested codemode tool_call enforcement through live ExtensionRunner (when /plan is active)
 	const f = await fixture(t);
+	f.sm.appendCustomEntry("plan-mode:v1", { enabled: true });
 	await f.models.resolveModel(f.virtual, [], { reason: "user", thinkingLevel: "low" });
 	const checkNested = async (toolName: string, input: Record<string, unknown>) =>
 		(
@@ -846,4 +851,15 @@ test("ui extracts fallback error text when details.error is missing", () => {
 	);
 	assert.ok(line.includes("Handoff rejected"));
 	assert.ok(line.includes("summary must be <= 600 chars"));
+});
+
+test("session_shutdown unregisters the orchestrator virtual model", async (t) => {
+	const f = await fixture(t);
+	assert.ok(f.models.getModel("pi", "orchestrator"));
+
+	await f.session.reload();
+	// In the test harness, reload() emits session_shutdown without re-registering extensions.
+	// In real Pi, session_shutdown runs before oldRunner.invalidate() so stale virtual models
+	// (especially across provider/id renames) are removed before the new runner loads.
+	assert.equal(f.models.getModel("pi", "orchestrator"), undefined);
 });

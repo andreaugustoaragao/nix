@@ -719,8 +719,8 @@ let
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
 
-    # Antigravity-style intra-turn Planner + Executor virtual model (`litellm/orchestrator`).
-    # Gated to LiteLLM hosts so keyless/server hosts never synthesize a virtual-only `litellm` provider.
+    # Antigravity-style intra-turn Planner + Executor virtual model (`pi/orchestrator`).
+    # Gated to LiteLLM hosts so keyless/server hosts never synthesize an unbacked orchestrator.
     home.file.".pi/agent/extensions/orchestrator" = lib.mkIf enableLiteLLM {
       source = "${piManagedExtensions}/orchestrator";
     };
@@ -760,13 +760,16 @@ let
     # only active provider wildcards in the cycle. The local wildcard selects
     # Qwen4 on the workstation and Bonsai 2 on VM hosts using mac-work.
     services.piModels.enabledModels =
-      lib.optionals enableLiteLLM [ "litellm/*" ]
+      lib.optionals enableLiteLLM [
+        "pi/orchestrator"
+        "litellm/*"
+      ]
       ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
 
-    services.piModels.defaultModel = lib.mkIf enableLiteLLM "litellm/orchestrator";
+    services.piModels.defaultModel = lib.mkIf enableLiteLLM "pi/orchestrator";
 
     services.piModels.modelThinkingLevels = lib.mkIf enableLiteLLM {
-      "litellm/orchestrator" = "medium";
+      "pi/orchestrator" = "medium";
       "litellm/gemini-4-neon" = "medium";
     };
     assertions = [

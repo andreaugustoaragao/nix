@@ -63,7 +63,7 @@ _Avoid_: whitelist, bypass, blanket permission
 ## Orchestrator
 
 **Orchestrator**:
-The intra-turn virtual model (`litellm/orchestrator`) that routes each LLM request between **Planner** and **Executor** within a single agent run.
+The intra-turn virtual model (`pi/orchestrator`) that routes each LLM request between **Planner** and **Executor** within a single agent run.
 _Avoid_: router model, dual-model wrapper
 
 **Planner**:
