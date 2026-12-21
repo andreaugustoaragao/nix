@@ -211,20 +211,20 @@ in
     #     Match by display model name (case-insensitive, glob-aware) so
     #     the assignment is stable even when macOS reshuffles display
     #     ordinals after unplug/replug. Physical layout left-to-right:
-    #       DELL S2725QS  →  32M2V (LG, center, 32")  →  DELL S2725QC
+    #       DELL S2725QC  →  32M2V (center, 32")  →  DELL S2725QS
     #     If a listed display is not connected at the moment, AeroSpace
     #     falls back to the macOS main display for that workspace.
     [workspace-to-monitor-force-assignment]
-    1  = "DELL S2725QS"
-    2  = "DELL S2725QS"
-    3  = "DELL S2725QS"
+    1  = "DELL S2725QC"
+    2  = "DELL S2725QC"
+    3  = "DELL S2725QC"
     4  = "32M2V"
     5  = "32M2V"
     6  = "32M2V"
-    7  = "DELL S2725QC"
-    8  = "DELL S2725QC"
-    9  = "DELL S2725QC"
-    10 = "DELL S2725QC"
+    7  = "DELL S2725QS"
+    8  = "DELL S2725QS"
+    9  = "DELL S2725QS"
+    10 = "DELL S2725QS"
   '';
 
   # Tell the running AeroSpace daemon to re-read ~/.config/aerospace/
