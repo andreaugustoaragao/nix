@@ -36,6 +36,12 @@
         IOWeight = 1000;
         MemoryMin = "2G";
         MemoryLow = "8G";
+        # Monitor user.slice (and all descendant app.slice / background.slice
+        # cgroups) with systemd-oomd under sustained memory pressure. Set at
+        # the system slice level because user-manager ManagedOOMMemoryPressure
+        # fails to load in systemd 262.
+        ManagedOOMMemoryPressure = "kill";
+        ManagedOOMMemoryPressureLimit = "80%";
       };
 
       units = {
@@ -93,6 +99,9 @@
             IOWeight = 1000;
             MemoryMin = "1G";
             MemoryLow = "2G";
+            # Exclude session.slice (compositor, audio, desktop shell) from
+            # systemd-oomd kill selection when user.slice is under pressure.
+            ManagedOOMPreference = "omit";
           };
           background.sliceConfig = {
             CPUWeight = 50;

@@ -98,6 +98,7 @@
       OOMScoreAdjust = 100;
       MemoryMin = "512M";
       MemoryLow = "1G";
+      ManagedOOMPreference = "omit";
     };
 
     services."home-manager-${owner.name}".environment = {
