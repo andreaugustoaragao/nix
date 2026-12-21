@@ -280,6 +280,9 @@ export default class Preview extends View {
           }, isOutline),
         ))
         .child(button("file", "File", (_e, cx) => { this.source = "file"; this.generation++; this.loading = false; cx.notify(); }, !source && !isOutline))
+        .when(isOutline && Boolean(piOutline?.timing), el => el.child(
+          div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.muted).child(piOutline.timing),
+        ))
         .when(!source && !isOutline, el => el.child(div().id("preview-filename").flex_1().min_w(0).ml(4).truncate()
           .text_size(12).text_color(t.muted)
           .tooltip(this.fileReader.machine ? this.fileReader.machine + ":" + this.fileReader.file : this.fileReader.file)

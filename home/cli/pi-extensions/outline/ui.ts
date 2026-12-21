@@ -8,7 +8,7 @@ import {
 	type Focusable,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { filterOutlineTurns, formatDuration, type ResolvedOutlineTurn } from "./model.ts";
+import { filterOutlineTurns, formatDuration, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
 
 export interface OutlineViewData {
 	items: ResolvedOutlineTurn[];
@@ -341,7 +341,8 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		const countLabel = this.filterQuery
 			? `${filtered.length}/${d.items.length} turns`
 			: `${d.items.length} turn${d.items.length === 1 ? "" : "s"}`;
-		const headerTitle = `Outline (${countLabel})${d.refreshing ? " · syncing…" : ""}`;
+		const timingLabel = summarizeSessionTiming(d.items).label;
+		const headerTitle = `Outline (${countLabel}${timingLabel ? ` · ${timingLabel}` : ""})${d.refreshing ? " · syncing…" : ""}`;
 
 		const out: string[] = [rule("╭", "╮", headerTitle)];
 

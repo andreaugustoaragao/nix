@@ -298,9 +298,11 @@ test("extractTurns computes durationMs and gapMs and renders duration bars and g
 	assert.equal(payload.turns[0]!.dur, "25s");
 	assert.equal(payload.turns[1]!.gap, "15m");
 	assert.equal(payload.turns[1]!.dur, "10s");
+	assert.equal(payload.timing, "35s active · 15m 35s span");
 
 	const html = renderOutlineHtml(items, { sessionId: "t-dur", cwd: "/repo", updatedAt: 1700000935000 });
 	assert.ok(html.includes('class="dur-track"'));
 	assert.ok(html.includes('class="gap-divider"'));
 	assert.ok(html.includes("15m later"));
+	assert.ok(html.includes("35s active · 15m 35s span"));
 });

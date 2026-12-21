@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { formatDuration, type ResolvedOutlineTurn } from "./model.ts";
+import { formatDuration, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
 
 export type OutlineHostKind = "herdr" | "tern" | "rex" | "tui";
 
@@ -24,6 +24,7 @@ export interface HerdrOutlineTurn {
 export interface HerdrOutlinePayload {
 	v: 1;
 	count: number;
+	timing?: string;
 	turns: HerdrOutlineTurn[];
 	updatedAt: number;
 }
@@ -71,9 +72,11 @@ export function buildHerdrOutlinePayload(
 		return entry;
 	});
 
+	const timing = summarizeSessionTiming(items).label || undefined;
 	let payload: HerdrOutlinePayload = {
 		v: 1,
 		count: items.length,
+		...(timing ? { timing } : {}),
 		turns,
 		updatedAt,
 	};
@@ -83,7 +86,7 @@ export function buildHerdrOutlinePayload(
 		Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_HERDR_JSON_BYTES
 	) {
 		turns.shift();
-		payload = { v: 1, count: items.length, turns, updatedAt };
+		payload = { v: 1, count: items.length, ...(timing ? { timing } : {}), turns, updatedAt };
 	}
 
 	return payload;
@@ -115,6 +118,7 @@ export interface OutlineCardMeta {
 interface OutlineCardPayload {
 	updated: string;
 	count: number;
+	timing: string;
 	maxDurMs: number;
 	turns: Array<{
 		i: number;
@@ -141,9 +145,11 @@ function toCardPayload(
 	for (const { turn } of items) {
 		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
 	}
+	const timing = summarizeSessionTiming(items).label;
 	return {
 		updated: formatTime(updatedAt),
 		count: items.length,
+		timing,
 		maxDurMs,
 		turns: items.map(({ turn, summary }) => ({
 			i: turn.index,
@@ -224,6 +230,7 @@ export function renderOutlineHtml(
 		.join("\n");
 
 	const updated = formatTime(meta.updatedAt);
+	const timingLabel = summarizeSessionTiming(items).label;
 	const initialPayload = escapeJsonForScript(toCardPayload(items, meta.updatedAt));
 	const liveUrlJson = escapeJsonForScript(meta.liveEventsUrl ?? "");
 	return `<!doctype html>
@@ -377,7 +384,7 @@ export function renderOutlineHtml(
 <body>
   <header>
     <div class="header-row">
-      <h1 class="title" id="title">Outline (${items.length} turn${items.length === 1 ? "" : "s"})</h1>
+      <h1 class="title" id="title">Outline (${items.length} turn${items.length === 1 ? "" : "s"}${timingLabel ? ` · ${escapeHtml(timingLabel)}` : ""})</h1>
       <span class="meta">
         ${meta.liveEventsUrl ? '<span class="dot" id="live-dot"></span><span id="live-label">connecting</span>' : ""}
         <span id="updated">${updated ? `updated ${escapeHtml(updated)}` : ""}</span>
@@ -432,7 +439,7 @@ export function renderOutlineHtml(
         .filter((c) => c.querySelector("details")?.open)
         .map((c) => c.dataset.id)
     );
-    titleEl.textContent = "Outline (" + payload.count + " turn" + (payload.count === 1 ? "" : "s") + ")";
+    titleEl.textContent = "Outline (" + payload.count + " turn" + (payload.count === 1 ? "" : "s") + (payload.timing ? " · " + payload.timing : "") + ")";
     document.title = "Pi " + titleEl.textContent;
     updatedEl.textContent = payload.updated ? "updated " + payload.updated : "";
     if (!payload.turns.length) {

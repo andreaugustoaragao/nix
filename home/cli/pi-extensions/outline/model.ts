@@ -41,6 +41,40 @@ export function formatDuration(ms: number | undefined): string {
 	return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
 }
 
+export interface SessionTimingSummary {
+	activeMs: number;
+	spanMs: number;
+	label: string;
+}
+
+export function summarizeSessionTiming(
+	items: readonly ResolvedOutlineTurn[],
+): SessionTimingSummary {
+	let activeMs = 0;
+	let firstStart: number | undefined;
+	let lastEnd: number | undefined;
+	for (const { turn } of items) {
+		if (turn.durationMs && turn.durationMs > 0) activeMs += turn.durationMs;
+		if (turn.timestamp !== undefined) {
+			if (firstStart === undefined || turn.timestamp < firstStart) firstStart = turn.timestamp;
+			const end = turn.endedAt ?? turn.timestamp;
+			if (lastEnd === undefined || end > lastEnd) lastEnd = end;
+		}
+	}
+	const spanMs = firstStart !== undefined && lastEnd !== undefined && lastEnd >= firstStart
+		? lastEnd - firstStart
+		: activeMs;
+	const activeStr = activeMs > 0 ? formatDuration(activeMs) : "";
+	const spanStr = spanMs > 0 ? formatDuration(spanMs) : "";
+	let label = "";
+	if (activeStr && spanStr && spanMs > activeMs * 1.25 && spanMs - activeMs >= 60_000) {
+		label = `${activeStr} active · ${spanStr} span`;
+	} else {
+		label = activeStr || spanStr;
+	}
+	return { activeMs, spanMs, label };
+}
+
 export interface TurnSummary {
 	userEntryId: string;
 	topic: string;
