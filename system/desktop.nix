@@ -84,6 +84,22 @@
 
   systemd = {
     user.services.xdg-document-portal.restartIfChanged = false;
+
+    # Protect the Wayland compositor (Hyprland via UWSM) from OOM collateral
+    # damage:
+    # - OOMPolicy=continue: do not tear down the compositor if a stray child
+    #   process in its cgroup is OOM-killed (the default `stop` kills Hyprland).
+    # - OOMScoreAdjust=100: lowest value an unprivileged user unit can set
+    #   (matching user@.service / noctalia-shell.service), keeping app.slice
+    #   processes (200–300) ahead in OOM kill priority.
+    # - MemoryMin/MemoryLow: reserve reclaim protection within session.slice.
+    user.services."wayland-wm@".serviceConfig = {
+      OOMPolicy = "continue";
+      OOMScoreAdjust = 100;
+      MemoryMin = "512M";
+      MemoryLow = "1G";
+    };
+
     services."home-manager-${owner.name}".environment = {
       GIO_USE_VFS = "local";
       GVFS_DISABLE_FUSE = "1";

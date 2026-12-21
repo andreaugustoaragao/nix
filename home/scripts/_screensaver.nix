@@ -76,6 +76,17 @@ pkgs.writeShellScript "screensaver" ''
 
   export PATH="${binPath}:/run/current-system/sw/bin:''${PATH:-}"
 
+  # Run inside a memory-bounded transient user scope so a compositor stall or
+  # mpv buffer bug can never exhaust host RAM/swap and kill the Wayland session.
+  if [ -z "''${SCREENSAVER_SCOPED:-}" ] && [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    export SCREENSAVER_SCOPED=1
+    exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet \
+      -p MemoryMax=768M \
+      -p MemorySwapMax=0 \
+      -p OOMPolicy=kill \
+      -- "$0" "$@"
+  fi
+
   pids=()
   lockfile="''${XDG_RUNTIME_DIR:-/tmp}/screensaver.flock"
   exec {lock_fd}>"$lockfile"
@@ -125,9 +136,17 @@ pkgs.writeShellScript "screensaver" ''
     fi
     (
       exec {lock_fd}>&-
+      # Use --vo=gpu (Wayland EGL, bounded swapchain) rather than --vo=wlshm
+      # (whose memfd buffer pool grows without bound when wl_buffer.release
+      # stalls, causing multi-GiB shmem leaks) or --vo=gpu-next (libplacebo
+      # frame drops/freezes on virgl).
       exec ${pkgs.util-linux}/bin/setsid ${pkgs.mpv}/bin/mpv \
         --no-config \
-        --vo=wlshm \
+        --vo=gpu \
+        --gpu-context=wayland \
+        --profile=fast \
+        --swapchain-depth=2 \
+        --hwdec=no \
         --fullscreen \
         --video-unscaled=downscale-big \
         --loop-file=inf \
