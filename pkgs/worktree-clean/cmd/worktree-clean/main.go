@@ -213,6 +213,29 @@ type fileRecord struct {
 	LinkTarget string
 }
 
+var excludedBuildDirNames = map[string]bool{
+	"target":        true,
+	"node_modules":  true,
+	".next":         true,
+	".nuxt":         true,
+	".svelte-kit":   true,
+	".turbo":        true,
+	".parcel-cache": true,
+	".venv":         true,
+	"__pycache__":   true,
+	".pytest_cache": true,
+	".mypy_cache":   true,
+	".ruff_cache":   true,
+	".gradle":       true,
+	".direnv":       true,
+	".zig-cache":    true,
+	"zig-out":       true,
+}
+
+func isExcludedBuildDir(name string) bool {
+	return excludedBuildDirNames[name] || strings.HasSuffix(name, "-cargo-cache")
+}
+
 func snapshotTreeManifest(root string) (map[string]fileRecord, error) {
 	manifest := map[string]fileRecord{}
 	err := filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
@@ -227,7 +250,7 @@ func snapshotTreeManifest(root string) (map[string]fileRecord, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		if rel == ".git" || strings.HasPrefix(rel, ".git/") || (d.IsDir() && isExcludedBuildDir(d.Name())) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -286,7 +309,7 @@ func writeWorktreeTar(wtPath, tarPath string) error {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		if rel == ".git" || strings.HasPrefix(rel, ".git/") || (d.IsDir() && isExcludedBuildDir(d.Name())) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -586,13 +609,54 @@ func verifyQuiescentBeforeRemove(wtPath string, snap verifiedSnapshot) error {
 	return nil
 }
 
-func defaultBackupDir() string {
+const defaultRetainDays = 14
+
+func defaultBackupRoot() string {
 	stateHome := os.Getenv("XDG_STATE_HOME")
 	if stateHome == "" {
 		home, _ := os.UserHomeDir()
 		stateHome = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(stateHome, "worktree-backups", time.Now().Format("2006-01-02"))
+	return filepath.Join(stateHome, "worktree-backups")
+}
+
+func defaultBackupDir() string {
+	return filepath.Join(defaultBackupRoot(), time.Now().Format("2006-01-02"))
+}
+
+func pruneOldBackups(backupsRoot string, retainDays int, now time.Time) (int, error) {
+	if retainDays <= 0 {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(backupsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	cutoff := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -retainDays)
+	pruned := 0
+	var firstErr error
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		day, err := time.Parse("2006-01-02", e.Name())
+		if err != nil {
+			continue
+		}
+		if day.Before(cutoff) {
+			if err := os.RemoveAll(filepath.Join(backupsRoot, e.Name())); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			pruned++
+		}
+	}
+	return pruned, firstErr
 }
 
 func cmdList(args []string) int {
@@ -685,9 +749,10 @@ func cmdRemove(args []string) int {
 	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "path to git repository")
 	backupDir := fs.String("backup-dir", defaultBackupDir(), "private backup directory")
+	retainDays := fs.Int("retain-days", defaultRetainDays, "auto-prune dated backups older than this many days (0 to disable)")
 	dryRun := fs.Bool("dry-run", false, "show what would be archived and removed without mutating anything")
 	alwaysArchive := fs.Bool("always-archive", false, "archive even clean worktrees already reachable from main")
-	if err := fs.Parse(permuteFlags(args, map[string]bool{"repo": true, "backup-dir": true})); err != nil {
+	if err := fs.Parse(permuteFlags(args, map[string]bool{"repo": true, "backup-dir": true, "retain-days": true})); err != nil {
 		return 2
 	}
 	targets := fs.Args()
@@ -807,6 +872,14 @@ func cmdRemove(args []string) int {
 			}
 		}
 		fmt.Printf("REMOVED: %s\n", absTarget)
+	}
+	if !*dryRun && *retainDays > 0 && filepath.Clean(filepath.Dir(*backupDir)) == filepath.Clean(defaultBackupRoot()) {
+		pruned, err := pruneOldBackups(defaultBackupRoot(), *retainDays, time.Now())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "worktree-clean: warning: prune old backups: %v\n", err)
+		} else if pruned > 0 {
+			fmt.Printf("PRUNED %d old backup day(s) (>%dd) from %s\n", pruned, *retainDays, defaultBackupRoot())
+		}
 	}
 	return 0
 }

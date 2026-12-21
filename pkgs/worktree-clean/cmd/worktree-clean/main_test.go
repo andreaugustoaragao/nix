@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustGit(t *testing.T, dir string, args ...string) string {
@@ -512,5 +513,128 @@ func TestRemoveDryRunAfterPositionalArgDoesNotDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(wt); err != nil {
 		t.Fatalf("expected worktree %s to remain intact after --dry-run, got err=%v", wt, err)
+	}
+}
+
+func TestArchiveExcludesBuildDirsButKeepsSourceAndIgnoredFiles(t *testing.T) {
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-build-dirs")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/build-dirs", wt, "main")
+
+	// Regenerable build/cache directories that must be excluded from worktree.tar.
+	excludedFiles := []string{
+		"target/debug/app",
+		"web/node_modules/pkg/index.js",
+		".next/cache/chunk.js",
+		"foo-cargo-cache/debug/dep.rlib",
+	}
+	for _, rel := range excludedFiles {
+		full := filepath.Join(wt, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("big-build-artifact"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Non-build untracked and ignored files must still be archived and verified.
+	if err := os.WriteFile(filepath.Join(wt, "notes.txt"), []byte("keep-me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "secret.ignored"), []byte("keep-ignored\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	backupDir := filepath.Join(t.TempDir(), "backups")
+	if rc := cmdRemove([]string{"--repo", repo, "--backup-dir", backupDir, wt}); rc != 0 {
+		t.Fatalf("remove failed with rc=%d", rc)
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("worktree was not removed: %v", err)
+	}
+
+	entries, err := os.ReadDir(backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup dir, got %v (err=%v)", entries, err)
+	}
+	restoreDir := t.TempDir()
+	if err := extractTar(filepath.Join(backupDir, entries[0].Name(), "worktree.tar"), restoreDir); err != nil {
+		t.Fatalf("extract backup failed: %v", err)
+	}
+	for _, rel := range excludedFiles {
+		if _, err := os.Stat(filepath.Join(restoreDir, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Errorf("expected build artifact %s to be excluded from archive", rel)
+		}
+	}
+	for rel, want := range map[string]string{
+		"notes.txt":      "keep-me\n",
+		"secret.ignored": "keep-ignored\n",
+	} {
+		got, err := os.ReadFile(filepath.Join(restoreDir, rel))
+		if err != nil || string(got) != want {
+			t.Errorf("restored %s: got %q (err=%v), want %q", rel, string(got), err, want)
+		}
+	}
+}
+
+func TestPruneOldBackups(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"2026-12-01", "2026-12-06", "2026-12-07", "2026-12-20", "keep-non-date"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "2026-01-01"), []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 21, 15, 30, 0, 0, time.UTC)
+	pruned, err := pruneOldBackups(root, 14, now)
+	if err != nil {
+		t.Fatalf("pruneOldBackups failed: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("expected 2 pruned dirs, got %d", pruned)
+	}
+	for _, gone := range []string{"2026-12-01", "2026-12-06"} {
+		if _, err := os.Stat(filepath.Join(root, gone)); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be pruned", gone)
+		}
+	}
+	for _, kept := range []string{"2026-12-07", "2026-12-20", "keep-non-date", "2026-01-01"} {
+		if _, err := os.Stat(filepath.Join(root, kept)); err != nil {
+			t.Errorf("expected %s to be kept, got err=%v", kept, err)
+		}
+	}
+}
+
+func TestRemoveAutoPrunesDefaultBackupRoot(t *testing.T) {
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+
+	backupsRoot := filepath.Join(stateHome, "worktree-backups")
+	oldDay := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
+	recentDay := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
+	for _, day := range []string{oldDay, recentDay} {
+		if err := os.MkdirAll(filepath.Join(backupsRoot, day), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	repo := initTestRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt-autoprune")
+	mustGit(t, repo, "worktree", "add", "-b", "feat/autoprune", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if rc := cmdRemove([]string{"--repo", repo, wt}); rc != 0 {
+		t.Fatalf("remove failed with rc=%d", rc)
+	}
+	if _, err := os.Stat(filepath.Join(backupsRoot, oldDay)); !os.IsNotExist(err) {
+		t.Errorf("expected old backup day %s to be auto-pruned", oldDay)
+	}
+	if _, err := os.Stat(filepath.Join(backupsRoot, recentDay)); err != nil {
+		t.Errorf("expected recent backup day %s to be kept: %v", recentDay, err)
 	}
 }
