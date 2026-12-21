@@ -147,6 +147,7 @@ const DIRECT_READ_ONLY_TOOLS = new Set([
 	"nixos",
 	"ask_user",
 	"work_plan",
+	"tyler_vault_status",
 	// Codemode runs in QuickJS with no direct I/O; every nested tool call fires `tool_call` independently.
 	"codemode",
 ]);

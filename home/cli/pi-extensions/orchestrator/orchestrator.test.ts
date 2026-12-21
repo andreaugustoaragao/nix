@@ -484,6 +484,8 @@ test("readOnly policy: quote-aware bash (rejecting uniq/version/eval holes), def
 	assert.equal(readOnly("mcp__ro", {}, { readOnlyHint: true, destructiveHint: false }), true);
 	assert.equal(readOnly("mcp__rw", {}, { readOnlyHint: false }), false);
 	assert.equal(readOnly("mcp__unknown", {}), false);
+	assert.equal(readOnly("tyler_vault_status", { kind: "status" }), true);
+	assert.equal(readOnly("tyler_vault_action", { action: "unlock" }), false);
 
 	// Nested codemode tool_call enforcement through live ExtensionRunner (when /plan is active)
 	const f = await fixture(t);

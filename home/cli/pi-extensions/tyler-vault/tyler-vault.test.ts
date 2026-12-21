@@ -131,3 +131,120 @@ fi
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("native TUI create/mode and screen_locked reauth_password workflows", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tyler-vault-reauth-"));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "log");
+	const stateFile = join(dir, "state");
+	try {
+		writeFileSync(stateFile, "unlocked");
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+STATE=$(cat ${JSON.stringify(stateFile)})
+echo "ARGV:$*" >> ${JSON.stringify(log)}
+if printf '%s' "$*" | grep -q ' call '; then
+  STDIN=$(cat)
+  echo "STDIN:$STDIN" >> ${JSON.stringify(log)}
+  echo '{"ok":true,"id":"item-1","agent":"${"C".repeat(43)}"}'
+  exit 0
+fi
+if [ "$STATE" = "locked" ]; then
+  if printf '%s' "$*" | grep -q ' list$'; then
+    echo "vault locked" >&2
+    exit 1
+  fi
+  echo '{"exists":true,"locked":true,"screen_locked":true,"unattended_unlocked":true,"mode":"unattended"}'
+else
+  echo '{"exists":true,"locked":false,"screen_locked":false,"mode":"manual"}'
+fi
+`,
+		);
+		chmodSync(ctl, 0o700);
+
+		const makeTui = (responses: unknown[]) => {
+			let i = 0;
+			return {
+				cwd: "/tmp",
+				mode: "tui",
+				ui: {
+					async custom() {
+						if (i >= responses.length) throw new Error(`Unexpected UI prompt #${i}`);
+						return responses[i++];
+					},
+				},
+			} as unknown as ExtensionContext;
+		};
+
+		// 1. Unlocked native create with password mismatch retry -> success (no `prompt` call)
+		const createdUnlocked = await runVaultAction(
+			makeTui([
+				"manual",
+				{ password: "p1", confirm_password: "p2" },
+				{ password: "secret", confirm_password: "secret" },
+			]),
+			{ action: "create", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(createdUnlocked.ok, true);
+		assert.equal(createdUnlocked.details.status, "created");
+		assert.match(createdUnlocked.text, /replace_recovery/);
+
+		// 2. Screen-locked native create, mode, save_item, enroll_agent send reauth_password via stdin
+		writeFileSync(stateFile, "locked");
+		const createdLocked = await runVaultAction(
+			makeTui(["unattended", { password: "pw", confirm_password: "pw" }]),
+			{ action: "create", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(createdLocked.ok, true);
+		assert.equal(createdLocked.details.mode, "unattended");
+
+		const modeRes = await runVaultAction(
+			makeTui(["unattended", { password: "newpw", confirm_password: "newpw" }, Buffer.from("curpw")]),
+			{ action: "mode", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(modeRes.ok, true);
+
+		const saveRes = await runVaultAction(
+			makeTui([
+				{ alias: "gh", origins: "https://github.com", username: "u", password: "p", totp: "" },
+				Buffer.from("reauth-save"),
+			]),
+			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(saveRes.ok, true);
+
+		const enrollRes = await runVaultAction(
+			makeTui([{ name: "pi-personal" }, Buffer.from("reauth-enroll"), false]),
+			{ action: "enroll_agent", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(enrollRes.ok, true);
+
+		// 3. Interactive read retries with reauth_password; non-interactive never opens UI
+		const readNoUi = await runVaultAction(
+			makeTui([]),
+			{ action: "list", profile: "personal", vaultCtlBin: ctl, allowInteractiveReauth: false },
+		);
+		assert.equal(readNoUi.ok, false);
+
+		const readWithUi = await runVaultAction(
+			makeTui([Buffer.from("reauth-read")]),
+			{ action: "list", profile: "personal", vaultCtlBin: ctl, allowInteractiveReauth: true },
+		);
+		assert.equal(readWithUi.ok, true);
+
+		const logText = readFileSync(log, "utf8");
+		assert.doesNotMatch(logText, / prompt /);
+		assert.match(logText, /ARGV:--profile automation-personal --auto-spawn call create/);
+		assert.match(logText, /STDIN:\{"mode":"unattended","password":"newpw","reauth_password":"curpw"\}/);
+		assert.match(logText, /"reauth_password":"reauth-save"/);
+		assert.match(logText, /"reauth_password":"reauth-enroll"/);
+		assert.match(logText, /STDIN:\{"reauth_password":"reauth-read"\}/);
+		assert.doesNotMatch(
+			logText.split("\n").filter((l) => l.startsWith("ARGV:")).join("\n"),
+			/reauth-save|reauth-enroll|reauth-read|curpw|newpw/,
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

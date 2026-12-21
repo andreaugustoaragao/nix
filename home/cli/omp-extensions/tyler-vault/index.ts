@@ -36,6 +36,101 @@ export interface VaultOutcome {
 	details: Record<string, unknown>;
 }
 
+const VAULT_MODES = ["manual", "unattended", "desktop"] as const;
+type VaultMode = (typeof VAULT_MODES)[number];
+
+function buildModeOptions(
+	screenLocked: boolean,
+	preferredMode?: string,
+	restrictWhenLocked = false,
+): Array<{ value: VaultMode; label: string; detail?: string }> {
+	const labels: Record<VaultMode, { label: string; detail: string }> = {
+		manual: { label: "Manual", detail: "Password unlock each session" },
+		unattended: { label: "Unattended", detail: "Password unlock; remains active while screen locked" },
+		desktop: { label: "Desktop", detail: "Keyring unlock while screen is unlocked" },
+	};
+	const allowed: VaultMode[] =
+		screenLocked && restrictWhenLocked ? ["unattended"] : [...VAULT_MODES];
+	const pref = allowed.find((m) => m === preferredMode);
+	const ordered = pref ? [pref, ...allowed.filter((m) => m !== pref)] : allowed;
+	return ordered.map((value) => ({ value, ...labels[value] }));
+}
+
+async function checkScreenLocked(opts: VaultRunnerOptions): Promise<boolean> {
+	const res = await runVaultCtlRead("status", opts);
+	return res.ok && res.data?.screen_locked === true;
+}
+
+async function collectReauthPassword(
+	ctx: ExtensionContext,
+	profile: VaultProfile,
+	reason: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	const secret = await ctx.ui.custom<Buffer | null>(
+		(ui, _theme, _kb, done) =>
+			createVaultMaskedOverlayView(
+				ui,
+				{
+					title: "Re-authenticate Agent Vault",
+					profile,
+					label: "Master password",
+					reason,
+				},
+				done,
+			),
+		{ overlay: true, signal },
+	);
+	if (!secret) return null;
+	const password = secret.toString("utf8");
+	secret.fill(0);
+	return password;
+}
+
+async function collectConfirmedPassword(
+	ctx: ExtensionContext,
+	profile: VaultProfile,
+	title: string,
+	description: string,
+	signal?: AbortSignal,
+): Promise<string | null> {
+	let currentDescription = description;
+	while (true) {
+		const form = await ctx.ui.custom<Record<string, string> | null>(
+			(_ui, _theme, _kb, done) =>
+				createVaultFormOverlayView(
+					{
+						title,
+						profile,
+						description: currentDescription,
+						fields: [
+							{ name: "password", label: "Password", secret: true, required: true },
+							{ name: "confirm_password", label: "Confirm password", secret: true, required: true },
+						],
+					},
+					done,
+				),
+			{ overlay: true, signal },
+		);
+		if (!form) return null;
+		if (form.password === form.confirm_password) {
+			return form.password;
+		}
+		currentDescription = `Passwords did not match. ${description}`;
+	}
+}
+
+async function readVaultWithReauth(
+	op: (typeof READ_OPS)[number],
+	opts: VaultRunnerOptions,
+	reauthPassword?: string,
+) {
+	if (reauthPassword !== undefined) {
+		return runVaultCtlCall(op, { reauth_password: reauthPassword }, opts);
+	}
+	return runVaultCtlRead(op, opts);
+}
+
 function asReadOp(action: string): (typeof READ_OPS)[number] | null {
 	if (action === "items") return "list";
 	return (READ_OPS as readonly string[]).includes(action)
@@ -54,6 +149,7 @@ export async function runVaultAction(
 		vaultCtlBin?: string;
 		vaultPairBin?: string;
 		env?: NodeJS.ProcessEnv;
+		allowInteractiveReauth?: boolean;
 	},
 ): Promise<VaultOutcome> {
 	if (params.defaults !== undefined) {
@@ -89,7 +185,21 @@ export async function runVaultAction(
 
 	const readOp = asReadOp(params.action);
 	if (readOp) {
-		const res = await runVaultCtlRead(readOp, opts);
+		let res = await runVaultCtlRead(readOp, opts);
+		if (!res.ok && readOp !== "status" && params.allowInteractiveReauth && ctx.mode === "tui" && ctx.hasUI) {
+			if (await checkScreenLocked(opts)) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					`Screen is locked; enter your master password to read "${readOp}".`,
+					params.signal,
+				);
+				if (!reauth) {
+					return { ok: false, text: "Re-authentication cancelled.", details: { status: "cancelled", profile } };
+				}
+				res = await runVaultCtlCall(readOp, { reauth_password: reauth }, opts);
+			}
+		}
 		if (!res.ok) {
 			return { ok: false, text: res.error ?? "Failed to read Agent Vault.", details: { status: "error", profile } };
 		}
@@ -127,10 +237,93 @@ export async function runVaultAction(
 				: { ok: false, text: res.error ?? "Failed to unlock.", details: { status: "error", profile } };
 		}
 		case "create": {
-			const res = await runVaultCtlPrompt("create", defaults, opts);
+			const screenLocked = await checkScreenLocked(opts);
+			const preferredMode =
+				typeof defaults.mode === "string"
+					? defaults.mode
+					: screenLocked
+						? "unattended"
+						: "manual";
+			const mode = await ctx.ui.custom<string | null>(
+				(_ui, _theme, _kb, done) =>
+					createVaultSelectOverlayView(
+						{
+							title: "Create Agent Vault",
+							profile,
+							prompt: screenLocked
+								? "Screen is locked: only unattended mode can be created remotely."
+								: "Select unlock mode:",
+							options: buildModeOptions(screenLocked, preferredMode, true),
+						},
+						done,
+					),
+				{ overlay: true, signal: params.signal },
+			);
+			if (!mode) return { ok: false, text: "Create cancelled.", details: { status: "cancelled", profile } };
+			const payload: Record<string, unknown> = { mode };
+			if (mode !== "desktop") {
+				const password = await collectConfirmedPassword(
+					ctx,
+					profile,
+					"Set Vault Password",
+					`Enter and confirm the master password for ${mode} mode.`,
+					params.signal,
+				);
+				if (!password) return { ok: false, text: "Create cancelled.", details: { status: "cancelled", profile } };
+				payload.password = password;
+			}
+			const res = await runVaultCtlCall("create", payload, opts);
 			return res.ok
-				? { ok: true, text: `Agent Vault (${profile}) create workflow completed.`, details: { status: "ok", profile, data: res.data } }
+				? {
+						ok: true,
+						text: `Agent Vault (${profile}) created in ${mode} mode. Recovery key is redacted from CLI output — view or rotate it via :agent-vault or \`tyler-vault-ctl --tty prompt replace_recovery\`.`,
+						details: { status: "created", profile, mode, data: res.data },
+					}
 				: { ok: false, text: res.error ?? "Failed to create Agent Vault.", details: { status: "error", profile } };
+		}
+		case "mode": {
+			const screenLocked = await checkScreenLocked(opts);
+			const preferredMode = typeof defaults.mode === "string" ? defaults.mode : "unattended";
+			const mode = await ctx.ui.custom<string | null>(
+				(_ui, _theme, _kb, done) =>
+					createVaultSelectOverlayView(
+						{
+							title: "Change Unlock Mode",
+							profile,
+							prompt: "Select new unlock mode:",
+							options: buildModeOptions(screenLocked, preferredMode, false),
+						},
+						done,
+					),
+				{ overlay: true, signal: params.signal },
+			);
+			if (!mode) return { ok: false, text: "Mode change cancelled.", details: { status: "cancelled", profile } };
+			const payload: Record<string, unknown> = { mode };
+			if (mode !== "desktop") {
+				const password = await collectConfirmedPassword(
+					ctx,
+					profile,
+					"Set Mode Password",
+					`Enter and confirm the password for ${mode} mode.`,
+					params.signal,
+				);
+				if (!password) return { ok: false, text: "Mode change cancelled.", details: { status: "cancelled", profile } };
+				payload.password = password;
+			}
+			if (screenLocked) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					`Screen is locked; enter your current master password to change mode to "${mode}".`,
+					params.signal,
+				);
+				if (!reauth) return { ok: false, text: "Mode change cancelled.", details: { status: "cancelled", profile } };
+				payload.reauth_password = reauth;
+			}
+			const res = await runVaultCtlCall("mode", payload, opts);
+			return res.ok
+				? { ok: true, text: `Agent Vault (${profile}) mode changed to "${mode}".`, details: { status: "ok", profile, mode, data: res.data } }
+				: { ok: false, text: res.error ?? "Failed to change mode.", details: { status: "error", profile } };
 		}
 		case "lock": {
 			const res = await runVaultCtlCall("lock", {}, opts);
@@ -156,12 +349,24 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			);
 			if (!confirmed) return { ok: false, text: "Action cancelled.", details: { status: "cancelled", profile } };
-			const res = await runVaultCtlCall(params.action, {}, opts);
+			const payload: Record<string, unknown> = {};
+			if (params.action === "enroll_builtin" && (await checkScreenLocked(opts))) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					"Screen is locked; enter your master password to enable the built-in agent.",
+					params.signal,
+				);
+				if (!reauth) return { ok: false, text: "Action cancelled.", details: { status: "cancelled", profile } };
+				payload.reauth_password = reauth;
+			}
+			const res = await runVaultCtlCall(params.action, payload, opts);
 			return res.ok
 				? { ok: true, text: `${params.action} completed for ${profile}.`, details: { status: "ok", profile, data: res.data } }
 				: { ok: false, text: res.error ?? `${params.action} failed.`, details: { status: "error", profile } };
 		}
 		case "save_item": {
+			const screenLocked = await checkScreenLocked(opts);
 			const form = await ctx.ui.custom<Record<string, string> | null>(
 				(_ui, _theme, _kb, done) =>
 					createVaultFormOverlayView(
@@ -185,12 +390,24 @@ export async function runVaultAction(
 			const origins = form.origins.split(",").map((s) => s.trim()).filter(Boolean);
 			const fields: Record<string, string> = { username: form.username, password: form.password };
 			if (form.totp) fields.totp = form.totp;
-			const res = await runVaultCtlCall("save", { kind: "login", alias: form.alias, origins, fields }, opts);
+			const payload: Record<string, unknown> = { kind: "login", alias: form.alias, origins, fields };
+			if (screenLocked) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					`Screen is locked; enter your master password to save "${form.alias}".`,
+					params.signal,
+				);
+				if (!reauth) return { ok: false, text: "Save item cancelled.", details: { status: "cancelled", profile } };
+				payload.reauth_password = reauth;
+			}
+			const res = await runVaultCtlCall("save", payload, opts);
 			return res.ok
 				? { ok: true, text: `Saved login item "${form.alias}" in ${profile}.`, details: { status: "saved", profile, alias: form.alias, id: res.data?.id } }
 				: { ok: false, text: res.error ?? "Failed to save item.", details: { status: "error", profile } };
 		}
 		case "enroll_agent": {
+			const screenLocked = await checkScreenLocked(opts);
 			const form = await ctx.ui.custom<Record<string, string> | null>(
 				(_ui, _theme, _kb, done) =>
 					createVaultFormOverlayView(
@@ -205,7 +422,18 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			);
 			if (!form) return { ok: false, text: "Enrollment cancelled.", details: { status: "cancelled", profile } };
-			const res = await runVaultCtlCall("enroll", { name: form.name }, opts);
+			const payload: Record<string, unknown> = { name: form.name };
+			if (screenLocked) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					`Screen is locked; enter your master password to enroll "${form.name}".`,
+					params.signal,
+				);
+				if (!reauth) return { ok: false, text: "Enrollment cancelled.", details: { status: "cancelled", profile } };
+				payload.reauth_password = reauth;
+			}
+			const res = await runVaultCtlCall("enroll", payload, opts);
 			if (!res.ok) return { ok: false, text: res.error ?? "Failed to enroll agent.", details: { status: "error", profile } };
 			const agentId = typeof res.data?.agent === "string" ? res.data.agent : undefined;
 			let pairMessage = "";
@@ -235,6 +463,7 @@ export async function runVaultAction(
 			};
 		}
 		case "pair": {
+			const screenLocked = await checkScreenLocked(opts);
 			const clientChoice = (await ctx.ui.custom<string | null>(
 				(_ui, _theme, _kb, done) =>
 					createVaultSelectOverlayView(
@@ -249,7 +478,18 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			)) as PairClient | null;
 			if (!clientChoice) return { ok: false, text: "Pairing cancelled.", details: { status: "cancelled", profile } };
-			const agentsRes = await runVaultCtlRead("agents", opts);
+			let reauth: string | undefined;
+			if (screenLocked) {
+				const pw = await collectReauthPassword(
+					ctx,
+					profile,
+					"Screen is locked; enter your master password to list registered agents.",
+					params.signal,
+				);
+				if (!pw) return { ok: false, text: "Pairing cancelled.", details: { status: "cancelled", profile } };
+				reauth = pw;
+			}
+			const agentsRes = await readVaultWithReauth("agents", opts, reauth);
 			const agents = Array.isArray(agentsRes.data?.agents) ? (agentsRes.data.agents as Array<Record<string, unknown>>) : [];
 			if (agents.length === 0) {
 				return { ok: false, text: `No registered agents found in ${profile}. Enroll one first.`, details: { status: "empty", profile } };
@@ -271,7 +511,19 @@ export async function runVaultAction(
 			return { ok: paired.ok, text: paired.message, details: { status: paired.ok ? "paired" : "error", profile, client: clientChoice } };
 		}
 		case "decide_request": {
-			const reqRes = await runVaultCtlRead("requests", opts);
+			const screenLocked = await checkScreenLocked(opts);
+			let reauth: string | undefined;
+			if (screenLocked) {
+				const pw = await collectReauthPassword(
+					ctx,
+					profile,
+					"Screen is locked; enter your master password to review pending requests.",
+					params.signal,
+				);
+				if (!pw) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
+				reauth = pw;
+			}
+			const reqRes = await readVaultWithReauth("requests", opts, reauth);
 			const requests = Array.isArray(reqRes.data?.requests) ? (reqRes.data.requests as Array<Record<string, unknown>>) : [];
 			if (requests.length === 0) {
 				return { ok: true, text: `No pending Agent Vault requests in ${profile}.`, details: { status: "empty", profile } };
@@ -308,8 +560,9 @@ export async function runVaultAction(
 			);
 			if (!decision) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
 			const payload: Record<string, unknown> = { id: reqId, decision };
+			if (reauth !== undefined) payload.reauth_password = reauth;
 			if (decision !== "deny") {
-				const listRes = await runVaultCtlRead("list", opts);
+				const listRes = await readVaultWithReauth("list", opts, reauth);
 				const items = Array.isArray(listRes.data?.items) ? (listRes.data.items as Array<Record<string, unknown>>) : [];
 				if (items.length > 0) {
 					const itemId = await ctx.ui.custom<string | null>(
@@ -334,7 +587,19 @@ export async function runVaultAction(
 				: { ok: false, text: res.error ?? "Failed to decide request.", details: { status: "error", profile } };
 		}
 		case "revoke": {
-			const agentsRes = await runVaultCtlRead("agents", opts);
+			const screenLocked = await checkScreenLocked(opts);
+			let reauth: string | undefined;
+			if (screenLocked) {
+				const pw = await collectReauthPassword(
+					ctx,
+					profile,
+					"Screen is locked; enter your master password to revoke a grant.",
+					params.signal,
+				);
+				if (!pw) return { ok: false, text: "Revoke cancelled.", details: { status: "cancelled", profile } };
+				reauth = pw;
+			}
+			const agentsRes = await readVaultWithReauth("agents", opts, reauth);
 			const grants = Array.isArray(agentsRes.data?.grants) ? (agentsRes.data.grants as Array<Record<string, unknown>>) : [];
 			if (grants.length === 0) {
 				return { ok: true, text: `No active grants in ${profile}.`, details: { status: "empty", profile } };
@@ -358,7 +623,9 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			);
 			if (!confirmed) return { ok: false, text: "Revoke cancelled.", details: { status: "cancelled", profile } };
-			const res = await runVaultCtlCall("revoke", { id: grantId }, opts);
+			const payload: Record<string, unknown> = { id: grantId };
+			if (reauth !== undefined) payload.reauth_password = reauth;
+			const res = await runVaultCtlCall("revoke", payload, opts);
 			return res.ok
 				? { ok: true, text: `Revoked grant in ${profile}.`, details: { status: "revoked", profile } }
 				: { ok: false, text: res.error ?? "Failed to revoke grant.", details: { status: "error", profile } };
@@ -389,6 +656,7 @@ export default function (pi: ExtensionAPI) {
 				action: (params.kind ?? "status") as VaultAction,
 				profile: params.profile,
 				signal,
+				allowInteractiveReauth: false,
 			});
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details, isError: !outcome.ok };
 		},
@@ -418,6 +686,7 @@ export default function (pi: ExtensionAPI) {
 				reason: params.reason,
 				defaults: params.defaults,
 				signal,
+				allowInteractiveReauth: true,
 			});
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details, isError: !outcome.ok };
 		},
@@ -457,6 +726,7 @@ export default function (pi: ExtensionAPI) {
 									{ value: "unlock", label: "Unlock" },
 									{ value: "lock", label: "Lock" },
 									{ value: "create", label: "Create vault" },
+									{ value: "mode", label: "Change unlock mode" },
 									{ value: "save_item", label: "Add login item" },
 									{ value: "enroll_agent", label: "Register & pair agent" },
 									{ value: "pair", label: "Pair existing client" },
@@ -481,7 +751,7 @@ export default function (pi: ExtensionAPI) {
 				grants: "agents",
 			};
 			const resolvedAction = aliasMap[action] ?? (action as VaultAction);
-			const out = await runVaultAction(ctx, { action: resolvedAction, profile });
+			const out = await runVaultAction(ctx, { action: resolvedAction, profile, allowInteractiveReauth: true });
 			ctx.ui.notify(out.text, out.ok ? "info" : "error");
 		},
 	});

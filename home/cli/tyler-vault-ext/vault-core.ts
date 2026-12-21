@@ -377,6 +377,9 @@ export function formatVaultSummary(status: Record<string, unknown>, profile: Vau
 		return `Agent Vault (${profile}): not created yet.`;
 	}
 	if (locked) {
+		if (status.screen_locked === true && status.unattended_unlocked === true) {
+			return `Agent Vault (${profile}): screen locked, unattended unlocked (mode: ${mode}).`;
+		}
 		const reason = status.screen_locked === true ? "screen locked" : "locked";
 		return `Agent Vault (${profile}): ${reason} (mode: ${mode}).`;
 	}

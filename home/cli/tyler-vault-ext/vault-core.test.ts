@@ -30,6 +30,7 @@ test("resolveProfile maps explicit aliases and infers from project directories",
 test("assertNoSecretKeys and redactSecrets catch nested and suffixed secret fields", () => {
 	assert.equal(isSecretKey("password"), true);
 	assert.equal(isSecretKey("master_password"), true);
+	assert.equal(isSecretKey("reauth_password"), true);
 	assert.equal(isSecretKey("api_key"), true);
 	assert.equal(isSecretKey("recovery_key"), true);
 	assert.equal(isSecretKey("proof"), true);
@@ -92,6 +93,10 @@ echo "Configured tyler_vault for agy (automation-personal)."
 		assert.equal(readRes.data?.password, "[REDACTED]");
 		assert.equal(readRes.data?.recovery_key, "[REDACTED]");
 		assert.equal(formatVaultSummary(readRes.data ?? {}, "automation-work"), "Agent Vault (automation-work): unlocked (mode: manual).");
+		assert.equal(
+			formatVaultSummary({ exists: true, locked: true, screen_locked: true, unattended_unlocked: true, mode: "unattended" }, "automation-personal"),
+			"Agent Vault (automation-personal): screen locked, unattended unlocked (mode: unattended).",
+		);
 
 		const callRes = await runVaultCtlCall(
 			"unlock",
