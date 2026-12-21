@@ -245,6 +245,14 @@ test("renderCompactStrip respects width and BriefOverlayComponent handles scroll
 	assert.ok(tuiMod.visibleWidth(narrow[0]!) <= 32);
 	assert.ok(tuiMod.visibleWidth(narrow[1]!) <= 32);
 
+	const workingLines = briefMod.renderCompactStrip(80, fakeTheme(), {
+		...view,
+		runtime: { running: true },
+		attention: { kind: "working", label: "Working", icon: "●" },
+	});
+	assert.equal(workingLines.length, 1);
+	assert.ok(workingLines[0]!.includes("Feature X Implementation"));
+
 	let refreshed = 0;
 	let closed = 0;
 	const overlay = new briefMod.BriefOverlayComponent(

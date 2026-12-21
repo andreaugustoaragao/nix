@@ -718,7 +718,7 @@ export function formatReceiptLine(run: SubagentRunSummary, theme: Theme, include
 	if (run.usage.turns > 0) meta.push(`${run.usage.turns}t`);
 	if (run.toolCount > 0) meta.push(`${run.toolCount} tool${run.toolCount === 1 ? "" : "s"}`);
 	meta.push(elapsed);
-	if (run.usage.cost > 0) {
+	if (includeSource && run.usage.cost > 0) {
 		meta.push(`$${run.usage.cost < 0.01 ? run.usage.cost.toFixed(4) : run.usage.cost.toFixed(3)}`);
 	}
 	if (run.errorMessage && run.status !== "done") {
@@ -727,11 +727,11 @@ export function formatReceiptLine(run: SubagentRunSummary, theme: Theme, include
 	}
 
 	const namePart = includeSource ? `${displayRunName(run)} (${run.source})` : displayRunName(run);
+	const idPart = includeSource ? `${theme.fg("dim", `#${run.id}`)} ` : "";
 	return (
 		theme.fg(color, glyph) +
 		" " +
-		theme.fg("dim", `#${run.id}`) +
-		" " +
+		idPart +
 		theme.fg("toolTitle", theme.bold(namePart)) +
 		theme.fg("dim", " · ") +
 		theme.fg("muted", shortTask) +

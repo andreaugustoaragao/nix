@@ -138,7 +138,7 @@ export function renderCompactStrip(
 		line1 = truncateToWidth(`${clippedLeft}${" ".repeat(gap)}${right}`, width, "…");
 	}
 
-	const summary = width >= 24 ? buildSecondLineSummary(view) : "";
+	const summary = width >= 24 && view.attention.kind !== "working" ? buildSecondLineSummary(view) : "";
 	if (!summary) return [line1];
 	const line2 = theme.fg("dim", truncateText(summary, Math.max(1, width - 2)));
 	return [line1, `  ${line2}`];

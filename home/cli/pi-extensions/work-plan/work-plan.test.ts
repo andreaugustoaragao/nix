@@ -224,3 +224,48 @@ test("work_plan accepts 250-char step (<=360) and 200-char title (<=240)", async
 		),
 	);
 });
+
+test("work_plan update results remain silent when collapsed even without a mounted dock", async () => {
+	let registeredTool:
+		| {
+				execute: (...args: unknown[]) => Promise<{ content: { type: string; text: string }[]; details: Record<string, unknown> }>;
+				renderResult: (result: any, options: any, theme: any, ctx: any) => { render(w: number): string[] };
+		  }
+		| undefined;
+	const fakePi = {
+		on: () => {},
+		registerTool: (tool: typeof registeredTool) => {
+			registeredTool = tool;
+		},
+		registerCommand: () => {},
+		appendEntry: () => {},
+		getSettings: () => ({}),
+	};
+	indexMod.default(fakePi as never);
+	if (!registeredTool) throw new Error("work_plan tool should be registered");
+
+	const created = await registeredTool.execute(
+		"1",
+		{ action: "create", title: "Timeline cleanup", groups: [{ name: "Phase 1", steps: ["Trim noise"] }] },
+		undefined,
+		undefined,
+		{ mode: "rpc" },
+	);
+	const updated = await registeredTool.execute(
+		"2",
+		{ action: "update", step: 1, status: "done" },
+		undefined,
+		undefined,
+		{ mode: "rpc" },
+	);
+
+	const theme = fakeTheme();
+	const collapsedUpdate = registeredTool.renderResult(updated, { expanded: false }, theme, { isError: false, outputPad: 0 });
+	assert.deepEqual(collapsedUpdate.render(80), []);
+
+	const expandedUpdate = registeredTool.renderResult(updated, { expanded: true }, theme, { isError: false, outputPad: 0 });
+	assert.match(expandedUpdate.render(80)[0]!, /Plan · 1\/1 · Timeline cleanup/);
+
+	const collapsedCreate = registeredTool.renderResult(created, { expanded: false }, theme, { isError: false, outputPad: 0 });
+	assert.match(collapsedCreate.render(80)[0]!, /Plan · 0\/1 · Timeline cleanup/);
+});

@@ -63,16 +63,19 @@ function bulletLine(
 	verbTone: ThemeColor,
 	label: string,
 	tail?: string,
+	options?: { glyph?: string; bold?: boolean },
 ): string {
-	const parts = [theme.fg(dotTone, "•"), theme.bold(theme.fg(verbTone, label))];
+	const glyph = options?.glyph ?? "↳";
+	const labelText = options?.bold ? theme.bold(theme.fg(verbTone, label)) : theme.fg(verbTone, label);
+	const parts = [theme.fg(dotTone, glyph), labelText];
 	if (tail) parts.push(theme.fg("muted", tail));
 	return parts.join(" ");
 }
 
 function actionHeading(action: string | undefined): string {
-	if (action === "replan") return "Replan to Planner";
-	if (action === "review") return "Handoff to Planner review";
-	return "Handoff to Executor";
+	if (action === "replan") return "Replan";
+	if (action === "review") return "Review";
+	return "Executor";
 }
 
 function extractResultError(result: AgentToolResult<HandoffToolDetails> | undefined): string | undefined {
@@ -93,17 +96,17 @@ export function formatCollapsedReceipt(
 ): string {
 	const action = details?.action ?? (typeof args.action === "string" ? args.action : undefined);
 	if (options.isPartial) {
-		return bulletLine(theme, "warning", "warning", `${actionHeading(action)} …`);
+		return bulletLine(theme, "dim", "dim", `${actionHeading(action)} …`);
 	}
 	if (options.isError || details?.accepted === false) {
 		const rawError = details?.error ?? options.fallbackError;
 		const reason = rawError ? clip(rawError, 72) : undefined;
-		return bulletLine(theme, "error", "error", "Handoff rejected", reason ? `· ${reason}` : undefined);
+		return bulletLine(theme, "error", "error", "Handoff rejected", reason ? `· ${reason}` : undefined, { glyph: "✗", bold: true });
 	}
 
 	if (action === "replan") {
 		const reason = details?.reason ?? (typeof args.reason === "string" ? args.reason : "");
-		return bulletLine(theme, "warning", "warning", "Replan to Planner", reason ? `· ${clip(reason, 84)}` : undefined);
+		return bulletLine(theme, "warning", "warning", "Replan", reason ? `· ${clip(reason, 84)}` : undefined, { bold: true });
 	}
 
 	if (action === "review") {
@@ -111,7 +114,7 @@ export function formatCollapsedReceipt(
 		const checks = details?.checksRun ?? (Array.isArray(args.checksRun) ? args.checksRun : []);
 		const tailParts = [summary ? `· ${clip(summary, 72)}` : ""];
 		if (checks.length > 0) tailParts.push(`(${plural(checks.length, "check")})`);
-		return bulletLine(theme, "accent", "warning", "Handoff to Planner review", tailParts.filter(Boolean).join(" "));
+		return bulletLine(theme, "dim", "muted", "Review", tailParts.filter(Boolean).join(" "));
 	}
 
 	const summary = details?.summary ?? (typeof args.summary === "string" ? args.summary : "");
@@ -124,7 +127,7 @@ export function formatCollapsedReceipt(
 		...(skipReview ? ["no review"] : []),
 	].join(" · ");
 	const tailParts = [summary ? `· ${clip(summary, 72)}` : "", `(${counts})`].filter(Boolean);
-	return bulletLine(theme, "accent", "warning", "Handoff to Executor", tailParts.join(" "));
+	return bulletLine(theme, "dim", "muted", "Executor", tailParts.join(" "));
 }
 
 function pushWrapped(out: string[], text: string, width: number, prefix = ""): void {
@@ -268,15 +271,16 @@ export function formatFallbackReceipt(details: TransitionReceiptDetails | undefi
 			theme,
 			"warning",
 			"warning",
-			"Auto-replan to Planner",
+			"Auto-replan",
 			`(${plural(count, "failed tool call")})`,
+			{ bold: true },
 		);
 	}
 	return bulletLine(
 		theme,
-		"accent",
-		"warning",
-		details?.finalReview ? "Handoff to Planner review (final)" : "Handoff to Planner review",
+		"dim",
+		"muted",
+		details?.finalReview ? "Review (final)" : "Review",
 	);
 }
 

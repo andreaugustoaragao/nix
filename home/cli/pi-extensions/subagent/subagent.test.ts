@@ -1164,3 +1164,39 @@ setTimeout(() => process.exit(0), 30000);
 	assert.equal(run.status, "timeout");
 	assert.match(run.finalText, /Partial findings: \[Time budget: 0\.15s/);
 });
+
+test("formatReceiptLine trims #id and $cost when collapsed and preserves them when expanded", async () => {
+	const uiMod = await import("./ui.ts");
+	const theme = {
+		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as never;
+	const run = {
+		id: 42,
+		agent: "scout",
+		source: "user" as const,
+		task: "Inspect timeline rendering",
+		cwd: "/repo",
+		model: "litellm/gemini-4-hydrogen",
+		mcp: false,
+		status: "done" as const,
+		exitCode: 0,
+		startedAt: 1000,
+		endedAt: 4200,
+		usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.0123, contextTokens: 150, turns: 2 },
+		toolCount: 3,
+		timeline: [],
+		finalText: "ok",
+		stderr: "",
+	};
+	const collapsed = uiMod.formatReceiptLine(run, theme, false);
+	assert.doesNotMatch(collapsed, /#42/);
+	assert.doesNotMatch(collapsed, /\$0\.012/);
+	assert.match(collapsed, /scout/);
+	assert.match(collapsed, /3 tools/);
+
+	const expanded = uiMod.formatReceiptLine(run, theme, true);
+	assert.match(expanded, /#42/);
+	assert.match(expanded, /\$0\.012/);
+	assert.match(expanded, /scout \(user\)/);
+});

@@ -64,12 +64,12 @@ test("buildActionGroups merges consecutive completed/failed categories and keeps
 	assert.equal(failed.verb, "Failed");
 	assert.equal(failed.countText, "2 web searches");
 	assert.equal(failed.detailText, "(fetch failed ×2)");
-	assert.equal(failed.hintText, "(ctrl+o to expand)");
+	assert.equal(failed.hintText, "");
 
 	const running = minimalUi.formatGroupPlain(groups[3]!);
 	assert.equal(running.verb, "Running");
 	assert.equal(running.detailText, "(nix build)");
-	assert.equal(running.hintText, "(ctrl+o to expand)");
+	assert.equal(running.hintText, "");
 });
 
 test("renderActionLines elides middle groups and surfaces failure counts on long runs", () => {
@@ -90,7 +90,7 @@ test("renderActionLines elides middle groups and surfaces failure counts on long
 	assert.match(lines[1]!.text, /Ran 1 command \(cmd1\)/);
 	assert.match(lines[2]!.text, /… 3 more actions \(1 search, 1 fetch, 1 edit: 1 failed\) …/);
 	assert.match(lines[3]!.text, /Edited 1 file \(c\.ts\)/);
-	assert.match(lines[4]!.text, /Running \(npm test\) \(ctrl\+o to expand\)/);
+	assert.match(lines[4]!.text, /Running \(npm test\)$/);
 });
 
 test("summarizeTarget formats URLs, files, and queries cleanly", () => {
@@ -174,7 +174,8 @@ test("minimal-ui pins run tasks aboveEditor while suppressing inline thinking-st
 
 	const factory = widgets.get("minimal-ui:activity") as (tui: any, theme: any) => { render(w: number): string[] };
 	const dockComp = factory({ requestRender: () => { renders++; } }, plainTheme);
-	assert.match(dockComp.render(100)[0]!, /Running \(a\.ts\)/);
+	// In-flight running tools are not duplicated in minimal-ui:activity (work-plan owns the live spinner).
+	assert.deepEqual(dockComp.render(100), []);
 	// Inline transcript bullet is suppressed while the run is active (zero duplication).
 	assert.deepEqual(inlineComp.render(100), []);
 
@@ -189,4 +190,24 @@ test("minimal-ui pins run tasks aboveEditor while suppressing inline thinking-st
 	assert.equal(widgets.has("minimal-ui:activity"), false);
 	assert.ok(invalidated >= 1);
 	assert.equal(inlineComp.render(100).length, 1);
+});
+
+test("settled compaction folds routine explore/search/fetch steps and preserves edit/command outcomes", () => {
+	const groups = minimalUi.buildActionGroups(
+		[
+			{ tool: "read", category: "explore", target: "a.ts", status: "done" },
+			{ tool: "bash", category: "command", target: "npm test", status: "done", durationMs: 2400 },
+			{ tool: "web_search", category: "search", target: "pi docs", status: "done" },
+			{ tool: "edit", category: "edit", target: "a.ts", status: "done", outcome: "+12 -4" },
+		],
+		{ settled: true },
+	);
+	assert.equal(groups.length, 3);
+	const routine = minimalUi.formatGroupPlain(groups[0]!);
+	assert.equal(routine.verb, "Explored");
+	assert.equal(routine.countText, "1 file, 1 search");
+	const cmd = minimalUi.formatGroupPlain(groups[1]!);
+	assert.equal(cmd.detailText, "(npm test (2.4s))");
+	const edited = minimalUi.formatGroupPlain(groups[2]!);
+	assert.equal(edited.detailText, "(a.ts (+12 -4))");
 });

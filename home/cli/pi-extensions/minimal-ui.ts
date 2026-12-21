@@ -182,6 +182,8 @@ export type ActionItem = {
 	target: string;
 	status: "queued" | "running" | "done" | "error";
 	errorSnippet?: string;
+	outcome?: string;
+	durationMs?: number;
 };
 
 export type ActionGroup = {
@@ -190,15 +192,63 @@ export type ActionGroup = {
 	items: ActionItem[];
 };
 
+const ROUTINE_CATEGORIES = new Set<ActionCategory>(["explore", "search", "fetch"]);
+
+function extractEditDiffOutcome(details: unknown): string | undefined {
+	if (!details || typeof details !== "object" || !("diff" in details)) return undefined;
+	const diff = (details as { diff?: unknown }).diff;
+	if (typeof diff !== "string" || !diff) return undefined;
+	let added = 0;
+	let removed = 0;
+	for (const line of diff.split(/\r?\n/)) {
+		if (/^\+\+\+\s/.test(line) || /^---\s/.test(line)) continue;
+		if (/^\+\d*\|/.test(line) || line.startsWith("+")) added++;
+		else if (/^-\d*\|/.test(line) || line.startsWith("-")) removed++;
+	}
+	if (added === 0 && removed === 0) return undefined;
+	if (added > 0 && removed > 0) return `+${added} -${removed}`;
+	return added > 0 ? `+${added}` : `-${removed}`;
+}
+
+function extractSuccessOutcome(tool: string, result: unknown, args?: unknown): string | undefined {
+	if (!result || typeof result !== "object") return undefined;
+	const details = (result as { details?: unknown }).details;
+	if (tool === "edit") return extractEditDiffOutcome(details);
+	if (tool === "write" && args && typeof args === "object" && typeof (args as { content?: unknown }).content === "string") {
+		const lines = (args as { content: string }).content.split(/\r?\n/).length;
+		return `${lines}L`;
+	}
+	if (tool === "code_search" && details && typeof details === "object" && typeof (details as { matchCount?: unknown }).matchCount === "number") {
+		const count = (details as { matchCount: number }).matchCount;
+		return `${count} ${count === 1 ? "hit" : "hits"}`;
+	}
+	return undefined;
+}
+
+function formatItemLabel(item: ActionItem): string {
+	const base = item.target || item.tool;
+	if (item.outcome) return `${base} (${item.outcome})`;
+	if (item.category === "command" && item.durationMs !== undefined && item.durationMs >= 1000) {
+		return `${base} (${formatDuration(item.durationMs)})`;
+	}
+	return base;
+}
+
 /**
  * Group a contiguous run of collapsed actions into semantic bullets:
  * - In-flight (`queued`/`running`) calls stay separate as live `Running` lines.
  * - Consecutive failed calls of the same category merge into a red `Failed` bullet.
  * - Consecutive completed calls of the same category merge into a single bullet.
+ * - When `settled` is true and routine read-only steps (`explore`/`search`/`fetch`)
+ *   are interleaved with `edit`/`command`/`error`, fold all routine steps into a
+ *   single leading summary group so settled turns stay compact.
  */
-export function buildActionGroups(items: readonly ActionItem[]): ActionGroup[] {
+export function buildActionGroups(
+	items: readonly ActionItem[],
+	options?: { settled?: boolean },
+): ActionGroup[] {
 	const groups: ActionGroup[] = [];
-	for (const item of items) {
+	const pushItem = (item: ActionItem) => {
 		const kind: ActionGroup["kind"] =
 			item.status === "running" || item.status === "queued"
 				? "running"
@@ -212,7 +262,31 @@ export function buildActionGroups(items: readonly ActionItem[]): ActionGroup[] {
 		} else {
 			groups.push({ kind, category: item.category, items: [item] });
 		}
+	};
+
+	if (options?.settled) {
+		const routineDone: ActionItem[] = [];
+		const rest: ActionItem[] = [];
+		for (const item of items) {
+			if (item.status === "done" && ROUTINE_CATEGORIES.has(item.category)) {
+				routineDone.push(item);
+			} else {
+				rest.push(item);
+			}
+		}
+		if (routineDone.length > 0 && rest.length > 0) {
+			const cats = new Set(routineDone.map((i) => i.category));
+			if (cats.size === 1) {
+				groups.push({ kind: "done", category: routineDone[0]!.category, items: routineDone });
+			} else {
+				groups.push({ kind: "done", category: "explore", items: routineDone });
+			}
+			for (const item of rest) pushItem(item);
+			return groups;
+		}
 	}
+
+	for (const item of items) pushItem(item);
 	return groups;
 }
 
@@ -248,6 +322,8 @@ export function formatGroupPlain(group: ActionGroup): {
 	dotTone: ThemeColor;
 	verb: string;
 	verbTone: ThemeColor;
+	boldVerb: boolean;
+	countTone: ThemeColor;
 	countText: string;
 	detailText: string;
 	hintText: string;
@@ -262,9 +338,11 @@ export function formatGroupPlain(group: ActionGroup): {
 			dotTone: "warning",
 			verb: label,
 			verbTone: "warning",
+			boldVerb: true,
+			countTone: "toolOutput",
 			countText: "",
 			detailText: target ? `(${target})` : "",
-			hintText: "(ctrl+o to expand)",
+			hintText: "",
 		};
 	}
 
@@ -287,22 +365,47 @@ export function formatGroupPlain(group: ActionGroup): {
 			dotTone: "error",
 			verb: "Failed",
 			verbTone: "error",
+			boldVerb: true,
+			countTone: "error",
 			countText: noun,
 			detailText: detail ? `(${detail})` : "",
-			hintText: "(ctrl+o to expand)",
+			hintText: "",
 		};
 	}
 
-	const targets = group.items.map((i) => i.target);
+	const targets = group.items.map(formatItemLabel);
 	switch (group.category) {
 		case "explore": {
+			const hasSearch = group.items.some((i) => i.category === "search");
+			const hasFetch = group.items.some((i) => i.category === "fetch");
+			if (hasSearch || hasFetch) {
+				const parts: string[] = [];
+				const exploreCount = group.items.filter((i) => i.category === "explore").length;
+				const searchCount = group.items.filter((i) => i.category === "search").length;
+				const fetchCount = group.items.filter((i) => i.category === "fetch").length;
+				if (exploreCount) parts.push(plural(exploreCount, "file", "files"));
+				if (searchCount) parts.push(plural(searchCount, "search", "searches"));
+				if (fetchCount) parts.push(plural(fetchCount, "fetch", "fetches"));
+				return {
+					dotTone: "dim",
+					verb: "Explored",
+					verbTone: "muted",
+					boldVerb: false,
+					countTone: "dim",
+					countText: parts.join(", "),
+					detailText: "",
+					hintText: "",
+				};
+			}
 			const allFiles = group.items.every((i) => i.tool === "read" || i.tool === "code_summary");
 			const noun = allFiles ? plural(n, "file", "files") : plural(n, "source", "sources");
 			const detail = formatDetailList(targets, ", ");
 			return {
-				dotTone: "accent",
+				dotTone: "dim",
 				verb: "Explored",
-				verbTone: "warning",
+				verbTone: "muted",
+				boldVerb: false,
+				countTone: "dim",
 				countText: noun,
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -311,9 +414,11 @@ export function formatGroupPlain(group: ActionGroup): {
 		case "search": {
 			const detail = formatDetailList(targets, " · ");
 			return {
-				dotTone: "accent",
+				dotTone: "dim",
 				verb: "Searched",
-				verbTone: "warning",
+				verbTone: "muted",
+				boldVerb: false,
+				countTone: "dim",
 				countText: plural(n, "query", "queries"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -322,9 +427,11 @@ export function formatGroupPlain(group: ActionGroup): {
 		case "fetch": {
 			const detail = formatDetailList(targets, ", ");
 			return {
-				dotTone: "accent",
+				dotTone: "dim",
 				verb: "Fetched",
-				verbTone: "warning",
+				verbTone: "muted",
+				boldVerb: false,
+				countTone: "dim",
 				countText: plural(n, "URL", "URLs"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -335,7 +442,9 @@ export function formatGroupPlain(group: ActionGroup): {
 			return {
 				dotTone: "accent",
 				verb: "Ran",
-				verbTone: "warning",
+				verbTone: "text",
+				boldVerb: true,
+				countTone: "toolOutput",
 				countText: plural(n, "command", "commands"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -344,9 +453,11 @@ export function formatGroupPlain(group: ActionGroup): {
 		case "edit": {
 			const detail = formatDetailList(targets, ", ");
 			return {
-				dotTone: "accent",
+				dotTone: "success",
 				verb: "Edited",
-				verbTone: "warning",
+				verbTone: "success",
+				boldVerb: true,
+				countTone: "toolOutput",
 				countText: plural(n, "file", "files"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -355,9 +466,11 @@ export function formatGroupPlain(group: ActionGroup): {
 		case "tool": {
 			const detail = formatDetailList(targets, " · ");
 			return {
-				dotTone: "accent",
+				dotTone: "dim",
 				verb: "Called",
-				verbTone: "warning",
+				verbTone: "muted",
+				boldVerb: false,
+				countTone: "dim",
 				countText: plural(n, "tool", "tools"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -408,17 +521,19 @@ export function renderActionLines(
 	width: number,
 	padding: number,
 	theme: Theme,
+	options?: { settled?: boolean },
 ): RenderedLine[] {
 	const indent = " ".repeat(Math.max(0, padding));
 	const avail = Math.max(12, width - indent.length);
 
 	const renderGroup = (group: ActionGroup): RenderedLine => {
 		const spec = formatGroupPlain(group);
+		const verbPart = spec.boldVerb ? theme.bold(theme.fg(spec.verbTone, spec.verb)) : theme.fg(spec.verbTone, spec.verb);
 		const parts = [
 			theme.fg(spec.dotTone, "•"),
-			theme.bold(theme.fg(spec.verbTone, spec.verb)),
+			verbPart,
 		];
-		if (spec.countText) parts.push(theme.fg("toolOutput", spec.countText));
+		if (spec.countText) parts.push(theme.fg(spec.countTone, spec.countText));
 		if (spec.detailText) parts.push(theme.fg("muted", spec.detailText));
 		if (spec.hintText) parts.push(theme.fg("dim", spec.hintText));
 		return {
@@ -427,8 +542,35 @@ export function renderActionLines(
 		};
 	};
 
-	if (groups.length <= MAX_VISIBLE_GROUPS) {
+	const maxVisible = options?.settled ? 4 : MAX_VISIBLE_GROUPS;
+	if (groups.length <= maxVisible) {
 		return groups.map(renderGroup);
+	}
+
+	if (options?.settled) {
+		// Keep errors and edits exempt from middle-elision.
+		const headCount = 1;
+		const tailCount = 2;
+		const head = groups.slice(0, headCount);
+		const middle = groups.slice(headCount, groups.length - tailCount);
+		const tail = groups.slice(groups.length - tailCount);
+		const pinned = middle.filter((g) => g.kind === "error" || g.category === "edit");
+		const hidden = middle.filter((g) => g.kind !== "error" && g.category !== "edit");
+		if (hidden.length === 0) {
+			return groups.map(renderGroup);
+		}
+		const summary = formatElisionSummary(hidden);
+		const failSuffix = summary.failed > 0 ? `: ${theme.fg("error", `${summary.failed} failed`)}` : "";
+		const middleText = theme.fg(
+			"muted",
+			`… ${plural(summary.total, "more action", "more actions")} (${summary.breakdown}`,
+		) + failSuffix + theme.fg("muted", ") …");
+		return [
+			...head.map(renderGroup),
+			{ text: indent + truncateToWidth(middleText, avail, "…") },
+			...pinned.map(renderGroup),
+			...tail.map(renderGroup),
+		];
 	}
 
 	const head = groups.slice(0, HEAD_GROUPS);
@@ -496,6 +638,8 @@ export default function (pi: ExtensionAPI) {
 	// thinking stream) and settle once into the transcript when the run ends.
 	const liveItems = new Map<string, ActionItem>();
 	const liveOrder: string[] = [];
+	const liveStartTimes = new Map<string, number>();
+	const liveArgs = new Map<string, unknown>();
 	const activeRunIds = new Set<string>();
 	let streamingRun = false;
 	let widgetMounted = false;
@@ -523,6 +667,8 @@ export default function (pi: ExtensionAPI) {
 		streamingRun = false;
 		liveItems.clear();
 		liveOrder.length = 0;
+		liveStartTimes.clear();
+		liveArgs.clear();
 		const tui = widgetTui;
 		if (widgetMounted && ctx?.hasUI) {
 			ctx.ui.setWidget(ACTIVITY_WIDGET_KEY, undefined);
@@ -545,14 +691,17 @@ export default function (pi: ExtensionAPI) {
 						invalidate() {},
 						render(width: number): string[] {
 							if (liveOrder.length === 0) return [];
-							const items: ActionItem[] = [];
+							const completed: ActionItem[] = [];
 							for (const id of liveOrder) {
 								const item = liveItems.get(id);
-								if (item) items.push(item);
+								if (item && (item.status === "done" || item.status === "error")) {
+									completed.push(item);
+								}
 							}
-							if (items.length === 0) return [];
-							const groups = buildActionGroups(items);
-							return renderActionLines(groups, width, 1, theme).map((l) => l.text);
+							if (completed.length === 0) return [];
+							const groups = buildActionGroups(completed, { settled: true });
+							const lines = renderActionLines(groups, width, 1, theme, { settled: true }).map((l) => l.text);
+							return lines.slice(-2);
 						},
 					};
 				},
@@ -645,6 +794,8 @@ export default function (pi: ExtensionAPI) {
 		};
 		if (!liveItems.has(event.toolCallId)) liveOrder.push(event.toolCallId);
 		liveItems.set(event.toolCallId, item);
+		liveStartTimes.set(event.toolCallId, Date.now());
+		liveArgs.set(event.toolCallId, event.args);
 		syncLiveActivity(ctx);
 	});
 
@@ -652,10 +803,14 @@ export default function (pi: ExtensionAPI) {
 		if (!interactive) return;
 		const item = liveItems.get(event.toolCallId);
 		if (!item) return;
+		const startedAt = liveStartTimes.get(event.toolCallId);
+		if (startedAt !== undefined) item.durationMs = Date.now() - startedAt;
 		item.status = event.isError ? "error" : "done";
 		if (event.isError && event.result && typeof event.result === "object" && "content" in event.result) {
 			const content = (event.result as { content?: readonly { type: string; text?: string }[] }).content;
 			item.errorSnippet = extractErrorSnippet(content);
+		} else if (!event.isError) {
+			item.outcome = extractSuccessOutcome(event.toolName, event.result, liveArgs.get(event.toolCallId));
 		}
 		syncLiveActivity(ctx);
 	});
@@ -719,6 +874,7 @@ export default function (pi: ExtensionAPI) {
 				row.expanded = context.expanded || row.opened;
 				row.item.target = summarizeTarget(tool, args, context.cwd);
 				row.item.status = status;
+				if (context.durationMs !== undefined) row.item.durationMs = context.durationMs;
 				row.hasResult = !context.isPartial;
 
 				const slot = slots.get(context.toolCallId);
@@ -799,8 +955,9 @@ export default function (pi: ExtensionAPI) {
 								groupRows.push(cursor.row);
 							}
 						}
-						const groups = buildActionGroups(groupRows.map((r) => r.item));
-						rendered = renderActionLines(groups, width, context.outputPad, theme);
+						const settled = !activeRunIds.has(context.toolCallId);
+						const groups = buildActionGroups(groupRows.map((r) => r.item), { settled });
+						rendered = renderActionLines(groups, width, context.outputPad, theme, { settled });
 						return rendered.map((l) => l.text);
 					},
 					handleMouse(event: TuiMouseEvent) {
@@ -831,6 +988,13 @@ export default function (pi: ExtensionAPI) {
 						);
 						const head = findGroupHead(slots.get(context.toolCallId));
 						if (head && head.row !== row) head.row?.invalidate();
+					} else {
+						const outcome = extractSuccessOutcome(tool, result, context.args);
+						if (outcome && row.item.outcome !== outcome) {
+							row.item.outcome = outcome;
+							const head = findGroupHead(slots.get(context.toolCallId));
+							if (head && head.row !== row) head.row?.invalidate();
+						}
 					}
 				}
 				if (!row?.expanded && !options.expanded) return EMPTY;

@@ -520,7 +520,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 
 	assert.equal(
 		formatCollapsedReceipt(undefined, { action: "execute" }, { isPartial: true, isError: false }, theme),
-		"• Handoff to Executor …",
+		"↳ Executor …",
 	);
 	assert.equal(
 		formatCollapsedReceipt(
@@ -535,7 +535,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 			{ isPartial: false, isError: false },
 			theme,
 		),
-		"• Handoff to Executor · Add SearXNG and Exa MCP (2 steps · 1 check)",
+		"↳ Executor · Add SearXNG and Exa MCP (2 steps · 1 check)",
 	);
 	assert.equal(
 		formatCollapsedReceipt(
@@ -544,7 +544,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 			{ isPartial: false, isError: false },
 			theme,
 		),
-		"• Replan to Planner · Missing API key",
+		"↳ Replan · Missing API key",
 	);
 	assert.equal(
 		formatCollapsedReceipt(
@@ -553,7 +553,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 			{ isPartial: false, isError: false },
 			theme,
 		),
-		"• Handoff to Planner review · Verified changes (2 checks)",
+		"↳ Review · Verified changes (2 checks)",
 	);
 	assert.equal(
 		formatCollapsedReceipt(
@@ -562,15 +562,15 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 			{ isPartial: false, isError: true },
 			theme,
 		),
-		"• Handoff rejected · Budget exhausted",
+		"✗ Handoff rejected · Budget exhausted",
 	);
 	assert.equal(
 		formatFallbackReceipt({ kind: "auto-replan", failures: 3 }, theme),
-		"• Auto-replan to Planner (3 failed tool calls)",
+		"↳ Auto-replan (3 failed tool calls)",
 	);
 	assert.equal(
 		formatFallbackReceipt({ kind: "fallback-review", finalReview: false }, theme),
-		"• Handoff to Planner review",
+		"↳ Review",
 	);
 
 	// Real ToolExecutionComponent order: renderCall (partial) -> renderCall (settled) + renderResult (collapsed/expanded)
@@ -599,7 +599,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 		theme,
 		{ ...baseCtx, isPartial: true } as unknown as Parameters<typeof renderers.renderCall>[2],
 	);
-	assert.deepEqual(streaming.render(90), [" • Handoff to Executor …"]);
+	assert.deepEqual(streaming.render(90), [" ↳ Executor …"]);
 
 	const settledCall = renderers.renderCall(
 		{},
@@ -614,7 +614,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 		theme,
 		baseCtx as unknown as Parameters<typeof renderers.renderResult>[3],
 	);
-	assert.deepEqual(collapsed.render(90), [" • Handoff to Executor · Add SearXNG (1 step · 1 check)"]);
+	assert.deepEqual(collapsed.render(90), [" ↳ Executor · Add SearXNG (1 step · 1 check)"]);
 
 	const rejected = renderers.renderResult(
 		{
@@ -625,7 +625,7 @@ test("ui receipts: collapsed 1-line rendering, click-to-toggle inline toolFrame,
 		theme,
 		{ ...baseCtx, isError: true } as unknown as Parameters<typeof renderers.renderResult>[3],
 	);
-	assert.deepEqual(rejected.render(90), [" • Handoff rejected · Budget exhausted"]);
+	assert.deepEqual(rejected.render(90), [" ✗ Handoff rejected · Budget exhausted"]);
 
 	const expanded = renderers.renderResult(
 		{ content: [{ type: "text", text: "ok" }], details },
@@ -793,7 +793,7 @@ test("ui skipReview receipt formatting and protocol git-status review hygiene", 
 			{ isPartial: false, isError: false },
 			theme,
 		),
-		"• Handoff to Executor · Move port to 18888 (1 step · 1 check · no review)",
+		"↳ Executor · Move port to 18888 (1 step · 1 check · no review)",
 	);
 	assert.match(STATIC_PROTOCOL, /git status --short/);
 	assert.match(STATIC_PROTOCOL, /Default to `skipReview: true`.*deterministic passing verification checks/);

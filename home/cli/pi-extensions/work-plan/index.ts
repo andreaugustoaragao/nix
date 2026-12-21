@@ -262,15 +262,18 @@ export default function (pi: ExtensionAPI) {
 			let i = 0;
 			const summary = plan ? `${progress(stepsOf(plan))} · ${plan.title}` : "No work plan";
 			const text = plan && args.action !== "update" ? summary + "\n" + plan.groups.map((g) => g.name + ":\n" + g.steps.map((s) => `${++i}. [${s.status}] ${s.text}`).join("\n")).join("\n") : summary;
-			return { content: [{ type: "text", text }], details: { summary } };
+			return { content: [{ type: "text", text }], details: { summary, action: args.action } };
 		},
 		renderShell: "self",
 		renderCall: () => ({ render: () => [], invalidate() {} }),
 		renderResult(result, options, theme, ctx) {
 			const text = result.content.find((item) => item.type === "text")?.text ?? "";
 			// The dock already shows the plan. Keep transcript receipts compact so
-			// Ctrl+O never renders a duplicate full checklist above the live dock.
-			if (mounted && !options.expanded && !ctx.isError) return { render: () => [], invalidate() {} };
+			// Ctrl+O never renders a duplicate full checklist above the live dock,
+			// and keep intermediate `update` calls permanently silent when collapsed.
+			if (!options.expanded && !ctx.isError && (mounted || (result.details as { action?: string } | undefined)?.action === "update")) {
+				return { render: () => [], invalidate() {} };
+			}
 			return new Text(theme.fg(ctx.isError ? "error" : "muted", ctx.isError ? text : `Plan · ${result.details?.summary ?? "updated"}`), ctx.outputPad, 0);
 		},
 	});
