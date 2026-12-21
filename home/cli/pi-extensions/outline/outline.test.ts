@@ -311,6 +311,7 @@ test("extractTurns computes durationMs and gapMs and renders duration bars and g
 	const turns = extractTurns(timedBranch, "/repo");
 	assert.equal(turns[0]!.durationMs, 25_000);
 	assert.equal(turns[0]!.tokens, 12_500);
+	assert.equal(turns[0]!.cacheHitPct, 83);
 	assert.equal(turns[0]!.costUsd, 0.04);
 	assert.equal(turns[1]!.gapMs, 900_000);
 	assert.equal(turns[1]!.durationMs, 10_000);
@@ -322,6 +323,7 @@ test("extractTurns computes durationMs and gapMs and renders duration bars and g
 	const payload = buildHerdrOutlinePayload(items, 1700000935000);
 	assert.equal(payload.turns[0]!.dur, "25s");
 	assert.equal(payload.turns[0]!.tok, "12.5k");
+	assert.equal(payload.turns[0]!.cache, "83%⚡");
 	assert.equal(payload.turns[0]!.cost, "$0.04");
 	assert.equal(payload.turns[1]!.gap, "15m");
 	assert.equal(payload.turns[1]!.dur, "10s");
@@ -333,4 +335,5 @@ test("extractTurns computes durationMs and gapMs and renders duration bars and g
 	assert.ok(html.includes("15m later"));
 	assert.ok(html.includes("35s active · 15m 35s span · 13.7k tok · $0.05"));
 	assert.ok(html.includes("$0.04"));
+	assert.ok(html.includes("83%⚡"));
 });

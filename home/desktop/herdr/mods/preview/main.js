@@ -393,7 +393,7 @@ export default class Preview extends View {
                     .when(Boolean(turn.tools), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.tools}t`)))
                     .when(Boolean(turn.files), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.files}f`)))
                     .when(Boolean(turn.dur), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.accent).child(turn.dur)))
-                    .when(Boolean(turn.cost || turn.tok), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.done ?? t.muted).child(turn.cost ? (turn.tok ? `${turn.tok} · ${turn.cost}` : turn.cost) : turn.tok)))
+                    .when(Boolean(turn.cost || turn.tok || turn.cache), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.done ?? t.muted).child([turn.tok, turn.cache, turn.cost].filter(Boolean).join(" · "))))
                     .when(Boolean(turn.time), row => row.child(div().flex_none().text_size(9.5).text_color(t.dim).child(turn.time)))
                     .when(Boolean(turn.err), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.blocked ?? t.foreground).child("err"))))
                   .when(ratio > 0, card => card.child(

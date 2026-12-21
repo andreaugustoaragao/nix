@@ -281,6 +281,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		if (turn.durationMs !== undefined) meta.push(formatDuration(turn.durationMs));
 		const tok = formatTokens(turn.tokens);
 		if (tok) meta.push(`${tok} tok`);
+		if (turn.cacheHitPct !== undefined) meta.push(`${turn.cacheHitPct}% cache`);
 		const cost = formatCost(turn.costUsd);
 		if (cost) meta.push(cost);
 		if (turn.tools.length > 0) meta.push(`${turn.tools.length} tool calls`);

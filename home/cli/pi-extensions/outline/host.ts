@@ -20,6 +20,7 @@ export interface HerdrOutlineTurn {
 	dur?: string;
 	gap?: string;
 	tok?: string;
+	cache?: string;
 	cost?: string;
 }
 
@@ -73,6 +74,7 @@ export function buildHerdrOutlinePayload(
 		}
 		const tok = formatTokens(turn.tokens);
 		if (tok) entry.tok = tok;
+		if (turn.cacheHitPct !== undefined) entry.cache = `${turn.cacheHitPct}%⚡`;
 		const cost = formatCost(turn.costUsd);
 		if (cost) entry.cost = cost;
 		return entry;
@@ -141,6 +143,7 @@ interface OutlineCardPayload {
 		dur: string;
 		gap: string;
 		tok: string;
+		cache: string;
 		cost: string;
 	}>;
 }
@@ -174,6 +177,7 @@ function toCardPayload(
 			dur: turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "",
 			gap: turn.gapMs !== undefined && turn.gapMs >= 120_000 ? formatDuration(turn.gapMs) : "",
 			tok: formatTokens(turn.tokens),
+			cache: turn.cacheHitPct !== undefined ? `${turn.cacheHitPct}%⚡` : "",
 			cost: formatCost(turn.costUsd),
 		})),
 	};
@@ -197,6 +201,7 @@ export function renderOutlineHtml(
 			const dur = turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "";
 			const gap = turn.gapMs !== undefined && turn.gapMs >= 120_000 ? formatDuration(turn.gapMs) : "";
 			const tok = formatTokens(turn.tokens);
+			const cache = turn.cacheHitPct !== undefined ? `${turn.cacheHitPct}%⚡` : "";
 			const cost = formatCost(turn.costUsd);
 			const pct = turn.durationMs && turn.durationMs > 0
 				? Math.max(4, Math.min(100, Math.round((turn.durationMs / maxDurMs) * 100)))
@@ -214,6 +219,7 @@ export function renderOutlineHtml(
 			}
 			if (dur) badges.push(`<span class="badge dur">${escapeHtml(dur)}</span>`);
 			if (tok) badges.push(`<span class="badge">${escapeHtml(tok)}</span>`);
+			if (cache) badges.push(`<span class="badge">${escapeHtml(cache)}</span>`);
 			if (cost) badges.push(`<span class="badge cost">${escapeHtml(cost)}</span>`);
 			if (time) badges.push(`<span class="badge time">${escapeHtml(time)}</span>`);
 			const searchText = escapeHtml(
@@ -469,6 +475,7 @@ export function renderOutlineHtml(
       if (t.files > 0) badges.push('<span class="badge">' + t.files + ' file' + (t.files === 1 ? '' : 's') + '</span>');
       if (t.dur) badges.push('<span class="badge dur">' + esc(t.dur) + '</span>');
       if (t.tok) badges.push('<span class="badge">' + esc(t.tok) + '</span>');
+      if (t.cache) badges.push('<span class="badge">' + esc(t.cache) + '</span>');
       if (t.cost) badges.push('<span class="badge cost">' + esc(t.cost) + '</span>');
       if (t.time) badges.push('<span class="badge time">' + esc(t.time) + '</span>');
       const pct = t.durMs > 0 ? Math.max(4, Math.min(100, Math.round((t.durMs / maxDur) * 100))) : 0;

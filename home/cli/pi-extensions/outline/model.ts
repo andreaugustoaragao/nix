@@ -25,6 +25,7 @@ export interface OutlineTurn {
 	tools: TurnToolSummary[];
 	touchedFiles: string[];
 	tokens: number;
+	cacheHitPct?: number;
 	costUsd: number;
 	hasError: boolean;
 	errorText?: string;
@@ -281,13 +282,22 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 			}
 			if (msg.usage && typeof msg.usage === "object") {
 				const u = msg.usage as Record<string, unknown>;
-				const summed =
-					(typeof u.input === "number" ? u.input : 0) +
-					(typeof u.output === "number" ? u.output : 0) +
-					(typeof u.cacheRead === "number" ? u.cacheRead : 0) +
-					(typeof u.cacheWrite === "number" ? u.cacheWrite : 0);
+				const inp = typeof u.input === "number" ? u.input : 0;
+				const out = typeof u.output === "number" ? u.output : 0;
+				const cr = typeof u.cacheRead === "number" ? u.cacheRead : 0;
+				const cw = typeof u.cacheWrite === "number" ? u.cacheWrite : 0;
+				const summed = inp + out + cr + cw;
 				const total = typeof u.totalTokens === "number" && u.totalTokens > summed ? u.totalTokens : summed;
 				if (total > 0) current.tokens += total;
+				const prevPrompt = (current as OutlineTurn & { _prompt?: number })._prompt ?? 0;
+				const prevCacheRead = (current as OutlineTurn & { _cacheRead?: number })._cacheRead ?? 0;
+				const nextPrompt = prevPrompt + inp + cr + cw;
+				const nextCacheRead = prevCacheRead + cr;
+				(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._prompt = nextPrompt;
+				(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._cacheRead = nextCacheRead;
+				if (nextPrompt > 0 && nextCacheRead > 0) {
+					current.cacheHitPct = Math.round((100 * nextCacheRead) / nextPrompt);
+				}
 				if (u.cost && typeof u.cost === "object") {
 					const c = (u.cost as Record<string, unknown>).total;
 					if (typeof c === "number" && Number.isFinite(c) && c > 0) {
