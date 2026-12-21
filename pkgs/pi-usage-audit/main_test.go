@@ -143,4 +143,51 @@ func TestRunAuditTracksOrchestratorMetrics(t *testing.T) {
 	if !strings.Contains(buf.String(), "Orchestrator (1 sessions):") {
 		t.Fatalf("expected Orchestrator section in text output:\n%s", buf.String())
 	}
+	if len(o.Warnings) != 0 {
+		t.Fatalf("expected no warnings with <5 transitions, got %+v", o.Warnings)
+	}
+}
+
+func TestRunAuditWarnsOnLowPlanToExecCacheHit(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	makeSession := func(dir string, hit bool) {
+		var b strings.Builder
+		for i := 0; i < 5; i++ {
+			b.WriteString(`{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":1000,"output":50,"cacheRead":9000,"cacheWrite":0,"cost":{"total":0.05}},"content":[]}}` + "\n")
+			if hit {
+				b.WriteString(`{"type":"message","message":{"role":"assistant","model":"gemini-4-hydrogen","usage":{"input":1000,"output":50,"cacheRead":99000,"cacheWrite":0,"cost":{"total":0.05}},"content":[]}}` + "\n")
+			} else {
+				b.WriteString(`{"type":"message","message":{"role":"assistant","model":"gemini-4-hydrogen","usage":{"input":90000,"output":50,"cacheRead":10000,"cacheWrite":0,"cost":{"total":0.20}},"content":[]}}` + "\n")
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "2026-12-20T10-00-00-000Z_s.jsonl"), []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lowDir := t.TempDir()
+	makeSession(lowDir, false)
+	lowRep, err := runAudit(auditOptions{SessionsDir: lowDir, Days: 30, Top: 5, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lowRep.Orchestrator.Warnings) != 1 || !strings.Contains(lowRep.Orchestrator.Warnings[0], "plan->exec cacheHit 10.0% < 50.0% across 5 transitions") {
+		t.Fatalf("expected low cacheHit warning, got %+v", lowRep.Orchestrator.Warnings)
+	}
+	var buf bytes.Buffer
+	renderText(&buf, lowRep)
+	if !strings.Contains(buf.String(), "  WARNING: plan->exec cacheHit 10.0% < 50.0% across 5 transitions") {
+		t.Fatalf("expected WARNING line in rendered text:\n%s", buf.String())
+	}
+
+	warmDir := t.TempDir()
+	makeSession(warmDir, true)
+	warmRep, err := runAudit(auditOptions{SessionsDir: warmDir, Days: 30, Top: 5, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warmRep.Orchestrator.Warnings) != 0 {
+		t.Fatalf("expected no warnings for 99%% hit, got %+v", warmRep.Orchestrator.Warnings)
+	}
 }

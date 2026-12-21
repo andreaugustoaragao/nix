@@ -83,6 +83,7 @@ type OrchestratorSummary struct {
 	AutoReplans        int               `json:"autoReplans"`
 	FallbackReviews    int               `json:"fallbackReviews"`
 	ReadOnlyBlocks     int               `json:"readOnlyBlocks"`
+	Warnings           []string          `json:"warnings,omitempty"`
 }
 
 type Report struct {
@@ -158,11 +159,13 @@ type callMeta struct {
 }
 
 type auditOptions struct {
-	SessionsDir string
-	Days        int
-	Top         int
-	PiRsBin     string
-	Now         time.Time
+	SessionsDir              string
+	Days                     int
+	Top                      int
+	PiRsBin                  string
+	Now                      time.Time
+	MinPlanToExecHitPct      float64
+	MinPlanToExecTransitions int
 }
 
 func probePiRsRewrite(piRsBin, cmd string) bool {
@@ -556,6 +559,20 @@ func runAudit(opts auditOptions) (*Report, error) {
 		rep.Orchestrator.ExecToPlan.CacheHitPct = float64(rep.Orchestrator.ExecToPlan.CacheRead) * 100 / float64(tot)
 	}
 
+	minHit := opts.MinPlanToExecHitPct
+	if minHit == 0 {
+		minHit = 50.0
+	}
+	minTrans := opts.MinPlanToExecTransitions
+	if minTrans == 0 {
+		minTrans = 5
+	}
+	if minHit > 0 && minTrans > 0 && rep.Orchestrator.PlanToExec.Count >= minTrans && rep.Orchestrator.PlanToExec.CacheHitPct < minHit {
+		rep.Orchestrator.Warnings = append(rep.Orchestrator.Warnings,
+			fmt.Sprintf("plan->exec cacheHit %.1f%% < %.1f%% across %d transitions (est. wasted $%.2f)",
+				rep.Orchestrator.PlanToExec.CacheHitPct, minHit, rep.Orchestrator.PlanToExec.Count, rep.Orchestrator.PlanToExec.WastedUSD))
+	}
+
 	promptTotal := rep.Tokens.Input + rep.Tokens.CacheRead + rep.Tokens.CacheWrite
 	if promptTotal > 0 {
 		rep.Tokens.CacheHitPct = float64(rep.Tokens.CacheRead) * 100 / float64(promptTotal)
@@ -648,6 +665,9 @@ func renderText(w io.Writer, r *Report) {
 		fmt.Fprintf(w, "  Handoffs: execute=%d (skipReview=%d) review=%d (repairs=%d) replan=%d | autoReplan=%d fallbackReview=%d readOnlyBlocks=%d\n",
 			o.ExecuteHandoffs, o.SkipReviewHandoffs, o.ReviewHandoffs, o.ReviewRepairs, o.ReplanHandoffs,
 			o.AutoReplans, o.FallbackReviews, o.ReadOnlyBlocks)
+		for _, warn := range o.Warnings {
+			fmt.Fprintf(w, "  WARNING: %s\n", warn)
+		}
 	}
 
 	if len(r.LatestSystemPrompt) > 0 {
@@ -686,6 +706,9 @@ func main() {
 	piRsBin := flag.String("pi-rs-bin", "pi-rs", "pi-rs binary for rewrite-coverage probing (empty to disable)")
 	sessionSub := flag.String("session", "", "Filter session JSONL filename by substring")
 	toolErrors := flag.Bool("tool-errors", false, "Report per-tool error counts and snippets for matching sessions")
+	minPlanToExecHit := flag.Float64("min-plan-to-exec-hit", 50.0, "Warn when plan->exec cache hit % is below this threshold (<=0 to disable)")
+	minPlanToExecTransitions := flag.Int("min-plan-to-exec-transitions", 5, "Minimum plan->exec transitions required before warning (<=0 to disable)")
+	failOnWarn := flag.Bool("fail-on-warn", false, "Exit with code 2 when audit warnings are emitted")
 	asJSON := flag.Bool("json", false, "Emit JSON report")
 	flag.Parse()
 
@@ -757,10 +780,12 @@ func main() {
 	}
 
 	rep, err := runAudit(auditOptions{
-		SessionsDir: *sessionsDir,
-		Days:        *days,
-		Top:         *top,
-		PiRsBin:     *piRsBin,
+		SessionsDir:              *sessionsDir,
+		Days:                     *days,
+		Top:                      *top,
+		PiRsBin:                  *piRsBin,
+		MinPlanToExecHitPct:      *minPlanToExecHit,
+		MinPlanToExecTransitions: *minPlanToExecTransitions,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
@@ -773,7 +798,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
 			os.Exit(1)
 		}
+		if *failOnWarn && len(rep.Orchestrator.Warnings) > 0 {
+			os.Exit(2)
+		}
 		return
 	}
 	renderText(os.Stdout, rep)
+	if *failOnWarn && len(rep.Orchestrator.Warnings) > 0 {
+		os.Exit(2)
+	}
 }
