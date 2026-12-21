@@ -50,7 +50,7 @@ export default class Preview extends View {
       cx.timer.every(1000, cx => this.pollOpen(cx));
     }
     cx.timer.every(1500, cx => {
-      if (this.source === "agent") this.refreshAgent(cx);
+      if (this.source === "agent" || this.source === "outline") this.refreshAgent(cx);
     });
   }
 
@@ -87,7 +87,7 @@ export default class Preview extends View {
     cx.spawn(async cx => {
       try {
         const result = await exec("node", [appHome() + "/mods/preview/lib/read-agent.mjs", address]);
-        if (generation !== this.generation || this.source !== "agent") return;
+        if (generation !== this.generation || (this.source !== "agent" && this.source !== "outline")) return;
         if (result.code !== 0) throw new Error(result.stderr || "Could not read this agent.");
         const data = JSON.parse(result.stdout);
         const previous = this.replies[this.reply]?.id;
@@ -212,7 +212,7 @@ export default class Preview extends View {
       this.pendingFocus = false;
       this.handle.focus();
     }
-    if (this.source === "agent") this.refreshAgent(cx);
+    if (this.source === "agent" || this.source === "outline") this.refreshAgent(cx);
     const t = theme();
     const button = (id, text, action, active = false) => div().id("preview-" + id).px(10).py(6).rounded(6)
       .cursor_pointer().text_size(12).bg(active ? t.selected : t.raised).text_color(active ? t.accent : t.foreground)
@@ -330,7 +330,11 @@ export default class Preview extends View {
             .child(this.questionExpanded ? this.question : this.question.replace(/\s+/g, " ")))))
       .when(source && Boolean(this.error), el => el.child(div().p(14).text_size(12).text_color(t.blocked).child(this.error)))
       .child(isOutline
-        ? v_flex().id("preview-outline-list").flex_1().min_w(0).min_h(0).overflow_scroll().px(12).pb(12).gap(8)
+        ? outlineTurns.length === 0
+          ? v_flex().flex_1().p(24).gap(8)
+            .child(div().text_size(14).font_semibold().child("No outline for this session yet"))
+            .child(div().text_size(12).text_color(t.muted).child("Run /reload or send a prompt in a Pi session to populate its outline."))
+          : v_flex().id("preview-outline-list").flex_1().min_w(0).min_h(0).overflow_scroll().px(12).pb(12).gap(8)
           .children(outlineTurns.map((turn, idx) =>
             v_flex().id(`preview-outline-card-${idx}`).flex_none().min_w(0).px(10).py(8).gap(4)
               .rounded(8).bg(t.raised).border_1().border_color(turn.err ? (t.blocked ?? t.border) : t.border)
