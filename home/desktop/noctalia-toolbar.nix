@@ -64,7 +64,7 @@ in
         match = displays.dp2;
       };
       right = console // {
-        match = "HDMI-A-1";
+        match = displays.dp3 or "DP-4";
       };
       third = console // {
         match = "Virtual-3";

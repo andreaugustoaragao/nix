@@ -170,9 +170,9 @@ let
       '') (lib.range 1 9);
 
   # Per-output workspaces. Only the workstation has a fixed three-monitor
-  # layout (landscape dp1 + portrait dp2 + portrait HDMI-A-1) worth pinning
+  # layout (portrait dp2 + landscape dp1 + portrait dp3) worth pinning
   # workspaces to, so it gets explicit per-output sets: Mod+1..9 land on
-  # "1".."9" on dp1, "p1".."p9" on dp2, and "r1".."r9" on HDMI-A-1
+  # "1".."9" on dp1, "p1".."p9" on dp2, and "r1".."r9" on dp3
   # (focus-workspace is per-output and index-based).
   #
   # The laptop (single eDP-1) emits NO workspace block and uses niri's
@@ -193,7 +193,7 @@ let
       ''
         ${mkPinnedWorkspaces displays.dp1 "" 9}
         ${mkPinnedWorkspaces displays.dp2 "p" 9}
-        ${mkPinnedWorkspaces "HDMI-A-1" "r" 9}
+        ${mkPinnedWorkspaces displays.dp3 "r" 9}
       ''
     else if isVm then
       ''
@@ -286,32 +286,32 @@ in
         scale ${virtualOutputScale}
     }
 
-    // DP-5: Dell S2725QS, 27" 4K, mounted in portrait to the left of DP-4.
-    // Logical size after scale=1.5 + 90° rotation = 1440 wide x 2560 tall.
-    // Flip transform to "90" if the image lands upside-down.
-    output "DP-5" {
-        mode "3840x2160@120.000"
-        scale 1.5
-        transform "270"
-        position x=0 y=0
-    }
+    ${lib.optionalString isWorkstation ''
+      // ${displays.dp2}: Dell S2725QC, 27" 4K, mounted in portrait to the left of ${displays.dp1}.
+      // Logical size after scale=1.5 + 90° rotation = 1440 wide x 2560 tall.
+      output "${displays.dp2}" {
+          mode "3840x2160@120.000"
+          scale 1.5
+          transform "90"
+          position x=0 y=0
+      }
 
-    // DP-4: Guangxi 32M2V, 32" 4K, landscape, right of DP-5.
-    // Logical 3072x1728 at scale=1.25; placed flush right of DP-5.
-    output "DP-4" {
-        mode "3840x2160@144.000"
-        scale 1.25
-        position x=1440 y=0
-    }
+      // ${displays.dp1}: Guangxi 32M2V, 32" 4K, landscape, right of ${displays.dp2}.
+      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2}.
+      output "${displays.dp1}" {
+          mode "3840x2160@144.000"
+          scale 1.25
+          position x=1440 y=0
+      }
 
-    // HDMI-A-1: Dell S2725QC, 27" 4K, portrait, right of DP-4 (x=1440+3072=4512).
-    // Cabled to the R9700's HDMI-A-1 (was the iGPU's HDMI-A-4, limited to 60 Hz).
-    output "HDMI-A-1" {
-        mode "3840x2160@120.000"
-        scale 1.5
-        transform "90"
-        position x=4512 y=0
-    }
+      // ${displays.dp3}: Dell S2725QS, 27" 4K, portrait, right of ${displays.dp1} (x=1440+3072=4512).
+      output "${displays.dp3}" {
+          mode "3840x2160@120.000"
+          scale 1.5
+          transform "270"
+          position x=4512 y=0
+      }
+    ''}
 
     ${lib.optionalString isWorkstation ''
       // Pin niri rendering to the RX 7900 GRE (07:00.0) instead of the

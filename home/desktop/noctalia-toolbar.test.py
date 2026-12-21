@@ -425,7 +425,7 @@ in {
                 self.assertEqual(output[monitor]["start"], [])
                 self.assertEqual(output[monitor]["center"], ["group:console"])
             self.assertEqual(output["portrait"]["match"], "DP-2")
-            self.assertEqual(output["right"]["match"], "HDMI-A-1")
+            self.assertEqual(output["right"]["match"], "DP-4")
             self.assertEqual(output["third"]["match"], "Virtual-3")
             self.assertEqual(
                 output["cpu"],
@@ -680,7 +680,7 @@ in {
             self.assertEqual(output["end"], [])
             self.assertNotIn("network", output["end"])
         self.assertEqual(rendered["portrait"]["match"], "DP-2")
-        self.assertEqual(rendered["right"]["match"], "HDMI-A-1")
+        self.assertEqual(rendered["right"]["match"], "DP-4")
         self.assertEqual(rendered["third"]["match"], "Virtual-3")
         self.assertEqual(
             rendered["cpu"],

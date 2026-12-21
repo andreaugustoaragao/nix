@@ -40,6 +40,16 @@
       example = "DP-2";
     };
 
+    dp3 = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        Optional Wayland connector name of the dp3 slot — the second
+        portrait output (right side on the workstation).
+      '';
+      example = "DP-4";
+    };
+
     dp2Dimensions = {
       width = lib.mkOption {
         type = lib.types.ints.positive;
@@ -62,6 +72,7 @@
   config.my.displays = {
     dp1 = lib.mkDefault displays.dp1;
     dp2 = lib.mkDefault displays.dp2;
+    dp3 = lib.mkDefault (displays.dp3 or null);
     dp2Dimensions = {
       width = lib.mkDefault dp2Dimensions.width;
       height = lib.mkDefault dp2Dimensions.height;

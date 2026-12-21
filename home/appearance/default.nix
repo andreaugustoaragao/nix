@@ -5,6 +5,12 @@
   unstable-pkgs,
   appearance,
   useNoctalia ? false,
+  hostName ? "",
+  displays ? {
+    dp1 = "DP-5";
+    dp2 = "DP-3";
+    dp3 = "DP-4";
+  },
   ...
 }:
 let
@@ -133,9 +139,11 @@ let
       Virtual-1 = landscapeWallpaper;
       Virtual-2 = "${wallpapers}/portrait-${mode}.jpg";
       Virtual-3 = "${wallpapers}/portrait-${mode}.jpg";
-      DP-4 = landscapeWallpaper;
-      DP-5 = "${portraitOriginal.${mode}}";
-      HDMI-A-1 = "${portraitOriginal.${mode}}";
+    }
+    // lib.optionalAttrs (hostName == "workstation") {
+      ${displays.dp1} = landscapeWallpaper;
+      ${displays.dp2} = "${portraitOriginal.${mode}}";
+      ${displays.dp3} = "${portraitOriginal.${mode}}";
     };
   });
   settings = pkgs.writeText "gruvbox-policy.json" (

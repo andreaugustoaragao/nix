@@ -2264,6 +2264,8 @@
               wsEnvText = wsHome.xdg.configFile."uwsm/env-hyprland".text;
               prlEnvText = prlHome.xdg.configFile."uwsm/env-hyprland".text;
               wsEnvFile = pkgs.writeText "workstation-env-hyprland.sh" wsEnvText;
+              wsHyprText = wsHome.xdg.configFile."hypr/hyprland.lua".text;
+              wsHyprFile = pkgs.writeText "workstation-hyprland.lua" wsHyprText;
               wsNiriText = wsHome.xdg.configFile."niri/config.kdl".text;
               prlNiriText = prlHome.xdg.configFile."niri/config.kdl".text;
               wsNiriFile = pkgs.writeText "workstation-niri.kdl" wsNiriText;
@@ -2273,7 +2275,7 @@
             in
             assert !(nixpkgs.lib.hasInfix "AQ_DRM_DEVICES" prlEnvText);
             assert !(nixpkgs.lib.hasInfix "render-drm-device" prlNiriText);
-            assert !(nixpkgs.lib.hasInfix "open-on-output \"HDMI-A-1\"" prlNiriText);
+            assert !(nixpkgs.lib.hasInfix "open-on-output \"DP-4\"" prlNiriText);
             pkgs.runCommand "check-workstation-display-gpu"
               {
                 nativeBuildInputs = [
@@ -2313,9 +2315,18 @@
 
                 niri validate -c ${wsNiriFile}
                 grep -Fq 'render-drm-device "/dev/dri/by-path/pci-0000:07:00.0-render"' ${wsNiriFile}
-                grep -Fq 'open-on-output "DP-4"' ${wsNiriFile}
                 grep -Fq 'open-on-output "DP-5"' ${wsNiriFile}
-                grep -Fq 'open-on-output "HDMI-A-1"' ${wsNiriFile}
+                grep -Fq 'open-on-output "DP-3"' ${wsNiriFile}
+                grep -Fq 'open-on-output "DP-4"' ${wsNiriFile}
+                grep -Fq 'output "DP-3"' ${wsNiriFile}
+                grep -Fq 'output "DP-5"' ${wsNiriFile}
+                grep -Fq 'output "DP-4"' ${wsNiriFile}
+                grep -Fq '["output"] = "DP-3"' ${wsHyprFile}
+                grep -Fq '["output"] = "DP-5"' ${wsHyprFile}
+                grep -Fq '["output"] = "DP-4"' ${wsHyprFile}
+                grep -Fq '["monitor"] = "DP-5"' ${wsHyprFile}
+                grep -Fq '["monitor"] = "DP-3"' ${wsHyprFile}
+                grep -Fq '["monitor"] = "DP-4"' ${wsHyprFile}
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/niri-workspace.test.py
 
                 printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/local-llm-launch'

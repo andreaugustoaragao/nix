@@ -317,7 +317,7 @@ let
       startId = 11;
     })
     ++ (genPinnedWorkspaceRules {
-      monitor = "HDMI-A-1";
+      monitor = displays.dp3;
       startId = 21;
     });
 
@@ -347,7 +347,7 @@ let
   };
 
   # Mod+1..0 should land on workspace N of the *focused* monitor, not the
-  # global workspace id. DP-1 → 1..10, DP-2 → 11..20; single-output
+  # global workspace id. dp1 → 1..10, dp2 → 11..20, dp3 → 21..30; single-output
   # hosts fall back to 1..10.
   hyprMonitorWorkspace = pkgs.writeShellScript "hypr-monitor-workspace" ''
     set -euo pipefail
@@ -366,7 +366,7 @@ let
     case "$monitor" in
       "${displays.dp1}") base=0 ;;
       "${displays.dp2}") base=10 ;;
-      HDMI-A-1) base=20 ;;
+      "${displays.dp3}") base=20 ;;
     esac
 
     ws=$((base + slot))
@@ -477,60 +477,65 @@ in
       };
 
       # Monitor configuration (mirrors home/desktop/niri.nix output blocks).
-      # DP-5 is the Dell S2725QS in portrait (left of DP-4); DP-4 is the
-      # 32M2V landscape; HDMI-A-1 is the Dell S2725QC in portrait (right of DP-4).
-      # transform=3 == niri's transform "270" (counter-clockwise 90°).
-      # Logical sizes: DP-5 1440×2560, DP-4 3072×1728, HDMI-A-1 1440×2560.
+      # On workstation via the TESmart DKS203-M24 KVM:
+      # - dp2 (DP-3): Dell S2725QC portrait on the left (transform=1 == niri "90")
+      # - dp1 (DP-5): 32M2V landscape in the center (transform=0)
+      # - dp3 (DP-4): Dell S2725QS portrait on the right (transform=3 == niri "270")
+      # Logical sizes: dp2 1440×2560, dp1 3072×1728, dp3 1440×2560.
       # Wildcard preserves auto-detection for any other attached outputs.
-      monitor = [
-        {
-          output = "DP-5";
-          mode = "3840x2160@120";
-          position = "0x0";
-          scale = 1.5;
-          transform = 3;
-        }
-        {
-          output = "DP-4";
-          mode = "3840x2160@144";
-          position = "1440x0";
-          scale = 1.25;
-        }
-        {
-          output = "HDMI-A-1";
-          mode = "3840x2160@120";
-          position = "4512x0";
-          scale = 1.5;
-          transform = 1;
-        }
-        {
-          output = "Virtual-1";
-          mode = "preferred";
-          position = "auto";
-          scale = virtualOutputScale;
-        }
-        {
-          output = "Virtual-2";
-          mode = "preferred";
-          position = "auto";
-          scale = virtualOutputScale;
-        }
-        {
-          output = "Virtual-3";
-          mode = "preferred";
-          position = "auto";
-          scale = virtualOutputScale;
-        }
-        {
-          output = "";
-          mode = "preferred";
-          position = "auto";
-          scale = "auto";
-        }
-      ];
+      monitor =
+        lib.optionals (hostName == "workstation") [
+          {
+            output = displays.dp2;
+            mode = "3840x2160@120";
+            position = "0x0";
+            scale = 1.5;
+            transform = 1;
+          }
+          {
+            output = displays.dp1;
+            mode = "3840x2160@144";
+            position = "1440x0";
+            scale = 1.25;
+            transform = 0;
+          }
+          {
+            output = displays.dp3;
+            mode = "3840x2160@120";
+            position = "4512x0";
+            scale = 1.5;
+            transform = 3;
+          }
+        ]
+        ++ [
+          {
+            output = "Virtual-1";
+            mode = "preferred";
+            position = "auto";
+            scale = virtualOutputScale;
+          }
+          {
+            output = "Virtual-2";
+            mode = "preferred";
+            position = "auto";
+            scale = virtualOutputScale;
+          }
+          {
+            output = "Virtual-3";
+            mode = "preferred";
+            position = "auto";
+            scale = virtualOutputScale;
+          }
+          {
+            output = "";
+            mode = "preferred";
+            position = "auto";
+            scale = "auto";
+          }
+        ];
 
       # 10 persistent workspaces per monitor on the workstation (1–10 on
-      # DP-1, 11–20 on DP-2). Other hosts retain their existing workspaces.
+      # dp1, 11–20 on dp2, 21–30 on dp3). Other hosts retain their existing workspaces.
       workspace_rule = workspaceRules;
 
       # Startup applications (others handled by systemd user services).
