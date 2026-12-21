@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -251,5 +253,74 @@ func TestResolvePiExtTestArg(t *testing.T) {
 	}
 	if got := resolvePiExtTestArg("--test-name-pattern=foo", root); got != "--test-name-pattern=foo" {
 		t.Fatalf("flag: got %q", got)
+	}
+}
+
+func TestCheckSearxEndpoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		wantErr    string
+		wantStdout string
+	}{
+		{
+			name:       "healthy",
+			status:     http.StatusOK,
+			body:       `{"results":[{"engine":"google cse","url":"https://nixos.org/"},{"engine":"bing","url":"https://wiki.nixos.org/"}],"unresponsive_engines":[]}`,
+			wantStdout: "searx ok: 2 results from [bing, google cse]",
+		},
+		{
+			name:    "empty results",
+			status:  http.StatusOK,
+			body:    `{"results":[],"unresponsive_engines":[]}`,
+			wantErr: "returned 0 results",
+		},
+		{
+			name:    "malformed url",
+			status:  http.StatusOK,
+			body:    `{"results":[{"engine":"brave","url":"http:///go/v1/abc"}],"unresponsive_engines":[]}`,
+			wantErr: "malformed result URL",
+		},
+		{
+			name:    "unresponsive engine",
+			status:  http.StatusOK,
+			body:    `{"results":[{"engine":"google cse","url":"https://nixos.org/"}],"unresponsive_engines":[["duckduckgo","CAPTCHA"]]}`,
+			wantErr: "unresponsive engine(s): duckduckgo: CAPTCHA",
+		},
+		{
+			name:    "http 500",
+			status:  http.StatusInternalServerError,
+			body:    "internal error",
+			wantErr: "HTTP 500",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/search" || r.URL.Query().Get("format") != "json" {
+					t.Errorf("unexpected request: %s", r.URL.String())
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			var stdout bytes.Buffer
+			err := checkSearxEndpoint(srv.Client(), srv.URL, &stdout)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got err=%v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.Contains(stdout.String(), tc.wantStdout) {
+				t.Fatalf("got stdout=%q, want substring %q", stdout.String(), tc.wantStdout)
+			}
+		})
 	}
 }

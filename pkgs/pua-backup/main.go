@@ -25,14 +25,16 @@ func run(dir string, timeout time.Duration, prog string, args ...string) error {
 }
 
 func snapshot(dir string) (err error) {
-	if err = run("/", 10*time.Second, "systemctl", "freeze", "pua.service"); err != nil {
-		return
-	}
-	defer func() {
-		if e := run("/", 10*time.Second, "systemctl", "thaw", "pua.service"); e != nil {
-			err = e
+	if run("/", 5*time.Second, "systemctl", "is-active", "--quiet", "pua.service") == nil {
+		if err = run("/", 10*time.Second, "systemctl", "freeze", "pua.service"); err != nil {
+			return
 		}
-	}()
+		defer func() {
+			if e := run("/", 10*time.Second, "systemctl", "thaw", "pua.service"); e != nil {
+				err = e
+			}
+		}()
+	}
 	files := []string{"-a", "--reflink=auto", "matrix", "archive.db"}
 	for _, extra := range []string{"archive.db-shm", "archive.db-wal", "archive.db-journal"} {
 		if _, e := os.Lstat(filepath.Join(state, extra)); e == nil {

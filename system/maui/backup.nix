@@ -76,6 +76,7 @@ let
       pkgs.jq
       pkgs.rclone
       pkgs.restic
+      pkgs.util-linux
     ];
     text = builtins.readFile ./backup-maint.sh;
   };
@@ -148,12 +149,16 @@ in
     environment.RESTIC_CACHE_DIR = "/var/cache/maui-backup";
     after = [
       "network-online.target"
+      "time-sync.target"
       "data.mount"
       "vaultwarden.service"
       (if config.services.faragao-palpo.publish then "palpo.service" else "continuwuity.service")
       "grafana.service"
     ];
-    wants = [ "network-online.target" ];
+    wants = [
+      "network-online.target"
+      "time-sync.target"
+    ];
     requires = [ "data.mount" ];
     serviceConfig = {
       Type = "oneshot";
@@ -186,9 +191,13 @@ in
     environment.RESTIC_CACHE_DIR = "/var/cache/maui-backup";
     after = [
       "network-online.target"
+      "time-sync.target"
       "data.mount"
     ];
-    wants = [ "network-online.target" ];
+    wants = [
+      "network-online.target"
+      "time-sync.target"
+    ];
     serviceConfig = {
       Type = "oneshot";
       Restart = "no";

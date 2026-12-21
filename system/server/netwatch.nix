@@ -292,8 +292,14 @@ in
 
     systemd.services.netwatch = {
       description = "faragao.net Firewall Advisory, Notification, and Heartbeat Daemon";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
+      after = [
+        "network-online.target"
+        "time-sync.target"
+      ];
+      wants = [
+        "network-online.target"
+        "time-sync.target"
+      ];
       wantedBy = [ "multi-user.target" ];
 
       environment = {
@@ -343,8 +349,14 @@ in
 
     systemd.services."netwatch-unit-alert@" = {
       description = "Send direct SMTP alert when systemd unit %i fails on tala";
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
+      after = [
+        "network-online.target"
+        "time-sync.target"
+      ];
+      wants = [
+        "network-online.target"
+        "time-sync.target"
+      ];
       serviceConfig = {
         Type = "oneshot";
         User = "netwatch";

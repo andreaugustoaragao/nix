@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -234,6 +236,7 @@ Subcommands:
   fast                    Verify no untracked flake files, then run checks.<system>.fast
   pi-ext [test-files...]  Run checks.<system>.pi-extensions, or run node --test on specific files
   build <attr>            Run nix build --no-link .#<attr> (expands <system> placeholder)
+  searx [endpoint]        Smoke-test local SearXNG JSON API (results, URLs, unresponsive engines)
 
 Flags:
   --system <sys>          Override detected Nix system (e.g. aarch64-linux, x86_64-linux)
@@ -321,6 +324,9 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 
 	case "pr-merge":
 		return runPrMergeSubcmd(subargs, r)
+
+	case "searx":
+		return runSearxSubcmd(subargs, stdout)
 
 	default:
 		return fmt.Errorf("unknown subcommand: %s", subcmd)
@@ -469,6 +475,107 @@ func runPrMergeSubcmd(subargs []string, r cmdRunner) error {
 	}
 	mergeArgs = append(mergeArgs, "--merge", "--delete-branch", "--match-head-commit", view.HeadRefOid)
 	return r.RunStreaming("gh", mergeArgs, nil)
+}
+
+const defaultSearxEndpoint = "http://127.0.0.1:18888"
+
+type searxSearchResponse struct {
+	Results []struct {
+		Engine string `json:"engine"`
+		URL    string `json:"url"`
+	} `json:"results"`
+	UnresponsiveEngines [][]string `json:"unresponsive_engines"`
+}
+
+func isValidSearxURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func checkSearxEndpoint(client *http.Client, endpoint string, stdout io.Writer) error {
+	base := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	if base == "" {
+		return errors.New("searx endpoint must not be empty")
+	}
+	reqURL := base + "/search?q=nixos&format=json"
+	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+	if err != nil {
+		return fmt.Errorf("build searx request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("searx request failed (%s): %w", reqURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("searx returned HTTP %d from %s: %s", resp.StatusCode, reqURL, strings.TrimSpace(string(body)))
+	}
+
+	var payload searxSearchResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&payload); err != nil {
+		return fmt.Errorf("decode searx JSON from %s: %w", reqURL, err)
+	}
+
+	if len(payload.Results) == 0 {
+		return fmt.Errorf("searx returned 0 results from %s", reqURL)
+	}
+
+	var badURLs []string
+	engineSet := map[string]struct{}{}
+	for _, res := range payload.Results {
+		if res.Engine != "" {
+			engineSet[res.Engine] = struct{}{}
+		}
+		if !isValidSearxURL(res.URL) {
+			badURLs = append(badURLs, fmt.Sprintf("%s:%q", res.Engine, res.URL))
+		}
+	}
+	if len(badURLs) > 0 {
+		sample := badURLs
+		if len(sample) > 3 {
+			sample = sample[:3]
+		}
+		return fmt.Errorf("searx returned %d malformed result URL(s) (e.g. %s)", len(badURLs), strings.Join(sample, ", "))
+	}
+
+	if len(payload.UnresponsiveEngines) > 0 {
+		var failed []string
+		for _, entry := range payload.UnresponsiveEngines {
+			failed = append(failed, strings.Join(entry, ": "))
+		}
+		return fmt.Errorf("searx reported %d unresponsive engine(s): %s", len(failed), strings.Join(failed, "; "))
+	}
+
+	engines := make([]string, 0, len(engineSet))
+	for eng := range engineSet {
+		engines = append(engines, eng)
+	}
+	sort.Strings(engines)
+	fmt.Fprintf(stdout, "searx ok: %d results from [%s] (%s)\n", len(payload.Results), strings.Join(engines, ", "), base)
+	return nil
+}
+
+func runSearxSubcmd(subargs []string, stdout io.Writer) error {
+	if len(subargs) > 1 {
+		return fmt.Errorf("searx takes at most one [endpoint] argument, got %v", subargs)
+	}
+	endpoint := ""
+	if len(subargs) == 1 {
+		endpoint = subargs[0]
+	} else if env := strings.TrimSpace(os.Getenv("SEARXNG_ENDPOINT")); env != "" {
+		endpoint = env
+	} else {
+		endpoint = defaultSearxEndpoint
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	return checkSearxEndpoint(client, endpoint, stdout)
 }
 
 func main() {

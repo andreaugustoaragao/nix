@@ -35,4 +35,10 @@
   };
   services.faragao-authentik.enable = lib.mkIf (hostName == "tala") true;
   services.faragao-logging.enable = lib.mkIf (hostName == "tala") true;
+
+  systemd.services.systemd-time-wait-sync = lib.mkIf (hostName == "tala") {
+    enable = true;
+    serviceConfig.TimeoutStartSec = "45s";
+  };
+  networking.interfaces.enp1s0.wakeOnLan.enable = lib.mkIf (hostName == "tala") true;
 }

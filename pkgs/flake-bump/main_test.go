@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -469,5 +471,147 @@ func TestBumpSingleFulcrumInputWarnsOnDrift(t *testing.T) {
 	if !strings.Contains(stderr.String(), "warning: fulcrum-src (222222222222) and fulcrum-workstation-src (111111111111) differ") ||
 		!strings.Contains(stderr.String(), "flake-bump fulcrum") {
 		t.Fatalf("expected fulcrum drift warning on stderr, got:\n%s", stderr.String())
+	}
+}
+
+func TestParseFodGotHash(t *testing.T) {
+	sample := `error: hash mismatch in fixed-output derivation '/nix/store/xxx-fulcrum-node-modules-fod-1.drv':
+         specified: sha256-SG41siarflYWvrbCmvZ7JXEqPTm2ehZvLEN5ssAjDu8=
+            got:    sha256-J0hWgGr3BZxJ0XGR/N/C2OLNBoq+nRG6FlsVjjTPrus=
+`
+	got, ok := parseFodGotHash(sample)
+	if !ok || got != "sha256-J0hWgGr3BZxJ0XGR/N/C2OLNBoq+nRG6FlsVjjTPrus=" {
+		t.Fatalf("parseFodGotHash = (%q, %v), want hash", got, ok)
+	}
+	if _, ok := parseFodGotHash("error: builder failed with exit code 1"); ok {
+		t.Fatal("expected non-mismatch error to return false")
+	}
+}
+
+func TestBumpFulcrumRefreshesBothFodHashes(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	writeFile(t, filepath.Join(cloneDir, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "1111111111111111"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "1111111111111111"}}
+  },
+  "version": 7
+}
+`)
+	if err := os.MkdirAll(filepath.Join(cloneDir, "pkgs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(cloneDir, "pkgs", "fulcrum-node-modules-hash.json"), `{
+  "aarch64-linux": "sha256-oldA=",
+  "x86_64-linux": "sha256-oldX="
+}
+`)
+	mustGit(t, cloneDir, "add", "flake.lock", "pkgs/fulcrum-node-modules-hash.json")
+	mustGit(t, cloneDir, "commit", "-m", "pin fulcrum inputs and hashes")
+
+	var stdout, stderr bytes.Buffer
+	err := runWithDeps([]string{"fulcrum", "-repo", cloneDir}, bumpDeps{
+		hostSystem: "x86_64-linux",
+		updateFlake: func(repo string, _ []string) error {
+			writeFile(t, filepath.Join(repo, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "2222222222222222"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "2222222222222222"}}
+  },
+  "version": 7
+}
+`)
+			return nil
+		},
+		probeFodHash: func(_ string, attr string) (string, error) {
+			switch attr {
+			case "packages.x86_64-linux.fulcrum-node-modules":
+				return "sha256-newX=", nil
+			case "packages.aarch64-linux.fulcrum-node-modules":
+				return "sha256-newA=", nil
+			default:
+				return "", fmt.Errorf("unexpected attr %s", attr)
+			}
+		},
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("flake-bump fulcrum failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cloneDir, "pkgs", "fulcrum-node-modules-hash.json"))
+	if err != nil {
+		t.Fatalf("read hash file: %v", err)
+	}
+	want := "{\n  \"aarch64-linux\": \"sha256-newA=\",\n  \"x86_64-linux\": \"sha256-newX=\"\n}\n"
+	if string(raw) != want {
+		t.Fatalf("unexpected hash file:\ngot:\n%s\nwant:\n%s", string(raw), want)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr:\n%s", stderr.String())
+	}
+}
+
+func TestBumpFulcrumMirrorsPeerHashWhenUnavailable(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	writeFile(t, filepath.Join(cloneDir, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "1111111111111111"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "1111111111111111"}}
+  },
+  "version": 7
+}
+`)
+	if err := os.MkdirAll(filepath.Join(cloneDir, "pkgs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(cloneDir, "pkgs", "fulcrum-node-modules-hash.json"), `{
+  "aarch64-linux": "sha256-old=",
+  "x86_64-linux": "sha256-old="
+}
+`)
+	mustGit(t, cloneDir, "add", "flake.lock", "pkgs/fulcrum-node-modules-hash.json")
+	mustGit(t, cloneDir, "commit", "-m", "pin fulcrum inputs and hashes")
+
+	var stdout, stderr bytes.Buffer
+	err := runWithDeps([]string{"fulcrum", "-repo", cloneDir}, bumpDeps{
+		hostSystem: "x86_64-linux",
+		updateFlake: func(repo string, _ []string) error {
+			writeFile(t, filepath.Join(repo, "flake.lock"), `{
+  "nodes": {
+    "root": {},
+    "fulcrum-src": {"locked": {"rev": "2222222222222222"}},
+    "fulcrum-workstation-src": {"locked": {"rev": "2222222222222222"}}
+  },
+  "version": 7
+}
+`)
+			return nil
+		},
+		probeFodHash: func(_ string, attr string) (string, error) {
+			switch attr {
+			case "packages.x86_64-linux.fulcrum-node-modules":
+				return "sha256-new=", nil
+			case "packages.aarch64-linux.fulcrum-node-modules":
+				return "", errors.New("no remote builder for aarch64-linux")
+			default:
+				return "", fmt.Errorf("unexpected attr %s", attr)
+			}
+		},
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("flake-bump fulcrum failed: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cloneDir, "pkgs", "fulcrum-node-modules-hash.json"))
+	if err != nil {
+		t.Fatalf("read hash file: %v", err)
+	}
+	want := "{\n  \"aarch64-linux\": \"sha256-new=\",\n  \"x86_64-linux\": \"sha256-new=\"\n}\n"
+	if string(raw) != want {
+		t.Fatalf("unexpected hash file:\ngot:\n%s\nwant:\n%s", string(raw), want)
+	}
+	if !strings.Contains(stderr.String(), "mirrored fulcrum-node-modules hash to aarch64-linux") {
+		t.Fatalf("expected mirror note on stderr, got:\n%s", stderr.String())
 	}
 }
