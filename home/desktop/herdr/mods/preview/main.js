@@ -1,5 +1,4 @@
 import { View, div } from "gpui-kit";
-import * as gpuiBase from "gpui-base";
 import { h_flex, v_flex, Slider, SliderState, SliderTrack, SliderIndicator, SliderThumb } from "gpui-base";
 import { agents, terminals, panes, focused, props, home, appHome, theme, exec, shared, readTextFile, writeTextFile, nextCommand, window } from "herdr";
 import Reader from "./reader.js";
@@ -18,9 +17,6 @@ export default class Preview extends View {
     this.session = null;
     this.reply = -1;
     this.follow = true;
-    this.outlineScroll = gpuiBase.ScrollHandle?.new?.() ?? null;
-    this.outlineFollow = true;
-    this.outlineKey = "";
     this.replySlider = SliderState.new({ min: 0, max: 1, step: 0.001, value: 1 });
     this.replySlider.on("change", (value, cx) => {
       if (this.replies.length < 2) return;
@@ -54,7 +50,7 @@ export default class Preview extends View {
       cx.timer.every(1000, cx => this.pollOpen(cx));
     }
     cx.timer.every(1500, cx => {
-      if (this.source === "agent" || this.source === "outline") this.refreshAgent(cx);
+      if (this.source === "agent") this.refreshAgent(cx);
     });
   }
 
@@ -72,8 +68,6 @@ export default class Preview extends View {
     this.session = null;
     this.reply = -1;
     this.follow = true;
-    this.outlineFollow = true;
-    this.outlineKey = "";
     this.error = "";
     this.loading = false;
     this.nextRead = 0;
@@ -93,7 +87,7 @@ export default class Preview extends View {
     cx.spawn(async cx => {
       try {
         const result = await exec("node", [appHome() + "/mods/preview/lib/read-agent.mjs", address]);
-        if (generation !== this.generation || (this.source !== "agent" && this.source !== "outline")) return;
+        if (generation !== this.generation || this.source !== "agent") return;
         if (result.code !== 0) throw new Error(result.stderr || "Could not read this agent.");
         const data = JSON.parse(result.stdout);
         const previous = this.replies[this.reply]?.id;
@@ -218,18 +212,16 @@ export default class Preview extends View {
       this.pendingFocus = false;
       this.handle.focus();
     }
-    if (this.source === "agent" || this.source === "outline") this.refreshAgent(cx);
+    if (this.source === "agent") this.refreshAgent(cx);
     const t = theme();
     const button = (id, text, action, active = false) => div().id("preview-" + id).px(10).py(6).rounded(6)
       .cursor_pointer().text_size(12).bg(active ? t.selected : t.raised).text_color(active ? t.accent : t.foreground)
       .hover(s => s.bg(t.hover)).on_click(action).child(text);
     const source = this.source === "agent";
-    const isOutline = this.source === "outline";
     const reader = source ? this.agentReader : this.fileReader;
     const filename = this.fileReader.file.split(/[\\/]/).pop();
     let piBrief = null;
-    let piOutline = null;
-    if ((source || isOutline) && this.agent?.address) {
+    if (source && this.agent?.address) {
       const term = terminals().find((item) => item.address === this.agent.address);
       const rawBrief = term?.labels?.["pi.brief"];
       if (rawBrief) {
@@ -238,24 +230,6 @@ export default class Preview extends View {
           if (parsed && typeof parsed === "object") piBrief = parsed;
         } catch {}
       }
-      const rawOutline = term?.labels?.["pi.outline"];
-      if (rawOutline) {
-        try {
-          const parsed = JSON.parse(rawOutline);
-          if (parsed && typeof parsed === "object" && Array.isArray(parsed.turns)) piOutline = parsed;
-        } catch {}
-      }
-    }
-    const outlineTurns = Array.isArray(piOutline?.turns) ? piOutline.turns : [];
-    const outlineCount = Number(piOutline?.count ?? outlineTurns.length);
-    const maxOutlineDurMs = Math.max(
-      1000,
-      ...outlineTurns.map((turn) => Number(turn?.durMs ?? 0) || 0),
-    );
-    const nextOutlineKey = `${this.agent?.address ?? ""}|${outlineCount}|${outlineTurns[outlineTurns.length - 1]?.id ?? ""}`;
-    if (isOutline && this.outlineScroll && outlineTurns.length > 0 && this.outlineFollow && nextOutlineKey !== this.outlineKey) {
-      this.outlineKey = nextOutlineKey;
-      this.outlineScroll.scroll_to_item(outlineTurns.length - 1);
     }
     const briefCompleted = Array.isArray(piBrief?.completed) ? piBrief.completed : [];
     const briefDone = Number(piBrief?.doneCount ?? briefCompleted.length);
@@ -271,23 +245,12 @@ export default class Preview extends View {
       .on_drop((event, cx) => { if (event.paths?.length) this.openFile(event.paths[0], null, cx); })
       .child(h_flex().px(12).py(10).gap(6).items_center()
         .child(button("agent", "Agent", (_e, cx) => { this.source = "agent"; this.nextRead = 0; cx.notify(); }, source))
-        .when(Boolean(piOutline), el => el.child(
-          button("outline", `Outline (${outlineCount})`, (_e, cx) => {
-            this.source = "outline";
-            this.outlineFollow = true;
-            this.outlineKey = "";
-            cx.notify();
-          }, isOutline),
-        ))
-        .child(button("file", "File", (_e, cx) => { this.source = "file"; this.generation++; this.loading = false; cx.notify(); }, !source && !isOutline))
-        .when(isOutline && Boolean(piOutline?.timing), el => el.child(
-          div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.muted).child(piOutline.timing),
-        ))
-        .when(!source && !isOutline, el => el.child(div().id("preview-filename").flex_1().min_w(0).ml(4).truncate()
+        .child(button("file", "File", (_e, cx) => { this.source = "file"; this.generation++; this.loading = false; cx.notify(); }, !source))
+        .when(!source, el => el.child(div().id("preview-filename").flex_1().min_w(0).ml(4).truncate()
           .text_size(12).text_color(t.muted)
           .tooltip(this.fileReader.machine ? this.fileReader.machine + ":" + this.fileReader.file : this.fileReader.file)
           .child(filename || "No file selected")))
-        .when(!source && !isOutline && Boolean(this.fileReader.file) && !this.fileReader.machine, el => el.child(
+        .when(!source && Boolean(this.fileReader.file) && !this.fileReader.machine, el => el.child(
           button("open", "Open", (_e, cx) => { cx.stop_propagation(); this.openExternal(cx); })
             .flex_none()
             .tooltip("Open in default application (xdg-open)")))
@@ -352,63 +315,7 @@ export default class Preview extends View {
             .when(!this.questionExpanded, text => text.overflow_hidden())
             .child(this.questionExpanded ? this.question : this.question.replace(/\s+/g, " ")))))
       .when(source && Boolean(this.error), el => el.child(div().p(14).text_size(12).text_color(t.blocked).child(this.error)))
-      .child(isOutline
-        ? outlineTurns.length === 0
-          ? v_flex().flex_1().p(24).gap(8)
-            .child(div().text_size(14).font_semibold().child("No outline for this session yet"))
-            .child(div().text_size(12).text_color(t.muted).child("Run /reload or send a prompt in a Pi session to populate its outline."))
-          : v_flex().id("preview-outline-list").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(12).pb(12).gap(8)
-            .when(Boolean(this.outlineScroll), el => el.track_scroll(this.outlineScroll))
-            .on_scroll_wheel((e) => {
-              if ((e.delta?.y ?? 0) > 0) this.outlineFollow = false;
-            })
-          .children(outlineTurns.map((turn, idx) => {
-            const durMs = Number(turn.durMs ?? 0) || 0;
-            const ratio = durMs > 0 ? Math.max(0.05, Math.min(1, durMs / maxOutlineDurMs)) : 0;
-            const fillGrow = Math.max(1, Math.round(ratio * 100));
-            const restGrow = Math.max(0, 100 - fillGrow);
-            return v_flex().id(`preview-outline-wrap-${idx}`).flex_none().min_w(0).gap(6)
-              .when(Boolean(turn.gap), w => w.child(
-                h_flex().gap(8).items_center().px(4)
-                  .child(div().flex_1().h(1).bg(t.border))
-                  .child(div().flex_none().text_size(9.5).text_color(t.dim).child(`${turn.gap} later`))
-                  .child(div().flex_1().h(1).bg(t.border)),
-              ))
-              .child(
-                v_flex().id(`preview-outline-card-${idx}`).flex_none().min_w(0).px(10).py(8).gap(4)
-                  .rounded(8).bg(t.raised).border_1().border_color(turn.err ? (t.blocked ?? t.border) : t.border)
-                  .cursor_pointer().hover(s => s.bg(t.hover))
-                  .on_click((_e, cx) => {
-                    this.source = "agent";
-                    const target = Number(turn.i) - 1;
-                    if (Number.isFinite(target) && target >= 0 && target < this.replies.length) {
-                      this.selectReply(target, cx);
-                    } else {
-                      cx.notify();
-                    }
-                  })
-                  .child(h_flex().gap(7).items_center().min_w(0)
-                    .child(div().flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.accent).text_size(10).font_semibold().text_color(t.surface).child(String(turn.i ?? idx + 1)))
-                    .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(turn.topic || `Turn ${turn.i ?? idx + 1}`))
-                    .when(Boolean(turn.tools), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.tools}t`)))
-                    .when(Boolean(turn.files), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.files}f`)))
-                    .when(Boolean(turn.dur), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.accent).child(turn.dur)))
-                    .when(Boolean(turn.cost || turn.tok || turn.cache), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.done ?? t.muted).child([turn.tok, turn.cache, turn.cost].filter(Boolean).join(" · "))))
-                    .when(Boolean(turn.time), row => row.child(div().flex_none().text_size(9.5).text_color(t.dim).child(turn.time)))
-                    .when(Boolean(turn.err), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.blocked ?? t.foreground).child("err"))))
-                  .when(ratio > 0, card => card.child(
-                    h_flex().w_full().h(3).rounded(2).bg(t.surface).overflow_hidden()
-                      .child(div().h_full().rounded(2).bg(turn.err ? (t.blocked ?? t.accent) : t.accent).flex_grow(fillGrow))
-                      .when(restGrow > 0, bar => bar.child(div().h_full().flex_grow(restGrow))),
-                  ))
-                  .when(Array.isArray(turn.bullets) && turn.bullets.length > 0, card => card.child(
-                    v_flex().gap(2).pl(4).children(turn.bullets.map((b) =>
-                      div().text_size(11).text_color(t.muted).child(`• ${b}`),
-                    )),
-                  )),
-              );
-          }))
-        : source && reader.text === null
+      .child(source && reader.text === null
         ? v_flex().flex_1().p(24).gap(10)
           .child(div().text_size(16).font_semibold().child(this.agent ? "Waiting for assistant output" : "Select an agent"))
           .child(div().text_size(12).text_color(t.muted).child("Markdown and Mermaid from the selected agent appear here. Use the reply slider to browse earlier output."))
