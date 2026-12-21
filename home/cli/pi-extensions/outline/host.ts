@@ -366,6 +366,8 @@ export function renderOutlineHtml(
   }
 
   function renderPayload(payload) {
+    const nearBottom = (window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 80);
+    const prevCount = current.count;
     current = payload;
     const openIds = new Set(
       [...list.querySelectorAll(".card")]
@@ -399,7 +401,11 @@ export function renderOutlineHtml(
     }).join('');
     applyCompact();
     applyFilter();
+    if (nearBottom && !filter.value.trim() && payload.count >= prevCount) {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+    }
   }
+  window.scrollTo({ top: document.documentElement.scrollHeight });
 
   filter.addEventListener("input", applyFilter);
   toggle.addEventListener("click", () => { compact = !compact; applyCompact(); });

@@ -66,6 +66,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 	focused = false;
 	private selectedIndex = 0;
 	private scrollOffset = 0;
+	private lastItemCount = 0;
 	private detailMode = false;
 	private compact = false;
 	private filterMode = false;
@@ -86,6 +87,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		this.getData = getData;
 		this.cb = cb;
 		const items = getData().items;
+		this.lastItemCount = items.length;
 		this.selectedIndex = Math.max(0, items.length - 1);
 	}
 
@@ -97,8 +99,13 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		if (list.length === 0) {
 			this.selectedIndex = 0;
 			this.scrollOffset = 0;
+			this.lastItemCount = 0;
 			return;
 		}
+		if (!this.filterQuery && list.length > this.lastItemCount && this.selectedIndex >= Math.max(0, this.lastItemCount - 1)) {
+			this.selectedIndex = list.length - 1;
+		}
+		this.lastItemCount = list.length;
 		this.selectedIndex = Math.max(0, Math.min(list.length - 1, this.selectedIndex));
 	}
 

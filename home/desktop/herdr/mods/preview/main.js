@@ -1,4 +1,5 @@
 import { View, div } from "gpui-kit";
+import * as gpuiBase from "gpui-base";
 import { h_flex, v_flex, Slider, SliderState, SliderTrack, SliderIndicator, SliderThumb } from "gpui-base";
 import { agents, terminals, panes, focused, props, home, appHome, theme, exec, shared, readTextFile, writeTextFile, nextCommand, window } from "herdr";
 import Reader from "./reader.js";
@@ -17,6 +18,9 @@ export default class Preview extends View {
     this.session = null;
     this.reply = -1;
     this.follow = true;
+    this.outlineScroll = gpuiBase.ScrollHandle?.new?.() ?? null;
+    this.outlineFollow = true;
+    this.outlineKey = "";
     this.replySlider = SliderState.new({ min: 0, max: 1, step: 0.001, value: 1 });
     this.replySlider.on("change", (value, cx) => {
       if (this.replies.length < 2) return;
@@ -68,6 +72,8 @@ export default class Preview extends View {
     this.session = null;
     this.reply = -1;
     this.follow = true;
+    this.outlineFollow = true;
+    this.outlineKey = "";
     this.error = "";
     this.loading = false;
     this.nextRead = 0;
@@ -242,6 +248,11 @@ export default class Preview extends View {
     }
     const outlineTurns = Array.isArray(piOutline?.turns) ? piOutline.turns : [];
     const outlineCount = Number(piOutline?.count ?? outlineTurns.length);
+    const nextOutlineKey = `${this.agent?.address ?? ""}|${outlineCount}|${outlineTurns[outlineTurns.length - 1]?.id ?? ""}`;
+    if (isOutline && this.outlineScroll && outlineTurns.length > 0 && this.outlineFollow && nextOutlineKey !== this.outlineKey) {
+      this.outlineKey = nextOutlineKey;
+      this.outlineScroll.scroll_to_item(outlineTurns.length - 1);
+    }
     const briefCompleted = Array.isArray(piBrief?.completed) ? piBrief.completed : [];
     const briefDone = Number(piBrief?.doneCount ?? briefCompleted.length);
     return v_flex().id("herdr-preview").size_full().min_w(0).min_h(0)
@@ -257,7 +268,12 @@ export default class Preview extends View {
       .child(h_flex().px(12).py(10).gap(6).items_center()
         .child(button("agent", "Agent", (_e, cx) => { this.source = "agent"; this.nextRead = 0; cx.notify(); }, source))
         .when(Boolean(piOutline), el => el.child(
-          button("outline", `Outline (${outlineCount})`, (_e, cx) => { this.source = "outline"; cx.notify(); }, isOutline),
+          button("outline", `Outline (${outlineCount})`, (_e, cx) => {
+            this.source = "outline";
+            this.outlineFollow = true;
+            this.outlineKey = "";
+            cx.notify();
+          }, isOutline),
         ))
         .child(button("file", "File", (_e, cx) => { this.source = "file"; this.generation++; this.loading = false; cx.notify(); }, !source && !isOutline))
         .when(!source && !isOutline, el => el.child(div().id("preview-filename").flex_1().min_w(0).ml(4).truncate()
@@ -334,7 +350,11 @@ export default class Preview extends View {
           ? v_flex().flex_1().p(24).gap(8)
             .child(div().text_size(14).font_semibold().child("No outline for this session yet"))
             .child(div().text_size(12).text_color(t.muted).child("Run /reload or send a prompt in a Pi session to populate its outline."))
-          : v_flex().id("preview-outline-list").flex_1().min_w(0).min_h(0).overflow_scroll().px(12).pb(12).gap(8)
+          : v_flex().id("preview-outline-list").flex_1().min_w(0).min_h(0).overflow_y_scrollbar().px(12).pb(12).gap(8)
+            .when(Boolean(this.outlineScroll), el => el.track_scroll(this.outlineScroll))
+            .on_scroll_wheel((e) => {
+              if ((e.delta?.y ?? 0) > 0) this.outlineFollow = false;
+            })
           .children(outlineTurns.map((turn, idx) =>
             v_flex().id(`preview-outline-card-${idx}`).flex_none().min_w(0).px(10).py(8).gap(4)
               .rounded(8).bg(t.raised).border_1().border_color(turn.err ? (t.blocked ?? t.border) : t.border)
