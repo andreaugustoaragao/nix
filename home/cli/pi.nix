@@ -616,7 +616,8 @@ let
     cp -r ${./pi-extensions/work-plan} "$out/work-plan"
     cp -r ${./pi-extensions/next-step} "$out/next-step"
     cp -r ${./pi-extensions/session-brief} "$out/session-brief"
-    chmod -R u+w "$out/orchestrator" "$out/subagent" "$out/usage-footer" "$out/work-plan" "$out/next-step" "$out/session-brief"
+    cp -r ${./pi-extensions/outline} "$out/outline"
+    chmod -R u+w "$out/orchestrator" "$out/subagent" "$out/usage-footer" "$out/work-plan" "$out/next-step" "$out/session-brief" "$out/outline"
     mkdir -p "$out/usage-footer/fonts"
     ln -s "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode/FiraCodeNerdFont-Regular.ttf" "$out/usage-footer/fonts/regular.ttf"
     ln -s "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode/FiraCodeNerdFont-Medium.ttf" "$out/usage-footer/fonts/medium.ttf"
@@ -730,6 +731,7 @@ let
     home.file.".pi/agent/extensions/work-plan".source = "${piManagedExtensions}/work-plan";
     home.file.".pi/agent/extensions/next-step".source = "${piManagedExtensions}/next-step";
     home.file.".pi/agent/extensions/session-brief".source = "${piManagedExtensions}/session-brief";
+    home.file.".pi/agent/extensions/outline".source = "${piManagedExtensions}/outline";
     home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
     home.file.".pi/agent/extensions/subagent".source = "${piManagedExtensions}/subagent";
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {

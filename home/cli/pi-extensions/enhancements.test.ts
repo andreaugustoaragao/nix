@@ -1,26 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
-
-const modules = process.env.PI_EXTENSION_NODE_MODULES;
-if (!modules) {
-	throw new Error("PI_EXTENSION_NODE_MODULES must point to the pinned Pi node_modules");
-}
-registerHooks({
-	resolve(specifier, context, next) {
-		try {
-			return next(specifier, context);
-		} catch (error) {
-			if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) throw error;
-			return next(specifier, { ...context, parentURL: pathToFileURL(join(modules, "..", "package.json")).href });
-		}
-	},
-});
+import "./lib/test-setup.ts";
 
 const askUser = await import("./ask-user.ts");
 const btw = await import("./btw.ts");

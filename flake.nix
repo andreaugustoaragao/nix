@@ -1262,6 +1262,7 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/work-plan/work-plan.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/next-step/next-step.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/session-brief/session-brief.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/outline/outline.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/minimal-ui.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/enhancements.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/orchestrator/orchestrator.test.ts

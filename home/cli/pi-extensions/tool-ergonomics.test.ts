@@ -1,35 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ToolResultEvent } from "@earendil-works/pi-coding-agent";
-
-const modules = process.env.PI_EXTENSION_NODE_MODULES;
-if (!modules) {
-	throw new Error("PI_EXTENSION_NODE_MODULES must point to the pinned Pi node_modules");
-}
-
-registerHooks({
-	resolve(specifier, context, next) {
-		try {
-			return next(specifier, context);
-		} catch (error) {
-			if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) {
-				throw error;
-			}
-			if (specifier.includes("/dist/")) {
-				return next(pathToFileURL(join(modules, specifier)).href, context);
-			}
-			return next(specifier, {
-				...context,
-				parentURL: pathToFileURL(join(modules, "..", "package.json")).href,
-			});
-		}
-	},
-});
+import "./lib/test-setup.ts";
 
 const {
 	default: toolErgonomics,

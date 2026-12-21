@@ -15,6 +15,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 | `/safety-net [on\|off\|status]` | `safety-net.ts` | Toggle confirmation gate for destructive bash commands and sensitive secret file reads (fail-closed in headless/subagent runs). |
 | `/suggest [text\|clear\|model <provider/id\|auto\|off>]` | `next-step` | Inspect, override, or disable OMP-style composer predictions (`Tab`/`Right` accepts suffix; `Tab` cycles up to 4 alternatives). |
 | `/brief [refresh\|show\|hide\|title <text>\|model <spec>\|status]`, `Alt+S` | `session-brief` | Compact dimmed 2-line session topic, completed milestone count, summary, and idle-age attention cue above the editor; `Alt+S` opens the full brief overlay. |
+| `/outline [refresh\|model <spec>\|status]`, `Alt+O` | `outline` | Markdown-viewer-style conversation outline navigator overlay with numbered turn topics, compressed bullets, live `/` filtering, compact toggle (`c`), detail reader (`Enter` or wide split-pane), and tree jump (`g`). |
 | `/subagents`, `Alt+A` | `subagent` | Open the subagent inspector to view tool timelines or cancel background runs. |
 | `/race` | `race` | Toggle Nexo-RACE context masking mode (see `docs/pi-race-mode.md`). |
 | `Ctrl+O` | `minimal-ui.ts` | Expand/collapse semantic tool bullets into full native tool detail frames (in fullscreen Pi, click a bullet directly). |
@@ -25,6 +26,8 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 - `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `pi/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-helium` executor). Mid-run switches to `pi/orchestrator` defer activation until the next prompt; handoffs with deterministic verification checks or small/mechanical edits default to `skipReview: true`.
 - `PI_NEXT_STEP_MODEL` — override prediction model for `next-step` (`provider/id`, `session`, `fast`, or `off`; defaults to the active session model, unwrapping virtual models like `pi/orchestrator`).
 - `PI_SESSION_BRIEF_MODEL` — override summarizer model for `session-brief` (`provider/id`, `auto`, `fast`, `session`, or `off`; defaults to fastest available model).
+- `PI_OUTLINE_MODEL` — override summarizer model for `outline` (`provider/id`, `auto`, `fast`, `session`, or `off`; defaults to fastest available model).
+- `PI_OUTLINE_DISABLE=1` — disable loading the `outline` extension.
 - `PI_SESSION_BRIEF_HERDR=0` — disable `hc label` (`pi.topic`, `pi.state`, `pi.brief`) sync in `session-brief` when running inside `herdr-core`.
 - `PI_OSC26=1` — opt-in emission of OSC 26 (Terminal Agent Protocol v1) metadata (`SessionTitle`, `Status`, `Detail`, `TaskProgress`, `TaskList`) from `session-brief`.
 - `work-plan`, `subagent`, and `session-brief` also emit OSC 7501 child records (`id=plan`, `id=sub/<id>`, `id=brief`) when running inside Herdr Core (`HC_TERMINAL_ID`), Rex (`REX_BLOCK` / `TERM_PROGRAM=rex`), or `PI_PROGRAM_STATUS=1`.

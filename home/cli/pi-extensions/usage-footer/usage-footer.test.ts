@@ -1,37 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { HudSnapshot } from "./hud.ts";
-
-const modules = process.env.PI_EXTENSION_NODE_MODULES;
-if (!modules) {
-	throw new Error("PI_EXTENSION_NODE_MODULES must point to the pinned Pi node_modules");
-}
-
-registerHooks({
-	resolve(specifier, context, next) {
-		try {
-			return next(specifier, context);
-		} catch (error) {
-			if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.includes(":")) {
-				throw error;
-			}
-			if (specifier.includes("/dist/")) {
-				return next(pathToFileURL(join(modules, specifier)).href, context);
-			}
-			return next(specifier, {
-				...context,
-				parentURL: pathToFileURL(join(modules, "..", "package.json")).href,
-			});
-		}
-	},
-});
+import "../lib/test-setup.ts";
 
 const {
 	getPngDimensions,

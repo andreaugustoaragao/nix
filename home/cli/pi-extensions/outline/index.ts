@@ -1,0 +1,302 @@
+/**
+ * Pi extension: Markdown-viewer-style conversation outline navigator.
+ *
+ * - Opens a floating TOC overlay via `/outline` or `Alt+O`.
+ * - Groups each user prompt with its assistant response and tool activity,
+ *   showing a concise topic + 2–4 compressed bullet points per turn.
+ * - Uses instant deterministic summaries by default and incrementally upgrades
+ *   unsummarized turns with a fast LLM on `agent_end` or `r` (`/outline refresh`).
+ * - Supports live filtering (`/`), compact toggle (`c`), detail reader (`Enter`
+ *   or wide split-pane layout), and tree navigation jump (`g`).
+ */
+
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	OUTLINE_ENTRY_KEY,
+	OUTLINE_MAX_TOKENS,
+	buildOutlinePrompt,
+	extractTurns,
+	parseOutlineResponse,
+	resolveOutlineReasoning,
+	resolveOutlineTurns,
+	selectOutlineModel,
+	type PersistedOutlineState,
+	type TurnSummary,
+} from "./model.ts";
+import { OutlineOverlayComponent } from "./ui.ts";
+
+export * from "./model.ts";
+export * from "./ui.ts";
+
+const DEFAULT_OUTLINE_TIMEOUT_MS = 15_000;
+const MAX_BATCH_TURNS = 8;
+
+function extractReplyText(reply: AssistantMessage): string {
+	const parts: string[] = [];
+	for (const item of reply.content) {
+		if (item.type === "text" && item.text.trim()) {
+			parts.push(item.text);
+		}
+	}
+	return parts.join("\n").trim();
+}
+
+function readSavedSummaries(ctx: ExtensionContext): Record<string, TurnSummary> {
+	const out: Record<string, TurnSummary> = {};
+	for (const entry of ctx.sessionManager.getBranch()) {
+		if (entry.type !== "custom" || entry.customType !== OUTLINE_ENTRY_KEY) continue;
+		const data = entry.data as PersistedOutlineState | undefined;
+		if (!data || data.v !== 1 || !data.summaries || typeof data.summaries !== "object") continue;
+		for (const [id, summary] of Object.entries(data.summaries)) {
+			if (summary && typeof summary === "object" && typeof summary.topic === "string") {
+				out[id] = summary;
+			}
+		}
+	}
+	return out;
+}
+
+export default function (pi: ExtensionAPI) {
+	if (process.env.PI_OUTLINE_DISABLE === "1") return;
+	if (process.env.PI_SUBAGENT_CHILD === "1") return;
+
+	let savedSummaries: Record<string, TurnSummary> = {};
+	let modelOverride: string | undefined = process.env.PI_OUTLINE_MODEL;
+	let inFlight: AbortController | undefined;
+	let refreshing = false;
+	let lastStatus = "idle";
+	let overlayRequestRender: (() => void) | undefined;
+
+	const cancelInFlight = () => {
+		if (inFlight) {
+			inFlight.abort();
+			inFlight = undefined;
+		}
+		refreshing = false;
+	};
+
+	const syncFromBranch = (ctx: ExtensionContext) => {
+		savedSummaries = readSavedSummaries(ctx);
+	};
+
+	const persistSummaries = (updates: Record<string, TurnSummary>) => {
+		Object.assign(savedSummaries, updates);
+		const payload: PersistedOutlineState = {
+			v: 1,
+			summaries: structuredClone(savedSummaries),
+			updatedAt: Date.now(),
+		};
+		try {
+			pi.appendEntry(OUTLINE_ENTRY_KEY, payload);
+		} catch {
+			// Ignore persistence errors in read-only or ephemeral sessions.
+		}
+	};
+
+	const summarizeUnsummarized = async (ctx: ExtensionContext, force = false) => {
+		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
+		const targets = force
+			? turns.slice(-MAX_BATCH_TURNS)
+			: turns.filter((t) => savedSummaries[t.userEntryId]?.source !== "llm").slice(-MAX_BATCH_TURNS);
+
+		if (targets.length === 0) {
+			lastStatus = "up to date";
+			return;
+		}
+
+		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+		const model = selectOutlineModel(available, ctx.model, modelOverride);
+		if (!model || !ctx.modelRegistry?.streamSimple) {
+			lastStatus =
+				modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
+					? "disabled"
+					: "skipped (no model)";
+			return;
+		}
+
+		cancelInFlight();
+		const controller = new AbortController();
+		inFlight = controller;
+		refreshing = true;
+		overlayRequestRender?.();
+
+		const anchorSessionId = ctx.sessionManager.getSessionId();
+		const startedAt = Date.now();
+		try {
+			const signal = AbortSignal.any([
+				controller.signal,
+				AbortSignal.timeout(DEFAULT_OUTLINE_TIMEOUT_MS),
+			]);
+			const prompt = buildOutlinePrompt(targets);
+			const reasoning = resolveOutlineReasoning(model);
+			const stream = ctx.modelRegistry.streamSimple(model, prompt, {
+				signal,
+				maxTokens: OUTLINE_MAX_TOKENS,
+				toolChoice: "none",
+				disableContinuation: true,
+				cacheRetention: "none",
+				...(reasoning ? { reasoning } : {}),
+			});
+			const reply = await stream.result();
+			const elapsed = Date.now() - startedAt;
+
+			if (inFlight !== controller || controller.signal.aborted) return;
+			if (ctx.sessionManager.getSessionId() !== anchorSessionId) return;
+
+			if (reply.usage) {
+				try {
+					pi.appendUsage?.({
+						kind: "outline",
+						provider: model.provider,
+						model: model.id,
+						usage: reply.usage,
+					});
+				} catch {
+					// Ignore if unsupported.
+				}
+			}
+
+			const parsed = parseOutlineResponse(extractReplyText(reply));
+			if (parsed.length === 0) {
+				lastStatus = `unparseable (${elapsed}ms)`;
+				return;
+			}
+			const updates: Record<string, TurnSummary> = {};
+			for (const item of parsed) {
+				updates[item.userEntryId] = item;
+			}
+			persistSummaries(updates);
+			lastStatus = `updated ${parsed.length} turn(s) (${elapsed}ms)`;
+		} catch (err) {
+			if (inFlight === controller && !controller.signal.aborted) {
+				const msg = err instanceof Error ? err.message : String(err);
+				lastStatus = `error: ${msg}`;
+			}
+		} finally {
+			if (inFlight === controller) {
+				inFlight = undefined;
+				refreshing = false;
+				overlayRequestRender?.();
+			}
+		}
+	};
+
+	const openOverlay = async (ctx: ExtensionContext | ExtensionCommandContext) => {
+		if (ctx.mode !== "tui" || !ctx.hasUI) return;
+		syncFromBranch(ctx);
+
+		let jumpTarget: string | undefined;
+		await ctx.ui.custom<void>(
+			(tui, theme, _kb, done) => {
+				overlayRequestRender = () => tui.requestRender();
+				return new OutlineOverlayComponent(
+					tui,
+					theme,
+					() => ({
+						items: resolveOutlineTurns(
+							extractTurns(ctx.sessionManager.getBranch(), ctx.cwd),
+							savedSummaries,
+						),
+						refreshing,
+						status: lastStatus,
+					}),
+					{
+						onRefresh: () => {
+							void summarizeUnsummarized(ctx, true);
+						},
+						onJump: (userEntryId) => {
+							jumpTarget = userEntryId;
+							done();
+						},
+						onClose: () => {
+							done();
+						},
+					},
+				);
+			},
+			{
+				overlay: true,
+				overlayOptions: {
+					width: "88%",
+					maxHeight: "88%",
+					anchor: "center",
+				},
+			},
+		);
+		overlayRequestRender = undefined;
+
+		if (jumpTarget) {
+			if (!("navigateTree" in ctx) || typeof ctx.navigateTree !== "function") {
+				ctx.ui.notify("Use /outline to jump in the session tree.", "warning");
+				return;
+			}
+			if (!ctx.isIdle()) {
+				ctx.ui.notify("Cannot jump while the agent is busy.", "warning");
+				return;
+			}
+			try {
+				await ctx.navigateTree(jumpTarget, { summarize: false });
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				ctx.ui.notify(`Jump failed: ${msg}`, "error");
+			}
+		}
+	};
+
+	pi.on("session_start", (_e, ctx) => {
+		cancelInFlight();
+		syncFromBranch(ctx);
+	});
+	pi.on("session_tree", (_e, ctx) => {
+		cancelInFlight();
+		syncFromBranch(ctx);
+	});
+	pi.on("session_shutdown", () => {
+		cancelInFlight();
+	});
+	pi.on("agent_end", async (_e, ctx) => {
+		if (ctx.mode !== "tui") return;
+		await summarizeUnsummarized(ctx, false);
+	});
+
+	pi.registerShortcut("alt+o", {
+		description: "Open conversation Outline navigator overlay",
+		handler: async (ctx) => {
+			await openOverlay(ctx);
+		},
+	});
+
+	pi.registerCommand("outline", {
+		description: "Conversation outline: [refresh|model <spec>|status]",
+		handler: async (args, ctx) => {
+			const trimmed = args.trim();
+			const lower = trimmed.toLowerCase();
+			if (!trimmed) {
+				await openOverlay(ctx);
+				return;
+			}
+			if (lower === "refresh") {
+				await summarizeUnsummarized(ctx, true);
+				ctx.ui.notify(`Outline: ${lastStatus}`, "info");
+				return;
+			}
+			if (lower.startsWith("model ")) {
+				const spec = trimmed.slice(6).trim();
+				modelOverride = spec || undefined;
+				ctx.ui.notify(`Outline model: ${modelOverride ?? "auto"}`, "info");
+				return;
+			}
+			if (lower === "status") {
+				const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
+				const llmCount = turns.filter((t) => savedSummaries[t.userEntryId]?.source === "llm").length;
+				ctx.ui.notify(
+					`Outline: ${turns.length} turns (${llmCount} LLM-summarized) · ${lastStatus} · model=${modelOverride ?? "auto"}`,
+					"info",
+				);
+				return;
+			}
+			ctx.ui.notify("Usage: /outline [refresh|model <spec>|status]", "warning");
+		},
+	});
+}

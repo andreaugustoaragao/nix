@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import "../lib/test-setup.ts";
+
+const { visibleWidth } = await import("@earendil-works/pi-tui");
+const outlineMod = await import("./index.ts");
+const {
+	OUTLINE_ENTRY_KEY,
+	buildOutlinePrompt,
+	extractTurns,
+	filterOutlineTurns,
+	parseOutlineResponse,
+	resolveOutlineTurns,
+	selectOutlineModel,
+	summarizeTurnDeterministic,
+} = outlineMod;
+const outlineExtension = outlineMod.default;
+type TurnSummary = import("./index.ts").TurnSummary;
+const { OutlineOverlayComponent } = await import("./ui.ts");
+
+const mockTheme = {
+	fg: (_color: string, text: string) => text,
+	bold: (text: string) => text,
+} as never;
+
+const sampleBranch = [
+	{
+		type: "message",
+		id: "u1",
+		message: { role: "user", content: "Has anyone developed a timeline summary overlay for pi yet?", timestamp: 1700000000000 },
+	},
+	{
+		type: "message",
+		id: "a1",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "web_search", arguments: { query: "pi timeline overlay" } },
+				{ type: "text", text: "- Checked local and GitHub packages\n- Closest: session-replay and session-brief" },
+			],
+		},
+	},
+	{
+		type: "message",
+		id: "u2",
+		message: { role: "user", content: "Can you build this outline navigator extension?", timestamp: 1700000060000 },
+	},
+	{
+		type: "message",
+		id: "a2",
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "write", arguments: { path: "/repo/home/cli/pi-extensions/outline/model.ts" } },
+				{ type: "text", text: "Created the outline extension with TOC, filtering, and tree jump." },
+			],
+		},
+	},
+];
+
+test("extractTurns groups user prompts with assistant text, tools, and touched files", () => {
+	const turns = extractTurns(sampleBranch, "/repo");
+	assert.equal(turns.length, 2);
+	assert.equal(turns[0]!.userEntryId, "u1");
+	assert.equal(turns[0]!.tools[0]?.name, "web_search");
+	assert.equal(turns[1]!.userEntryId, "u2");
+	assert.deepEqual(turns[1]!.touchedFiles, ["home/cli/pi-extensions/outline/model.ts"]);
+});
+
+test("summarizeTurnDeterministic extracts topic and bullets", () => {
+	const turns = extractTurns(sampleBranch, "/repo");
+	const s1 = summarizeTurnDeterministic(turns[0]!);
+	assert.equal(s1.source, "deterministic");
+	assert.ok(s1.topic.length > 0 && s1.topic.length <= 52);
+	assert.ok(s1.bullets.some((b) => b.includes("Checked local")));
+	assert.ok(s1.bullets.some((b) => b.includes("session-replay")));
+});
+
+test("parseOutlineResponse handles fenced JSON and drops invalid items", () => {
+	const parsed = parseOutlineResponse(
+		"```json\n" +
+			JSON.stringify([
+				{ id: "u1", topic: "Timeline overlays for Pi", bullets: ["Checked local + GitHub", "No true TOC yet"] },
+				{ id: "", topic: "Missing id" },
+			]) +
+			"\n```",
+	);
+	assert.equal(parsed.length, 1);
+	assert.equal(parsed[0]!.userEntryId, "u1");
+	assert.equal(parsed[0]!.source, "llm");
+	assert.deepEqual(parsed[0]!.bullets, ["Checked local + GitHub", "No true TOC yet"]);
+});
+
+test("resolveOutlineTurns prefers saved LLM summaries over deterministic fallback", () => {
+	const turns = extractTurns(sampleBranch, "/repo");
+	const saved: Record<string, TurnSummary> = {
+		u1: {
+			userEntryId: "u1",
+			topic: "Saved LLM topic",
+			bullets: ["Bullet one"],
+			source: "llm",
+			updatedAt: 123,
+		},
+	};
+	const resolved = resolveOutlineTurns(turns, saved);
+	assert.equal(resolved[0]!.summary.topic, "Saved LLM topic");
+	assert.equal(resolved[1]!.summary.source, "deterministic");
+});
+
+test("filterOutlineTurns matches topic, bullets, and tools", () => {
+	const items = resolveOutlineTurns(extractTurns(sampleBranch, "/repo"), {});
+	assert.equal(filterOutlineTurns(items, "session-replay").length, 1);
+	assert.equal(filterOutlineTurns(items, "model.ts").length, 1);
+	assert.equal(filterOutlineTurns(items, "nonexistent").length, 0);
+});
+
+test("selectOutlineModel prefers fast models and respects off/session overrides", () => {
+	const models = [
+		{ provider: "anthropic", id: "claude-opus-4-6" },
+		{ provider: "google", id: "gemini-2.5-flash-lite" },
+	] as never[];
+	assert.equal(selectOutlineModel(models, models[0], "off"), undefined);
+	assert.equal(selectOutlineModel(models, models[0], "session"), models[0]);
+	assert.equal(selectOutlineModel(models, models[0], undefined), models[1]);
+});
+
+test("buildOutlinePrompt includes turn ids and text", () => {
+	const prompt = buildOutlinePrompt(extractTurns(sampleBranch, "/repo"));
+	const text = (prompt.messages[0]!.content as { type: string; text: string }[])[0]!.text;
+	assert.ok(text.includes("id=u1"));
+	assert.ok(text.includes("id=u2"));
+});
+
+test("OutlineOverlayComponent renders within width and handles navigation, filter, jump, compact, refresh", () => {
+	const items = resolveOutlineTurns(extractTurns(sampleBranch, "/repo"), {});
+	let closed = false;
+	let refreshed = false;
+	let jumped: string | undefined;
+	const tui = { requestRender: () => {} } as never;
+
+	const comp = new OutlineOverlayComponent(
+		tui,
+		mockTheme,
+		() => ({ items, refreshing: false }),
+		{
+			onRefresh: () => { refreshed = true; },
+			onJump: (id) => { jumped = id; },
+			onClose: () => { closed = true; },
+		},
+	);
+
+	for (const w of [80, 130]) {
+		const lines = comp.render(w);
+		assert.ok(lines.length >= 6);
+		for (const line of lines) {
+			assert.ok(visibleWidth(line) <= w, `line exceeded width ${w}: ${line}`);
+		}
+	}
+
+	comp.handleInput("c");
+	comp.handleInput("r");
+	assert.equal(refreshed, true);
+
+	comp.handleInput("/");
+	comp.handleInput("r");
+	comp.handleInput("e");
+	comp.handleInput("p");
+	comp.handleInput("l");
+	comp.handleInput("a");
+	comp.handleInput("y");
+	comp.handleInput("\r");
+	assert.ok(comp.render(80).some((l) => l.includes("1/2 turns")));
+
+	comp.handleInput("g");
+	assert.equal(jumped, "u1");
+
+	comp.handleInput("\x1b"); // clear filter
+	comp.handleInput("\x1b"); // close
+	assert.equal(closed, true);
+});
+
+test("outline extension skips when disabled and registers shortcut/command otherwise", () => {
+	const prev = process.env.PI_OUTLINE_DISABLE;
+	process.env.PI_OUTLINE_DISABLE = "1";
+	try {
+		let count = 0;
+		outlineExtension({
+			on: () => { count++; },
+			registerShortcut: () => { count++; },
+			registerCommand: () => { count++; },
+		} as never);
+		assert.equal(count, 0);
+	} finally {
+		if (prev === undefined) delete process.env.PI_OUTLINE_DISABLE;
+		else process.env.PI_OUTLINE_DISABLE = prev;
+	}
+
+	const shortcuts: string[] = [];
+	const commands: string[] = [];
+	const events: string[] = [];
+	outlineExtension({
+		on: (e: string) => { events.push(e); },
+		registerShortcut: (k: string) => { shortcuts.push(k); },
+		registerCommand: (c: string) => { commands.push(c); },
+		appendEntry: () => {},
+	} as never);
+	assert.deepEqual(shortcuts, ["alt+o"]);
+	assert.deepEqual(commands, ["outline"]);
+	assert.ok(events.includes("agent_end"));
+	assert.equal(OUTLINE_ENTRY_KEY, "outline:v1");
+});

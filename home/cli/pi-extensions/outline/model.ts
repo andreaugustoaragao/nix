@@ -1,0 +1,397 @@
+import type { Context, Message, Model, ThinkingLevel } from "@earendil-works/pi-ai";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { basename, relative, resolve } from "node:path";
+
+export const OUTLINE_ENTRY_KEY = "outline:v1";
+export const OUTLINE_MAX_TOKENS = 1024;
+export const MAX_TOPIC_LEN = 52;
+export const MAX_BULLET_LEN = 88;
+export const MAX_BULLETS = 4;
+
+export interface TurnToolSummary {
+	name: string;
+	detail?: string;
+}
+
+export interface OutlineTurn {
+	index: number;
+	userEntryId: string;
+	timestamp?: number;
+	userPrompt: string;
+	assistantText: string;
+	tools: TurnToolSummary[];
+	touchedFiles: string[];
+	hasError: boolean;
+	errorText?: string;
+}
+
+export interface TurnSummary {
+	userEntryId: string;
+	topic: string;
+	bullets: string[];
+	source: "llm" | "deterministic";
+	updatedAt: number;
+}
+
+export interface PersistedOutlineState {
+	v: 1;
+	summaries: Record<string, TurnSummary>;
+	updatedAt: number;
+}
+
+export interface ResolvedOutlineTurn {
+	turn: OutlineTurn;
+	summary: TurnSummary;
+}
+
+const FAST_MODEL_PATTERNS = [
+	"flash-lite",
+	"haiku",
+	"flash",
+	"helium",
+	"gemma",
+	"mini",
+	"nano",
+	"small",
+];
+
+const FILE_MUTATING_TOOLS = new Set(["edit", "write", "ast_edit"]);
+
+export function cleanText(text: string): string {
+	return stripTerminalSequences(text)
+		.replace(/[\r\n\t\p{Cc}]+/gu, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+export function truncateText(text: string, maxLen: number): string {
+	const cleaned = cleanText(text);
+	if (cleaned.length <= maxLen) return cleaned;
+	if (maxLen <= 1) return cleaned.slice(0, maxLen);
+	return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function extractMessageText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const item of content) {
+		if (!item || typeof item !== "object") continue;
+		const rec = item as Record<string, unknown>;
+		if (rec.type === "text" && typeof rec.text === "string" && rec.text.trim()) {
+			parts.push(rec.text);
+		}
+	}
+	return parts.join("\n").trim();
+}
+
+function formatTouchedPath(rawPath: string, cwd: string): string {
+	const trimmed = rawPath.trim();
+	if (!trimmed) return "";
+	const abs = resolve(cwd, trimmed);
+	const rel = relative(cwd, abs);
+	if (rel && !rel.startsWith("..") && !rel.includes("node_modules")) {
+		return rel;
+	}
+	return basename(abs) || trimmed;
+}
+
+function summarizeToolArgs(name: string, rawArgs: unknown, cwd: string): string | undefined {
+	if (!rawArgs || typeof rawArgs !== "object") return undefined;
+	const args = rawArgs as Record<string, unknown>;
+	if (name === "bash" && typeof args.command === "string") {
+		return truncateText(args.command.split(/\r?\n/, 1)[0] ?? "", 40);
+	}
+	if (
+		(name === "read" || name === "edit" || name === "write" || name === "ast_edit") &&
+		typeof args.path === "string"
+	) {
+		return formatTouchedPath(args.path, cwd);
+	}
+	if (name === "code_search" && typeof args.pattern === "string") {
+		return truncateText(`/${args.pattern}/`, 32);
+	}
+	if (name === "web_search" && typeof args.query === "string") {
+		return truncateText(args.query, 32);
+	}
+	if (name === "web_fetch" && typeof args.url === "string") {
+		return truncateText(args.url, 36);
+	}
+	return undefined;
+}
+
+export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTurn[] {
+	const turns: OutlineTurn[] = [];
+	let current: OutlineTurn | undefined;
+
+	for (const raw of branch) {
+		if (!raw || typeof raw !== "object") continue;
+		const entry = raw as Record<string, unknown>;
+		if (entry.type !== "message" || !entry.message || typeof entry.message !== "object") {
+			continue;
+		}
+		const msg = entry.message as Record<string, unknown>;
+		const role = typeof msg.role === "string" ? msg.role : "";
+		const entryId = typeof entry.id === "string" && entry.id.trim()
+			? entry.id.trim()
+			: `turn-${turns.length + 1}`;
+		const timestamp = typeof msg.timestamp === "number" ? msg.timestamp : undefined;
+
+		if (role === "user") {
+			const prompt = extractMessageText(msg.content);
+			if (!prompt) continue;
+			current = {
+				index: turns.length + 1,
+				userEntryId: entryId,
+				timestamp,
+				userPrompt: prompt,
+				assistantText: "",
+				tools: [],
+				touchedFiles: [],
+				hasError: false,
+			};
+			turns.push(current);
+			continue;
+		}
+
+		if (!current) continue;
+
+		if (role === "assistant") {
+			const text = extractMessageText(msg.content);
+			if (text) {
+				current.assistantText = current.assistantText
+					? `${current.assistantText}\n\n${text}`
+					: text;
+			}
+			if (Array.isArray(msg.content)) {
+				for (const item of msg.content) {
+					if (!item || typeof item !== "object") continue;
+					const rec = item as Record<string, unknown>;
+					if (rec.type !== "toolCall" || typeof rec.name !== "string") continue;
+					const detail = summarizeToolArgs(rec.name, rec.arguments, cwd);
+					current.tools.push({ name: rec.name, detail });
+					if (FILE_MUTATING_TOOLS.has(rec.name) && rec.arguments && typeof rec.arguments === "object") {
+						const args = rec.arguments as Record<string, unknown>;
+						if (typeof args.path === "string") {
+							const formatted = formatTouchedPath(args.path, cwd);
+							if (formatted && !current.touchedFiles.includes(formatted)) {
+								current.touchedFiles.push(formatted);
+							}
+						}
+					}
+				}
+			}
+			if (msg.stopReason === "error") {
+				current.hasError = true;
+				if (typeof msg.errorMessage === "string" && msg.errorMessage.trim()) {
+					current.errorText = cleanText(msg.errorMessage);
+				}
+			}
+		}
+	}
+
+	return turns;
+}
+
+export function summarizeTurnDeterministic(turn: OutlineTurn): TurnSummary {
+	const topic = truncateText(
+		turn.userPrompt.replace(/^(please\s+|can you\s+|could you\s+)/i, ""),
+		MAX_TOPIC_LEN,
+	) || `Turn ${turn.index}`;
+
+	const bullets: string[] = [];
+	const pushBullet = (raw: string) => {
+		const cleaned = cleanText(
+			raw
+				.replace(/^#{1,6}\s+/, "")
+				.replace(/^[-*•]\s+/, "")
+				.replace(/^\d+[.)]\s+/, "")
+				.replace(/\*\*([^*]+)\*\*/g, "$1")
+				.replace(/`([^`]+)`/g, "$1"),
+		);
+		if (!cleaned || cleaned.length < 4) return;
+		const truncated = truncateText(cleaned, MAX_BULLET_LEN);
+		if (!bullets.some((b) => b.toLowerCase() === truncated.toLowerCase())) {
+			bullets.push(truncated);
+		}
+	};
+
+	if (turn.assistantText) {
+		const lines = turn.assistantText.split(/\r?\n/);
+		for (const line of lines) {
+			if (bullets.length >= MAX_BULLETS) break;
+			const trimmed = line.trim();
+			if (/^#{1,3}\s+/.test(trimmed) || /^[-*•]\s+/.test(trimmed)) {
+				pushBullet(trimmed);
+			}
+		}
+		if (bullets.length === 0) {
+			const sentences = turn.assistantText
+				.replace(/\r?\n+/g, " ")
+				.split(/(?<=[.!?])\s+/);
+			for (const s of sentences) {
+				if (bullets.length >= MAX_BULLETS) break;
+				pushBullet(s);
+			}
+		}
+	}
+
+	if (bullets.length < MAX_BULLETS && turn.touchedFiles.length > 0) {
+		pushBullet(`Edited: ${turn.touchedFiles.slice(0, 3).join(", ")}`);
+	} else if (bullets.length === 0 && turn.tools.length > 0) {
+		const names = [...new Set(turn.tools.map((t) => t.name))].slice(0, 4);
+		pushBullet(`Tools: ${names.join(", ")} (${turn.tools.length} calls)`);
+	}
+
+	if (turn.hasError && turn.errorText && bullets.length < MAX_BULLETS) {
+		pushBullet(`Error: ${turn.errorText}`);
+	}
+
+	return {
+		userEntryId: turn.userEntryId,
+		topic,
+		bullets: bullets.slice(0, MAX_BULLETS),
+		source: "deterministic",
+		updatedAt: turn.timestamp ?? Date.now(),
+	};
+}
+
+export function resolveOutlineTurns(
+	turns: readonly OutlineTurn[],
+	savedSummaries: Record<string, TurnSummary>,
+): ResolvedOutlineTurn[] {
+	return turns.map((turn) => ({
+		turn,
+		summary: savedSummaries[turn.userEntryId] ?? summarizeTurnDeterministic(turn),
+	}));
+}
+
+export function filterOutlineTurns(
+	items: readonly ResolvedOutlineTurn[],
+	query: string,
+): ResolvedOutlineTurn[] {
+	const q = query.trim().toLowerCase();
+	if (!q) return [...items];
+	return items.filter(({ turn, summary }) => {
+		if (summary.topic.toLowerCase().includes(q)) return true;
+		if (summary.bullets.some((b) => b.toLowerCase().includes(q))) return true;
+		if (turn.userPrompt.toLowerCase().includes(q)) return true;
+		if (turn.assistantText.toLowerCase().includes(q)) return true;
+		if (turn.tools.some((t) => t.name.toLowerCase().includes(q) || (t.detail ?? "").toLowerCase().includes(q))) {
+			return true;
+		}
+		return false;
+	});
+}
+
+export function selectOutlineModel(
+	available: readonly Model<any>[],
+	sessionModel: Model<any> | undefined,
+	override: string | undefined,
+): Model<any> | undefined {
+	const raw = override?.trim();
+	const lower = raw?.toLowerCase() ?? "";
+	if (lower === "off" || lower === "none") return undefined;
+	if (lower === "session") return sessionModel;
+
+	if (raw && lower !== "auto" && lower !== "fast") {
+		const exact = available.find((m) => `${m.provider}/${m.id}`.toLowerCase() === lower);
+		if (exact) return exact;
+		const byId = available.find((m) => m.id.toLowerCase() === lower);
+		if (byId) return byId;
+	}
+
+	for (const pattern of FAST_MODEL_PATTERNS) {
+		const match = available.find((m) => m.id.toLowerCase().includes(pattern));
+		if (match) return match;
+	}
+	return sessionModel ?? available[0];
+}
+
+export function resolveOutlineReasoning(
+	model: Model<any>,
+): ThinkingLevel | undefined {
+	if (!model.reasoning) return undefined;
+	return "minimal";
+}
+
+export function buildOutlinePrompt(turns: readonly OutlineTurn[]): Context {
+	const lines: string[] = [
+		"Summarize each conversation turn into a compact Markdown-outline TOC entry.",
+		"Return ONLY a JSON array (no prose, no markdown fences if possible) with one object per turn:",
+		'[{"id":"<exact turn id>","topic":"<= 48 char title","bullets":["2 to 4 concise bullets, <= 80 chars each"]}]',
+		"",
+	];
+
+	for (const turn of turns) {
+		lines.push(`### Turn ${turn.index} (id=${turn.userEntryId})`);
+		lines.push(`User: ${truncateText(turn.userPrompt, 500)}`);
+		if (turn.assistantText) {
+			lines.push(`Assistant: ${truncateText(turn.assistantText, 900)}`);
+		}
+		if (turn.tools.length > 0) {
+			const toolList = [...new Set(turn.tools.map((t) => (t.detail ? `${t.name}(${t.detail})` : t.name)))]
+				.slice(0, 6)
+				.join(", ");
+			lines.push(`Tools: ${toolList}`);
+		}
+		if (turn.touchedFiles.length > 0) {
+			lines.push(`Files: ${turn.touchedFiles.slice(0, 5).join(", ")}`);
+		}
+		if (turn.hasError && turn.errorText) {
+			lines.push(`Error: ${truncateText(turn.errorText, 200)}`);
+		}
+		lines.push("");
+	}
+
+	const userMsg: Message = {
+		role: "user",
+		content: [{ type: "text", text: lines.join("\n") }],
+		timestamp: Date.now(),
+	};
+
+	return {
+		systemPrompt: "You compress conversation turns into ultra-scannable outline topics and bullet points.",
+		messages: [userMsg],
+	};
+}
+
+export function parseOutlineResponse(text: string): TurnSummary[] {
+	const trimmed = text.trim();
+	const unfenced = trimmed
+		.replace(/^```(?:json)?\s*/i, "")
+		.replace(/\s*```$/i, "")
+		.trim();
+	const start = unfenced.indexOf("[");
+	const end = unfenced.lastIndexOf("]");
+	if (start < 0 || end <= start) return [];
+
+	try {
+		const parsed = JSON.parse(unfenced.slice(start, end + 1));
+		if (!Array.isArray(parsed)) return [];
+		const out: TurnSummary[] = [];
+		const now = Date.now();
+		for (const item of parsed) {
+			if (!item || typeof item !== "object") continue;
+			const rec = item as Record<string, unknown>;
+			const id = typeof rec.id === "string" ? rec.id.trim() : "";
+			const topic = typeof rec.topic === "string" ? truncateText(rec.topic, MAX_TOPIC_LEN) : "";
+			if (!id || !topic) continue;
+			const rawBullets = Array.isArray(rec.bullets) ? rec.bullets : [];
+			const bullets = rawBullets
+				.filter((b): b is string => typeof b === "string" && b.trim().length > 0)
+				.map((b) => truncateText(b, MAX_BULLET_LEN))
+				.slice(0, MAX_BULLETS);
+			out.push({
+				userEntryId: id,
+				topic,
+				bullets,
+				source: "llm",
+				updatedAt: now,
+			});
+		}
+		return out;
+	} catch {
+		return [];
+	}
+}
