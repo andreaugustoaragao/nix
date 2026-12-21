@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -31,6 +32,7 @@ var (
 	validRefRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 	validSemverRe    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?$`)
 	ompVersionLineRe = regexp.MustCompile(`(?m)^(\s*version\s*=\s*")([^"]+)(";)`)
+	fodGotHashRe     = regexp.MustCompile(`(?m)^\s*got:\s+(sha256-[A-Za-z0-9+/=]+)\s*$`)
 )
 
 type bumpOptions struct {
@@ -101,10 +103,50 @@ type bumpDeps struct {
 	httpClient      *http.Client
 	npmRegistryURL  string
 	githubAPIURL    string
+	hostSystem      string
 	updateFlake     func(repo string, inputs []string) error
 	npmLockOnly     func(dir string) error
 	prefetchNPMDeps func(lockPath string) (string, error)
+	probeFodHash    func(repo, attr string) (string, error)
 	runFlakeCheck   func(repo string) error
+}
+
+func detectLinuxSystem() string {
+	switch runtime.GOOS + "/" + runtime.GOARCH {
+	case "linux/amd64":
+		return "x86_64-linux"
+	case "linux/arm64":
+		return "aarch64-linux"
+	default:
+		return ""
+	}
+}
+
+func parseFodGotHash(output string) (string, bool) {
+	if !strings.Contains(output, "hash mismatch") {
+		return "", false
+	}
+	m := fodGotHashRe.FindStringSubmatch(output)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+func runProbeFodHash(repo, attr string) (string, error) {
+	cmd := exec.Command("nix", "build", "--no-link", ".#"+attr)
+	cmd.Dir = repo
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err == nil {
+		return "", nil
+	}
+	if got, ok := parseFodGotHash(out.String()); ok {
+		return got, nil
+	}
+	return "", fmt.Errorf("nix build .#%s: %w: %s", attr, err, strings.TrimSpace(out.String()))
 }
 
 func defaultDeps(stdout, stderr io.Writer) bumpDeps {
@@ -112,6 +154,7 @@ func defaultDeps(stdout, stderr io.Writer) bumpDeps {
 		httpClient:     &http.Client{Timeout: 30 * time.Second},
 		npmRegistryURL: defaultNPMRegistryURL,
 		githubAPIURL:   defaultGitHubAPIURL,
+		hostSystem:     detectLinuxSystem(),
 		updateFlake: func(repo string, inputs []string) error {
 			return runNixFlakeUpdate(repo, inputs, stdout, stderr)
 		},
@@ -119,6 +162,7 @@ func defaultDeps(stdout, stderr io.Writer) bumpDeps {
 			return runCommandIn(dir, stdout, stderr, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
 		},
 		prefetchNPMDeps: runPrefetchNPMDeps,
+		probeFodHash:    runProbeFodHash,
 		runFlakeCheck: func(repo string) error {
 			return runCommandIn(repo, stdout, stderr, "nix", "run", ".#nix-flake-check")
 		},
@@ -761,21 +805,96 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return runWithDeps(args, defaultDeps(stdout, stderr), stdout, stderr)
 }
 
+func refreshFulcrumFodHashes(
+	repo string,
+	probe func(repo, attr string) (string, error),
+	hostSystem string,
+	stdout, stderr io.Writer,
+) error {
+	hashPath := filepath.Join(repo, "pkgs", "fulcrum-node-modules-hash.json")
+	raw, err := os.ReadFile(hashPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read %s: %w", hashPath, err)
+	}
+	var hashes map[string]string
+	if err := json.Unmarshal(raw, &hashes); err != nil {
+		return fmt.Errorf("parse %s: %w", hashPath, err)
+	}
+
+	systems := []string{"x86_64-linux", "aarch64-linux"}
+	if hostSystem == "aarch64-linux" {
+		systems = []string{"aarch64-linux", "x86_64-linux"}
+	}
+
+	primary := systems[0]
+	peer := systems[1]
+	changed := false
+	primaryNewHash := ""
+
+	gotPrimary, err := probe(repo, "packages."+primary+".fulcrum-node-modules")
+	if err != nil {
+		return fmt.Errorf("probe %s fulcrum-node-modules FOD hash: %w", primary, err)
+	}
+	if gotPrimary != "" && gotPrimary != hashes[primary] {
+		old := hashes[primary]
+		hashes[primary] = gotPrimary
+		primaryNewHash = gotPrimary
+		changed = true
+		fmt.Fprintf(stdout, "fulcrum-node-modules (%s): %s -> %s\n", primary, old, gotPrimary)
+	}
+
+	gotPeer, peerErr := probe(repo, "packages."+peer+".fulcrum-node-modules")
+	switch {
+	case peerErr == nil && gotPeer != "" && gotPeer != hashes[peer]:
+		old := hashes[peer]
+		hashes[peer] = gotPeer
+		changed = true
+		fmt.Fprintf(stdout, "fulcrum-node-modules (%s): %s -> %s\n", peer, old, gotPeer)
+	case peerErr != nil && primaryNewHash != "" && hashes[peer] != primaryNewHash:
+		old := hashes[peer]
+		hashes[peer] = primaryNewHash
+		changed = true
+		fmt.Fprintf(stdout, "fulcrum-node-modules (%s): %s -> %s (mirrored from %s)\n", peer, old, primaryNewHash, primary)
+		fmt.Fprintf(stderr, "note: mirrored fulcrum-node-modules hash to %s because peer build was unavailable (%v)\n", peer, peerErr)
+	case peerErr != nil && hashes[primary] != hashes[peer]:
+		fmt.Fprintf(stderr, "warning: fulcrum-node-modules hash differs between %s (%s) and %s (%s) and peer build was unavailable (%v)\n", primary, hashes[primary], peer, hashes[peer], peerErr)
+	}
+
+	if !changed {
+		return nil
+	}
+	out, err := json.MarshalIndent(hashes, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", hashPath, err)
+	}
+	out = append(out, '\n')
+	if err := os.WriteFile(hashPath, out, 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", hashPath, err)
+	}
+	return nil
+}
+
 func runFulcrumSubcommand(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("flake-bump fulcrum", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: flake-bump fulcrum [flags]\n\n")
-		fmt.Fprintf(stderr, "Updates both fulcrum-src and fulcrum-workstation-src in flake.lock.\n\n")
+		fmt.Fprintf(stderr, "Updates both fulcrum-src and fulcrum-workstation-src in flake.lock\n")
+		fmt.Fprintf(stderr, "and refreshes pkgs/fulcrum-node-modules-hash.json for both Linux arches.\n\n")
 		fs.PrintDefaults()
 	}
 
 	var opts bumpOptions
+	var refreshHashes bool
 	fs.StringVar(&opts.repo, "repo", "", "Path to flake Git checkout (defaults to current repo root)")
 	fs.StringVar(&opts.remote, "remote", "origin", "Git remote to fast-forward from")
 	fs.StringVar(&opts.branch, "branch", "main", "Expected local and remote branch to sync")
 	fs.BoolVar(&opts.noSync, "no-sync", false, "Skip branch/cleanliness/fast-forward sync checks")
 	fs.BoolVar(&opts.check, "check", false, "Verify live remote tip and run `nix run .#nix-flake-check` after updating")
+	fs.BoolVar(&refreshHashes, "refresh-hashes", true, "Refresh pkgs/fulcrum-node-modules-hash.json for both Linux architectures")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -783,7 +902,30 @@ func runFulcrumSubcommand(args []string, deps bumpDeps, stdout, stderr io.Writer
 		return fmt.Errorf("unexpected arguments for fulcrum subcommand: %s", strings.Join(fs.Args(), " "))
 	}
 	opts.inputs = []string{"fulcrum-src", "fulcrum-workstation-src"}
-	return runBumpWithDeps(opts, deps, stdout, stderr)
+	checkRequested := opts.check
+	if refreshHashes && deps.probeFodHash != nil {
+		opts.check = false
+	}
+	if err := runBumpWithDeps(opts, deps, stdout, stderr); err != nil {
+		return err
+	}
+	if refreshHashes && deps.probeFodHash != nil {
+		repoDir := opts.repo
+		if repoDir == "" {
+			var err error
+			repoDir, err = runGit(".", "rev-parse", "--show-toplevel")
+			if err != nil {
+				return err
+			}
+		}
+		if err := refreshFulcrumFodHashes(repoDir, deps.probeFodHash, deps.hostSystem, stdout, stderr); err != nil {
+			return err
+		}
+		if checkRequested {
+			return deps.runFlakeCheck(repoDir)
+		}
+	}
+	return nil
 }
 
 func runLockSubcommand(args []string, _ bumpDeps, stdout, stderr io.Writer) error {

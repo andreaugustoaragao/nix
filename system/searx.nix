@@ -45,6 +45,35 @@ in
         pool_maxsize = 15;
         enable_http2 = true;
       };
+
+      # Override default engines: disable broken/CAPTCHA-blocked engines and
+      # enable reliable backends alongside `google cse` and `wikipedia`.
+      engines = [
+        {
+          name = "bing";
+          disabled = false;
+        }
+        {
+          name = "nixos wiki";
+          disabled = false;
+        }
+        {
+          name = "duckduckgo";
+          disabled = true;
+        }
+        {
+          name = "brave";
+          disabled = true;
+        }
+        {
+          name = "wikidata";
+          disabled = true;
+        }
+        {
+          name = "radio browser";
+          disabled = true;
+        }
+      ];
     };
   };
 
