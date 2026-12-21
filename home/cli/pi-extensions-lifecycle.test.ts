@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs/promises";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,8 +10,17 @@ import { spawnSync } from "node:child_process";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionFactory, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
-const modules = process.env.PI_EXTENSION_NODE_MODULES;
-if (!modules) throw new Error("PI_EXTENSION_NODE_MODULES must identify the pinned Pi node_modules");
+function resolvePiNodeModules(): string {
+  if (process.env.PI_EXTENSION_NODE_MODULES) return process.env.PI_EXTENSION_NODE_MODULES;
+  const which = spawnSync("which", ["pi"], { encoding: "utf8" });
+  if (which.status === 0 && which.stdout.trim()) {
+    const realPi = realpathSync(which.stdout.trim());
+    const candidate = join(dirname(realPi), "..", "lib", "node_modules");
+    if (existsSync(join(candidate, "@earendil-works", "pi-coding-agent"))) return candidate;
+  }
+  throw new Error("PI_EXTENSION_NODE_MODULES must identify the pinned Pi node_modules");
+}
+const modules = resolvePiNodeModules();
 const hookOptions: Parameters<typeof registerHooks>[0] = { resolve(specifier, context, next) {
   try { return next(specifier, context); }
   catch (error) {
@@ -2150,5 +2159,97 @@ test("actual ast_edit consumer returns native errors and preserves pre-abort wit
     const aborted = await toolCall("ast_edit", { ops: [{ pat: "x", out: "z" }], paths: [f.dir] }, harness.tools, controller.signal);
     assert.equal(aborted.isError, true);
     await harness.runner.emit({ type: "session_shutdown", reason: "quit" });
+  } finally { await f.close(); }
+});
+
+test("findProjectRoot resolves Cargo workspace roots for member crates and respects .git boundaries", async () => {
+  const f = await fixture();
+  try {
+    // 1. Member crates inside a Cargo workspace resolve to the workspace root.
+    const ws = join(f.dir, "repo", "rust-ws");
+    const crateA = join(ws, "crates", "crate-a", "src");
+    const crateB = join(ws, "crates", "crate-b", "src");
+    await fs.mkdir(join(f.dir, "repo", ".git"), { recursive: true });
+    await fs.mkdir(crateA, { recursive: true });
+    await fs.mkdir(crateB, { recursive: true });
+    await fs.writeFile(join(ws, "Cargo.toml"), '[workspace]\nmembers = ["crates/*"]\n');
+    await fs.writeFile(join(ws, "crates", "crate-a", "Cargo.toml"), '[package]\nname = "a"\n');
+    await fs.writeFile(join(ws, "crates", "crate-b", "Cargo.toml"), '[package]\nname = "b"\n');
+    await fs.writeFile(join(crateA, "lib.rs"), "pub fn a() {}\n");
+    await fs.writeFile(join(crateB, "lib.rs"), "pub fn b() {}\n");
+    assert.equal(await lsp.findProjectRoot(join(crateA, "lib.rs")), ws);
+    assert.equal(await lsp.findProjectRoot(join(crateB, "lib.rs")), ws);
+
+    // 2. Standalone crate inside a git repo stays at its own crate root.
+    const standalone = join(f.dir, "repo", "standalone");
+    await fs.mkdir(join(standalone, "src"), { recursive: true });
+    await fs.writeFile(join(standalone, "Cargo.toml"), '[package]\nname = "standalone"\n');
+    await fs.writeFile(join(standalone, "src", "main.rs"), "fn main() {}\n");
+    assert.equal(await lsp.findProjectRoot(join(standalone, "src", "main.rs")), standalone);
+
+    // 3. Submodule crate with its own .git does not escape to an enclosing workspace.
+    const submod = join(ws, "vendor-submod");
+    await fs.mkdir(join(submod, ".git"), { recursive: true });
+    await fs.mkdir(join(submod, "src"), { recursive: true });
+    await fs.writeFile(join(submod, "Cargo.toml"), '[package]\nname = "submod"\n');
+    await fs.writeFile(join(submod, "src", "lib.rs"), "pub fn s() {}\n");
+    assert.equal(await lsp.findProjectRoot(join(submod, "src", "lib.rs")), submod);
+  } finally { await f.close(); }
+});
+
+test("resolveSymbolPosition auto-resolves unique match within ±3 lines and errors on ambiguous/distant", async () => {
+  const f = await fixture();
+  try {
+    const file = join(f.dir, "sample.ts");
+    await fs.writeFile(
+      file,
+      [
+        "// line 1",
+        "// line 2",
+        "export function uniqueTarget() {}",
+        "// line 4",
+        "// line 5",
+        "const dup = 1;",
+        "const dup = 2;",
+        "// line 8",
+        "// line 9",
+        "// line 10",
+        "export function farAway() {}",
+      ].join("\n"),
+    );
+    // Exact line
+    assert.deepEqual(await lsp.resolveSymbolPosition(file, 3, "uniqueTarget"), { line: 3, character: 16 });
+    // Off by 1-3 lines -> auto-resolves
+    assert.deepEqual(await lsp.resolveSymbolPosition(file, 4, "uniqueTarget"), { line: 3, character: 16 });
+    assert.deepEqual(await lsp.resolveSymbolPosition(file, 1, "uniqueTarget"), { line: 3, character: 16 });
+    // Ambiguous within ±3 lines -> still errors
+    await assert.rejects(lsp.resolveSymbolPosition(file, 5, "dup"), /found on lines 6, 7/);
+    // Distant (>3 lines) -> still errors with hint
+    await assert.rejects(lsp.resolveSymbolPosition(file, 6, "farAway"), /found on line 11/);
+  } finally { await f.close(); }
+});
+
+test("LspClient.request retries transient -32801 content modified errors on read-only methods", async () => {
+  const f = await fixture();
+  try {
+    const client = new lsp.LspClient(
+      { bin: process.execPath, args: ["-e", ""], languageId: "typescript", name: "stub" },
+      f.dir,
+      new AbortController().signal,
+    ) as unknown as {
+      ready: boolean;
+      sendRequest: (method: string, params: unknown, timeoutMs: number, sig?: AbortSignal) => Promise<unknown>;
+      request: (method: string, params: unknown, timeoutMs?: number, sig?: AbortSignal) => Promise<unknown>;
+    };
+    client.ready = true;
+    let calls = 0;
+    client.sendRequest = async () => {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error("LSP textDocument/hover: content modified"), { code: -32801 });
+      return { contents: "ok" };
+    };
+    const res = await client.request("textDocument/hover", {}, 5000);
+    assert.deepEqual(res, { contents: "ok" });
+    assert.equal(calls, 2);
   } finally { await f.close(); }
 });

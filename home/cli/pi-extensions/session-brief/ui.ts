@@ -87,7 +87,7 @@ export function renderCompactStrip(
 	theme: Pick<Theme, "fg" | "bold">,
 	view: BriefViewData,
 ): string[] {
-	if (width <= 8) return [];
+	if (width <= 8 || view.attention.kind === "working") return [];
 	const topic = view.brief?.topic || fallbackTopic(view.facts, view.cwd);
 	const completed = mergeCompletedMilestones(view.brief, view.facts);
 

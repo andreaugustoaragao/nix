@@ -14,9 +14,13 @@ import { formatReadLineRange } from "@earendil-works/pi-coding-agent";
 import {
 	Text,
 	getCapabilities,
+	isKeyRelease,
+	matchesKey,
 	stripTerminalSequences,
 	truncateToWidth,
+	visibleWidth,
 	type Component,
+	type Focusable,
 	type TUI,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
@@ -387,11 +391,11 @@ export function formatGroupPlain(group: ActionGroup): {
 				if (searchCount) parts.push(plural(searchCount, "search", "searches"));
 				if (fetchCount) parts.push(plural(fetchCount, "fetch", "fetches"));
 				return {
-					dotTone: "dim",
+					dotTone: "accent",
 					verb: "Explored",
-					verbTone: "muted",
+					verbTone: "toolTitle",
 					boldVerb: false,
-					countTone: "dim",
+					countTone: "toolOutput",
 					countText: parts.join(", "),
 					detailText: "",
 					hintText: "",
@@ -401,11 +405,11 @@ export function formatGroupPlain(group: ActionGroup): {
 			const noun = allFiles ? plural(n, "file", "files") : plural(n, "source", "sources");
 			const detail = formatDetailList(targets, ", ");
 			return {
-				dotTone: "dim",
+				dotTone: "accent",
 				verb: "Explored",
-				verbTone: "muted",
+				verbTone: "toolTitle",
 				boldVerb: false,
-				countTone: "dim",
+				countTone: "toolOutput",
 				countText: noun,
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -414,11 +418,11 @@ export function formatGroupPlain(group: ActionGroup): {
 		case "search": {
 			const detail = formatDetailList(targets, " · ");
 			return {
-				dotTone: "dim",
+				dotTone: "accent",
 				verb: "Searched",
-				verbTone: "muted",
+				verbTone: "toolTitle",
 				boldVerb: false,
-				countTone: "dim",
+				countTone: "toolOutput",
 				countText: plural(n, "query", "queries"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -427,11 +431,11 @@ export function formatGroupPlain(group: ActionGroup): {
 		case "fetch": {
 			const detail = formatDetailList(targets, ", ");
 			return {
-				dotTone: "dim",
+				dotTone: "accent",
 				verb: "Fetched",
-				verbTone: "muted",
+				verbTone: "toolTitle",
 				boldVerb: false,
-				countTone: "dim",
+				countTone: "toolOutput",
 				countText: plural(n, "URL", "URLs"),
 				detailText: detail ? `(${detail})` : "",
 				hintText: "",
@@ -530,7 +534,7 @@ export function renderActionLines(
 		const spec = formatGroupPlain(group);
 		const verbPart = spec.boldVerb ? theme.bold(theme.fg(spec.verbTone, spec.verb)) : theme.fg(spec.verbTone, spec.verb);
 		const parts = [
-			theme.fg(spec.dotTone, "•"),
+			theme.fg(spec.dotTone, "▸"),
 			verbPart,
 		];
 		if (spec.countText) parts.push(theme.fg(spec.countTone, spec.countText));
@@ -593,12 +597,282 @@ export function renderActionLines(
 
 type Row = {
 	item: ActionItem;
-	expanded: boolean;
+	globalExpanded: boolean;
 	opened: boolean;
+	unfolded: boolean;
 	image: boolean;
 	hasResult: boolean;
 	invalidate: () => void;
+	buildDetailFrame?: (indentOffset: number) => Component;
 };
+
+export type ToolCallRecord = {
+	id: string;
+	tool: string;
+	category: ActionCategory;
+	target: string;
+	status: ActionItem["status"];
+	durationMs?: number;
+	outcome?: string;
+	errorSnippet?: string;
+	argsText: string;
+	resultText: string;
+	timestamp: number;
+};
+
+const MAX_TOOL_HISTORY = 200;
+const MAX_INSPECTOR_TEXT = 12_000;
+
+function formatArgsText(rawArgs: unknown): string {
+	if (rawArgs === undefined || rawArgs === null) return "";
+	if (typeof rawArgs === "string") return stripTerminalSequences(rawArgs).slice(0, MAX_INSPECTOR_TEXT);
+	try {
+		return stripTerminalSequences(JSON.stringify(rawArgs, null, 2)).slice(0, MAX_INSPECTOR_TEXT);
+	} catch {
+		return stripTerminalSequences(String(rawArgs)).slice(0, MAX_INSPECTOR_TEXT);
+	}
+}
+
+function formatResultText(result: unknown): string {
+	if (!result || typeof result !== "object") return "";
+	const content = (result as { content?: readonly { type?: string; text?: string; mimeType?: string }[] }).content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (block?.type === "text" && typeof block.text === "string" && block.text.length > 0) {
+			parts.push(stripTerminalSequences(block.text));
+		} else if (block?.type === "image") {
+			parts.push(`[image: ${block.mimeType ?? "image"}]`);
+		}
+	}
+	return parts.join("\n").slice(0, MAX_INSPECTOR_TEXT);
+}
+
+export class ToolInspectorComponent implements Component, Focusable {
+	focused = false;
+	private query = "";
+	private selectedIndex = 0;
+	private detailMode = false;
+	private scrollOffset = 0;
+	private lastMaxScroll = 0;
+	private readonly tui: TUI;
+	private readonly theme: Theme;
+	private readonly getRecords: () => readonly ToolCallRecord[];
+	private readonly onClose: () => void;
+
+	constructor(
+		tui: TUI,
+		theme: Theme,
+		getRecords: () => readonly ToolCallRecord[],
+		onClose: () => void,
+		initialQuery = "",
+	) {
+		this.tui = tui;
+		this.theme = theme;
+		this.getRecords = getRecords;
+		this.onClose = onClose;
+		this.query = initialQuery.trim();
+	}
+
+	private filteredRecords(): ToolCallRecord[] {
+		const all = this.getRecords();
+		const q = this.query.trim().toLowerCase();
+		if (!q) return [...all].reverse();
+		return [...all]
+			.reverse()
+			.filter(
+				(r) =>
+					r.tool.toLowerCase().includes(q) ||
+					r.target.toLowerCase().includes(q) ||
+					(r.outcome?.toLowerCase().includes(q) ?? false) ||
+					(r.errorSnippet?.toLowerCase().includes(q) ?? false),
+			);
+	}
+
+	handleInput(data: string): void {
+		if (isKeyRelease(data)) return;
+		const filtered = this.filteredRecords();
+
+		if (this.detailMode) {
+			if (matchesKey(data, "escape") || matchesKey(data, "tab") || data === "b" || data === "B") {
+				this.detailMode = false;
+				this.scrollOffset = 0;
+				this.tui.requestRender();
+				return;
+			}
+			if (data === "q" || data === "Q") {
+				this.onClose();
+				return;
+			}
+			if (matchesKey(data, "down") || data === "j") {
+				this.scrollOffset = Math.min(this.lastMaxScroll, this.scrollOffset + 1);
+				this.tui.requestRender();
+				return;
+			}
+			if (matchesKey(data, "up") || data === "k") {
+				this.scrollOffset = Math.max(0, this.scrollOffset - 1);
+				this.tui.requestRender();
+				return;
+			}
+			if (matchesKey(data, "pageDown") || data === "d" || data === " ") {
+				this.scrollOffset = Math.min(this.lastMaxScroll, this.scrollOffset + 8);
+				this.tui.requestRender();
+				return;
+			}
+			if (matchesKey(data, "pageUp") || data === "u") {
+				this.scrollOffset = Math.max(0, this.scrollOffset - 8);
+				this.tui.requestRender();
+				return;
+			}
+			return;
+		}
+
+		if (matchesKey(data, "escape")) {
+			if (this.query.length > 0) {
+				this.query = "";
+				this.selectedIndex = 0;
+				this.tui.requestRender();
+			} else {
+				this.onClose();
+			}
+			return;
+		}
+		if (data === "q" || data === "Q") {
+			this.onClose();
+			return;
+		}
+		if (matchesKey(data, "return") || matchesKey(data, "tab")) {
+			if (filtered.length > 0) {
+				this.detailMode = true;
+				this.scrollOffset = 0;
+				this.tui.requestRender();
+			}
+			return;
+		}
+		if (matchesKey(data, "down") || data === "j") {
+			if (filtered.length > 0) {
+				this.selectedIndex = Math.min(filtered.length - 1, this.selectedIndex + 1);
+				this.tui.requestRender();
+			}
+			return;
+		}
+		if (matchesKey(data, "up") || data === "k") {
+			if (filtered.length > 0) {
+				this.selectedIndex = Math.max(0, this.selectedIndex - 1);
+				this.tui.requestRender();
+			}
+			return;
+		}
+		if (matchesKey(data, "backspace")) {
+			if (this.query.length > 0) {
+				this.query = this.query.slice(0, -1);
+				this.selectedIndex = 0;
+				this.tui.requestRender();
+			}
+			return;
+		}
+		if (data.length === 1 && data >= " " && data <= "~") {
+			this.query += data;
+			this.selectedIndex = 0;
+			this.tui.requestRender();
+		}
+	}
+
+	invalidate(): void {}
+
+	render(width: number): string[] {
+		const theme = this.theme;
+		const panelW = Math.max(48, width);
+		const innerW = panelW - 4;
+		const border = (s: string) => theme.fg("accent", s);
+		const padRow = (content: string) => {
+			const trimmed = truncateToWidth(content, innerW, "…");
+			const pad = Math.max(0, innerW - visibleWidth(trimmed));
+			return `${border("│")} ${trimmed}${" ".repeat(pad)} ${border("│")}`;
+		};
+		const rule = (left: string, right: string, title?: string) => {
+			const span = innerW + 2;
+			if (!title) return border(`${left}${"─".repeat(span)}${right}`);
+			const cleanTitle = truncateToWidth(title, Math.max(1, span - 4), "…");
+			const tail = Math.max(0, span - visibleWidth(cleanTitle) - 3);
+			return `${border(`${left}─ `)}${cleanTitle}${border(` ${"─".repeat(tail)}${right}`)}`;
+		};
+
+		const filtered = this.filteredRecords();
+		if (this.selectedIndex >= filtered.length) {
+			this.selectedIndex = Math.max(0, filtered.length - 1);
+		}
+		const selected = filtered[this.selectedIndex];
+
+		if (this.detailMode && selected) {
+			const body: string[] = [];
+			const statusTone: ThemeColor =
+				selected.status === "error" ? "error" : selected.status === "running" ? "warning" : "success";
+			const dur = formatDuration(selected.durationMs);
+			body.push(
+				`${theme.bold(theme.fg("toolTitle", selected.tool))} ${theme.fg(statusTone, `· ${selected.status}`)}${dur ? theme.fg("dim", ` · ${dur}`) : ""}`,
+			);
+			if (selected.target) body.push(theme.fg("muted", selected.target));
+			body.push("");
+			body.push(theme.bold(theme.fg("toolTitle", "Arguments")));
+			const argsLines = (selected.argsText || "(none)").split("\n");
+			for (const l of argsLines.slice(0, 60)) body.push(`  ${theme.fg("toolOutput", l)}`);
+			if (argsLines.length > 60) body.push(theme.fg("dim", `  … (${argsLines.length - 60} more lines)`));
+
+			body.push("");
+			body.push(theme.bold(theme.fg(selected.status === "error" ? "error" : "toolTitle", "Output")));
+			const outLines = (selected.resultText || selected.errorSnippet || "(empty)").split("\n");
+			for (const l of outLines.slice(0, 120)) body.push(`  ${theme.fg(selected.status === "error" ? "error" : "toolOutput", l)}`);
+			if (outLines.length > 120) body.push(theme.fg("dim", `  … (${outLines.length - 120} more lines)`));
+
+			const maxBodyRows = 18;
+			this.lastMaxScroll = Math.max(0, body.length - maxBodyRows);
+			this.scrollOffset = Math.min(this.scrollOffset, this.lastMaxScroll);
+			const visible = body.slice(this.scrollOffset, this.scrollOffset + maxBodyRows);
+			const footer = `Esc/Tab back · ↑/↓ j/k PgUp/PgDn scroll · q close`;
+			return [
+				rule("╭", "╮", theme.bold(theme.fg("accent", "Tool Inspector · Detail"))),
+				...visible.map(padRow),
+				rule("╰", "╯", theme.fg("dim", footer)),
+			];
+		}
+
+		const body: string[] = [];
+		const filterDisplay = this.query ? theme.fg("text", this.query) : theme.fg("dim", "type to filter…");
+		body.push(`${theme.fg("muted", "Filter:")} ${filterDisplay}  ${theme.fg("dim", `(${filtered.length} calls)`)}`);
+		body.push("");
+
+		const maxListRows = 14;
+		if (filtered.length === 0) {
+			body.push(theme.fg("muted", "No matching tool calls recorded in this session."));
+		} else {
+			const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxListRows / 2), filtered.length - maxListRows));
+			const slice = filtered.slice(start, start + maxListRows);
+			for (let i = 0; i < slice.length; i++) {
+				const rec = slice[i]!;
+				const isSel = start + i === this.selectedIndex;
+				const marker = isSel ? theme.fg("accent", "▸ ") : "  ";
+				const dot =
+					rec.status === "error"
+						? theme.fg("error", "✗")
+						: rec.status === "running"
+							? theme.fg("warning", "◐")
+							: theme.fg("dim", "·");
+				const dur = formatDuration(rec.durationMs);
+				const meta = rec.errorSnippet || rec.outcome || "";
+				const line = `${marker}${dot} ${isSel ? theme.bold(rec.tool) : rec.tool} ${theme.fg("muted", rec.target)}${meta ? theme.fg("dim", ` · ${meta}`) : ""}${dur ? theme.fg("dim", ` (${dur})`) : ""}`;
+				body.push(line);
+			}
+		}
+
+		const footer = `↑/↓ j/k select · Enter/Tab inspect · Esc clear/close · q close`;
+		return [
+			rule("╭", "╮", theme.bold(theme.fg("accent", "Tool Inspector"))),
+			...body.map(padRow),
+			rule("╰", "╯", theme.fg("dim", footer)),
+		];
+	}
+}
 
 // Pi supplies one native component per tool. The first collapsed component in
 // a contiguous run draws the bullet stream; subsequent collapsed components in
@@ -606,7 +880,7 @@ type Row = {
 type Slot = { previous?: Slot; next?: Slot; row?: Row };
 
 function canGroup(row: Row | undefined): row is Row {
-	return !!row && !row.expanded && !row.image;
+	return !!row && !row.globalExpanded && !row.image;
 }
 
 function findGroupHead(slot: Slot | undefined): Slot | undefined {
@@ -640,10 +914,77 @@ export default function (pi: ExtensionAPI) {
 	const liveOrder: string[] = [];
 	const liveStartTimes = new Map<string, number>();
 	const liveArgs = new Map<string, unknown>();
+	const toolHistory: ToolCallRecord[] = [];
+	const toolHistoryById = new Map<string, ToolCallRecord>();
 	const activeRunIds = new Set<string>();
 	let streamingRun = false;
 	let widgetMounted = false;
 	let widgetTui: TUI | undefined;
+
+	function recordToolStart(id: string, tool: string, args: unknown, cwd: string) {
+		const rec: ToolCallRecord = {
+			id,
+			tool,
+			category: classifyTool(tool),
+			target: summarizeTarget(tool, args, cwd),
+			status: "running",
+			argsText: formatArgsText(args),
+			resultText: "",
+			timestamp: Date.now(),
+		};
+		const existing = toolHistoryById.get(id);
+		if (existing) {
+			Object.assign(existing, rec);
+			return;
+		}
+		toolHistoryById.set(id, rec);
+		toolHistory.push(rec);
+		if (toolHistory.length > MAX_TOOL_HISTORY) {
+			const removed = toolHistory.shift();
+			if (removed) toolHistoryById.delete(removed.id);
+		}
+	}
+
+	function recordToolEnd(id: string, isError: boolean, durationMs: number | undefined, result: unknown, outcome?: string, errorSnippet?: string) {
+		const rec = toolHistoryById.get(id);
+		if (!rec) return;
+		rec.status = isError ? "error" : "done";
+		rec.durationMs = durationMs;
+		rec.outcome = outcome;
+		rec.errorSnippet = errorSnippet;
+		rec.resultText = formatResultText(result);
+	}
+
+	async function openToolInspector(ctx: ExtensionContext, initialQuery = "") {
+		if (!interactive || !ctx.hasUI) return;
+		await ctx.ui.custom<void>(
+			(tui, theme, _kb, done) =>
+				new ToolInspectorComponent(tui, theme, () => toolHistory, () => done(undefined), initialQuery),
+			{
+				overlay: true,
+				overlayOptions: {
+					anchor: "center",
+					width: "86%",
+					minWidth: 54,
+					maxHeight: "82%",
+				},
+			},
+		);
+	}
+
+	pi.registerShortcut("alt+t", {
+		description: "Open Tool Call Inspector",
+		handler: async (ctx) => {
+			await openToolInspector(ctx);
+		},
+	});
+
+	pi.registerCommand("tools", {
+		description: "Open Tool Call Inspector (/tools [filter])",
+		handler: async (args, ctx) => {
+			await openToolInspector(ctx, args);
+		},
+	});
 
 	function resetSlots() {
 		slots.clear();
@@ -796,6 +1137,7 @@ export default function (pi: ExtensionAPI) {
 		liveItems.set(event.toolCallId, item);
 		liveStartTimes.set(event.toolCallId, Date.now());
 		liveArgs.set(event.toolCallId, event.args);
+		recordToolStart(event.toolCallId, event.toolName, event.args, ctx.cwd);
 		syncLiveActivity(ctx);
 	});
 
@@ -812,6 +1154,7 @@ export default function (pi: ExtensionAPI) {
 		} else if (!event.isError) {
 			item.outcome = extractSuccessOutcome(event.toolName, event.result, liveArgs.get(event.toolCallId));
 		}
+		recordToolEnd(event.toolCallId, event.isError, item.durationMs, event.result, item.outcome, item.errorSnippet);
 		syncLiveActivity(ctx);
 	});
 
@@ -863,29 +1206,31 @@ export default function (pi: ExtensionAPI) {
 						target: "",
 						status,
 					},
-					expanded: false,
+					globalExpanded: false,
 					opened: false,
+					unfolded: false,
 					image: false,
 					hasResult: false,
 					invalidate: context.invalidate,
 				});
 				row.invalidate = context.invalidate;
-				if (context.expanded) row.opened = false;
-				row.expanded = context.expanded || row.opened;
+				if (context.expanded) {
+					row.opened = false;
+					row.unfolded = false;
+				}
+				row.globalExpanded = context.expanded;
 				row.item.target = summarizeTarget(tool, args, context.cwd);
 				row.item.status = status;
 				if (context.durationMs !== undefined) row.item.durationMs = context.durationMs;
 				row.hasResult = !context.isPartial;
 
-				const slot = slots.get(context.toolCallId);
-				if (streamingRun) activeRunIds.add(context.toolCallId);
-				if (slot) {
-					slot.row = row;
-					const head = findGroupHead(slot);
-					if (head && head !== slot) head.row?.invalidate();
-				}
+				const refreshGroupHead = () => {
+					const head = findGroupHead(slots.get(context.toolCallId));
+					if (head?.row && head.row !== row) head.row.invalidate();
+					row.invalidate();
+				};
 
-				if (row.expanded) {
+				row.buildDetailFrame = (indentOffset: number) => {
 					const native: NativeContext = {
 						...context,
 						outputPad: 0,
@@ -903,21 +1248,21 @@ export default function (pi: ExtensionAPI) {
 						events: pi.events,
 						theme,
 						viewport: view,
-						redraw: row.invalidate,
-						padding: context.outputPad,
+						redraw: refreshGroupHead,
+						padding: context.outputPad + indentOffset,
 						rows: 12,
 						title: theme.fg("toolTitle", tool) + theme.fg(context.isError ? "error" : "muted", ` · ${status}`),
 						footer: footerMeta || undefined,
 						tone: context.isError ? "error" : "borderMuted",
-						body: (width) => {
-							const call = trimBlankRows(state.call!.render(width));
-							const result = trimBlankRows(state.result?.render(width) ?? []);
+						body: (w) => {
+							const call = trimBlankRows(state.call!.render(w));
+							const result = trimBlankRows(state.result?.render(w) ?? []);
 							if (context.isError && result.length) {
-								const errBlock = calloutBox(theme, { title: "Error", tone: "error", lines: result, width });
-								return call.length ? [...call, sectionRule("Output", width, theme, "error"), ...errBlock] : errBlock;
+								const errBlock = calloutBox(theme, { title: "Error", tone: "error", lines: result, width: w });
+								return call.length ? [...call, sectionRule("Output", w, theme, "error"), ...errBlock] : errBlock;
 							}
 							return call.length && result.length
-								? [...call, sectionRule("Output", width, theme), ...result]
+								? [...call, sectionRule("Output", w, theme), ...result]
 								: call.length
 									? call
 									: result;
@@ -925,31 +1270,45 @@ export default function (pi: ExtensionAPI) {
 						onTitleClick: row.opened
 							? () => {
 									row.opened = false;
-									row.invalidate();
+									refreshGroupHead();
 								}
 							: undefined,
 					});
+				};
+
+				const slot = slots.get(context.toolCallId);
+				if (streamingRun) activeRunIds.add(context.toolCallId);
+				if (slot) {
+					slot.row = row;
+					const head = findGroupHead(slot);
+					if (head && head !== slot) head.row?.invalidate();
+				}
+
+				if (row.globalExpanded) {
+					return row.buildDetailFrame(0);
 				}
 
 				state.detailView?.hide();
-				let rendered: RenderedLine[] = [];
-				let groupRows: Row[] = [];
+				type InteractiveLine = {
+					text: string;
+					onClick?: () => void;
+					frame?: { component: Component; startY: number };
+				};
+				let interactiveLines: InteractiveLine[] = [];
 
 				return {
 					invalidate() {},
 					render(width: number): string[] {
 						if (!row.image && activeRunIds.has(context.toolCallId)) {
-							rendered = [];
-							groupRows = [];
+							interactiveLines = [];
 							return [];
 						}
 						const current = slots.get(context.toolCallId);
 						if (!row.image && canGroup(current?.previous?.row)) {
-							rendered = [];
-							groupRows = [];
+							interactiveLines = [];
 							return [];
 						}
-						groupRows = [row];
+						const groupRows: Row[] = [row];
 						if (!row.image) {
 							for (let cursor = current?.next; cursor && canGroup(cursor.row); cursor = cursor.next) {
 								groupRows.push(cursor.row);
@@ -957,18 +1316,140 @@ export default function (pi: ExtensionAPI) {
 						}
 						const settled = !activeRunIds.has(context.toolCallId);
 						const groups = buildActionGroups(groupRows.map((r) => r.item), { settled });
-						rendered = renderActionLines(groups, width, context.outputPad, theme, { settled });
-						return rendered.map((l) => l.text);
+						const rowByItem = new Map<ActionItem, Row>();
+						for (const gr of groupRows) rowByItem.set(gr.item, gr);
+
+						const indent = " ".repeat(Math.max(0, context.outputPad));
+						const avail = Math.max(12, width - context.outputPad);
+						const out: InteractiveLine[] = [];
+
+						const appendFrame = (targetRow: Row, indentOffset: number) => {
+							const frameComp = targetRow.buildDetailFrame?.(indentOffset);
+							if (!frameComp) return;
+							const startY = out.length;
+							for (const fl of frameComp.render(width)) {
+								out.push({ text: fl, frame: { component: frameComp, startY } });
+							}
+						};
+
+						const pushCollapsedGroup = (g: ActionGroup) => {
+							const onlyRow = g.items.length === 1 ? rowByItem.get(g.items[0]!) : undefined;
+							if (onlyRow?.opened) {
+								const spec = formatGroupPlain(g);
+								const verbPart = spec.boldVerb ? theme.bold(theme.fg(spec.verbTone, spec.verb)) : theme.fg(spec.verbTone, spec.verb);
+								const parts = [theme.fg(spec.dotTone, "▾"), verbPart];
+								if (spec.countText) parts.push(theme.fg(spec.countTone, spec.countText));
+								if (spec.detailText) parts.push(theme.fg("muted", spec.detailText));
+								out.push({
+									text: indent + truncateToWidth(parts.join(" "), avail, "…"),
+									onClick: () => {
+										onlyRow.opened = false;
+										refreshGroupHead();
+									},
+								});
+								appendFrame(onlyRow, 2);
+								return;
+							}
+							const line = renderActionLines([g], width, context.outputPad, theme, { settled })[0];
+							if (!line) return;
+							out.push({
+								text: line.text,
+								onClick: () => {
+									if (onlyRow) {
+										if (onlyRow.hasResult) {
+											onlyRow.opened = true;
+											refreshGroupHead();
+										}
+										return;
+									}
+									const headRow = rowByItem.get(g.items[0]!);
+									if (headRow) {
+										headRow.unfolded = true;
+										refreshGroupHead();
+									}
+								},
+							});
+						};
+
+						const pushUnfoldedGroup = (g: ActionGroup, headRow: Row) => {
+							const formatted = formatGroupPlain(g);
+							const header = `${theme.fg(formatted.dotTone, "▾")} ${formatted.boldVerb ? theme.bold(theme.fg(formatted.verbTone, formatted.verb)) : theme.fg(formatted.verbTone, formatted.verb)}${formatted.countText ? ` ${theme.fg(formatted.countTone, formatted.countText)}` : ""}`;
+							out.push({
+								text: indent + truncateToWidth(header, avail, "…"),
+								onClick: () => {
+									headRow.unfolded = false;
+									for (const item of g.items) {
+										const cr = rowByItem.get(item);
+										if (cr) cr.opened = false;
+									}
+									refreshGroupHead();
+								},
+							});
+							for (const item of g.items) {
+								const childRow = rowByItem.get(item);
+								const isOpen = !!childRow?.opened;
+								const dur = formatDuration(item.durationMs);
+								const meta = item.errorSnippet || item.outcome || "";
+								const glyph = theme.fg("accent", isOpen ? "  ▾ " : "  ▸ ");
+								const label = `${glyph}${theme.fg("toolTitle", item.tool)}${item.target ? ` ${theme.fg("muted", item.target)}` : ""}${meta ? theme.fg("dim", ` · ${meta}`) : ""}${dur ? theme.fg("dim", ` (${dur})`) : ""}`;
+								out.push({
+									text: indent + truncateToWidth(label, avail, "…"),
+									onClick: childRow?.hasResult
+										? () => {
+												childRow.opened = !childRow.opened;
+												refreshGroupHead();
+											}
+										: undefined,
+								});
+								if (isOpen && childRow) {
+									appendFrame(childRow, 4);
+								}
+							}
+						};
+
+						const renderGroup = (g: ActionGroup) => {
+							const headRow = g.items.length > 1 ? rowByItem.get(g.items[0]!) : undefined;
+							if (headRow?.unfolded) {
+								pushUnfoldedGroup(g, headRow);
+							} else {
+								pushCollapsedGroup(g);
+							}
+						};
+
+						if (groups.length <= MAX_VISIBLE_GROUPS) {
+							for (const g of groups) renderGroup(g);
+						} else {
+							const head = groups.slice(0, HEAD_GROUPS);
+							const middle = groups.slice(HEAD_GROUPS, groups.length - TAIL_GROUPS);
+							const tail = groups.slice(groups.length - TAIL_GROUPS);
+							for (const g of head) renderGroup(g);
+							const middleLines = renderActionLines(middle, width, context.outputPad, theme, { settled });
+							if (middleLines.length > 0) {
+								const total = middle.reduce((sum, g) => sum + g.items.length, 0);
+								const failed = middle.filter((g) => g.kind === "error").reduce((sum, g) => sum + g.items.length, 0);
+								const failSuffix = failed > 0 ? `: ${theme.fg("error", `${failed} failed`)}` : "";
+								const middleText = theme.fg("muted", `… ${plural(total, "more action", "more actions")}`) + failSuffix + theme.fg("muted", " …");
+								out.push({ text: indent + truncateToWidth(middleText, avail, "…") });
+							}
+							for (const g of tail) renderGroup(g);
+						}
+
+						interactiveLines = out;
+						return out.map((l) => l.text);
 					},
 					handleMouse(event: TuiMouseEvent) {
-						if (event.type !== "click" || event.button !== "left") return;
-						const clicked = rendered[event.y];
-						if (!clicked?.group) return;
-						const targetItem = clicked.group.items[clicked.group.items.length - 1];
-						const target = groupRows.find((r) => r.item === targetItem && r.hasResult);
+						const target = interactiveLines[event.y];
 						if (!target) return;
-						target.opened = true;
-						target.invalidate();
+						if (target.frame) {
+							const handler = (target.frame.component as { handleMouse?: (e: TuiMouseEvent) => unknown }).handleMouse;
+							if (handler) {
+								return handler({ ...event, y: event.y - target.frame.startY });
+							}
+							return;
+						}
+						if (event.type !== "click" || event.button !== "left") return;
+						if (!target.onClick) return;
+						target.onClick();
 						return { handled: true };
 					},
 				};
@@ -997,7 +1478,7 @@ export default function (pi: ExtensionAPI) {
 						}
 					}
 				}
-				if (!row?.expanded && !options.expanded) return EMPTY;
+				if (!row?.globalExpanded && !options.expanded) return EMPTY;
 				const native = {
 					...context,
 					outputPad: 0,

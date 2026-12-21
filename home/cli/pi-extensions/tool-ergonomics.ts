@@ -266,6 +266,43 @@ function withPreservedStructuredContent(
 	return patch;
 }
 
+export function formatEditMismatchContext(
+	filePath: string,
+	content: string,
+	oldText: string,
+): string | undefined {
+	const oldLines = oldText.split("\n");
+	const firstLine = oldLines.find((l) => l.trim().length > 0)?.trim() ?? "";
+	if (!firstLine) return undefined;
+	const lines = content.split("\n");
+	const hits: number[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (lines[i]!.includes(firstLine)) hits.push(i);
+	}
+	if (hits.length === 0) return undefined;
+
+	const excerpts = hits.slice(0, 2).map((anchorIdx) => {
+		// Walk forward from the anchor to find the first diverging line in oldText.
+		const oldStartIdx = oldLines.findIndex((l) => l.trim().length > 0);
+		let divOffset = 0;
+		for (let k = 0; oldStartIdx + k < oldLines.length && anchorIdx + k < lines.length; k++) {
+			if (lines[anchorIdx + k] !== oldLines[oldStartIdx + k]) {
+				divOffset = k;
+				break;
+			}
+			divOffset = k;
+		}
+		const centerIdx = anchorIdx + divOffset;
+		const start = Math.max(0, Math.min(anchorIdx - 2, centerIdx - 12));
+		const end = Math.min(lines.length, Math.max(start + 25, centerIdx + 13));
+		return lines
+			.slice(start, end)
+			.map((l, off) => `${String(start + off + 1).padStart(4)}| ${l}`)
+			.join("\n");
+	});
+	return `Nearby context in ${filePath}:\n${excerpts.join("\n---\n")}`;
+}
+
 export function handleToolResult(
 	event: ToolResultEvent,
 	config: ToolErgonomicsConfig,
@@ -280,27 +317,17 @@ export function handleToolResult(
 			const filePath = typeof event.input.path === "string" ? event.input.path : "";
 			if (!first || first.type !== "text" || !filePath) return undefined;
 			const edits = Array.isArray(event.input.edits) ? (event.input.edits as Array<{ oldText?: unknown }>) : [];
-			const needle = typeof edits[0]?.oldText === "string" ? edits[0].oldText : "";
-			const firstLine = needle.split("\n")[0]?.trim() ?? "";
-			if (!firstLine) return undefined;
+			const idxMatch = /edits\[(\d+)\]/.exec(first.text);
+			const editIdx = idxMatch ? Number(idxMatch[1]) : 0;
+			const rawNeedle = edits[editIdx]?.oldText ?? edits[0]?.oldText ?? (event.input as { oldText?: unknown }).oldText;
+			const needle = typeof rawNeedle === "string" ? rawNeedle : "";
+			if (!needle) return undefined;
 			try {
-				const lines = readFileSync(filePath, "utf8").split("\n");
-				const hits: number[] = [];
-				for (let i = 0; i < lines.length; i++) {
-					if (lines[i]!.includes(firstLine)) hits.push(i);
-				}
-				if (hits.length > 0) {
-					const excerpts = hits.slice(0, 3).map((idx) => {
-						const start = Math.max(0, idx - 2);
-						const end = Math.min(lines.length, idx + 4);
-						return lines
-							.slice(start, end)
-							.map((l, off) => `${String(start + off + 1).padStart(4)}| ${l}`)
-							.join("\n");
-					});
+				const ctx = formatEditMismatchContext(filePath, readFileSync(filePath, "utf8"), needle);
+				if (ctx) {
 					return withPreservedStructuredContent(event, {
 						content: [
-							{ ...first, text: `${first.text}\nNearby context in ${filePath}:\n${excerpts.join("\n---\n")}` },
+							{ ...first, text: `${first.text}\n${ctx}` },
 							...event.content.slice(1),
 						],
 					});

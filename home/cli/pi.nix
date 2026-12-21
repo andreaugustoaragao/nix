@@ -583,7 +583,7 @@ let
   };
   enabledSources =
     if config.my.agentHarness.piMinimalUi.enable then
-      managedSources
+      removeAttrs managedSources [ "codemode-ui.ts" ]
     else
       removeAttrs managedSources [ "minimal-ui.ts" ];
   piManagedTsconfig = pkgs.writeText "pi-managed-tsconfig.json" (

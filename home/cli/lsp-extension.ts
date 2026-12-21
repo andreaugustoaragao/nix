@@ -218,6 +218,39 @@ type DiagnosticReceipt = { readonly assertCurrent: () => void };
 
 // ─── LSP client ─────────────────────────────────────────────────────────────
 
+const RETRYABLE_READONLY_METHODS = new Set([
+  "textDocument/hover",
+  "textDocument/definition",
+  "textDocument/typeDefinition",
+  "textDocument/implementation",
+  "textDocument/references",
+  "textDocument/documentSymbol",
+  "workspace/symbol",
+  "textDocument/codeAction",
+  "textDocument/diagnostic",
+]);
+
+function isContentModifiedError(err: unknown): boolean {
+  if (err instanceof LspRpcError && err.code === -32801) return true;
+  return err instanceof Error && /content modified/i.test(err.message);
+}
+
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  throwIfAborted(signal);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class LspClient {
   private group: ReturnType<typeof spawnManagedGroup>;
   applyQuarantined = false;
@@ -354,9 +387,27 @@ export class LspClient {
 
   // ── Public API ────────────────────────────────────────────────────────────
 
-  request<T>(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
-    if (!this.ready) return Promise.reject(new Error("LSP client not initialized"));
-    return this.sendRequest<T>(method, params, timeoutMs, combinedSignal(this.sessionSignal, signal));
+  async request<T>(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
+    if (!this.ready) throw new Error("LSP client not initialized");
+    const sig = combinedSignal(this.sessionSignal, signal);
+    const canRetry = RETRYABLE_READONLY_METHODS.has(method);
+    const backoffs = [250, 500];
+    const deadline = Date.now() + timeoutMs;
+    let attempt = 0;
+    while (true) {
+      const remaining = Math.max(100, deadline - Date.now());
+      try {
+        return await this.sendRequest<T>(method, params, remaining, sig);
+      } catch (err) {
+        if (!canRetry || attempt >= backoffs.length || !isContentModifiedError(err)) {
+          throw err;
+        }
+        const delay = Math.min(backoffs[attempt]!, Math.max(0, deadline - Date.now() - 100));
+        attempt++;
+        if (delay <= 0) throw err;
+        await sleepAbortable(delay, sig);
+      }
+    }
   }
 
   /** Send a notification (no response). */
@@ -849,14 +900,44 @@ export class LspSessionPool {
 
 const projectRootCache = new Map<string, string>();
 
-async function findProjectRoot(filepath: string): Promise<string> {
+async function hasPath(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isCargoWorkspace(dir: string): Promise<boolean> {
+  try {
+    const content = await readFile(joinPath(dir, "Cargo.toml"), "utf8");
+    return /^\s*\[workspace(?:\]|\.)/m.test(content);
+  } catch {
+    return false;
+  }
+}
+
+export async function findProjectRoot(filepath: string): Promise<string> {
   let dir = dirname(resolvePath(filepath));
   for (let i = 0; i < 32; i++) {
     for (const m of ROOT_MARKERS) {
-      try {
-        await stat(dir + "/" + m);
+      if (await hasPath(joinPath(dir, m))) {
+        if (m === "Cargo.toml") {
+          if (await isCargoWorkspace(dir)) return dir;
+          if (await hasPath(joinPath(dir, ".git"))) return dir;
+          // Member crate: walk upward (stopping after .git) for an enclosing [workspace] Cargo.toml.
+          let wsDir = dirname(dir);
+          for (let j = i + 1; j < 32 && wsDir !== dir; j++) {
+            if (await isCargoWorkspace(wsDir)) return wsDir;
+            if (await hasPath(joinPath(wsDir, ".git"))) break;
+            const next = dirname(wsDir);
+            if (next === wsDir) break;
+            wsDir = next;
+          }
+        }
         return dir;
-      } catch { /* not found */ }
+      }
     }
     const parent = dirname(dir);
     if (parent === dir) break;
@@ -979,29 +1060,43 @@ function findNearbySymbolLines(
   return hits.slice(0, 5).map(h => h.line);
 }
 
-async function resolveSymbolColumn(filepath: string, line: number, symbolSpec?: string): Promise<number> {
+export async function resolveSymbolPosition(
+  filepath: string,
+  line: number,
+  symbolSpec?: string,
+): Promise<{ line: number; character: number }> {
   const lineNumber = Math.max(1, line);
   const text = await readFile(filepath, "utf8");
   const lines = text.split("\n");
   const target = lines[lineNumber - 1] ?? "";
-  if (!symbolSpec) return firstNonWhitespaceColumn(target);
+  if (!symbolSpec) return { line: lineNumber, character: firstNonWhitespaceColumn(target) };
 
   const { symbol, occurrence } = parseSymbolSpec(symbolSpec);
   const exact = findSymbolMatchIndexes(target, symbol, false);
-  const fallback = exact.length > 0 ? exact : findSymbolMatchIndexes(target, symbol, true);
+  let resolvedLine = lineNumber;
+  let fallback = exact.length > 0 ? exact : findSymbolMatchIndexes(target, symbol, true);
+
   if (fallback.length === 0) {
     const nearby = findNearbySymbolLines(lines, lineNumber, symbol, NEARBY_SYMBOL_WINDOW);
-    const hint = nearby.length > 0
-      ? ` — found on line${nearby.length > 1 ? "s" : ""} ${nearby.join(", ")} instead; retry with one of those`
-      : "";
-    throw new Error(`Symbol "${symbol}" not found on line ${lineNumber} of ${filepath}${hint}`);
+    const close = nearby.filter((l) => Math.abs(l - lineNumber) <= 3);
+    if (close.length === 1) {
+      resolvedLine = close[0]!;
+      const closeTarget = lines[resolvedLine - 1] ?? "";
+      const closeExact = findSymbolMatchIndexes(closeTarget, symbol, false);
+      fallback = closeExact.length > 0 ? closeExact : findSymbolMatchIndexes(closeTarget, symbol, true);
+    } else {
+      const hint = nearby.length > 0
+        ? ` — found on line${nearby.length > 1 ? "s" : ""} ${nearby.join(", ")} instead; retry with one of those`
+        : "";
+      throw new Error(`Symbol "${symbol}" not found on line ${lineNumber} of ${filepath}${hint}`);
+    }
   }
   if (occurrence > fallback.length) {
     throw new Error(
-      `Symbol "${symbol}" occurrence ${occurrence} is out of bounds on line ${lineNumber} (found ${fallback.length})`,
+      `Symbol "${symbol}" occurrence ${occurrence} is out of bounds on line ${resolvedLine} (found ${fallback.length})`,
     );
   }
-  return fallback[occurrence - 1];
+  return { line: resolvedLine, character: fallback[occurrence - 1]! };
 }
 
 // ─── Workspace edit application ────────────────────────────────────────────
@@ -2067,8 +2162,9 @@ export default function (pi: ExtensionAPI) {
           };
         }
         try {
-          const character = await resolveSymbolColumn(filepath, params.line, params.symbol);
-          position = { line: params.line - 1, character };
+          const resolved = await resolveSymbolPosition(filepath, params.line, params.symbol);
+          params.line = resolved.line;
+          position = { line: resolved.line - 1, character: resolved.character };
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           return {

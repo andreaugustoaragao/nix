@@ -250,8 +250,7 @@ test("renderCompactStrip respects width and BriefOverlayComponent handles scroll
 		runtime: { running: true },
 		attention: { kind: "working", label: "Working", icon: "●" },
 	});
-	assert.equal(workingLines.length, 1);
-	assert.ok(workingLines[0]!.includes("Feature X Implementation"));
+	assert.equal(workingLines.length, 0);
 
 	let refreshed = 0;
 	let closed = 0;
