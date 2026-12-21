@@ -8,7 +8,7 @@ import {
 	type Focusable,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { filterOutlineTurns, type ResolvedOutlineTurn } from "./model.ts";
+import { filterOutlineTurns, formatDuration, type ResolvedOutlineTurn } from "./model.ts";
 
 export interface OutlineViewData {
 	items: ResolvedOutlineTurn[];
@@ -212,12 +212,26 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			return [theme.fg("muted", this.filterQuery ? "  No matching turns." : "  No turns yet.")];
 		}
 
+		let maxDurMs = 1000;
+		for (const item of filtered) {
+			if (item.turn.durationMs && item.turn.durationMs > maxDurMs) {
+				maxDurMs = item.turn.durationMs;
+			}
+		}
+
 		const blocks: string[][] = filtered.map((item, idx) => {
 			const isSelected = idx === this.selectedIndex;
 			const marker = isSelected ? theme.fg("accent", "▸ ") : "  ";
 			const num = `${item.turn.index}. `;
 			const time = formatTime(item.turn.timestamp);
-			const suffix = time ? ` ${theme.fg("dim", time)}` : "";
+			const dur = item.turn.durationMs !== undefined ? formatDuration(item.turn.durationMs) : "";
+			let bar = "";
+			if (item.turn.durationMs && item.turn.durationMs > 0 && width >= 54) {
+				const filled = Math.max(1, Math.min(5, Math.round((item.turn.durationMs / maxDurMs) * 5)));
+				bar = ` ${theme.fg(item.turn.hasError ? "error" : "accent", "█".repeat(filled))}${theme.fg("dim", "░".repeat(5 - filled))}`;
+			}
+			const durStr = dur ? ` ${theme.fg("accent", dur)}` : "";
+			const suffix = `${bar}${durStr}${time ? ` ${theme.fg("dim", time)}` : ""}`;
 			const err = item.turn.hasError ? ` ${theme.fg("error", "!")}` : "";
 			const titleText = `${num}${item.summary.topic}`;
 			const titleMax = Math.max(8, width - 2 - visibleWidth(suffix) - visibleWidth(err));
@@ -264,6 +278,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 
 		out.push(theme.bold(theme.fg("accent", `Turn ${turn.index}: ${summary.topic}`)));
 		const meta: string[] = [summary.source === "llm" ? "summarized" : "auto"];
+		if (turn.durationMs !== undefined) meta.push(formatDuration(turn.durationMs));
 		if (turn.tools.length > 0) meta.push(`${turn.tools.length} tool calls`);
 		if (turn.touchedFiles.length > 0) meta.push(`${turn.touchedFiles.length} files`);
 		out.push(theme.fg("dim", meta.join(" · ")));

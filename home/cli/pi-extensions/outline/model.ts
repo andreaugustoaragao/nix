@@ -17,12 +17,28 @@ export interface OutlineTurn {
 	index: number;
 	userEntryId: string;
 	timestamp?: number;
+	endedAt?: number;
+	durationMs?: number;
+	gapMs?: number;
 	userPrompt: string;
 	assistantText: string;
 	tools: TurnToolSummary[];
 	touchedFiles: string[];
 	hasError: boolean;
 	errorText?: string;
+}
+
+export function formatDuration(ms: number | undefined): string {
+	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+	if (ms < 1000) return "<1s";
+	const totalSec = Math.round(ms / 1000);
+	if (totalSec < 60) return `${totalSec}s`;
+	const totalMin = Math.floor(totalSec / 60);
+	const remSec = totalSec % 60;
+	if (totalMin < 60) return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
+	const hours = Math.floor(totalMin / 60);
+	const remMin = totalMin % 60;
+	return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
 }
 
 export interface TurnSummary {
@@ -140,10 +156,20 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 		if (role === "user") {
 			const prompt = extractMessageText(msg.content);
 			if (!prompt) continue;
+			const prev = turns[turns.length - 1];
+			let gapMs: number | undefined;
+			if (prev && timestamp !== undefined) {
+				const prevEnd = prev.endedAt ?? prev.timestamp;
+				if (prevEnd !== undefined && timestamp > prevEnd) {
+					gapMs = timestamp - prevEnd;
+				}
+			}
 			current = {
 				index: turns.length + 1,
 				userEntryId: entryId,
 				timestamp,
+				endedAt: timestamp,
+				gapMs,
 				userPrompt: prompt,
 				assistantText: "",
 				tools: [],
@@ -155,6 +181,13 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 		}
 
 		if (!current) continue;
+
+		if (timestamp !== undefined && (current.endedAt === undefined || timestamp > current.endedAt)) {
+			current.endedAt = timestamp;
+			if (current.timestamp !== undefined && current.endedAt >= current.timestamp) {
+				current.durationMs = current.endedAt - current.timestamp;
+			}
+		}
 
 		if (role === "assistant") {
 			const text = extractMessageText(msg.content);

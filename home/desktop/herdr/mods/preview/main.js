@@ -248,6 +248,10 @@ export default class Preview extends View {
     }
     const outlineTurns = Array.isArray(piOutline?.turns) ? piOutline.turns : [];
     const outlineCount = Number(piOutline?.count ?? outlineTurns.length);
+    const maxOutlineDurMs = Math.max(
+      1000,
+      ...outlineTurns.map((turn) => Number(turn?.durMs ?? 0) || 0),
+    );
     const nextOutlineKey = `${this.agent?.address ?? ""}|${outlineCount}|${outlineTurns[outlineTurns.length - 1]?.id ?? ""}`;
     if (isOutline && this.outlineScroll && outlineTurns.length > 0 && this.outlineFollow && nextOutlineKey !== this.outlineKey) {
       this.outlineKey = nextOutlineKey;
@@ -355,31 +359,51 @@ export default class Preview extends View {
             .on_scroll_wheel((e) => {
               if ((e.delta?.y ?? 0) > 0) this.outlineFollow = false;
             })
-          .children(outlineTurns.map((turn, idx) =>
-            v_flex().id(`preview-outline-card-${idx}`).flex_none().min_w(0).px(10).py(8).gap(4)
-              .rounded(8).bg(t.raised).border_1().border_color(turn.err ? (t.blocked ?? t.border) : t.border)
-              .cursor_pointer().hover(s => s.bg(t.hover))
-              .on_click((_e, cx) => {
-                this.source = "agent";
-                const target = Number(turn.i) - 1;
-                if (Number.isFinite(target) && target >= 0 && target < this.replies.length) {
-                  this.selectReply(target, cx);
-                } else {
-                  cx.notify();
-                }
-              })
-              .child(h_flex().gap(7).items_center().min_w(0)
-                .child(div().flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.accent).text_size(10).font_semibold().text_color(t.surface).child(String(turn.i ?? idx + 1)))
-                .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(turn.topic || `Turn ${turn.i ?? idx + 1}`))
-                .when(Boolean(turn.tools), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.tools}t`)))
-                .when(Boolean(turn.files), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.files}f`)))
-                .when(Boolean(turn.err), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.blocked ?? t.foreground).child("err"))))
-              .when(Array.isArray(turn.bullets) && turn.bullets.length > 0, card => card.child(
-                v_flex().gap(2).pl(4).children(turn.bullets.map((b) =>
-                  div().text_size(11).text_color(t.muted).child(`• ${b}`),
-                )),
-              )),
-          ))
+          .children(outlineTurns.map((turn, idx) => {
+            const durMs = Number(turn.durMs ?? 0) || 0;
+            const ratio = durMs > 0 ? Math.max(0.05, Math.min(1, durMs / maxOutlineDurMs)) : 0;
+            const fillGrow = Math.max(1, Math.round(ratio * 100));
+            const restGrow = Math.max(0, 100 - fillGrow);
+            return v_flex().id(`preview-outline-wrap-${idx}`).flex_none().min_w(0).gap(6)
+              .when(Boolean(turn.gap), w => w.child(
+                h_flex().gap(8).items_center().px(4)
+                  .child(div().flex_1().h(1).bg(t.border))
+                  .child(div().flex_none().text_size(9.5).text_color(t.dim).child(`${turn.gap} later`))
+                  .child(div().flex_1().h(1).bg(t.border)),
+              ))
+              .child(
+                v_flex().id(`preview-outline-card-${idx}`).flex_none().min_w(0).px(10).py(8).gap(4)
+                  .rounded(8).bg(t.raised).border_1().border_color(turn.err ? (t.blocked ?? t.border) : t.border)
+                  .cursor_pointer().hover(s => s.bg(t.hover))
+                  .on_click((_e, cx) => {
+                    this.source = "agent";
+                    const target = Number(turn.i) - 1;
+                    if (Number.isFinite(target) && target >= 0 && target < this.replies.length) {
+                      this.selectReply(target, cx);
+                    } else {
+                      cx.notify();
+                    }
+                  })
+                  .child(h_flex().gap(7).items_center().min_w(0)
+                    .child(div().flex_none().px(5).h(16).flex().items_center().rounded(4).bg(t.accent).text_size(10).font_semibold().text_color(t.surface).child(String(turn.i ?? idx + 1)))
+                    .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.foreground).child(turn.topic || `Turn ${turn.i ?? idx + 1}`))
+                    .when(Boolean(turn.tools), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.tools}t`)))
+                    .when(Boolean(turn.files), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.muted).child(`${turn.files}f`)))
+                    .when(Boolean(turn.dur), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.accent).child(turn.dur)))
+                    .when(Boolean(turn.time), row => row.child(div().flex_none().text_size(9.5).text_color(t.dim).child(turn.time)))
+                    .when(Boolean(turn.err), row => row.child(div().flex_none().px(4).h(15).flex().items_center().rounded(4).bg(t.surface).text_size(9.5).text_color(t.blocked ?? t.foreground).child("err"))))
+                  .when(ratio > 0, card => card.child(
+                    h_flex().w_full().h(3).rounded(2).bg(t.surface).overflow_hidden()
+                      .child(div().h_full().rounded(2).bg(turn.err ? (t.blocked ?? t.accent) : t.accent).flex_grow(fillGrow))
+                      .when(restGrow > 0, bar => bar.child(div().h_full().flex_grow(restGrow))),
+                  ))
+                  .when(Array.isArray(turn.bullets) && turn.bullets.length > 0, card => card.child(
+                    v_flex().gap(2).pl(4).children(turn.bullets.map((b) =>
+                      div().text_size(11).text_color(t.muted).child(`• ${b}`),
+                    )),
+                  )),
+              );
+          }))
         : source && reader.text === null
         ? v_flex().flex_1().p(24).gap(10)
           .child(div().text_size(16).font_semibold().child(this.agent ? "Waiting for assistant output" : "Select an agent"))

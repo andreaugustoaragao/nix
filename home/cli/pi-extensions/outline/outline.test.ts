@@ -12,6 +12,7 @@ const {
 	detectOutlineHost,
 	extractTurns,
 	filterOutlineTurns,
+	formatDuration,
 	parseOutlineResponse,
 	renderOutlineHtml,
 	resolveOutlineTurns,
@@ -270,4 +271,36 @@ test("OutlineLiveServer serves HTML and streams SSE updates", async () => {
 	} finally {
 		srv.close();
 	}
+});
+
+test("formatDuration formats sub-second, seconds, minutes, and hours", () => {
+	assert.equal(formatDuration(450), "<1s");
+	assert.equal(formatDuration(18_400), "18s");
+	assert.equal(formatDuration(125_000), "2m 5s");
+	assert.equal(formatDuration(120_000), "2m");
+	assert.equal(formatDuration(3_900_000), "1h 5m");
+});
+
+test("extractTurns computes durationMs and gapMs and renders duration bars and gap dividers", () => {
+	const timedBranch = [
+		{ type: "message", id: "u1", message: { role: "user", content: "First", timestamp: 1700000000000 } },
+		{ type: "message", id: "a1", message: { role: "assistant", content: "Done 1", timestamp: 1700000025000 } },
+		{ type: "message", id: "u2", message: { role: "user", content: "Second", timestamp: 1700000925000 } },
+		{ type: "message", id: "a2", message: { role: "assistant", content: "Done 2", timestamp: 1700000935000 } },
+	];
+	const turns = extractTurns(timedBranch, "/repo");
+	assert.equal(turns[0]!.durationMs, 25_000);
+	assert.equal(turns[1]!.gapMs, 900_000);
+	assert.equal(turns[1]!.durationMs, 10_000);
+
+	const items = resolveOutlineTurns(turns, {});
+	const payload = buildHerdrOutlinePayload(items, 1700000935000);
+	assert.equal(payload.turns[0]!.dur, "25s");
+	assert.equal(payload.turns[1]!.gap, "15m");
+	assert.equal(payload.turns[1]!.dur, "10s");
+
+	const html = renderOutlineHtml(items, { sessionId: "t-dur", cwd: "/repo", updatedAt: 1700000935000 });
+	assert.ok(html.includes('class="dur-track"'));
+	assert.ok(html.includes('class="gap-divider"'));
+	assert.ok(html.includes("15m later"));
 });

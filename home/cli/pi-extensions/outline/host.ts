@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ResolvedOutlineTurn } from "./model.ts";
+import { formatDuration, type ResolvedOutlineTurn } from "./model.ts";
 
 export type OutlineHostKind = "herdr" | "tern" | "rex" | "tui";
 
@@ -15,6 +15,10 @@ export interface HerdrOutlineTurn {
 	err?: boolean;
 	tools?: number;
 	files?: number;
+	time?: string;
+	durMs?: number;
+	dur?: string;
+	gap?: string;
 }
 
 export interface HerdrOutlinePayload {
@@ -55,6 +59,15 @@ export function buildHerdrOutlinePayload(
 		if (turn.hasError) entry.err = true;
 		if (turn.tools.length > 0) entry.tools = turn.tools.length;
 		if (turn.touchedFiles.length > 0) entry.files = turn.touchedFiles.length;
+		const time = formatTime(turn.timestamp);
+		if (time) entry.time = time;
+		if (turn.durationMs !== undefined && turn.durationMs >= 0) {
+			entry.durMs = Math.round(turn.durationMs);
+			entry.dur = formatDuration(turn.durationMs);
+		}
+		if (turn.gapMs !== undefined && turn.gapMs >= 120_000) {
+			entry.gap = formatDuration(turn.gapMs);
+		}
 		return entry;
 	});
 
@@ -102,6 +115,7 @@ export interface OutlineCardMeta {
 interface OutlineCardPayload {
 	updated: string;
 	count: number;
+	maxDurMs: number;
 	turns: Array<{
 		i: number;
 		id: string;
@@ -113,6 +127,9 @@ interface OutlineCardPayload {
 		tools: number;
 		err: boolean;
 		time: string;
+		durMs: number;
+		dur: string;
+		gap: string;
 	}>;
 }
 
@@ -120,9 +137,14 @@ function toCardPayload(
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt: number,
 ): OutlineCardPayload {
+	let maxDurMs = 1000;
+	for (const { turn } of items) {
+		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
+	}
 	return {
 		updated: formatTime(updatedAt),
 		count: items.length,
+		maxDurMs,
 		turns: items.map(({ turn, summary }) => ({
 			i: turn.index,
 			id: turn.userEntryId,
@@ -134,6 +156,9 @@ function toCardPayload(
 			tools: turn.tools.length,
 			err: turn.hasError,
 			time: formatTime(turn.timestamp),
+			durMs: turn.durationMs ?? 0,
+			dur: turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "",
+			gap: turn.gapMs !== undefined && turn.gapMs >= 120_000 ? formatDuration(turn.gapMs) : "",
 		})),
 	};
 }
@@ -146,9 +171,18 @@ export function renderOutlineHtml(
 	items: readonly ResolvedOutlineTurn[],
 	meta: OutlineCardMeta,
 ): string {
+	let maxDurMs = 1000;
+	for (const { turn } of items) {
+		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
+	}
 	const cards = items
 		.map(({ turn, summary }) => {
 			const time = formatTime(turn.timestamp);
+			const dur = turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "";
+			const gap = turn.gapMs !== undefined && turn.gapMs >= 120_000 ? formatDuration(turn.gapMs) : "";
+			const pct = turn.durationMs && turn.durationMs > 0
+				? Math.max(4, Math.min(100, Math.round((turn.durationMs / maxDurMs) * 100)))
+				: 0;
 			const bullets = summary.bullets
 				.map((b) => `<li>${escapeHtml(b)}</li>`)
 				.join("");
@@ -160,17 +194,23 @@ export function renderOutlineHtml(
 			if (turn.touchedFiles.length > 0) {
 				badges.push(`<span class="badge">${turn.touchedFiles.length} file${turn.touchedFiles.length === 1 ? "" : "s"}</span>`);
 			}
+			if (dur) badges.push(`<span class="badge dur">${escapeHtml(dur)}</span>`);
 			if (time) badges.push(`<span class="badge time">${escapeHtml(time)}</span>`);
 			const searchText = escapeHtml(
 				`${summary.topic} ${summary.bullets.join(" ")} ${turn.userPrompt} ${turn.assistantText}`.toLowerCase(),
 			);
-			return `
+			const gapDivider = gap ? `<div class="gap-divider"><span>${escapeHtml(gap)} later</span></div>` : "";
+			const durBar = pct > 0
+				? `<div class="dur-track"><div class="dur-fill${turn.hasError ? " is-error" : ""}" style="width:${pct}%"></div></div>`
+				: "";
+			return `${gapDivider}
 			<article class="card${turn.hasError ? " is-error" : ""}" data-id="${escapeHtml(turn.userEntryId)}" data-search="${searchText}">
 				<div class="card-head">
 					<span class="num">${turn.index}</span>
 					<h2 class="topic">${escapeHtml(summary.topic)}</h2>
 					<div class="badges">${badges.join("")}</div>
 				</div>
+				${durBar}
 				${bullets ? `<ul class="bullets">${bullets}</ul>` : ""}
 				<details class="detail">
 					<summary>View prompt &amp; response</summary>
@@ -286,7 +326,25 @@ export function renderOutlineHtml(
     padding: 1px 5px;
   }
   .badge.err { color: var(--err); }
+  .badge.dur { color: var(--accent); }
   .badge.time { color: var(--dim); }
+  .dur-track { height: 3px; background: var(--bg); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+  .dur-fill { height: 100%; background: var(--accent); border-radius: 2px; }
+  .dur-fill.is-error { background: var(--err); }
+  .gap-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10px;
+    color: var(--dim);
+    margin: 2px 4px;
+  }
+  .gap-divider::before, .gap-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
   .bullets { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
   .bullets li { margin: 2px 0; }
   .detail { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
@@ -381,17 +439,23 @@ export function renderOutlineHtml(
       list.innerHTML = '<div class="empty">No turns yet.</div>';
       return;
     }
+    const maxDur = Math.max(1000, payload.maxDurMs || 1000);
     list.innerHTML = payload.turns.map((t) => {
       const badges = [];
       if (t.err) badges.push('<span class="badge err">error</span>');
       if (t.tools > 0) badges.push('<span class="badge">' + t.tools + ' tool' + (t.tools === 1 ? '' : 's') + '</span>');
       if (t.files > 0) badges.push('<span class="badge">' + t.files + ' file' + (t.files === 1 ? '' : 's') + '</span>');
+      if (t.dur) badges.push('<span class="badge dur">' + esc(t.dur) + '</span>');
       if (t.time) badges.push('<span class="badge time">' + esc(t.time) + '</span>');
+      const pct = t.durMs > 0 ? Math.max(4, Math.min(100, Math.round((t.durMs / maxDur) * 100))) : 0;
+      const gapDiv = t.gap ? '<div class="gap-divider"><span>' + esc(t.gap) + ' later</span></div>' : '';
+      const durBar = pct > 0 ? '<div class="dur-track"><div class="dur-fill' + (t.err ? ' is-error' : '') + '" style="width:' + pct + '%"></div></div>' : '';
       const bullets = t.bullets.length ? '<ul class="bullets">' + t.bullets.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>' : '';
       const search = esc((t.topic + ' ' + t.bullets.join(' ') + ' ' + t.prompt + ' ' + t.response).toLowerCase());
       const openAttr = openIds.has(t.id) ? ' open' : '';
-      return '<article class="card' + (t.err ? ' is-error' : '') + '" data-id="' + esc(t.id) + '" data-search="' + search + '">' +
+      return gapDiv + '<article class="card' + (t.err ? ' is-error' : '') + '" data-id="' + esc(t.id) + '" data-search="' + search + '">' +
         '<div class="card-head"><span class="num">' + t.i + '</span><h2 class="topic">' + esc(t.topic) + '</h2><div class="badges">' + badges.join('') + '</div></div>' +
+        durBar +
         bullets +
         '<details class="detail"' + openAttr + '><summary>View prompt &amp; response</summary>' +
         '<div class="section-label">Prompt</div><pre>' + esc(t.prompt) + '</pre>' +
