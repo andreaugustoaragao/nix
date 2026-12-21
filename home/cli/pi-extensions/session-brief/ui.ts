@@ -113,7 +113,6 @@ export function renderCompactStrip(
 	}
 
 	const urgentDetail =
-		view.attention.kind === "working" ||
 		view.attention.kind === "waiting_user" ||
 		view.attention.kind === "error";
 	if (view.attention.detail && (urgentDetail ? width >= 64 : width >= 96)) {
@@ -138,7 +137,7 @@ export function renderCompactStrip(
 		line1 = truncateToWidth(`${clippedLeft}${" ".repeat(gap)}${right}`, width, "…");
 	}
 
-	const summary = width >= 24 && view.attention.kind !== "working" ? buildSecondLineSummary(view) : "";
+	const summary = width >= 24 ? buildSecondLineSummary(view) : "";
 	if (!summary) return [line1];
 	const line2 = theme.fg("dim", truncateText(summary, Math.max(1, width - 2)));
 	return [line1, `  ${line2}`];

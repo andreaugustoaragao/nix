@@ -1894,8 +1894,8 @@ export default function (pi: ExtensionAPI) {
         } else if (filepath) {
           const uri = fileToUri(filepath);
           if (params.line !== undefined) {
-            const character = await resolveSymbolColumn(filepath, params.line, params.symbol);
-            requestParams = { textDocument: { uri }, position: { line: params.line - 1, character } };
+            const pos = await resolveSymbolPosition(filepath, params.line, params.symbol);
+            requestParams = { textDocument: { uri }, position: { line: pos.line - 1, character: pos.character } };
           } else {
             requestParams = { textDocument: { uri } };
           }

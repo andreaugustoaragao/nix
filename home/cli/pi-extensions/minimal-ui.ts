@@ -1441,11 +1441,7 @@ export default function (pi: ExtensionAPI) {
 						const target = interactiveLines[event.y];
 						if (!target) return;
 						if (target.frame) {
-							const handler = (target.frame.component as { handleMouse?: (e: TuiMouseEvent) => unknown }).handleMouse;
-							if (handler) {
-								return handler({ ...event, y: event.y - target.frame.startY });
-							}
-							return;
+							return target.frame.component.handleMouse?.({ ...event, y: event.y - target.frame.startY });
 						}
 						if (event.type !== "click" || event.button !== "left") return;
 						if (!target.onClick) return;
