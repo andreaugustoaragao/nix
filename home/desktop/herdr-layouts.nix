@@ -37,6 +37,7 @@ let
     "auto-namer"
     "personal-browser"
     "personal-costs"
+    "personal-outline"
     "preview"
   ];
   customLayouts = [

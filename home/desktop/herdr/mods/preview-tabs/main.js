@@ -196,7 +196,7 @@ export default class Tabs extends View {
         : baseLeft;
     const panel = find(root, "panel");
     const body = find(root, "panel-body");
-    const enabled = [...new Set(["files", ...(shared("workspace.panels") ?? ["files", "changes"]), "preview", "costs", "browser"])];
+    const enabled = [...new Set(["files", ...(shared("workspace.panels") ?? ["files", "changes"]), "outline", "preview", "costs", "browser"])];
     this.syncPanel(space, panel, body, enabled);
 
     const panelButton = (id, label, iconPath) => {
@@ -263,6 +263,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .when(enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "mods/preview-tabs/files.svg")))
       .when(enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "mods/preview-tabs/git-compare.svg")))
+      .child(panelButton("outline", "Outline", "mods/personal-outline/list-tree.svg"))
       .child(panelButton("preview", "Preview", "mods/preview-tabs/file-text.svg"))
       .child(panelButton("costs", "Costs", "mods/personal-costs/dollar.svg"))
       .child(panelButton("browser", "Browser", "mods/preview-tabs/globe.svg"))

@@ -188,6 +188,13 @@
                       }
                     },
                     {
+                      "id": "outline",
+                      "type": "block",
+                      "content": {
+                        "mod": "personal-outline"
+                      }
+                    },
+                    {
                       "id": "preview",
                       "type": "block",
                       "content": {
