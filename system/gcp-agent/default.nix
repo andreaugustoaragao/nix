@@ -191,6 +191,25 @@ in
   };
 
   nixpkgs.config.allowUnfree = true;
+  # Match system/default.nix and darwin/certs.nix so every isWorkMachine host
+  # trusts the corporate/Netskope CAs in both system PKI and FOD fetchers
+  # without invalidating non-FOD binary cache paths.
+  security.pki.certificateFiles = import ../../certs/corp.nix;
+
+  nixpkgs.overlays = [
+    (_final: prev: {
+      fetchgit = prev.fetchgit.override {
+        cacert = prev.cacert.override {
+          extraCertificateFiles = import ../../certs/corp.nix;
+        };
+      };
+      fetchurl = prev.fetchurl.override {
+        cacert = prev.cacert.override {
+          extraCertificateFiles = import ../../certs/corp.nix;
+        };
+      };
+    })
+  ];
 
   # Override nix.nix workstation/matrix defaults for cloud VM.
   nix.settings.trusted-users = [

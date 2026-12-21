@@ -32,6 +32,7 @@ let
   # bare `aerospace-window-switcher` / `app-launcher` resolved to
   # nothing. Reference the user's home-manager profile directly so the
   # exec-and-forget bindings hit the real store path on every launch.
+  homeDir = config.home.homeDirectory;
   binPath = "${config.home.profileDirectory}/bin";
 in
 {
@@ -41,9 +42,10 @@ in
     config-version = 2
     persistent-workspaces = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
 
-    # Start AeroSpace at login. brew installs a launchd agent; this
-    # toggle makes it active on first activation.
-    start-at-login = true
+    # Managed by Home Manager LaunchAgent (`org.nix-home.aerospace`, KeepAlive)
+    # below so AeroSpace recovers from crashes and Homebrew cask upgrades
+    # without racing macOS's SMAppService login item.
+    start-at-login = false
 
     # macOS "Spaces" interferes with multi-monitor focus. AeroSpace
     # docs recommend disabling the corresponding system setting; this
@@ -227,19 +229,34 @@ in
     10 = "DELL S2725QS"
   '';
 
+  # Supervise AeroSpace via a user LaunchAgent (`KeepAlive = true`) so it
+  # starts at login, recovers automatically from crashes (e.g. SIGSEGV), and
+  # restarts after Homebrew cask upgrades. Invokes the bundle executable
+  # directly so macOS Accessibility TCC attributes permissions to AeroSpace.app.
+  launchd.agents.aerospace = {
+    enable = true;
+    config = {
+      Label = "org.nix-home.aerospace";
+      ProgramArguments = [ "/Applications/AeroSpace.app/Contents/MacOS/AeroSpace" ];
+      RunAtLoad = true;
+      KeepAlive = true;
+      ThrottleInterval = 5;
+      ProcessType = "Interactive";
+      LimitLoadToSessionType = "Aqua";
+      StandardOutPath = "${homeDir}/Library/Logs/aerospace.log";
+      StandardErrorPath = "${homeDir}/Library/Logs/aerospace.log";
+    };
+  };
+
   # Tell the running AeroSpace daemon to re-read ~/.config/aerospace/
-  # aerospace.toml after every activation. Without this hook, each
-  # darwin-rebuild quietly rewrites the file on disk but the daemon
-  # keeps serving the keymap it loaded at last login — bindings drift
-  # silently from source until `alt-shift-q` (reload-config) is hit
-  # by hand or AeroSpace restarts. Probes `list-modes` first as a
-  # cheap IPC-alive check: skip the reload if the daemon is not
-  # running yet (first install, pre-login activation, or AeroSpace
-  # killed and not yet relaunched). The trailing `|| true` swallows
-  # the rare race where AeroSpace is mid-reload from a sibling event.
-  home.activation.aerospaceReload = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+  # aerospace.toml after linkGeneration updates the symlink and
+  # setupLaunchAgents ensures the LaunchAgent is loaded. If AeroSpace is not
+  # responding yet, kickstart the LaunchAgent so it comes up cleanly.
+  home.activation.aerospaceReload = lib.hm.dag.entryAfter [ "linkGeneration" "setupLaunchAgents" ] ''
     if /opt/homebrew/bin/aerospace list-modes >/dev/null 2>&1; then
       $DRY_RUN_CMD /opt/homebrew/bin/aerospace reload-config || true
+    elif [ -z "''${DRY_RUN:-}" ]; then
+      /bin/launchctl kickstart "gui/$(id -u)/org.nix-home.aerospace" >/dev/null 2>&1 || true
     fi
   '';
 }

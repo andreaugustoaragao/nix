@@ -142,13 +142,7 @@
       # Required for curl/git/openssl to validate connections that go
       # through the corporate egress proxy or hit internal services.
       security.pki.certificateFiles = lib.optionals (!personalOnly) (
-        [
-          ../certs/internal-root-2.pem
-          ../certs/internal-root-1.pem
-          ../certs/internal-intermediate.pem
-          ../certs/proxy-root.pem
-          ../certs/netskope-root.pem
-        ]
+        (import ../certs/corp.nix)
         ++ lib.optionals (hostName == "prl-dev-vm") [ ../certs/tracker-local-ca.pem ]
       );
 
@@ -160,24 +154,12 @@
         (_final: prev: {
           fetchgit = prev.fetchgit.override {
             cacert = prev.cacert.override {
-              extraCertificateFiles = [
-                ../certs/internal-root-2.pem
-                ../certs/internal-root-1.pem
-                ../certs/internal-intermediate.pem
-                ../certs/proxy-root.pem
-                ../certs/netskope-root.pem
-              ];
+              extraCertificateFiles = import ../certs/corp.nix;
             };
           };
           fetchurl = prev.fetchurl.override {
             cacert = prev.cacert.override {
-              extraCertificateFiles = [
-                ../certs/internal-root-2.pem
-                ../certs/internal-root-1.pem
-                ../certs/internal-intermediate.pem
-                ../certs/proxy-root.pem
-                ../certs/netskope-root.pem
-              ];
+              extraCertificateFiles = import ../certs/corp.nix;
             };
           };
         })

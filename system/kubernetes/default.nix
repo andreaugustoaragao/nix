@@ -49,13 +49,7 @@
   ];
 
   # Public trust anchors for corporate registries and internal services.
-  security.pki.certificateFiles = [
-    ../../certs/internal-root-2.pem
-    ../../certs/internal-root-1.pem
-    ../../certs/internal-intermediate.pem
-    ../../certs/proxy-root.pem
-    ../../certs/netskope-root.pem
-  ];
+  security.pki.certificateFiles = import ../../certs/corp.nix;
 
   services.timesyncd.enable = true;
   systemd.coredump.enable = false;

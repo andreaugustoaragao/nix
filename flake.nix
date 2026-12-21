@@ -1846,24 +1846,67 @@
                 nix-hygiene ${self.outPath}
                 touch "$out"
               '';
-          patch-check-noctalia =
-            pkgs.runCommand "patch-check-noctalia"
-              {
-                inherit (self.packages.${system}.noctalia) src patches;
-                nativeBuildInputs = [
-                  pkgs.gnutar
-                  pkgs.xz
-                  pkgs.gzip
-                  pkgs.bzip2
-                  pkgs.patch
-                ];
-              }
-              ''
-                unpackPhase
-                cd "''${sourceRoot:-.}"
-                patchPhase
-                touch "$out"
-              '';
+          work-tls-parity =
+            let
+              workCerts = import ./certs/corp.nix;
+              allHostConfigs =
+                self.nixosConfigurations // (builtins.removeAttrs self.darwinConfigurations [ "G7CH2W2XYR" ]);
+              workHosts = nixpkgs.lib.filterAttrs (_: host: host.isWorkMachine or false) metadata.machines;
+              caBundle = "/etc/ssl/certs/ca-certificates.crt";
+              checkHost =
+                name: host:
+                let
+                  cfg = allHostConfigs.${name};
+                  expectedCacert = cfg.pkgs.cacert.override {
+                    extraCertificateFiles = workCerts;
+                  };
+                  u = cfg.pkgs.fetchurl {
+                    url = "https://example.com/";
+                    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                  };
+                  g = cfg.pkgs.fetchgit {
+                    url = "https://example.com/repo.git";
+                    rev = "0000000000000000000000000000000000000000";
+                    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                  };
+                  gCacert = builtins.head (builtins.filter (x: (x.pname or "") == "nss-cacert") g.nativeBuildInputs);
+                  hasNetskopePki = builtins.any (
+                    f: builtins.baseNameOf (toString f) == "netskope-root.pem"
+                  ) cfg.config.security.pki.certificateFiles;
+                  darwinOk =
+                    !(isDarwinPlatform host.platform)
+                    || (
+                      (cfg.config.nix.settings.ssl-cert-file or null) == caBundle
+                      && (cfg.config.environment.variables.SSL_CERT_FILE or null) == caBundle
+                      && (cfg.config.environment.variables.NIX_SSL_CERT_FILE or null) == caBundle
+                      &&
+                        (cfg.config.launchd.daemons.nix-daemon.serviceConfig.EnvironmentVariables.NIX_SSL_CERT_FILE or null)
+                        == caBundle
+                    );
+                in
+                assert nixpkgs.lib.assertMsg hasNetskopePki
+                  "work host ${name}: security.pki.certificateFiles missing netskope-root.pem";
+                assert nixpkgs.lib.assertMsg (
+                  cfg.pkgs.cacert.drvPath != expectedCacert.drvPath
+                ) "work host ${name}: global pkgs.cacert must not be overridden";
+                assert nixpkgs.lib.assertMsg (
+                  u.drvAttrs.SSL_CERT_FILE == "${expectedCacert}/etc/ssl/certs/ca-bundle.crt"
+                ) "work host ${name}: pkgs.fetchurl missing corporate/Netskope cacert override";
+                assert nixpkgs.lib.assertMsg (
+                  gCacert.drvPath == expectedCacert.drvPath
+                ) "work host ${name}: pkgs.fetchgit missing corporate/Netskope cacert override";
+                assert nixpkgs.lib.assertMsg darwinOk
+                  "work host ${name}: Darwin nix.settings.ssl-cert-file / env / nix-daemon must point to ${caBundle}";
+                true;
+              results = builtins.mapAttrs checkHost workHosts;
+            in
+            assert nixpkgs.lib.assertMsg (
+              workHosts ? prl-dev-vm && workHosts ? gcp-aragao-agent-wk && workHosts ? mac-work
+            ) "work-tls-parity expects prl-dev-vm, gcp-aragao-agent-wk, and mac-work in workHosts";
+            assert nixpkgs.lib.all (x: x) (builtins.attrValues results);
+            pkgs.runCommand "check-work-tls-parity" { } ''
+              touch "$out"
+            '';
           fast = pkgs.runCommand "check-fast" {
             checks = [
               self.checks.${system}.format
@@ -1872,6 +1915,7 @@
               self.checks.${system}.nix-hygiene
               self.checks.${system}.web-apps-icons
               self.checks.${system}.herdr-mods
+              self.checks.${system}.work-tls-parity
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
@@ -1921,6 +1965,24 @@
               '';
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          patch-check-noctalia =
+            pkgs.runCommand "patch-check-noctalia"
+              {
+                inherit (self.packages.${system}.noctalia) src patches;
+                nativeBuildInputs = [
+                  pkgs.gnutar
+                  pkgs.xz
+                  pkgs.gzip
+                  pkgs.bzip2
+                  pkgs.patch
+                ];
+              }
+              ''
+                unpackPhase
+                cd "''${sourceRoot:-.}"
+                patchPhase
+                touch "$out"
+              '';
           fulcrum-packaged-runtime = import ./home/services/fulcrum-release-check.nix {
             inherit pkgs home-manager;
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;

@@ -352,3 +352,58 @@ func TestCatchesDirectPiSingleTsExtension(t *testing.T) {
 		t.Fatalf("expected [pi-extension-managed-sources] in errors, got:\n%s", joined)
 	}
 }
+
+func TestCatchesGoModuleNestedSubPackages(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "pkgs/demo/go.mod", "module example.com/demo\n\ngo 1.25\n")
+	writeFixture(t, root, "pkgs/demo/main.go", "package main\nfunc main() {}\n")
+	writeFixture(t, root, "pkgs/demo/verification/go.mod", "module example.com/demo/verification\n\ngo 1.25\n")
+
+	// Explicit subPackages passes.
+	writeFixture(t, root, "pkgs/demo.nix", `{ buildGoModule }:
+buildGoModule {
+  pname = "demo";
+  src = builtins.path {
+    name = "demo-src";
+    path = ./demo;
+  };
+  subPackages = [ "." ];
+  vendorHash = null;
+}
+`)
+	if errs := runAllChecks(root); len(errs) != 0 {
+		t.Fatalf("expected buildGoModule with explicit subPackages to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Missing subPackages with a nested go.mod fails [go-module-nested-subpackages].
+	writeFixture(t, root, "pkgs/demo.nix", `{ buildGoModule }:
+buildGoModule {
+  pname = "demo";
+  src = builtins.path {
+    name = "demo-src";
+    path = ./demo;
+  };
+  vendorHash = null;
+}
+`)
+	joined := strings.Join(runAllChecks(root), "\n")
+	if !strings.Contains(joined, "pkgs/demo.nix:2: [go-module-nested-subpackages]") ||
+		!strings.Contains(joined, "verification/go.mod") {
+		t.Fatalf("expected [go-module-nested-subpackages] mentioning verification/go.mod, got:\n%s", joined)
+	}
+
+	// Single go.mod (no nested module) without subPackages stays allowed.
+	writeFixture(t, root, "pkgs/simple/go.mod", "module example.com/simple\n\ngo 1.25\n")
+	writeFixture(t, root, "pkgs/simple.nix", `{ buildGoModule }:
+buildGoModule {
+  pname = "simple";
+  src = ./simple;
+  vendorHash = null;
+}
+`)
+	if errs := checkGoModuleNestedSubPackages(root); len(errs) != 1 || !strings.Contains(errs[0], "pkgs/demo.nix") {
+		t.Fatalf("expected only pkgs/demo.nix to fail, got:\n%s", strings.Join(errs, "\n"))
+	}
+}

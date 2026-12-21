@@ -14,6 +14,7 @@ buildGoModule {
   };
 
   vendorHash = null;
+  subPackages = [ "." ];
   nativeCheckInputs = [ git ];
   doCheck = true;
 

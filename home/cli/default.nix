@@ -141,6 +141,8 @@ in
     ./herdr-darwin.nix
     # Native macOS Gridshot menu-bar screenshot & annotation app (`⌥⇧S` / `⌃⌥S`).
     ./gridshot-macos.nix
+    # Native macOS Tinycast launcher supervised via LaunchAgent (`KeepAlive = true`).
+    ./tinycast-macos.nix
   ];
 
   # On macOS, the sops CLI defaults to looking for its age identity

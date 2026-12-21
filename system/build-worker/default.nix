@@ -243,13 +243,7 @@ in
     pkgs.curl
   ];
   environment.etc."workstation-worker/source".source = workerSource;
-  security.pki.certificateFiles = [
-    ../../certs/internal-root-2.pem
-    ../../certs/internal-root-1.pem
-    ../../certs/internal-intermediate.pem
-    ../../certs/proxy-root.pem
-    ../../certs/netskope-root.pem
-  ];
+  security.pki.certificateFiles = import ../../certs/corp.nix;
   time.timeZone = "America/Denver";
   i18n = {
     defaultLocale = "en_US.UTF-8";

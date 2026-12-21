@@ -181,14 +181,10 @@ func lockfilesMatch(mainRoot, wtRoot string, candidates []string) bool {
 }
 
 func reflinkCopyDir(src, dst string) error {
-	var args []string
 	if runtime.GOOS == "darwin" {
-		args = []string{"-c", "-R", src, dst}
-	} else {
-		args = []string{"--reflink=auto", "-a", src, dst}
+		return exec.Command("/bin/cp", "-c", "-R", src, dst).Run()
 	}
-	cmd := exec.Command("cp", args...)
-	return cmd.Run()
+	return exec.Command("cp", "--reflink=auto", "-a", src, dst).Run()
 }
 
 func isTrackedInGit(repoRoot, relPath string) bool {

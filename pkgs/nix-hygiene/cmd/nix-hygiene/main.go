@@ -29,6 +29,9 @@ var (
 	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
 	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
 	crossChannelUnwrappedRe    = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
+	buildGoModuleCallRe        = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
+	goModuleSrcPathRe          = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
+	goModuleSubPackagesRe      = regexp.MustCompile(`\bsubPackages\s*=`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -202,6 +205,129 @@ func checkNixFiles(root string) []string {
 					"%s:%d: [no-deprecated-hyprctl-keyword] Use `hyprctl eval hl...` (Hyprland 0.57 Lua IPC) instead of `hyprctl keyword`.",
 					rel, i+1,
 				))
+			}
+		}
+		return nil
+	})
+	return errs
+}
+
+func extractBraceBlock(text string, openBraceIdx int) (string, bool) {
+	depth := 0
+	inString := false
+	escaped := false
+	for i := openBraceIdx; i < len(text); i++ {
+		c := text[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return text[openBraceIdx : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func findNestedGoMods(srcDir string) []string {
+	if _, err := os.Stat(filepath.Join(srcDir, "go.mod")); err != nil {
+		return nil
+	}
+	var nested []string
+	_ = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != srcDir && (d.Name() == "vendor" || skipDirs[d.Name()]) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == "go.mod" && filepath.Dir(path) != srcDir {
+			rel, rerr := filepath.Rel(srcDir, path)
+			if rerr == nil {
+				nested = append(nested, filepath.ToSlash(rel))
+			}
+		}
+		return nil
+	})
+	slices.Sort(nested)
+	return nested
+}
+
+func checkGoModuleNestedSubPackages(root string) []string {
+	var errs []string
+	cleanRoot := filepath.Clean(root)
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if filepath.Ext(rel) != ".nix" {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		rawLines := strings.Split(string(data), "\n")
+		strippedLines := make([]string, len(rawLines))
+		for i, line := range rawLines {
+			strippedLines[i] = stripNixLineComment(line)
+		}
+		stripped := strings.Join(strippedLines, "\n")
+		matches := buildGoModuleCallRe.FindAllStringIndex(stripped, -1)
+		if len(matches) == 0 {
+			return nil
+		}
+		nixDir := filepath.Dir(full)
+		for _, loc := range matches {
+			openIdx := loc[1] - 1
+			block, ok := extractBraceBlock(stripped, openIdx)
+			if !ok {
+				continue
+			}
+			if goModuleSubPackagesRe.MatchString(block) {
+				continue
+			}
+			lineno := strings.Count(stripped[:loc[0]], "\n") + 1
+			seenSrc := map[string]bool{}
+			for _, sm := range goModuleSrcPathRe.FindAllStringSubmatch(block, -1) {
+				relSrc := sm[1]
+				srcDir := filepath.Clean(filepath.Join(nixDir, filepath.FromSlash(relSrc)))
+				if seenSrc[srcDir] {
+					continue
+				}
+				seenSrc[srcDir] = true
+				if srcDir != cleanRoot && !strings.HasPrefix(srcDir, cleanRoot+string(filepath.Separator)) {
+					continue
+				}
+				nested := findNestedGoMods(srcDir)
+				if len(nested) > 0 {
+					srcRel, rerr := filepath.Rel(cleanRoot, srcDir)
+					if rerr != nil {
+						srcRel = relSrc
+					}
+					errs = append(errs, fmt.Sprintf(
+						"%s:%d: [go-module-nested-subpackages] buildGoModule source `%s` contains nested go.mod (%s) without explicit `subPackages`; set `subPackages` (e.g. `subPackages = [ \".\" ];`) so Go does not fail building the nested module.",
+						rel, lineno, filepath.ToSlash(srcRel), strings.Join(nested, ", "),
+					))
+				}
 			}
 		}
 		return nil
@@ -918,6 +1044,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkNoNewWriteShellScriptBin(root)...)
 	errs = append(errs, checkWriteShellScriptBinShellcheck(root)...)
 	errs = append(errs, checkHerdrDesktop(root)...)
+	errs = append(errs, checkGoModuleNestedSubPackages(root)...)
 	return errs
 }
 
