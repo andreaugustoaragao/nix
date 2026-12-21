@@ -24,7 +24,6 @@ let
     path = ./.;
   };
   toolkit = import ./toolkit.nix { inherit lib appearance; };
-  wallpapers = pkgs.callPackage ../../pkgs/gruvbox-wallpapers.nix { };
   landscapeWallpaper = "${../../assets/wallpapers/chiryu-horse-fair.jpg}";
   omareader = pkgs.callPackage ../../pkgs/omareader.nix { };
   omareaderExtension = {
@@ -137,8 +136,8 @@ let
     default = landscapeWallpaper;
     monitors = {
       Virtual-1 = landscapeWallpaper;
-      Virtual-2 = "${wallpapers}/portrait-${mode}.jpg";
-      Virtual-3 = "${wallpapers}/portrait-${mode}.jpg";
+      Virtual-2 = "${portraitOriginal.${mode}}";
+      Virtual-3 = "${portraitOriginal.${mode}}";
     }
     // lib.optionalAttrs (hostName == "workstation") {
       ${displays.dp1} = landscapeWallpaper;

@@ -301,6 +301,53 @@ def hyprland_monitor_eval(name, mode, position, scale, transform=0):
     return f"hl.monitor({{ {', '.join(fields)} }})"
 
 
+def hyprland_monitor_plan(layout, monitors, modes, scale_target):
+    """Compute all offsets from the sizes that will be active after this update."""
+    targets = {}
+    applied_modes = {}
+    needs_update = False
+    current = {m["name"]: m for m in monitors if m.get("name")}
+    for name, monitor in current.items():
+        if name not in ("Virtual-1", "Virtual-2", "Virtual-3"):
+            continue
+        target = monitor.copy()
+        targets[name] = target
+        if name in modes and (monitor["width"], monitor["height"]) != modes[name]:
+            target["width"], target["height"] = modes[name]
+            applied_modes[name] = modes[name]
+            needs_update = True
+        if name == "Virtual-1" and scale_target is not None:
+            if not math.isclose(monitor["scale"], scale_target, abs_tol=1e-3):
+                target["scale"] = scale_target
+                needs_update = True
+
+    positions = hyprland_desired_positions(layout, targets.values()) if layout else None
+    if positions and any(
+        targets[name].get("x") != x or targets[name].get("y") != 0
+        for name, x in positions.items()
+    ):
+        needs_update = True
+    if not needs_update:
+        return [], {}
+
+    # While Parallels is still announcing the heads, let Hyprland arrange
+    # multiple outputs rather than keeping offsets from the previous modes.
+    expressions = []
+    for name in positions or targets:
+        target = targets[name]
+        if positions:
+            position = f"{positions[name]}x0"
+        elif len(targets) > 1:
+            position = "auto"
+        else:
+            position = "0x0"
+        mode = hyprland_mode_spec(current[name], modes.get(name))
+        expressions.append(
+            hyprland_monitor_eval(name, mode, position, target["scale"], target.get("transform", 0))
+        )
+    return expressions, applied_modes
+
+
 def apply_hyprland_layout(
     layout,
     hyprctl_bin,
@@ -333,56 +380,34 @@ def apply_hyprland_layout(
             if rejected_modes is None or rejected_modes.get(name) != size
         }
 
-        scale_target = hyprland_desired_scale(monitors, drm_modes=active_drm_modes)
-        by_name = {monitor["name"]: monitor for monitor in monitors if monitor.get("name")}
-        applied_modes = {}
-        changed = False
-        for monitor in monitors:
-            name = monitor.get("name")
-            if not name:
-                continue
-            target_size = active_drm_modes.get(name)
-            needs_mode = (
-                target_size is not None
-                and (monitor.get("width"), monitor.get("height")) != target_size
-            )
-            current_scale = monitor.get("scale", 1.0)
-            desired_scale_val = (
-                scale_target
-                if name == "Virtual-1" and scale_target is not None
-                else current_scale
-            )
-            needs_scale = (
-                name == "Virtual-1"
-                and scale_target is not None
-                and not math.isclose(current_scale, desired_scale_val, abs_tol=1e-3)
-            )
-            if not (needs_mode or needs_scale):
-                continue
-
-            mode = hyprland_mode_spec(monitor, target_size)
-            x = monitor.get("x", 0)
-            y = monitor.get("y", 0)
-            transform = monitor.get("transform", 0)
-            expr = hyprland_monitor_eval(name, mode, f"{x}x{y}", desired_scale_val, transform)
-            if dry_run:
-                print(f"Parallels display: {expr}", flush=True)
-                continue
-            subprocess.run(
-                [hyprctl_bin, "eval", expr],
+        def submit(expressions):
+            # Each eval schedules a layout check. Submit all rules in one Lua
+            # chunk so Hyprland never checks a partially moved row of screens.
+            result = subprocess.run(
+                [hyprctl_bin, "eval", "\n".join(expressions)],
                 check=True,
                 capture_output=True,
                 text=True,
                 timeout=5,
             )
-            changed = True
-            if needs_mode:
-                applied_modes[name] = target_size
-            print(f"Applied Parallels display: {expr}", flush=True)
+            if result.stdout.startswith("error:"):
+                raise subprocess.SubprocessError(result.stdout.strip())
+            print("Applied Parallels layout:", *expressions, sep="\n", flush=True)
+
+        scale_target = hyprland_desired_scale(monitors, drm_modes=active_drm_modes)
+        expressions, applied_modes = hyprland_monitor_plan(
+            layout, monitors, active_drm_modes, scale_target
+        )
+        if not expressions:
+            return True
+        if dry_run:
+            print("Parallels layout:", *expressions, sep="\n", flush=True)
+            return True
+        submit(expressions)
 
         had_rejection = False
-        if changed:
-            attempts = max(1, settle_attempts) if applied_modes else 1
+        if applied_modes:
+            attempts = max(1, settle_attempts)
             for attempt in range(attempts):
                 if attempt > 0 and settle_interval > 0:
                     time.sleep(settle_interval)
@@ -407,34 +432,11 @@ def apply_hyprland_layout(
                     )
                     if rejected_modes is not None:
                         rejected_modes[name] = target_size
-                        active_drm_modes.pop(name, None)
-        if layout is None:
-            return not had_rejection
-        positions = hyprland_desired_positions(layout, monitors)
-        if positions is None:
-            return not had_rejection
-        if dry_run:
-            print(f"Parallels layout: {positions}", flush=True)
-            return not had_rejection
-        if all(
-            by_name[name].get("x") == x and by_name[name].get("y") == 0
-            for name, x in positions.items()
-        ):
-            return not had_rejection
-        for name, x in positions.items():
-            monitor = by_name[name]
-            mode = hyprland_mode_spec(monitor, active_drm_modes.get(name))
-            scale = monitor["scale"]
-            transform = monitor.get("transform", 0)
-            expr = hyprland_monitor_eval(name, mode, f"{x}x0", scale, transform)
-            subprocess.run(
-                [hyprctl_bin, "eval", expr],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-        print(f"Applied Parallels layout: {positions}", flush=True)
+        if had_rejection:
+            # Reflow around the actual sizes without requesting a failed mode again.
+            correction, _ = hyprland_monitor_plan(layout, monitors, {}, None)
+            if correction:
+                submit(correction)
         return not had_rejection
     except (json.JSONDecodeError, OSError, subprocess.SubprocessError) as error:
         print(f"Could not apply Parallels layout: {error}", file=sys.stderr, flush=True)

@@ -386,14 +386,48 @@ class HeadLayoutTests(unittest.TestCase):
                     )
                 )
 
+            commands = [c[2] for c in calls if c[1] == "eval"]
+            self.assertEqual(len(commands), 1)
             self.assertEqual(
-                [c[2] for c in calls if c[1] == "eval"],
+                commands[0].splitlines(),
                 [
                     'hl.monitor({ output = "Virtual-3", mode = "2160x3840@60.00", position = "0x0", scale = 1.5 })',
                     'hl.monitor({ output = "Virtual-1", mode = "3360x1890@60.00", position = "1440x0", scale = 1.5 })',
                     'hl.monitor({ output = "Virtual-2", mode = "2160x3840@60.00", position = "3680x0", scale = 1.5 })',
                 ],
             )
+
+    def test_hyprland_resize_and_portrait_swap_use_final_sizes_in_one_update(self):
+        before = [
+            dict(name="Virtual-1", width=1024, height=768, scale=1.5, x=0, y=0),
+            dict(name="Virtual-2", width=1688, height=3008, scale=1.25, x=683, y=0),
+            dict(name="Virtual-3", width=1688, height=3008, scale=1.25, x=2033, y=0),
+        ]
+        after = [
+            dict(before[0], width=3008, height=1692, scale=1.25, x=1350),
+            dict(before[1], x=3756),
+            dict(before[2], x=0),
+        ]
+        layout = ("Virtual-3", "Virtual-2")
+        modes = {"Virtual-1": (3008, 1692)}
+        with (
+            mock.patch.dict(os.environ, {"PRL_HYPRLAND_SCALE": "1.25"}),
+            mock.patch.object(layout_module, "read_drm_preferred_modes", return_value=modes),
+            mock.patch.object(layout_module.subprocess, "run") as run,
+        ):
+            run.side_effect = [
+                mock.Mock(stdout=json.dumps(before)),
+                mock.Mock(stdout="ok\n"),
+                mock.Mock(stdout=json.dumps(after)),
+            ]
+            self.assertTrue(layout_module.apply_hyprland_layout(layout, "hyprctl"))
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ["-j", "eval", "-j"])
+        self.assertEqual(run.call_args_list[1].args[0][2].splitlines(), [
+            'hl.monitor({ output = "Virtual-3", mode = "1688x3008@60", position = "0x0", scale = 1.25 })',
+            'hl.monitor({ output = "Virtual-1", mode = "3008x1692@60", position = "1350x0", scale = 1.25 })',
+            'hl.monitor({ output = "Virtual-2", mode = "1688x3008@60", position = "3756x0", scale = 1.25 })',
+        ])
+        self.assertEqual(layout_module.hyprland_monitor_plan(layout, after, modes, 1.25), ([], {}))
 
     def test_apply_hyprland_layout_stops_retrying_rejected_mode_until_drm_changes(self):
         with tempfile.TemporaryDirectory() as tmp:

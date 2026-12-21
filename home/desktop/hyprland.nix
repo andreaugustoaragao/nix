@@ -49,7 +49,33 @@ let
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
-  virtualOutputScale = if hostName == "prl-dev-vm" then "1.25" else "2.0";
+  # On Parallels, "preferred" can be 1024x768 until the guest agent resizes
+  # the output. Keep the negotiated mode and position across config reloads.
+  virtualMonitor =
+    output:
+    if hostName == "prl-dev-vm" then
+      {
+        _args = [
+          (mkLuaInline ''
+            (function()
+              local rule = { output = ${toLua output}, mode = "preferred", position = "auto", scale = 1.25 }
+              local m = hl.get_monitor(rule.output)
+              if m and m.enabled and m.width > 0 and m.height > 0 then
+                rule.mode = string.format("%dx%d@%.3f", m.width, m.height, m.refresh_rate)
+                rule.position = string.format("%dx%d", m.x, m.y)
+              end
+              return rule
+            end)()
+          '')
+        ];
+      }
+    else
+      {
+        inherit output;
+        mode = "preferred";
+        position = "auto";
+        scale = "2.0";
+      };
   # Daily-driver terminal selection (see ./default-terminal.nix). VMs
   # fall back to kitty because ghostty's OpenGL renderer needs a GL
   # version the guest 3D driver doesn't expose.
@@ -290,36 +316,42 @@ let
         (mediaBind [ "ALT" ] "XF86MonBrightnessDown" "brightnessctl set 1%-")
       ];
 
-  # Hyprland workspaces are global by default — one "workspace 1" shared
-  # across all monitors. Pin 10 persistent workspaces per output (mirrors
-  # niri.nix open-on-output) and map Mod+1..0 to the focused monitor.
+  # Keep each set of ten slots attached to its connector across hotplug.
+  # The current Parallels layout is center Virtual-1, left Virtual-3, right Virtual-2.
+  workspaceOutputs =
+    if hostName == "workstation" then
+      [
+        displays.dp1
+        displays.dp2
+        displays.dp3
+      ]
+    else if hostName == "prl-dev-vm" then
+      [
+        "Virtual-1"
+        "Virtual-3"
+        "Virtual-2"
+      ]
+    else
+      [ ];
+  perMonitorWorkspaces = workspaceOutputs != [ ];
   workspacesPerMonitor = 10;
-
-  genPinnedWorkspaceRules =
-    { monitor, startId }:
+  workspaceBases = builtins.listToAttrs (
+    lib.imap0 (
+      index: monitor: lib.nameValuePair monitor (index * workspacesPerMonitor)
+    ) workspaceOutputs
+  );
+  workspaceRules = lib.concatMap (
+    monitor:
     lib.genList (
       n:
       {
-        workspace = toString (startId + n);
+        workspace = toString (workspaceBases.${monitor} + n + 1);
         inherit monitor;
         persistent = true;
       }
       // lib.optionalAttrs (n == 0) { default = true; }
-    ) workspacesPerMonitor;
-
-  workstationWorkspaceRules =
-    (genPinnedWorkspaceRules {
-      monitor = displays.dp1;
-      startId = 1;
-    })
-    ++ (genPinnedWorkspaceRules {
-      monitor = displays.dp2;
-      startId = 11;
-    })
-    ++ (genPinnedWorkspaceRules {
-      monitor = displays.dp3;
-      startId = 21;
-    });
+    ) workspacesPerMonitor
+  ) workspaceOutputs;
 
   dropdownWorkspaceCommands =
     lib.optionalAttrs hasVitals {
@@ -333,7 +365,6 @@ let
     // builtins.listToAttrs (
       map (app: lib.nameValuePair "special:${app.key}" (webAppCommand app)) webDropdowns
     );
-  workspaceRules = lib.optionals (hostName == "workstation") workstationWorkspaceRules;
 
   hyprDropdown = pkgs.writeShellApplication {
     name = "hypr-dropdown";
@@ -346,81 +377,36 @@ let
     '';
   };
 
-  # Mod+1..0 should land on workspace N of the *focused* monitor, not the
-  # global workspace id. dp1 → 1..10, dp2 → 11..20, dp3 → 21..30; single-output
-  # hosts fall back to 1..10.
-  hyprMonitorWorkspace = pkgs.writeShellScript "hypr-monitor-workspace" ''
-    set -euo pipefail
-
-    slot="''${1:?usage: hypr-monitor-workspace <1-10> [focus|move]}"
-    action="''${2:-focus}"
-
-    if ! [[ "$slot" =~ ^([1-9]|10)$ ]]; then
-      echo "hypr-monitor-workspace: slot must be 1..10, got: $slot" >&2
-      exit 1
-    fi
-
-    monitor="$(${pkgs.hyprland}/bin/hyprctl -j monitors | ${pkgs.jq}/bin/jq -r '.[] | select(.focused) | .name')"
-
-    base=0
-    case "$monitor" in
-      "${displays.dp1}") base=0 ;;
-      "${displays.dp2}") base=10 ;;
-      "${displays.dp3}") base=20 ;;
-    esac
-
-    ws=$((base + slot))
-
-    # Hyprland 0.57 dispatch arguments are Lua dispatcher expressions.
-    if [[ "$action" == "move" ]]; then
-      ${pkgs.hyprland}/bin/hyprctl dispatch "hl.dsp.window.move({ workspace = $ws })"
-    else
-      ${pkgs.hyprland}/bin/hyprctl dispatch "hl.dsp.focus({ workspace = $ws })"
-    fi
+  # Resolve focus at keypress time. Hyprland moves unplugged displays' workspaces
+  # to a remaining monitor, so wrap Tab within its own ten slots even then.
+  monitorWorkspace = mkLuaInline ''
+    function(action, slot, step)
+      local bases = ${toLua workspaceBases}
+      return function()
+        local monitor = hl.get_active_monitor()
+        if not monitor then return end
+        local base = bases[monitor.name] or 0
+        local target = slot
+        if step then
+          local current = monitor.active_workspace
+          if not current then return end
+          target = (current.id - base - 1 + step) % ${toString workspacesPerMonitor} + 1
+        end
+        hl.dispatch(action({ workspace = base + target }))
+      end
+    end
   '';
+  cycleWorkspace =
+    step:
+    if perMonitorWorkspaces then
+      dsp "monitorWorkspace(hl.dsp.focus, nil, ${toString step})"
+    else
+      focusWorkspace (if step == 1 then "e+1" else "e-1");
 
-  workspaceSlotKeys = [
-    {
-      key = "1";
-      slot = 1;
-    }
-    {
-      key = "2";
-      slot = 2;
-    }
-    {
-      key = "3";
-      slot = 3;
-    }
-    {
-      key = "4";
-      slot = 4;
-    }
-    {
-      key = "5";
-      slot = 5;
-    }
-    {
-      key = "6";
-      slot = 6;
-    }
-    {
-      key = "7";
-      slot = 7;
-    }
-    {
-      key = "8";
-      slot = 8;
-    }
-    {
-      key = "9";
-      slot = 9;
-    }
-    {
-      key = "0";
-      slot = 10;
-    }
-  ];
+  workspaceSlotKeys = lib.genList (n: {
+    key = if n + 1 == workspacesPerMonitor then "0" else toString (n + 1);
+    slot = n + 1;
+  }) workspacesPerMonitor;
 
   workspaceFocusBinds = map (
     { key, slot }:
@@ -428,8 +414,8 @@ let
       main = true;
       inherit key;
       dispatcher =
-        if hostName == "workstation" then
-          exec "${hyprMonitorWorkspace} ${toString slot}"
+        if perMonitorWorkspaces then
+          dsp "monitorWorkspace(hl.dsp.focus, ${toString slot})"
         else
           focusWorkspace slot;
     }
@@ -442,8 +428,8 @@ let
       mods = [ "SHIFT" ];
       inherit key;
       dispatcher =
-        if hostName == "workstation" then
-          exec "${hyprMonitorWorkspace} ${toString slot} move"
+        if perMonitorWorkspaces then
+          dsp "monitorWorkspace(hl.dsp.window.move, ${toString slot})"
         else
           moveWorkspace slot;
     }
@@ -476,6 +462,8 @@ in
         _var = "SUPER";
       };
 
+      monitorWorkspace._var = monitorWorkspace;
+
       # Monitor configuration (mirrors home/desktop/niri.nix output blocks).
       # On workstation via the TESmart DKS203-M24 KVM:
       # - dp2 (DP-3): Dell S2725QC portrait on the left (transform=1 == niri "90")
@@ -507,25 +495,12 @@ in
             transform = 3;
           }
         ]
+        ++ map virtualMonitor [
+          "Virtual-1"
+          "Virtual-2"
+          "Virtual-3"
+        ]
         ++ [
-          {
-            output = "Virtual-1";
-            mode = "preferred";
-            position = "auto";
-            scale = virtualOutputScale;
-          }
-          {
-            output = "Virtual-2";
-            mode = "preferred";
-            position = "auto";
-            scale = virtualOutputScale;
-          }
-          {
-            output = "Virtual-3";
-            mode = "preferred";
-            position = "auto";
-            scale = virtualOutputScale;
-          }
           {
             output = "";
             mode = "preferred";
@@ -534,8 +509,6 @@ in
           }
         ];
 
-      # 10 persistent workspaces per monitor on the workstation (1–10 on
-      # dp1, 11–20 on dp2, 21–30 on dp3). Other hosts retain their existing workspaces.
       workspace_rule = workspaceRules;
 
       # Startup applications (others handled by systemd user services).
@@ -1237,13 +1210,13 @@ in
         (bind {
           main = true;
           key = "Tab";
-          dispatcher = focusWorkspace (if hostName == "workstation" then "m+1" else "e+1");
+          dispatcher = cycleWorkspace 1;
         })
         (bind {
           main = true;
           mods = [ "SHIFT" ];
           key = "Tab";
-          dispatcher = focusWorkspace (if hostName == "workstation" then "m-1" else "e-1");
+          dispatcher = cycleWorkspace (-1);
         })
 
         # Screenshots: keyboard-first region capture & built-in annotation via gridshot
