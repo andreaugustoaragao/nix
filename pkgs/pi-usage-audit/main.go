@@ -384,7 +384,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 						switch {
 						case strings.Contains(msg.Model, "neon"):
 							role = "planner"
-						case strings.Contains(msg.Model, "hydrogen"):
+						case strings.Contains(msg.Model, "helium") || strings.Contains(msg.Model, "hydrogen"):
 							role = "executor"
 						}
 						if role != "" {

@@ -407,10 +407,10 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 test("selectPredictionModel unwraps virtual orchestrator model to latest physical assistant model on branch", () => {
 	const virtualModel = { api: "pi-virtual", provider: "pi", id: "orchestrator", reasoning: true };
 	const neon = { api: "pi-messages", provider: "litellm", id: "gemini-4-neon", reasoning: true };
-	const hydrogen = { api: "pi-messages", provider: "litellm", id: "gemini-4-hydrogen", reasoning: true };
+	const hydrogen = { api: "pi-messages", provider: "litellm", id: "gemini-helium", reasoning: true };
 	const branch = [
 		{ type: "message", message: { role: "user", content: "hi" } },
-		{ type: "message", message: { role: "assistant", api: "pi-messages", provider: "litellm", model: "gemini-4-hydrogen", stopReason: "stop" } },
+		{ type: "message", message: { role: "assistant", api: "pi-messages", provider: "litellm", model: "gemini-helium", stopReason: "stop" } },
 		{ type: "message", message: { role: "assistant", api: "pi-messages", provider: "litellm", model: "gemini-4-neon", stopReason: "stop" } },
 	];
 	const resolved = nextStepMod.selectPredictionModel([neon, hydrogen] as never, virtualModel as never, undefined, branch);
@@ -443,7 +443,7 @@ test("next-step + orchestrator real AgentSession integration: agent_settled timi
 	});
 	const faux = piAiMod.fauxProvider({
 		provider: "litellm",
-		models: ["gemini-4-neon", "gemini-4-hydrogen"].map((id) => ({ id, reasoning: true })),
+		models: ["gemini-4-neon", "gemini-helium"].map((id) => ({ id, reasoning: true })),
 	});
 	models.registerNativeProvider(faux.provider);
 

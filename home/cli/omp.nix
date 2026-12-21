@@ -142,8 +142,8 @@ let
       default = "litellm/gemini-4-neon:high";
       plan = "litellm/gemini-4-carbon:high";
       vision = "litellm/gemini-4-neon:medium";
-      smol = "litellm/gemini-4-hydrogen:medium";
-      task = "cursor/composer-2.5-fast:auto,litellm/gemini-4-hydrogen:auto";
+      smol = "litellm/gemini-helium:medium";
+      task = "cursor/composer-2.5-fast:auto,litellm/gemini-helium:auto";
       commit = "cursor/composer-2.5-fast:low,litellm/gpt-6-luna:low";
       widget = "cursor/composer-2.5:low,litellm/gpt-6-luna";
       slow = "litellm/gpt-6.3-astra:xhigh";
@@ -152,7 +152,7 @@ let
       tiny = "litellm/gpt-6-luna";
       web = "web/searxng";
       pstack_code = "litellm/gpt-6.2-sol:high";
-      pstack_explore = "litellm/gemini-4-hydrogen:high";
+      pstack_explore = "litellm/gemini-helium:high";
       pstack_gemini = "litellm/gemini-4-neon:xhigh";
     };
     cycleOrder = [
@@ -194,14 +194,14 @@ let
     task.perCallModel = "on";
     task.isolation.enabled = true;
     task.agentModelOverrides = {
-      sonic = "cursor/composer-2.5-fast:medium,litellm/gemini-4-hydrogen:medium";
+      sonic = "cursor/composer-2.5-fast:medium,litellm/gemini-helium:medium";
       reviewer = "litellm/gpt-6.3-astra:high,litellm/gemini-4-carbon:high";
     };
     retry.fallbackChains = {
       default = [
         "litellm/gpt-6.2-sol:high"
         "cursor/gemini-4-neon-1m:high"
-        "litellm/gemini-4-hydrogen:high"
+        "litellm/gemini-helium:high"
       ];
       plan = [
         "litellm/gpt-6.3-astra:xhigh"
@@ -223,10 +223,9 @@ let
       ];
       task = [
         "litellm/gpt-6.2-sol:auto"
-        "litellm/gemini-4-hydrogen:auto"
+        "litellm/gemini-helium:auto"
       ];
       smol = [
-        "cursor/gemini-4-hydrogen-1m:medium"
         "cursor/composer-2.5-fast:medium"
       ];
       vision = [
@@ -237,7 +236,7 @@ let
         "litellm/gpt-6-luna:low"
       ];
       tiny = [
-        "litellm/gemini-4-hydrogen:low"
+        "litellm/gemini-helium:low"
         "local/lfm2.5-230m"
       ];
       web = [

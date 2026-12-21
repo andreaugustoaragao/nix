@@ -11,8 +11,8 @@ let
   # cache-savings estimates while avoiding duplicate COST_ENTRY_TYPE records.
   routeMetadata = {
     "gemini-4-carbon".promptCache.short = 300;
-    "gemini-4-hydrogen".promptCache.short = 300;
     "gemini-4-neon".promptCache.short = 300;
+    "gemini-helium".promptCache.short = 300;
     "gpt-6.2-sol".promptCache.short = 300;
     "gpt-6.3-astra".promptCache.short = 300;
   };

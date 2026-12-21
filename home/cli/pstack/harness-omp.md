@@ -44,7 +44,7 @@ Budget: `large` (`xhigh` for judgment/panels, `high` for code/explorers).
 | `how` | `litellm/gpt-6.3-astra:xhigh` |
 | `arena runners` | `litellm/gpt-6.3-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 | `arena cross-judge pool` | `litellm/gpt-6.3-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
-| `swarm workers` | `litellm/gemini-4-hydrogen:high` |
+| `swarm workers` | `litellm/gemini-helium:high` |
 | `interrogate reviewers` | `litellm/gpt-6.3-astra:xhigh`, `litellm/gemini-4-neon:xhigh` |
 
 ### Model families and cross-family judging

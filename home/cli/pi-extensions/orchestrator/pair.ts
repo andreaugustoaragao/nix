@@ -6,7 +6,7 @@ export type Overrides = Partial<Record<Role, string>>;
 
 export const PAIR_ENTRY = "orchestrator.pair.v1";
 export const DEFAULT_PLANNER = "litellm/gemini-4-neon";
-export const DEFAULT_EXECUTOR = "litellm/gemini-4-hydrogen";
+export const DEFAULT_EXECUTOR = "litellm/gemini-helium";
 
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const satisfies readonly ModelThinkingLevel[];
 
@@ -47,7 +47,7 @@ export function shortModelLabel(spec: string): string {
 	const colon = rest.lastIndexOf(":");
 	const suffix = colon > 0 ? rest.slice(colon + 1) : "";
 	const id = colon > 0 && (LEVELS as readonly string[]).includes(suffix) ? rest.slice(0, colon) : rest;
-	const compact = id.replace(/^gemini-\d+(?:\.\d+)?-/i, "").replace(/^webai-/i, "");
+	const compact = id.replace(/^gemini-(?:\d+(?:\.\d+)?-)?/i, "").replace(/^webai-/i, "");
 	return compact || id;
 }
 

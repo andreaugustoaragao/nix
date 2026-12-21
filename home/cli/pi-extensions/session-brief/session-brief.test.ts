@@ -171,13 +171,13 @@ test("formatAge and inferAttention produce expected cues across all states", () 
 test("selectBriefModel defaults to fast model and respects off/session/explicit overrides", () => {
 	const available = [
 		{ provider: "litellm", id: "gemini-4-neon", reasoning: true },
-		{ provider: "litellm", id: "gemini-4-hydrogen", reasoning: true },
+		{ provider: "litellm", id: "gemini-helium", reasoning: true },
 		{ provider: "other", id: "claude-haiku-4", reasoning: false },
 	] as never[];
 	const active = available[0];
 
 	const fast = briefMod.selectBriefModel(available, active);
-	assert.equal(fast?.id, "gemini-4-hydrogen");
+	assert.equal(fast?.id, "gemini-helium");
 	assert.equal(briefMod.selectBriefModel(available, active, "session")?.id, "gemini-4-neon");
 	assert.equal(briefMod.selectBriefModel(available, active, "off"), undefined);
 	assert.equal(briefMod.selectBriefModel(available, active, "other/claude-haiku-4")?.id, "claude-haiku-4");

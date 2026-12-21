@@ -19,14 +19,14 @@ class OmpConfigureTest(unittest.TestCase):
     def test_preserves_unmanaged_and_user_overrides_until_nix_changes(self):
         desired = {
             "modelRoles": {
-                "default": "litellm/gemini-4-hydrogen:high",
+                "default": "litellm/gemini-helium:high",
                 "smol": "litellm/gemini-3.8-flash:medium",
             },
             "tui": {"vimMode": True},
             "retry": {"fallbackChains": {"default": ["litellm/gpt-6.2-sol:high"]}},
         }
         existing = {
-            "modelRoles": {"default": "litellm/gemini-4-hydrogen:high"},
+            "modelRoles": {"default": "litellm/gemini-helium:high"},
             "setupVersion": 3,
         }
 
@@ -49,7 +49,7 @@ class OmpConfigureTest(unittest.TestCase):
         # Changing a value in Nix updates only the changed key
         desired_v2 = {
             "modelRoles": {
-                "default": "litellm/gemini-4-hydrogen:high",
+                "default": "litellm/gemini-helium:high",
                 "smol": "cursor/gemini-3.8-flash:medium",
             },
             "tui": {"vimMode": True},

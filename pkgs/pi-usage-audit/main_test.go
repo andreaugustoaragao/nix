@@ -101,7 +101,7 @@ func TestRunAuditTracksOrchestratorMetrics(t *testing.T) {
 	sess := filepath.Join(sub, "2026-12-20T10-00-00-000Z_orch.jsonl")
 	lines := strings.Join([]string{
 		`{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":1000,"output":100,"cacheRead":9000,"cacheWrite":0,"cost":{"total":0.50}},"content":[{"type":"toolCall","id":"h1","name":"orchestrator_handoff","arguments":{"action":"execute","skipReview":false}}]}}`,
-		`{"type":"message","message":{"role":"assistant","model":"gemini-4-hydrogen","usage":{"input":100000,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.20}},"content":[{"type":"toolCall","id":"h2","name":"orchestrator_handoff","arguments":{"action":"review"}}]}}`,
+		`{"type":"message","message":{"role":"assistant","model":"gemini-helium","usage":{"input":100000,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.20}},"content":[{"type":"toolCall","id":"h2","name":"orchestrator_handoff","arguments":{"action":"review"}}]}}`,
 		`{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","usage":{"input":5000,"output":100,"cacheRead":95000,"cacheWrite":0,"cost":{"total":0.30}},"content":[{"type":"toolCall","id":"h3","name":"orchestrator_handoff","arguments":{"action":"execute","skipReview":true}}]}}`,
 		`{"type":"message","message":{"role":"assistant","model":"gemini-4-hydrogen","usage":{"input":100000,"output":100,"cacheRead":10000,"cacheWrite":0,"cost":{"total":0.40}},"content":[]}}`,
 		`{"type":"custom_message","customType":"orchestrator.receipt.v1","details":{"kind":"auto-replan"}}`,

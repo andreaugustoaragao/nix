@@ -796,7 +796,7 @@ test("extension renders unified 2-row HUD, tracks live theme switches, handles c
 			message: {
 				role: "assistant",
 				provider: "litellm",
-				model: "gemini-4-hydrogen",
+				model: "gemini-helium",
 				usage: { output: 100, cost: { total: 0.02, totalFromProvider: false } },
 			},
 		},
@@ -805,7 +805,7 @@ test("extension renders unified 2-row HUD, tracks live theme switches, handles c
 	assert.equal(appended.length, 2);
 	assert.equal((appended[1]!.data as { cost: number }).cost, 0.015);
 	assert.equal((appended[1]!.data as { replacedCost?: number }).replacedCost, 0.02);
-	assert.equal((appended[1]!.data as { model?: string }).model, "gemini-4-hydrogen");
+	assert.equal((appended[1]!.data as { model?: string }).model, "gemini-helium");
 
 	handlers.get("after_provider_response")?.({ status: 200, headers: { "x-litellm-response-cost": "0.02" } }, ctx);
 	handlers.get("message_start")?.({ message: { role: "assistant" } }, ctx);
@@ -1010,7 +1010,7 @@ test("extractStreamCost, extractHeaderCost, and persisted cost entries", () => {
 	const virtualModel = { ...sampleModel, id: "orchestrator", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 	const catalogCosts: Record<string, typeof sampleModel.cost> = {
 		"litellm/gemini-4-neon": { input: 3.0, output: 15.0, cacheRead: 0.15, cacheWrite: 0 },
-		"litellm/gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+		"litellm/gemini-helium": { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
 	};
 	const virtualMetrics = measureSession(
 		{
@@ -1029,7 +1029,7 @@ test("extractStreamCost, extractHeaderCost, and persisted cost entries", () => {
 					message: {
 						role: "assistant",
 						provider: "litellm",
-						model: "gemini-4-hydrogen",
+						model: "gemini-helium",
 						usage: { input: 1000, output: 100, cacheRead: 1_000_000, cacheWrite: 0, cost: { total: 0 } },
 					},
 				},

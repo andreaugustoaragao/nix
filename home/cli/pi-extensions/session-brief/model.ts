@@ -93,7 +93,7 @@ const FAST_MODEL_PATTERNS = [
 	"flash-lite",
 	"haiku",
 	"flash",
-	"hydrogen",
+	"helium",
 	"gemma",
 	"mini",
 	"nano",

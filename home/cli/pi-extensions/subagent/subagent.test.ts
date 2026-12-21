@@ -269,7 +269,7 @@ test("resolveParentModelAndThinking unwraps virtual parent models to the latest 
 				role: "assistant",
 				api: "openai-completions",
 				provider: "litellm",
-				model: "gemini-4-hydrogen",
+				model: "gemini-helium",
 				thinkingLevel: "low",
 				stopReason: "toolUse",
 				content: [],
@@ -301,7 +301,7 @@ test("resolveParentModelAndThinking unwraps virtual parent models to the latest 
 			branch,
 			"high",
 		),
-		{ parentModel: "litellm/gemini-4-hydrogen", parentThinking: "low" },
+		{ parentModel: "litellm/gemini-helium", parentThinking: "low" },
 	);
 });
 
@@ -1177,7 +1177,7 @@ test("formatReceiptLine trims #id and $cost when collapsed and preserves them wh
 		source: "user" as const,
 		task: "Inspect timeline rendering",
 		cwd: "/repo",
-		model: "litellm/gemini-4-hydrogen",
+		model: "litellm/gemini-helium",
 		mcp: false,
 		status: "done" as const,
 		exitCode: 0,

@@ -47,7 +47,7 @@ const {
 hook.deregister();
 
 const planner = "gemini-4-neon";
-const executor = "gemini-4-hydrogen";
+const executor = "gemini-helium";
 const handoffExecute = (
 	summary = "Update note.txt",
 	steps = ["update note.txt"],
@@ -288,8 +288,8 @@ test("sibling tool calls with orchestrator_handoff succeed and defer phase flip 
 		f.requests.map((r) => r.status),
 		[
 			"Planner (neon)",
-			"Executor (hydrogen)",
-			"Executor (hydrogen)",
+			"Executor (helium)",
+			"Executor (helium)",
 			"Planner review (neon)",
 			"Planner review (neon)",
 		],
@@ -355,10 +355,10 @@ test("explicit replan and mid-run user steering immediately return to Planner wh
 		f.requests.map((r) => r.status),
 		[
 			"Planner (neon)",
-			"Executor (hydrogen)",
+			"Executor (helium)",
 			"Planner (neon)",
-			"Executor (hydrogen)",
-			"Executor (hydrogen)",
+			"Executor (helium)",
+			"Executor (helium)",
 			"Planner (neon)",
 			"Planner review (neon)",
 		],
@@ -381,7 +381,7 @@ test("/plan is branch-authoritative: blocks execution handoff while enabled and 
 test("env defaults, branch overrides, /orchestrator reset, rejected specs, direct, and side-effect-free retry routing", async (t) => {
 	const f = await fixture(t, {
 		PI_ORCHESTRATOR_PLANNER: "litellm/alternate:high",
-		PI_ORCHESTRATOR_EXECUTOR: "litellm/gemini-4-hydrogen:low",
+		PI_ORCHESTRATOR_EXECUTOR: "litellm/gemini-helium:low",
 	});
 	const cmd = (s: string) => f.session.prompt(`/orchestrator ${s}`);
 	const route = (reason: "user" | "retry" | "direct", failed?: AssistantMessage) =>
