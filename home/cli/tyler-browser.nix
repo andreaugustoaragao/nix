@@ -11,13 +11,12 @@
   inputs,
   lib,
   pkgs,
-  isWorkstation ? false,
   useTyler ? false,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
-  enablePairing = isLinux && isWorkstation && useTyler;
+  enablePairing = isLinux && useTyler;
   tylerPkg = if isLinux then inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler else null;
 
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
