@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -244,6 +245,32 @@ Flags:
   -h, --help              Show this help`)
 }
 
+func acquireRepoNixLock(r cmdRunner) (func(), error) {
+	lockDir := os.TempDir()
+	if out, err := r.Output("git", []string{"rev-parse", "--git-common-dir"}); err == nil {
+		if cd := strings.TrimSpace(out); cd != "" {
+			if abs, err := filepath.Abs(cd); err == nil {
+				lockDir = abs
+			} else {
+				lockDir = cd
+			}
+		}
+	}
+	lockPath := filepath.Join(lockDir, "repo-check-nix.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, nil
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return func() {}, fmt.Errorf("acquire repo-check lock %s: %w", lockPath, err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 	opts, rest, err := parseArgs(args)
 	if err != nil {
@@ -276,6 +303,11 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		if err := checkUntrackedFiles(r); err != nil {
 			return err
 		}
+		unlock, err := acquireRepoNixLock(r)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		nixArgs := buildNixBuildArgs("checks.<system>.fast", system, opts.Remote)
 		return r.RunStreaming("nix", nixArgs, nil)
 
@@ -284,6 +316,11 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 			return err
 		}
 		if len(subargs) == 0 {
+			unlock, err := acquireRepoNixLock(r)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			nixArgs := buildNixBuildArgs("checks.<system>.pi-extensions", system, opts.Remote)
 			return r.RunStreaming("nix", nixArgs, nil)
 		}
@@ -306,6 +343,11 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		if err := checkUntrackedFiles(r); err != nil {
 			return err
 		}
+		unlock, err := acquireRepoNixLock(r)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		nixArgs := buildNixBuildArgs(subargs[0], system, opts.Remote)
 		return r.RunStreaming("nix", nixArgs, nil)
 
@@ -313,10 +355,20 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		if len(subargs) != 1 {
 			return errors.New("eval requires exactly one <attr> argument")
 		}
+		unlock, err := acquireRepoNixLock(r)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		attr := strings.ReplaceAll(strings.TrimPrefix(subargs[0], ".#"), "<system>", system)
 		return r.RunStreaming("nix", []string{"eval", ".#" + attr}, nil)
 
 	case "host":
+		unlock, err := acquireRepoNixLock(r)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		return runHostSubcmd(subargs, opts.Remote, r)
 
 	case "push":

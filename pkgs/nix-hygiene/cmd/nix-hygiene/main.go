@@ -29,6 +29,7 @@ var (
 	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
 	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
 	mpvVoWlshmRe               = regexp.MustCompile(`--vo(?:=|\s+)wlshm\b`)
+	userManagedOomPressureRe   = regexp.MustCompile(`\bManagedOOMMemoryPressure(?:Limit)?\b`)
 	crossChannelUnwrappedRe    = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
 	buildGoModuleCallRe        = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
 	goModuleSrcPathRe          = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
@@ -183,6 +184,29 @@ func checkNixFiles(root string) []string {
 					"%s:%d: [no-cross-channel-unwrapped] Do not pass `unstable-pkgs.*-unwrapped` into a stable `programs.<name>.package` wrapper; use the same nixpkgs channel for both.",
 					rel, lineno,
 				))
+			}
+		}
+		// Check systemd.user blocks for ManagedOOMMemoryPressure*, which fail to load in systemd 262 user managers.
+		src := string(data)
+		userBlockRe := regexp.MustCompile(`\buser\s*=\s*\{`)
+		for _, loc := range userBlockRe.FindAllStringIndex(src, -1) {
+			openIdx := strings.IndexByte(src[loc[0]:], '{')
+			if openIdx < 0 {
+				continue
+			}
+			block, ok := extractBraceBlock(src, loc[0]+openIdx)
+			if !ok {
+				continue
+			}
+			baseLine := strings.Count(src[:loc[0]+openIdx], "\n") + 1
+			for off, rawLine := range strings.Split(block, "\n") {
+				code := stripNixLineComment(rawLine)
+				if userManagedOomPressureRe.MatchString(code) {
+					errs = append(errs, fmt.Sprintf(
+						"%s:%d: [no-user-managed-oom-pressure] Do not set `ManagedOOMMemoryPressure*` inside `systemd.user`; it fails to load in systemd 262 user managers. Set it on system `systemd.slices.user.sliceConfig` instead.",
+						rel, baseLine+off,
+					))
+				}
 			}
 		}
 		return nil

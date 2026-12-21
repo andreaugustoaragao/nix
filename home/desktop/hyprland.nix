@@ -377,6 +377,29 @@ let
     '';
   };
 
+  # Long-lived shells can inherit a stale HYPRLAND_INSTANCE_SIGNATURE after a
+  # compositor restart, causing `hyprctl -j` to emit plain-text IPC errors to
+  # stdout. Resolve the live socket signature before execing hyprctl.
+  hyprctlWrapper = pkgs.writeShellApplication {
+    name = "hyprctl";
+    runtimeInputs = [ pkgs.systemd ];
+    text = ''
+      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      if [ -z "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ ! -S "$runtime_dir/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock" ]; then
+        live_sig="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^HYPRLAND_INSTANCE_SIGNATURE=//p' || true)"
+        if [ -n "$live_sig" ] && [ -S "$runtime_dir/hypr/$live_sig/.socket.sock" ]; then
+          export HYPRLAND_INSTANCE_SIGNATURE="$live_sig"
+        elif [ -d "$runtime_dir/hypr" ]; then
+          newest_sock="$(find "$runtime_dir/hypr" -maxdepth 2 -name .socket.sock -printf '%T@ %h\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)"
+          if [ -n "$newest_sock" ]; then
+            export HYPRLAND_INSTANCE_SIGNATURE="''${newest_sock##*/}"
+          fi
+        fi
+      fi
+      exec ${pkgs.hyprland}/bin/hyprctl "$@"
+    '';
+  };
+
   # Resolve focus at keypress time. Hyprland moves unplugged displays' workspaces
   # to a remaining monitor, so wrap Tab within its own ten slots even then.
   monitorWorkspace = mkLuaInline ''
@@ -1401,5 +1424,9 @@ in
     )
   '';
 
-  home.packages = [ hyprDropdown ] ++ lib.optional useTyler tylerTaskWindow;
+  home.packages = [
+    (lib.hiPrio hyprctlWrapper)
+    hyprDropdown
+  ]
+  ++ lib.optional useTyler tylerTaskWindow;
 }

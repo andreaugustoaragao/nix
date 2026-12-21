@@ -54,6 +54,7 @@ func TestCatchesNixViolations(t *testing.T) {
 	writeFixture(t, root, "home/bad.nix", "with pkgs;\nlet u = import inputs.nixpkgs-unstable {}; e = builtins.getEnv \"X\"; in <nixpkgs>\n")
 	writeFixture(t, root, "home/rebuild.nix", "let cmd = \"sudo nixos-rebuild switch --flake .#host\"; kw = \"hyprctl keyword monitor DP-1,disable\"; in cmd\n")
 	writeFixture(t, root, "home/mpv.nix", "let args = \"mpv --vo=wlshm video.mp4\"; in args\n")
+	writeFixture(t, root, "home/oomd.nix", "{ systemd = { user = { slices.app.sliceConfig = { ManagedOOMMemoryPressure = \"kill\"; }; }; }; }\n")
 	writeFixture(t, root, "home/nvim.nix", "{ unstable-pkgs, ... }: { programs.neovim.package = unstable-pkgs.neovim-unwrapped; }\n")
 	writeFixture(t, root, "home/helper.py", "subprocess.run([\"hyprctl\", \"keyword\", \"monitor\", \"DP-1,disable\"])\n")
 	joined := strings.Join(runAllChecks(root), "\n")
@@ -64,6 +65,7 @@ func TestCatchesNixViolations(t *testing.T) {
 		"[no-sudo-nixos-rebuild]",
 		"[no-deprecated-hyprctl-keyword]",
 		"[no-mpv-vo-wlshm]",
+		"[no-user-managed-oom-pressure]",
 		"[no-cross-channel-unwrapped]",
 	} {
 		if !strings.Contains(joined, code) {

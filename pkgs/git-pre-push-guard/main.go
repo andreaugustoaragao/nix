@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type flakeCheckFunc func(repoDir, oid string, stderr io.Writer) error
@@ -258,6 +259,30 @@ func verifyRemoteTips(repoDir, remoteName, remoteURL string, updates []pushUpdat
 	return nil
 }
 
+func acquireGuardLock(repoDir string) (func(), error) {
+	lockDir := repoDir
+	if out, err := gitOutput(repoDir, "rev-parse", "--git-common-dir"); err == nil {
+		cd := strings.TrimSpace(out)
+		if !filepath.IsAbs(cd) {
+			cd = filepath.Join(repoDir, cd)
+		}
+		lockDir = cd
+	}
+	lockPath := filepath.Join(lockDir, "pre-push-guard.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}, nil
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return func() {}, fmt.Errorf("pre-push guard: acquire lock %s: %w", lockPath, err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
+}
+
 func runWithDeps(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeCheckFunc, lsRemote lsRemoteFunc) error {
 	fs := flag.NewFlagSet("git-pre-push-guard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -300,6 +325,12 @@ func runWithDeps(args []string, stdin io.Reader, stderr io.Writer, flakeCheck fl
 	if len(failures) > 0 {
 		return fmt.Errorf("%s", strings.Join(failures, "\n\n"))
 	}
+	unlock, err := acquireGuardLock(*repoDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	if err := verifyRemoteTips(*repoDir, remoteName, remoteURL, updates, lsRemote); err != nil {
 		return err
 	}
@@ -307,6 +338,9 @@ func runWithDeps(args []string, stdin io.Reader, stderr io.Writer, flakeCheck fl
 		if err := flakeCheck(*repoDir, oid, stderr); err != nil {
 			return fmt.Errorf("pre-push guard: nix flake check failed for %s: %w", shortOID(oid), err)
 		}
+	}
+	if err := verifyRemoteTips(*repoDir, remoteName, remoteURL, updates, lsRemote); err != nil {
+		return err
 	}
 	return nil
 }

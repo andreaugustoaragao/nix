@@ -470,3 +470,31 @@ func TestRejectsStaleRemoteTipBeforeFlakeCheck(t *testing.T) {
 		t.Fatalf("flake check ran despite stale remote tip: %v", checked)
 	}
 }
+
+func TestRejectsRemoteMovedDuringFlakeCheck(t *testing.T) {
+	repo, baseOID := initRepoWithCommit(t)
+	tipOID := writeAndCommit(t, repo, "a.txt", "a\n", "add a")
+	movedOID := "1111111111111111111111111111111111111111"
+
+	calls := 0
+	lsRemote := func(_, _, _ string) (string, error) {
+		calls++
+		if calls == 1 {
+			return baseOID, nil
+		}
+		return movedOID, nil
+	}
+	var checked []string
+	input := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n", tipOID, baseOID)
+	var stderr bytes.Buffer
+	err := runWithDeps([]string{"-C", repo, "origin", "https://example.invalid/repo.git"}, strings.NewReader(input), &stderr, recordingCheck(t, &checked), lsRemote)
+	if err == nil {
+		t.Fatal("expected post-flakeCheck remote tip check to fail when remote moved")
+	}
+	if !strings.Contains(err.Error(), "remote moved on origin/main") || !strings.Contains(err.Error(), movedOID[:7]) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(checked) != 1 || checked[0] != tipOID {
+		t.Fatalf("expected flake check to run once before second tip check, got %v", checked)
+	}
+}

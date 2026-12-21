@@ -10,6 +10,7 @@ const {
 	default: toolErgonomics,
 	collapseCarriageReturns,
 	formatEditDiffSnippet,
+	formatEditMismatchContext,
 	handleToolResult,
 	resolveConfig,
 	splitBashStatusSuffix,
@@ -314,4 +315,92 @@ test("handleToolResult reuses existing pi-rs recovery path instead of double-tee
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("tool_call blocks single-quoted pi-rs cross-system nix build and ignores quoted string literals", () => {
+	const handlers = new Map<string, Array<(e: any) => any>>();
+	toolErgonomics({
+		on: (name: string, fn: (e: any) => any) => {
+			handlers.set(name, [...(handlers.get(name) ?? []), fn]);
+		},
+	} as never);
+	const toolCall = handlers.get("tool_call")?.[0]!;
+	assert.ok(toolCall);
+
+	const otherSys = process.arch === "arm64" ? "x86_64-linux" : "aarch64-linux";
+	const quoted = {
+		type: "tool_call",
+		toolName: "bash",
+		toolCallId: "q1",
+		input: { command: `pi-rs nix build --builders '' --no-link '.#checks.${otherSys}.fast'` },
+	};
+	const blockedQuoted = toolCall(quoted);
+	assert.equal(blockedQuoted?.block, true);
+	assert.match(blockedQuoted?.reason ?? "", /Blocked cross-system local nix build/);
+
+	// Must not false-positive when `nix build` only appears inside a script literal.
+	const inScript = {
+		type: "tool_call",
+		toolName: "bash",
+		toolCallId: "s1",
+		input: { command: `python3 -c 'print("nix build .#checks.${otherSys}.fast")'` },
+	};
+	assert.equal(toolCall(inScript), undefined);
+});
+
+test("tool_call blocks raw node --test on pi extensions without PI_EXTENSION_NODE_MODULES", () => {
+	const handlers = new Map<string, Array<(e: any) => any>>();
+	toolErgonomics({
+		on: (name: string, fn: (e: any) => any) => {
+			handlers.set(name, [...(handlers.get(name) ?? []), fn]);
+		},
+	} as never);
+	const toolCall = handlers.get("tool_call")?.[0]!;
+	assert.ok(toolCall);
+
+	const raw = {
+		type: "tool_call",
+		toolName: "bash",
+		toolCallId: "n1",
+		input: { command: "node --experimental-strip-types --test home/cli/pi-extensions/outline/outline.test.ts" },
+	};
+	const blocked = toolCall(raw);
+	assert.equal(blocked?.block, true);
+	assert.match(blocked?.reason ?? "", /nix run \.#check -- pi-ext home\/cli\/pi-extensions\/outline\/outline\.test\.ts/);
+
+	const withEnv = {
+		type: "tool_call",
+		toolName: "bash",
+		toolCallId: "n2",
+		input: { command: "PI_EXTENSION_NODE_MODULES=/nix/store/x node --test home/cli/pi-extensions/outline/outline.test.ts" },
+	};
+	assert.equal(toolCall(withEnv), undefined);
+});
+
+test("formatEditMismatchContext anchors on most distinctive line and lists non-unique line numbers", () => {
+	const content = [
+		"{",
+		'  "models": [',
+		"    {",
+		'      "id": "model-a",',
+		'      "name": "A"',
+		"    },",
+		"    {",
+		'      "id": "model-b",',
+		'      "name": "B_ACTUAL"',
+		"    }",
+		"  ]",
+		"}",
+	].join("\n");
+	const needle = ["    {", '      "id": "model-b",', '      "name": "B_EXPECTED"'].join("\n");
+	const res = formatEditMismatchContext("models.json", content, needle);
+	assert.ok(res);
+	assert.match(res, /First mismatch at line 9:/);
+	assert.match(res, /- expected:       "name": "B_EXPECTED"/);
+	assert.match(res, /\+ actual:         "name": "B_ACTUAL"/);
+
+	const dupContent = ["a", "x", "y", "b", "x", "y", "c", "x", "y"].join("\n");
+	const dupRes = formatEditMismatchContext("dup.txt", dupContent, "x\ny", "Found 3 occurrences of edits[0]");
+	assert.ok(dupRes);
+	assert.match(dupRes, /Matches at line 2, line 5, line 8 in dup\.txt:/);
 });

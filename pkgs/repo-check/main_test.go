@@ -324,3 +324,28 @@ func TestCheckSearxEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestAcquireRepoNixLockSerializes(t *testing.T) {
+	lockDir := t.TempDir()
+	r := &mockRunner{
+		outputs: map[string]string{
+			"git rev-parse --git-common-dir": lockDir + "\n",
+		},
+	}
+	unlock1, err := acquireRepoNixLock(r)
+	if err != nil {
+		t.Fatalf("first lock failed: %v", err)
+	}
+	acquired := make(chan struct{})
+	go func() {
+		unlock2, err := acquireRepoNixLock(r)
+		if err != nil {
+			t.Errorf("second lock failed: %v", err)
+			return
+		}
+		close(acquired)
+		unlock2()
+	}()
+	unlock1()
+	<-acquired
+}

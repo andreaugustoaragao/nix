@@ -270,35 +270,89 @@ export function formatEditMismatchContext(
 	filePath: string,
 	content: string,
 	oldText: string,
+	errorText = "",
 ): string | undefined {
 	const oldLines = oldText.split("\n");
-	const firstLine = oldLines.find((l) => l.trim().length > 0)?.trim() ?? "";
-	if (!firstLine) return undefined;
 	const lines = content.split("\n");
-	const hits: number[] = [];
-	for (let i = 0; i < lines.length; i++) {
-		if (lines[i]!.includes(firstLine)) hits.push(i);
-	}
-	if (hits.length === 0) return undefined;
+	const occurrencesMatch = /Found (\d+) occurrences/.exec(errorText);
 
-	const excerpts = hits.slice(0, 2).map((anchorIdx) => {
-		// Walk forward from the anchor to find the first diverging line in oldText.
-		const oldStartIdx = oldLines.findIndex((l) => l.trim().length > 0);
-		let divOffset = 0;
-		for (let k = 0; oldStartIdx + k < oldLines.length && anchorIdx + k < lines.length; k++) {
-			if (lines[anchorIdx + k] !== oldLines[oldStartIdx + k]) {
-				divOffset = k;
+	// On non-unique matches, list up to 5 exact line numbers so the model can disambiguate in one retry.
+	if (occurrencesMatch) {
+		const normalizedOld = oldText.trimEnd();
+		const exactHits: number[] = [];
+		const startNeedle = oldLines[0] ?? "";
+		if (startNeedle) {
+			for (let i = 0; i + oldLines.length <= lines.length; i++) {
+				if (lines[i] !== startNeedle) continue;
+				const slice = lines.slice(i, i + oldLines.length).join("\n");
+				if (slice === oldText || slice.trimEnd() === normalizedOld) {
+					exactHits.push(i + 1);
+				}
+			}
+		}
+		if (exactHits.length > 0) {
+			const listed = exactHits.slice(0, 5).map((n) => `line ${n}`).join(", ");
+			const more = exactHits.length > 5 ? ` (and ${exactHits.length - 5} more)` : "";
+			const excerpts = exactHits.slice(0, 2).map((lineNo) => {
+				const start = Math.max(0, lineNo - 3);
+				const end = Math.min(lines.length, lineNo + Math.min(oldLines.length, 6) + 2);
+				return lines
+					.slice(start, end)
+					.map((l, off) => `${String(start + off + 1).padStart(4)}| ${l}`)
+					.join("\n");
+			});
+			return `Matches at ${listed}${more} in ${filePath}:\n${excerpts.join("\n---\n")}`;
+		}
+	}
+
+	// Pick the most distinctive non-empty line in oldText (fewest hits in file, tie-break by longest trimmed length).
+	let bestOldIdx = -1;
+	let bestHits: number[] = [];
+	let bestLen = -1;
+	for (let oi = 0; oi < oldLines.length; oi++) {
+		const trimmed = oldLines[oi]!.trim();
+		if (trimmed.length === 0) continue;
+		const hits: number[] = [];
+		for (let i = 0; i < lines.length; i++) {
+			if (lines[i]!.includes(trimmed)) hits.push(i);
+		}
+		if (hits.length === 0) continue;
+		if (
+			bestOldIdx === -1 ||
+			hits.length < bestHits.length ||
+			(hits.length === bestHits.length && trimmed.length > bestLen)
+		) {
+			bestOldIdx = oi;
+			bestHits = hits;
+			bestLen = trimmed.length;
+		}
+	}
+	if (bestOldIdx === -1 || bestHits.length === 0) return undefined;
+
+	const excerpts = bestHits.slice(0, 2).map((anchorFileIdx) => {
+		const alignBase = anchorFileIdx - bestOldIdx;
+		let divOldIdx = -1;
+		let divFileIdx = -1;
+		for (let oi = 0; oi < oldLines.length; oi++) {
+			const fi = alignBase + oi;
+			if (fi < 0 || fi >= lines.length || lines[fi] !== oldLines[oi]) {
+				divOldIdx = oi;
+				divFileIdx = fi;
 				break;
 			}
-			divOffset = k;
 		}
-		const centerIdx = anchorIdx + divOffset;
-		const start = Math.max(0, Math.min(anchorIdx - 2, centerIdx - 12));
+		const centerIdx = divFileIdx >= 0 && divFileIdx < lines.length ? divFileIdx : anchorFileIdx;
+		const start = Math.max(0, Math.min(anchorFileIdx - 2, centerIdx - 12));
 		const end = Math.min(lines.length, Math.max(start + 25, centerIdx + 13));
-		return lines
+		const slice = lines
 			.slice(start, end)
 			.map((l, off) => `${String(start + off + 1).padStart(4)}| ${l}`)
 			.join("\n");
+		if (divOldIdx !== -1 && divFileIdx >= 0 && divFileIdx < lines.length) {
+			const diffLine = `First mismatch at line ${divFileIdx + 1}:\n- expected: ${oldLines[divOldIdx]}\n+ actual:   ${lines[divFileIdx]}`;
+			return `${diffLine}\n${slice}`;
+		}
+		return slice;
 	});
 	return `Nearby context in ${filePath}:\n${excerpts.join("\n---\n")}`;
 }
@@ -323,7 +377,7 @@ export function handleToolResult(
 			const needle = typeof rawNeedle === "string" ? rawNeedle : "";
 			if (!needle) return undefined;
 			try {
-				const ctx = formatEditMismatchContext(filePath, readFileSync(filePath, "utf8"), needle);
+				const ctx = formatEditMismatchContext(filePath, readFileSync(filePath, "utf8"), needle, first.text);
 				if (ctx) {
 					return withPreservedStructuredContent(event, {
 						content: [
@@ -418,7 +472,7 @@ const DEFAULT_BASH_RG_RULE = "- Use bash for file operations like ls, rg, find";
 const CODE_SEARCH_REPLACEMENT_RULE =
 	"- Use bash for shell commands and ls/find; use code_search instead of bash rg/grep for repository text searches";
 const CODEMODE_GUIDELINE =
-	"In codemode scripts, filter/slice results before returning (avoid returning raw tools.read/tools.bash arrays); never batch tools.edit in Promise.all; `process` is unavailable in the sandbox.";
+	"In codemode scripts, filter/slice results before returning (avoid returning raw tools.read/tools.bash arrays); never batch tools.edit in Promise.all; do not run parallel nix commands in Promise.all; `tools.read` appends a truncation footer on large files (use `jq` via tools.bash for JSON parsing instead of `JSON.parse(await tools.read(...))`); `process` is unavailable in the sandbox.";
 
 export default function toolErgonomics(pi: ExtensionAPI) {
 	const config = resolveConfig();
@@ -463,8 +517,9 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 			event.input.timeout = config.defaultBashTimeoutS;
 		}
 		const cmd = event.input.command ?? "";
-		const m = /(?:^|\s)\.?#(?:checks|packages|devShells|apps|legacyPackages)\.(x86_64-linux|aarch64-linux|aarch64-darwin|x86_64-darwin)\b/.exec(cmd);
-		if (m && /\bnix\s+build\b/.test(cmd) && !/--remote\b/.test(cmd) && !/--dry-run\b/.test(cmd)) {
+		const nixBuildInCmdPos = /(?:^|&&|\|\||;|\||\n)\s*(?:pi-rs\s+)?nix\s+build\b/.test(cmd);
+		const m = /(?:^|[\s'"])\.?#(?:checks|packages|devShells|apps|legacyPackages)\.(x86_64-linux|aarch64-linux|aarch64-darwin|x86_64-darwin)\b/.exec(cmd);
+		if (nixBuildInCmdPos && m && !/--remote\b/.test(cmd) && !/--dry-run\b/.test(cmd)) {
 			const hostSys = process.arch === "arm64" ? `aarch64-${process.platform === "darwin" ? "darwin" : "linux"}` : `x86_64-${process.platform === "darwin" ? "darwin" : "linux"}`;
 			if (m[1] !== hostSys) {
 				return {
@@ -472,6 +527,18 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 					reason: `Blocked cross-system local nix build (.#${m[1]} on ${hostSys}); use \`nix run .#check -- fast\` or \`.#checks.${hostSys}.fast\`.`,
 				};
 			}
+		}
+		if (
+			/(?:^|&&|\|\||;|\||\n)\s*node\b[^\n]*\s--test\b/.test(cmd) &&
+			/(?:home\/cli\/pi-extensions\/|pi-extensions-lifecycle\.test\.ts)/.test(cmd) &&
+			!/\bPI_EXTENSION_NODE_MODULES=/.test(cmd)
+		) {
+			const fileMatch = /(?:home\/cli\/pi-extensions\/[^\s'"]+\.test\.ts|pi-extensions-lifecycle\.test\.ts)/.exec(cmd);
+			const hint = fileMatch ? fileMatch[0] : "<file.test.ts>";
+			return {
+				block: true,
+				reason: `Blocked raw \`node --test\` without PI_EXTENSION_NODE_MODULES; use \`nix run .#check -- pi-ext ${hint}\`.`,
+			};
 		}
 	});
 

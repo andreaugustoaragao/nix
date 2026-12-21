@@ -1849,6 +1849,36 @@
                 nix-hygiene ${self.outPath}
                 touch "$out"
               '';
+          systemd-slices =
+            let
+              host =
+                if system == "aarch64-linux" then
+                  "prl-dev-vm"
+                else if system == "x86_64-linux" then
+                  "workstation"
+                else
+                  null;
+            in
+            if host == null then
+              pkgs.runCommand "check-systemd-slices-skip" { } ''touch "$out"''
+            else
+              let
+                cfg = self.nixosConfigurations.${host}.config;
+                sysDropin = cfg.systemd.units."user-.slice".text or "";
+              in
+              pkgs.runCommand "check-systemd-slices" { nativeBuildInputs = [ pkgs.systemd ]; } ''
+                mkdir -p "$TMPDIR/root/run/systemd" "$TMPDIR/root/etc/systemd/system/user-1000.slice.d"
+                cat > "$TMPDIR/root/etc/systemd/system/user-1000.slice" <<'EOF'
+                [Slice]
+                EOF
+                cat > "$TMPDIR/root/etc/systemd/system/user-1000.slice.d/override.conf" <<'EOF'
+                ${sysDropin}
+                EOF
+                SYSTEMD_UNIT_PATH="$TMPDIR/root/etc/systemd/system" \
+                XDG_RUNTIME_DIR="$TMPDIR/root/run" \
+                systemd-analyze --user --man=no --generators=no verify user-1000.slice
+                touch "$out"
+              '';
           work-tls-parity =
             let
               workCerts = import ./certs/corp.nix;
@@ -1923,6 +1953,7 @@
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
               self.checks.${system}.patch-check-noctalia
+              self.checks.${system}.systemd-slices
             ]
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.server-no-private-ssh
