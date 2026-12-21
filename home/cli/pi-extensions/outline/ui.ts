@@ -12,6 +12,7 @@ import { filterOutlineTurns, formatCost, formatDuration, formatTokens, summarize
 
 export interface OutlineViewData {
 	items: ResolvedOutlineTurn[];
+	allEntries?: readonly unknown[];
 	refreshing: boolean;
 	status?: string;
 }
@@ -346,7 +347,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		const countLabel = this.filterQuery
 			? `${filtered.length}/${d.items.length} turns`
 			: `${d.items.length} turn${d.items.length === 1 ? "" : "s"}`;
-		const timingLabel = summarizeSessionTiming(d.items).label;
+		const timingLabel = summarizeSessionTiming(d.items, d.allEntries).label;
 		const headerTitle = `Outline (${countLabel}${timingLabel ? ` · ${timingLabel}` : ""})${d.refreshing ? " · syncing…" : ""}`;
 
 		const out: string[] = [rule("╭", "╮", headerTitle)];

@@ -82,13 +82,14 @@ export default function (pi: ExtensionAPI) {
 	const liveServer = new OutlineLiveServer();
 
 	const syncHostOutputs = (ctx: ExtensionContext) => {
+		const allEntries = ctx.sessionManager.getEntries();
 		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
 		const resolved = resolveOutlineTurns(turns, savedSummaries);
 		const host = detectOutlineHost();
 		if (host === "herdr" && process.env.PI_OUTLINE_HERDR !== "0") {
 			const termId = process.env.HC_TERMINAL_ID?.trim();
 			if (termId) {
-				const payload = buildHerdrOutlinePayload(resolved);
+				const payload = buildHerdrOutlinePayload(resolved, Date.now(), allEntries);
 				const json = JSON.stringify(payload);
 				const key = `${termId}|${json}`;
 				if (key !== lastHerdrKey) {
@@ -104,6 +105,7 @@ export default function (pi: ExtensionAPI) {
 				sessionId: ctx.sessionManager.getSessionId(),
 				cwd: ctx.cwd,
 				updatedAt: Date.now(),
+				allEntries,
 			});
 		}
 		if (htmlCardActive) {
@@ -112,6 +114,7 @@ export default function (pi: ExtensionAPI) {
 					sessionId: ctx.sessionManager.getSessionId(),
 					cwd: ctx.cwd,
 					updatedAt: Date.now(),
+					allEntries,
 				});
 				writeOutlineHtml(ctx.sessionManager.getSessionId(), html);
 			} catch {
@@ -121,12 +124,14 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const openCard = async (ctx: ExtensionContext, notifyPath = true) => {
+		const allEntries = ctx.sessionManager.getEntries();
 		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
 		const resolved = resolveOutlineTurns(turns, savedSummaries);
 		const meta = {
 			sessionId: ctx.sessionManager.getSessionId(),
 			cwd: ctx.cwd,
 			updatedAt: Date.now(),
+			allEntries,
 		};
 		const html = renderOutlineHtml(resolved, meta);
 		const filePath = writeOutlineHtml(meta.sessionId, html);
@@ -280,6 +285,7 @@ export default function (pi: ExtensionAPI) {
 							extractTurns(ctx.sessionManager.getBranch(), ctx.cwd),
 							savedSummaries,
 						),
+						allEntries: ctx.sessionManager.getEntries(),
 						refreshing,
 						status: lastStatus,
 					}),

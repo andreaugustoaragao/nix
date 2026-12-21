@@ -19,6 +19,7 @@ const {
 	renderOutlineHtml,
 	resolveOutlineTurns,
 	selectOutlineModel,
+	sumSessionUsage,
 	summarizeTurnDeterministic,
 } = outlineMod;
 const outlineExtension = outlineMod.default;
@@ -336,4 +337,17 @@ test("extractTurns computes durationMs and gapMs and renders duration bars and g
 	assert.ok(html.includes("35s active · 15m 35s span · 13.7k tok · $0.05"));
 	assert.ok(html.includes("$0.04"));
 	assert.ok(html.includes("83%⚡"));
+});
+
+test("sumSessionUsage matches usage-footer accounting across usage, toolResult, compaction, and cost overrides", () => {
+	const entries = [
+		{ type: "message", message: { role: "assistant", usage: { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, cost: { total: 0.1 } } } },
+		{ type: "message", message: { role: "toolResult", usage: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: 0.05 } } } },
+		{ type: "usage", usage: { input: 200, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.02 } } },
+		{ type: "compaction", usage: { input: 300, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: 0.03 } } },
+		{ type: "custom", customType: "usage-footer:cost:v1", data: { cost: 0.25, replacedCost: 0.05 } },
+	];
+	const totals = sumSessionUsage(entries);
+	assert.equal(totals.totalTokens, 2750);
+	assert.ok(Math.abs(totals.totalCostUsd - 0.4) < 1e-9);
 });

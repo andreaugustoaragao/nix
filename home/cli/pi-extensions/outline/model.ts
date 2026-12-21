@@ -3,6 +3,7 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { basename, relative, resolve } from "node:path";
 
 export const OUTLINE_ENTRY_KEY = "outline:v1";
+const COST_ENTRY_TYPE = "usage-footer:cost:v1";
 export const OUTLINE_MAX_TOKENS = 1024;
 export const MAX_TOPIC_LEN = 52;
 export const MAX_BULLET_LEN = 88;
@@ -69,8 +70,70 @@ export interface SessionTimingSummary {
 	label: string;
 }
 
+function extractUsageNumbers(raw: unknown): {
+	tokens: number;
+	prompt: number;
+	cacheRead: number;
+	cost: number;
+} {
+	if (!raw || typeof raw !== "object") {
+		return { tokens: 0, prompt: 0, cacheRead: 0, cost: 0 };
+	}
+	const u = raw as Record<string, unknown>;
+	const inp = typeof u.input === "number" && Number.isFinite(u.input) ? u.input : 0;
+	const out = typeof u.output === "number" && Number.isFinite(u.output) ? u.output : 0;
+	const cr = typeof u.cacheRead === "number" && Number.isFinite(u.cacheRead) ? u.cacheRead : 0;
+	const cw = typeof u.cacheWrite === "number" && Number.isFinite(u.cacheWrite) ? u.cacheWrite : 0;
+	const summed = inp + out + cr + cw;
+	const tokens = typeof u.totalTokens === "number" && Number.isFinite(u.totalTokens) && u.totalTokens > summed
+		? u.totalTokens
+		: summed;
+	let cost = 0;
+	if (u.cost && typeof u.cost === "object") {
+		const c = (u.cost as Record<string, unknown>).total;
+		if (typeof c === "number" && Number.isFinite(c) && c > 0) cost = c;
+	}
+	return { tokens, prompt: inp + cr + cw, cacheRead: cr, cost };
+}
+
+export function sumSessionUsage(entries: readonly unknown[]): {
+	totalTokens: number;
+	totalCostUsd: number;
+} {
+	let totalTokens = 0;
+	let totalCostUsd = 0;
+	for (const raw of entries) {
+		if (!raw || typeof raw !== "object") continue;
+		const entry = raw as Record<string, unknown>;
+		if (entry.type === "custom" && entry.customType === COST_ENTRY_TYPE && entry.data && typeof entry.data === "object") {
+			const data = entry.data as Record<string, unknown>;
+			const recorded = typeof data.cost === "number" && Number.isFinite(data.cost) && data.cost > 0 ? data.cost : undefined;
+			if (recorded !== undefined) {
+				const replaced = typeof data.replacedCost === "number" && Number.isFinite(data.replacedCost) && data.replacedCost > 0 ? data.replacedCost : 0;
+				totalCostUsd += recorded - replaced;
+			}
+			continue;
+		}
+		let usageObj: unknown;
+		if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") {
+			usageObj = entry.usage;
+		} else if (entry.type === "message" && entry.message && typeof entry.message === "object") {
+			const msg = entry.message as Record<string, unknown>;
+			if (msg.role === "assistant" || msg.role === "toolResult") {
+				usageObj = msg.usage;
+			}
+		}
+		if (!usageObj) continue;
+		const { tokens, cost } = extractUsageNumbers(usageObj);
+		totalTokens += tokens;
+		totalCostUsd += cost;
+	}
+	return { totalTokens, totalCostUsd: Math.max(0, totalCostUsd) };
+}
+
 export function summarizeSessionTiming(
 	items: readonly ResolvedOutlineTurn[],
+	allEntries?: readonly unknown[],
 ): SessionTimingSummary {
 	let activeMs = 0;
 	let totalTokens = 0;
@@ -86,6 +149,11 @@ export function summarizeSessionTiming(
 			const end = turn.endedAt ?? turn.timestamp;
 			if (lastEnd === undefined || end > lastEnd) lastEnd = end;
 		}
+	}
+	if (allEntries && allEntries.length > 0) {
+		const sessionTotals = sumSessionUsage(allEntries);
+		totalTokens = sessionTotals.totalTokens;
+		totalCostUsd = sessionTotals.totalCostUsd;
 	}
 	const spanMs = firstStart !== undefined && lastEnd !== undefined && lastEnd >= firstStart
 		? lastEnd - firstStart
@@ -253,6 +321,22 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 			if (current.timestamp !== undefined && current.endedAt >= current.timestamp) {
 				current.durationMs = current.endedAt - current.timestamp;
 			}
+		}
+
+		if (role === "toolResult" && msg.usage) {
+			const { tokens, prompt, cacheRead, cost } = extractUsageNumbers(msg.usage);
+			if (tokens > 0) current.tokens += tokens;
+			if (cost > 0) current.costUsd += cost;
+			const prevPrompt = (current as OutlineTurn & { _prompt?: number })._prompt ?? 0;
+			const prevCacheRead = (current as OutlineTurn & { _cacheRead?: number })._cacheRead ?? 0;
+			const nextPrompt = prevPrompt + prompt;
+			const nextCacheRead = prevCacheRead + cacheRead;
+			(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._prompt = nextPrompt;
+			(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._cacheRead = nextCacheRead;
+			if (nextPrompt > 0 && nextCacheRead > 0) {
+				current.cacheHitPct = Math.round((100 * nextCacheRead) / nextPrompt);
+			}
+			continue;
 		}
 
 		if (role === "assistant") {

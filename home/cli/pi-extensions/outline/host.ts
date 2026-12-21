@@ -51,6 +51,7 @@ export function detectOutlineHost(env: Record<string, string | undefined> = proc
 export function buildHerdrOutlinePayload(
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt = Date.now(),
+	allEntries?: readonly unknown[],
 ): HerdrOutlinePayload {
 	const recent = items.slice(-MAX_HERDR_TURNS);
 	const turns: HerdrOutlineTurn[] = recent.map(({ turn, summary }) => {
@@ -80,7 +81,7 @@ export function buildHerdrOutlinePayload(
 		return entry;
 	});
 
-	const timing = summarizeSessionTiming(items).label || undefined;
+	const timing = summarizeSessionTiming(items, allEntries).label || undefined;
 	let payload: HerdrOutlinePayload = {
 		v: 1,
 		count: items.length,
@@ -121,6 +122,7 @@ export interface OutlineCardMeta {
 	cwd: string;
 	updatedAt: number;
 	liveEventsUrl?: string;
+	allEntries?: readonly unknown[];
 }
 
 interface OutlineCardPayload {
@@ -151,12 +153,13 @@ interface OutlineCardPayload {
 function toCardPayload(
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt: number,
+	allEntries?: readonly unknown[],
 ): OutlineCardPayload {
 	let maxDurMs = 1000;
 	for (const { turn } of items) {
 		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
 	}
-	const timing = summarizeSessionTiming(items).label;
+	const timing = summarizeSessionTiming(items, allEntries).label;
 	return {
 		updated: formatTime(updatedAt),
 		count: items.length,
@@ -250,8 +253,8 @@ export function renderOutlineHtml(
 		.join("\n");
 
 	const updated = formatTime(meta.updatedAt);
-	const timingLabel = summarizeSessionTiming(items).label;
-	const initialPayload = escapeJsonForScript(toCardPayload(items, meta.updatedAt));
+	const timingLabel = summarizeSessionTiming(items, meta.allEntries).label;
+	const initialPayload = escapeJsonForScript(toCardPayload(items, meta.updatedAt, meta.allEntries));
 	const liveUrlJson = escapeJsonForScript(meta.liveEventsUrl ?? "");
 	return `<!doctype html>
 <html lang="en">
@@ -553,7 +556,7 @@ export class OutlineLiveServer {
 					"Cache-Control": "no-cache",
 					Connection: "keep-alive",
 				});
-				res.write(`event: update\ndata: ${JSON.stringify(toCardPayload(this.latestItems, this.latestMeta.updatedAt))}\n\n`);
+				res.write(`event: update\ndata: ${JSON.stringify(toCardPayload(this.latestItems, this.latestMeta.updatedAt, this.latestMeta.allEntries))}\n\n`);
 				this.clients.add(res);
 				req.on("close", () => {
 					this.clients.delete(res);
@@ -587,7 +590,7 @@ export class OutlineLiveServer {
 		this.latestItems = items;
 		this.latestMeta = { ...meta, liveEventsUrl: "/events" };
 		if (this.clients.size === 0) return;
-		const frame = `event: update\ndata: ${JSON.stringify(toCardPayload(items, meta.updatedAt))}\n\n`;
+		const frame = `event: update\ndata: ${JSON.stringify(toCardPayload(items, meta.updatedAt, meta.allEntries))}\n\n`;
 		for (const client of this.clients) {
 			try {
 				client.write(frame);
