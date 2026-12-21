@@ -1,12 +1,16 @@
 {
   lib,
   pkgs,
+  hostName,
+  personalOnly,
   isServer ? false,
   ...
 }:
 
 let
   instructions = builtins.readFile ./agent-host-instructions.md;
+  herdrCore = pkgs.callPackage ../../pkgs/herdr-core.nix { };
+  hcBin = "${herdrCore}/bin/hc";
   context = pkgs.callPackage ../../pkgs/agent-host-context.nix { };
   skillRoots = [
     ".agents/skills"
@@ -70,7 +74,7 @@ in
 {
   home.packages = [
     context
-    (pkgs.callPackage ../../pkgs/herdr-core.nix { })
+    herdrCore
     (pkgs.callPackage ../../pkgs/hc-close-session.nix { })
   ];
   home.file = lib.mkMerge [
@@ -89,6 +93,17 @@ in
       ".omp/agent/AGENTS.md".text = lib.mkAfter instructions;
     }
   ];
+
+  # The workstation core already owns its live terminals and desktop spaces.
+  # Register it after the SSH alias and pinned host key are available.
+  home.activation.herdrWorkstation = lib.mkIf (hostName == "prl-dev-vm" && !personalOnly) (
+    lib.hm.dag.entryAfter [ "materializeSshConfig" ] ''
+      if ! "${hcBin}" machine ls --json 2>/dev/null \
+        | "${lib.getExe pkgs.jq}" -e 'any(.machines[]?; .name == "workstation" or .target == "workstation")' >/dev/null; then
+        $DRY_RUN_CMD "${pkgs.coreutils}/bin/timeout" 15 "${hcBin}" machine add workstation --name workstation </dev/null || true
+      fi
+    ''
+  );
 
   xdg.configFile = lib.mkIf (!isServer) {
     "herdr-core/config.toml" = {

@@ -3,6 +3,7 @@
   lib,
   pkgs,
   inputs,
+  hostName,
   kubernetesVmAddress,
   ...
 }:
@@ -163,6 +164,17 @@ in
         User = "aragao";
         IdentityFile = "~/.ssh/id_ed25519_peers";
         IdentitiesOnly = true;
+        StrictHostKeyChecking = "yes";
+        UserKnownHostsFile = "~/.ssh/known_hosts_peers";
+      };
+
+      "workstation" = lib.mkIf (hostName == "prl-dev-vm") {
+        HostName = "192.168.10.75";
+        HostKeyAlias = "workstation";
+        User = "aragao";
+        IdentityFile = "~/.ssh/id_rsa_personal";
+        IdentitiesOnly = true;
+        ForwardAgent = false;
         StrictHostKeyChecking = "yes";
         UserKnownHostsFile = "~/.ssh/known_hosts_peers";
       };
