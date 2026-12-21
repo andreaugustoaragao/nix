@@ -699,7 +699,7 @@ let
             | .defaultProjectTrust = "always"
             | .quietStartup = true
             | .defaultTools = ((.defaultTools // []) | with_tool_search)
-            | .notices = ((.notices // {}) + { cacheMisses: true, reasoningDrops: true })
+            | .notices = ((.notices // {}) + { cacheMisses: false, reasoningDrops: true })
             ${lib.optionalString appearance.isGruvbox ''| .theme = "gruvbox-light/gruvbox-dark"''}
           ' \
         > "$target.tmp"

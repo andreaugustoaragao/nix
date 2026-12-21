@@ -1105,3 +1105,48 @@ test("HUD renders linked worktree badge distinctly when worktreeSlug is set", ()
 	assert.ok(linked.pngBase64.length > 100);
 	assert.notEqual(linked.pngBase64, normal.pngBase64);
 });
+
+test("measureSession counts >=20k cache misses (ignoring cold turn 1) and renders N miss indicator", () => {
+	const entries = [
+		// Turn 1: cold start (50k input, 0 cacheRead) -> not counted as a miss
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				usage: { input: 50_000, output: 100, cacheRead: 0, cacheWrite: 0, cost: { total: 0.1 } },
+			},
+		},
+		// Turn 2: warm hit (1k input, 50k cacheRead) -> not a miss
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				usage: { input: 1_000, output: 100, cacheRead: 50_000, cacheWrite: 0, cost: { total: 0.01 } },
+			},
+		},
+		// Turn 3: 45k cache miss (prevPrompt=51k, cacheRead=6k -> missed=45k >= 20k)
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				usage: { input: 46_000, output: 100, cacheRead: 6_000, cacheWrite: 0, cost: { total: 0.1 } },
+			},
+		},
+	];
+	const metrics = measureSession({ getEntries: () => entries } as never, undefined);
+	assert.equal(metrics.cacheMisses, 1);
+	assert.equal(metrics.cacheMissTokens, 45_000);
+
+	const snap = makeSampleSnapshot();
+	snap.metrics = metrics;
+	const theme = makeTheme("gruvbox-dark");
+	const fallback = renderTextTelemetry(120, theme, snap);
+	assert.ok(fallback.includes("1 miss"), `expected '1 miss' in text fallback: ${fallback}`);
+
+	const withMiss = renderHudCanvas(120, { widthPx: 10, heightPx: 20 }, theme, snap)!;
+	const withoutMiss = renderHudCanvas(120, { widthPx: 10, heightPx: 20 }, theme, {
+		...snap,
+		metrics: { ...metrics, cacheMisses: 0, cacheMissTokens: 0 },
+	})!;
+	assert.notEqual(withMiss.pngBase64, withoutMiss.pngBase64);
+});

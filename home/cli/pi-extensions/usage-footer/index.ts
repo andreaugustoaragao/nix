@@ -176,8 +176,12 @@ function formatDetails(
 		const hit = metrics.latestCacheHit != null ? `${metrics.latestCacheHit.toFixed(1)}% latest` : "no turns yet";
 		const overall = metrics.overallCacheHit != null ? ` (${metrics.overallCacheHit.toFixed(1)}% overall)` : "";
 		const saved = metrics.cacheSavingsUsd >= 0.005 ? ` · saved ~${formatCost(metrics.cacheSavingsUsd)}` : "";
+		const misses =
+			metrics.cacheMisses > 0
+				? ` · ${metrics.cacheMisses} ${metrics.cacheMisses === 1 ? "miss" : "misses"} (${formatTokens(metrics.cacheMissTokens)} re-billed)`
+				: "";
 		lines.push(
-			`Cache: ${hit}${overall} · read ${formatTokens(metrics.cacheRead)} · write ${formatTokens(metrics.cacheWrite)}${saved}`,
+			`Cache: ${hit}${overall} · read ${formatTokens(metrics.cacheRead)} · write ${formatTokens(metrics.cacheWrite)}${saved}${misses}`,
 		);
 	};
 	const pushThroughput = () => {

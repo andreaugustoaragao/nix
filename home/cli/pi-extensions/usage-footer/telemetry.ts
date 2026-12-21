@@ -83,6 +83,8 @@ export interface SessionMetrics {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	cacheMisses: number;
+	cacheMissTokens: number;
 	totalTokens: number;
 	cost: number;
 	cacheSavingsUsd: number;
@@ -155,6 +157,9 @@ export function measureSession(
 	let output = 0;
 	let cacheRead = 0;
 	let cacheWrite = 0;
+	let cacheMisses = 0;
+	let cacheMissTokens = 0;
+	let prevPrompt = 0;
 	let cost = 0;
 	let perMessageCacheSavingsUsd = 0;
 	let unresolvedCacheRead = 0;
@@ -195,6 +200,14 @@ export function measureSession(
 				usage = message.usage;
 				const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
 				if (prompt > 0) {
+					if (prevPrompt > 0) {
+						const missed = Math.max(0, Math.min(prevPrompt, prompt) - usage.cacheRead);
+						if (missed >= 20_000) {
+							cacheMisses += 1;
+							cacheMissTokens += missed;
+						}
+					}
+					prevPrompt = prompt;
 					latestCacheHit = (100 * usage.cacheRead) / prompt;
 					recentCacheHits.push(latestCacheHit);
 					if (recentCacheHits.length > MAX_CACHE_SAMPLES) recentCacheHits.shift();
@@ -257,6 +270,8 @@ export function measureSession(
 		output,
 		cacheRead,
 		cacheWrite,
+		cacheMisses,
+		cacheMissTokens,
 		totalTokens: input + output + cacheRead + cacheWrite,
 		cost: Math.max(0, cost),
 		cacheSavingsUsd,

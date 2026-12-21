@@ -760,11 +760,13 @@ export function renderHudCanvas(
 			const hw = canvas.drawText(hitFit, left + lw, row1Y, t.heroH, t.heroStroke, hit === undefined ? p.dim : tone, 1, 0.11);
 
 			const rightText =
-				m.cacheSavingsUsd >= 0.005
-					? `-${formatCost(m.cacheSavingsUsd)}`
-					: m.cacheRead > 0
-						? `R ${formatTokens(m.cacheRead)}`
-						: "";
+				m.cacheMisses > 0
+					? `${m.cacheMisses} miss`
+					: m.cacheSavingsUsd >= 0.005
+						? `-${formatCost(m.cacheSavingsUsd)}`
+						: m.cacheRead > 0
+							? `R ${formatTokens(m.cacheRead)}`
+							: "";
 			if (rightText) {
 				if (left + lw + hw + 0.22 * u + canvas.measureText(rightText, t.metaH, 0.12) <= right) {
 					canvas.drawTextRight(
@@ -773,7 +775,7 @@ export function renderHudCanvas(
 						row1Base - t.metaH,
 						t.metaH,
 						t.metaStroke,
-						m.cacheSavingsUsd >= 0.005 ? p.success : p.muted,
+						m.cacheMisses > 0 ? p.warning : m.cacheSavingsUsd >= 0.005 ? p.success : p.muted,
 						0.96,
 						0.12,
 					);
@@ -947,7 +949,8 @@ export function renderTextTelemetry(width: number, theme: Theme, snap: HudSnapsh
 			? theme.fg("muted", "cache ") +
 				theme.style(`${m.latestCacheHit.toFixed(0)}%`, { fg: m.latestCacheHit >= 75 ? "success" : "accent", bold: true }) +
 				(spark ? " " + theme.fg("success", spark) : "") +
-				(m.cacheSavingsUsd >= 0.005 ? theme.fg("success", ` -${formatCost(m.cacheSavingsUsd)}`) : "")
+				(m.cacheSavingsUsd >= 0.005 ? theme.fg("success", ` -${formatCost(m.cacheSavingsUsd)}`) : "") +
+				(m.cacheMisses > 0 ? " " + theme.fg("warning", `${m.cacheMisses} miss`) : "")
 			: "";
 
 	const rate = snap.live.streaming ? snap.live.liveTokPerSec : snap.live.lastTokPerSec;
