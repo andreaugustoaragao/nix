@@ -6,15 +6,60 @@
   ...
 }:
 let
+  enableFeaturesCommon = [
+    "UseOzonePlatform"
+    "AcceleratedVideoDecodeLinuxGL"
+    "AcceleratedVideoEncoder"
+    "WaylandWindowDecorations"
+    "VerticalTabs"
+    "VerticalTabsLaunch"
+  ];
+  enableFeaturesBareMetal = [
+    "VaapiVideoDecoder"
+    "VaapiVideoEncoder"
+  ];
+  disableFeaturesVm = [
+    "Vulkan"
+  ];
+
+  enableFeatures = enableFeaturesCommon ++ lib.optionals (!isVm) enableFeaturesBareMetal;
+  disableFeatures = lib.optionals isVm disableFeaturesVm;
+  commaJoin = builtins.concatStringsSep ",";
+
   chromeFlags = [
+    "--enable-features=${commaJoin enableFeatures}"
+  ]
+  ++ lib.optionals (disableFeatures != [ ]) [
+    "--disable-features=${commaJoin disableFeatures}"
+  ]
+  ++ [
+    "--ozone-platform=wayland"
+    "--enable-wayland-ime=true"
+    "--disable-background-mode"
     "--password-store=gnome-libsecret"
+    "--enable-oop-rasterization"
+    "--enable-zero-copy"
   ]
   ++ lib.optionals isVm [
-    "--disable-features=Vulkan"
     "--ignore-gpu-blocklist"
   ];
-  googleChrome = pkgs.google-chrome.override {
-    commandLineArgs = lib.concatStringsSep " " chromeFlags;
+
+  googleChromeBase = pkgs.google-chrome.override {
+    commandLineArgs = builtins.concatStringsSep " " chromeFlags;
+  };
+  googleChrome = (pkgs.callPackage ../../pkgs/browser-system-theme.nix { }) {
+    browser = googleChromeBase;
+    name = "google-chrome-stable";
+    directory = "google-chrome";
+    binAliases = [ "google-chrome" ];
+    extraPreferences = {
+      browser.custom_chrome_frame = false;
+      vertical_tabs = {
+        enabled = true;
+        collapsed_state = true;
+        expand_on_hover = true;
+      };
+    };
   };
 in
 {

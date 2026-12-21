@@ -18,6 +18,7 @@
 #   dropdownKey  optional function key for the desktop dropdown
 #   separateDropdown optional bool; when true, dropdownKey uses <class>-dropdown so normal launches stay tiled
 #   tylerProfile optional Tyler profile override on Linux hosts with useTyler
+#   browser  optional browser override ("chrome" to force Google Chrome in app mode)
 [
   {
     key = "teams";
@@ -58,6 +59,7 @@
     url = "https://mail.google.com";
     mode = "app";
     profile = "Work";
+    browser = "chrome";
   }
   {
     key = "gmail-personal";

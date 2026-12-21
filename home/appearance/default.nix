@@ -235,7 +235,7 @@ in
     home.file.".cursor/extensions/jdinhlife.gruvbox".source =
       "${pkgs.vscode-extensions.jdinhlife.gruvbox}/share/vscode/extensions/jdinhlife.gruvbox";
     xdg.configFile = lib.mkMerge (
-      map
+      (map
         (mode: {
           "herdr-app/themes/gruvbox-${mode}.json".text = builtins.toJSON (herdrTheme mode);
         })
@@ -243,6 +243,17 @@ in
           "dark"
           "light"
         ]
+      )
+      ++ [
+        {
+          "google-chrome/External Extensions/${omareader.extensionId}.json".text = builtins.toJSON {
+            external_crx = omareaderExtension.crxPath;
+            external_version = omareaderExtension.version;
+          };
+          "google-chrome/NativeMessagingHosts/${omareader.hostName}.json".source =
+            "${omareader}/etc/chromium/native-messaging-hosts/${omareader.hostName}.json";
+        }
+      ]
     );
     home.activation = {
       retireGruvboxTrial = lib.hm.dag.entryBefore [ "checkLinkTargets" ] ''

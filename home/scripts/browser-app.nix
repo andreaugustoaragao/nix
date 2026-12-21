@@ -20,19 +20,50 @@
           # web app its own WM class/StartupWMClass while sharing the profile's
           # cookies, vault, and config (ADR-0003).
           class=""
-          if [[ "''${1:-}" == --class=* ]]; then
-            class="''${1#--class=}"
-            shift
-          fi
+          browser=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --class=*)
+                class="''${1#--class=}"
+                shift
+                ;;
+              --browser=*)
+                browser="''${1#--browser=}"
+                shift
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
 
           if [[ $# -ge 2 ]]; then
-            profile="''${1,,}"
+            profile="$1"
             url="$2"
           else
             profile="personal"
             url="$1"
           fi
 
+          if [[ "$browser" == "chrome" ]]; then
+            chrome_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/google-chrome"
+            chrome_profile=""
+            if [[ -d "$chrome_dir/$profile" ]]; then
+              chrome_profile="$profile"
+            elif [[ "$profile" == "Work" && -f "$chrome_dir/Local State" ]]; then
+              chrome_profile=$(${pkgs.jq}/bin/jq -r '
+                (.profile.info_cache // {}) | to_entries[]
+                | select(((.value.user_name // "") | endswith("@avaya.com")) or ((.value.name // "") == "avaya.com"))
+                | .key
+              ' "$chrome_dir/Local State" | head -n 1)
+            fi
+            args=(--app="$url")
+            [[ -n "$chrome_profile" ]] && args+=(--profile-directory="$chrome_profile")
+            [[ -n "$class" ]] && args+=(--class="$class")
+            exec google-chrome "''${args[@]}"
+          fi
+
+          profile="''${profile,,}"
           args=(--profile="$profile")
           if [[ -n "$class" ]]; then
             args+=(--app-id="$class")
@@ -57,10 +88,22 @@
           # name. Passing a stable class that a .desktop entry's StartupWMClass
           # matches lets the shell resolve it to the app's display name + icon.
           class=""
-          if [[ "''${1:-}" == --class=* ]]; then
-            class="''${1#--class=}"
-            shift
-          fi
+          browser=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              --class=*)
+                class="''${1#--class=}"
+                shift
+                ;;
+              --browser=*)
+                browser="''${1#--browser=}"
+                shift
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
 
           if [[ $# -ge 2 ]]; then
             profile="$1"
@@ -68,6 +111,24 @@
           else
             profile="Personal"
             url="$1"
+          fi
+
+          if [[ "$browser" == "chrome" ]]; then
+            chrome_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/google-chrome"
+            chrome_profile=""
+            if [[ -d "$chrome_dir/$profile" ]]; then
+              chrome_profile="$profile"
+            elif [[ "$profile" == "Work" && -f "$chrome_dir/Local State" ]]; then
+              chrome_profile=$(${pkgs.jq}/bin/jq -r '
+                (.profile.info_cache // {}) | to_entries[]
+                | select(((.value.user_name // "") | endswith("@avaya.com")) or ((.value.name // "") == "avaya.com"))
+                | .key
+              ' "$chrome_dir/Local State" | head -n 1)
+            fi
+            args=(--app="$url")
+            [[ -n "$chrome_profile" ]] && args+=(--profile-directory="$chrome_profile")
+            [[ -n "$class" ]] && args+=(--class="$class")
+            exec google-chrome "''${args[@]}"
           fi
 
           args=(--profile-directory="$profile" --app="$url")

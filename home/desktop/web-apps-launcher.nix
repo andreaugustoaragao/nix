@@ -47,22 +47,37 @@ let
   # and compositor dropdowns map each window back to this desktop entry (via
   # StartupWMClass) — using `tyler-<key>` on useTyler hosts (sharing the
   # profile's cookies/vault via `--app-id`) and `brave-<key>` elsewhere.
-  appClass = app: if useTyler then "tyler-${app.key}" else "brave-${app.key}";
+  appClass =
+    app:
+    if (app.browser or null) == "chrome" then
+      "chrome-${app.key}"
+    else if useTyler then
+      "tyler-${app.key}"
+    else
+      "brave-${app.key}";
 
   mkEntry =
     app:
     let
+      isChrome = (app.browser or null) == "chrome";
       dedicatedWmClass = app.mode == "app";
       cmd = if app.mode == "app" then "browser-app" else "browser-default";
+      browserArg = lib.optionalString (app.mode == "app" && isChrome) ''"--browser=chrome" '';
       classArg = lib.optionalString (app.mode == "app") ''"--class=${appClass app}" '';
-      profileArg = if useTyler then (app.tylerProfile or (lib.toLower app.profile)) else app.profile;
+      profileArg =
+        if isChrome then
+          app.profile
+        else if useTyler then
+          (app.tylerProfile or (lib.toLower app.profile))
+        else
+          app.profile;
     in
     {
       inherit (app) name;
       # Per the freedesktop .desktop spec, Exec reserves characters
       # like `?`, `&`, `#`, `;` outside of quotes — quote the URL (and
       # profile, for symmetry) so URLs with query strings are valid.
-      exec = ''${cmd} ${classArg}"${profileArg}" "${app.url}"'';
+      exec = ''${cmd} ${browserArg}${classArg}"${profileArg}" "${app.url}"'';
       type = "Application";
       terminal = false;
       categories = [ "Network" ];

@@ -452,7 +452,7 @@ in
 
     // Keep browser, video playback, and capture windows opaque when unfocused
     window-rule {
-        match app-id=r#"^(brave|tyler-|agent-browser-|mpv|com\.obsproject\.Studio)"#
+        match app-id=r#"^(brave|google-chrome|chrome-|tyler-|agent-browser-|mpv|com\.obsproject\.Studio)"#
         opacity 1.0
     }
 

@@ -88,6 +88,24 @@ let
     # makes both profiles default to that vault on first login.
     "3rdparty".extensions."${extensionIds.bitwarden}".environment.base = "https://vw.faragao.net";
   };
+  # Google Chrome policies: match Brave's minimal, distraction-free UI
+  # (full URLs, no home button, no AI/Gemini/Lens clutter, no NTP cards
+  # or shopping/promo noise) plus the same force-installed/pinned daily
+  # extensions and self-hosted Vaultwarden endpoint.
+  chromePolicies = lib.recursiveUpdate commonPolicies {
+    ShowFullUrlsInAddressBar = true;
+    ShowHomeButton = false;
+    DefaultBrowserSettingEnabled = false;
+    NTPCardsVisible = false;
+    PromotionsEnabled = false;
+    ShoppingListEnabled = false;
+    GenAiDefaultSettings = 2;
+    GeminiSettings = 1;
+    SearchContentSharingSettings = 1;
+
+    ExtensionSettings = lib.genAttrs (lib.attrValues extensionIds) (_: forceInstalledAndPinned);
+    "3rdparty".extensions."${extensionIds.bitwarden}".environment.base = "https://vw.faragao.net";
+  };
 in
 {
   # Chromium reads /etc/chromium/policies/managed/*.json. Brave-
@@ -103,4 +121,8 @@ in
   # The Chromium module also writes Brave's extra.json, which would override
   # the complete ExtensionSettings policy above with commonPolicies alone.
   environment.etc."brave/policies/managed/extra.json".enable = false;
+
+  # Google Chrome reads /etc/opt/chrome/policies/managed/*.json.
+  environment.etc."opt/chrome/policies/managed/00-default.json".text = builtins.toJSON chromePolicies;
+  environment.etc."opt/chrome/policies/managed/extra.json".enable = false;
 }

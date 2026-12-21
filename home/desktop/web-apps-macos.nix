@@ -33,6 +33,7 @@ let
   # /Applications/ on macOS, and the executable always lives at
   # Contents/MacOS/<DisplayName>.
   braveBin = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser";
+  chromeBin = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
   iconsRoot = ./../../assets/icons;
   hasIconPng = name: name != null && builtins.pathExists (iconsRoot + "/${name}.png");
@@ -92,9 +93,16 @@ let
     let
       hasIcon = hasIconPng app.icon;
       iconDrv = if hasIcon then pngToIcns app.icon else null;
-      runScript = pkgs.writeShellScript "run-${app.key}" ''
-        exec "${braveBin}" --profile-directory="${app.profile}" --app="${app.url}"
-      '';
+      runScript = pkgs.writeShellScript "run-${app.key}" (
+        if (app.browser or null) == "chrome" then
+          ''
+            exec "${chromeBin}" --app="${app.url}"
+          ''
+        else
+          ''
+            exec "${braveBin}" --profile-directory="${app.profile}" --app="${app.url}"
+          ''
+      );
       infoPlist = pkgs.writeText "Info-${app.key}.plist" ''
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

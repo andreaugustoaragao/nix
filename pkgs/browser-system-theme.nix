@@ -5,31 +5,45 @@
   callPackage,
   writeText,
 }:
-{ browser, name }:
+{
+  browser,
+  name,
+  directory ? (
+    if name == "brave" then
+      "BraveSoftware/Brave-Browser"
+    else if name == "google-chrome-stable" || name == "google-chrome" then
+      "google-chrome"
+    else
+      "chromium"
+  ),
+  extraPreferences ? { },
+  binAliases ? [ ],
+}:
 
 let
   browserSystemThemeBin = callPackage ./browser-system-theme-bin.nix { };
+  basePreferences =
+    lib.recursiveUpdate
+      {
+        extensions.theme = {
+          id = "";
+          pack = "";
+          system_theme = 1; # ui::SystemTheme::kGtk
+        };
+        browser.theme.color_scheme2 = 0; # ThemeService::BrowserColorScheme::kSystem
+      }
+      (
+        lib.optionalAttrs (name == "brave") {
+          brave = {
+            darker_mode = false;
+            dark_mode_migrated = true;
+          };
+        }
+      );
   policy = writeText "${name}-system-theme.json" (
     builtins.toJSON {
-      directory = if name == "brave" then "BraveSoftware/Brave-Browser" else "chromium";
-      preferences =
-        lib.recursiveUpdate
-          {
-            extensions.theme = {
-              id = "";
-              pack = "";
-              system_theme = 1; # ui::SystemTheme::kGtk
-            };
-            browser.theme.color_scheme2 = 0; # ThemeService::BrowserColorScheme::kSystem
-          }
-          (
-            lib.optionalAttrs (name == "brave") {
-              brave = {
-                darker_mode = false;
-                dark_mode_migrated = true;
-              };
-            }
-          );
+      inherit directory;
+      preferences = lib.recursiveUpdate basePreferences extraPreferences;
     }
   );
 in
@@ -49,7 +63,8 @@ lib.makeOverridable (
       wrapProgram "$out/bin/${name}" \
         --run '${lib.getExe browserSystemThemeBin} ${policy} "$@"' \
         --add-flags '--gtk-version=3'
-      # Brave's desktop file uses an absolute executable path.
+      ${lib.concatMapStringsSep "\n" (alias: ''ln -sfn "${name}" "$out/bin/${alias}"'') binAliases}
+      # Brave's and Chrome's desktop files use an absolute executable path.
       for desktop in "$out"/share/applications/*.desktop; do
         if [ -L "$desktop" ]; then
           target=$(readlink -f "$desktop")
