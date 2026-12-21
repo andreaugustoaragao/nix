@@ -8,7 +8,7 @@ import {
 	type Focusable,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { filterOutlineTurns, formatDuration, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
+import { filterOutlineTurns, formatCost, formatDuration, formatTokens, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
 
 export interface OutlineViewData {
 	items: ResolvedOutlineTurn[];
@@ -279,6 +279,10 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		out.push(theme.bold(theme.fg("accent", `Turn ${turn.index}: ${summary.topic}`)));
 		const meta: string[] = [summary.source === "llm" ? "summarized" : "auto"];
 		if (turn.durationMs !== undefined) meta.push(formatDuration(turn.durationMs));
+		const tok = formatTokens(turn.tokens);
+		if (tok) meta.push(`${tok} tok`);
+		const cost = formatCost(turn.costUsd);
+		if (cost) meta.push(cost);
 		if (turn.tools.length > 0) meta.push(`${turn.tools.length} tool calls`);
 		if (turn.touchedFiles.length > 0) meta.push(`${turn.touchedFiles.length} files`);
 		out.push(theme.fg("dim", meta.join(" · ")));

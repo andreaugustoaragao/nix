@@ -12,7 +12,9 @@ const {
 	detectOutlineHost,
 	extractTurns,
 	filterOutlineTurns,
+	formatCost,
 	formatDuration,
+	formatTokens,
 	parseOutlineResponse,
 	renderOutlineHtml,
 	resolveOutlineTurns,
@@ -284,25 +286,51 @@ test("formatDuration formats sub-second, seconds, minutes, and hours", () => {
 test("extractTurns computes durationMs and gapMs and renders duration bars and gap dividers", () => {
 	const timedBranch = [
 		{ type: "message", id: "u1", message: { role: "user", content: "First", timestamp: 1700000000000 } },
-		{ type: "message", id: "a1", message: { role: "assistant", content: "Done 1", timestamp: 1700000025000 } },
+		{
+			type: "message",
+			id: "a1",
+			message: {
+				role: "assistant",
+				content: "Done 1",
+				timestamp: 1700000025000,
+				usage: { input: 2000, output: 500, cacheRead: 10000, cacheWrite: 0, cost: { total: 0.04 } },
+			},
+		},
 		{ type: "message", id: "u2", message: { role: "user", content: "Second", timestamp: 1700000925000 } },
-		{ type: "message", id: "a2", message: { role: "assistant", content: "Done 2", timestamp: 1700000935000 } },
+		{
+			type: "message",
+			id: "a2",
+			message: {
+				role: "assistant",
+				content: "Done 2",
+				timestamp: 1700000935000,
+				usage: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } },
+			},
+		},
 	];
 	const turns = extractTurns(timedBranch, "/repo");
 	assert.equal(turns[0]!.durationMs, 25_000);
+	assert.equal(turns[0]!.tokens, 12_500);
+	assert.equal(turns[0]!.costUsd, 0.04);
 	assert.equal(turns[1]!.gapMs, 900_000);
 	assert.equal(turns[1]!.durationMs, 10_000);
+	assert.equal(formatTokens(12_500), "12.5k");
+	assert.equal(formatCost(0.04), "$0.04");
+	assert.equal(formatCost(0.001), "<$0.01");
 
 	const items = resolveOutlineTurns(turns, {});
 	const payload = buildHerdrOutlinePayload(items, 1700000935000);
 	assert.equal(payload.turns[0]!.dur, "25s");
+	assert.equal(payload.turns[0]!.tok, "12.5k");
+	assert.equal(payload.turns[0]!.cost, "$0.04");
 	assert.equal(payload.turns[1]!.gap, "15m");
 	assert.equal(payload.turns[1]!.dur, "10s");
-	assert.equal(payload.timing, "35s active · 15m 35s span");
+	assert.equal(payload.timing, "35s active · 15m 35s span · 13.7k tok · $0.05");
 
 	const html = renderOutlineHtml(items, { sessionId: "t-dur", cwd: "/repo", updatedAt: 1700000935000 });
 	assert.ok(html.includes('class="dur-track"'));
 	assert.ok(html.includes('class="gap-divider"'));
 	assert.ok(html.includes("15m later"));
-	assert.ok(html.includes("35s active · 15m 35s span"));
+	assert.ok(html.includes("35s active · 15m 35s span · 13.7k tok · $0.05"));
+	assert.ok(html.includes("$0.04"));
 });

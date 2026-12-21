@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { formatDuration, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
+import { formatCost, formatDuration, formatTokens, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
 
 export type OutlineHostKind = "herdr" | "tern" | "rex" | "tui";
 
@@ -19,6 +19,8 @@ export interface HerdrOutlineTurn {
 	durMs?: number;
 	dur?: string;
 	gap?: string;
+	tok?: string;
+	cost?: string;
 }
 
 export interface HerdrOutlinePayload {
@@ -69,6 +71,10 @@ export function buildHerdrOutlinePayload(
 		if (turn.gapMs !== undefined && turn.gapMs >= 120_000) {
 			entry.gap = formatDuration(turn.gapMs);
 		}
+		const tok = formatTokens(turn.tokens);
+		if (tok) entry.tok = tok;
+		const cost = formatCost(turn.costUsd);
+		if (cost) entry.cost = cost;
 		return entry;
 	});
 
@@ -134,6 +140,8 @@ interface OutlineCardPayload {
 		durMs: number;
 		dur: string;
 		gap: string;
+		tok: string;
+		cost: string;
 	}>;
 }
 
@@ -165,6 +173,8 @@ function toCardPayload(
 			durMs: turn.durationMs ?? 0,
 			dur: turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "",
 			gap: turn.gapMs !== undefined && turn.gapMs >= 120_000 ? formatDuration(turn.gapMs) : "",
+			tok: formatTokens(turn.tokens),
+			cost: formatCost(turn.costUsd),
 		})),
 	};
 }
@@ -186,6 +196,8 @@ export function renderOutlineHtml(
 			const time = formatTime(turn.timestamp);
 			const dur = turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "";
 			const gap = turn.gapMs !== undefined && turn.gapMs >= 120_000 ? formatDuration(turn.gapMs) : "";
+			const tok = formatTokens(turn.tokens);
+			const cost = formatCost(turn.costUsd);
 			const pct = turn.durationMs && turn.durationMs > 0
 				? Math.max(4, Math.min(100, Math.round((turn.durationMs / maxDurMs) * 100)))
 				: 0;
@@ -201,6 +213,8 @@ export function renderOutlineHtml(
 				badges.push(`<span class="badge">${turn.touchedFiles.length} file${turn.touchedFiles.length === 1 ? "" : "s"}</span>`);
 			}
 			if (dur) badges.push(`<span class="badge dur">${escapeHtml(dur)}</span>`);
+			if (tok) badges.push(`<span class="badge">${escapeHtml(tok)}</span>`);
+			if (cost) badges.push(`<span class="badge cost">${escapeHtml(cost)}</span>`);
 			if (time) badges.push(`<span class="badge time">${escapeHtml(time)}</span>`);
 			const searchText = escapeHtml(
 				`${summary.topic} ${summary.bullets.join(" ")} ${turn.userPrompt} ${turn.assistantText}`.toLowerCase(),
@@ -334,6 +348,7 @@ export function renderOutlineHtml(
   }
   .badge.err { color: var(--err); }
   .badge.dur { color: var(--accent); }
+  .badge.cost { color: var(--ok); }
   .badge.time { color: var(--dim); }
   .dur-track { height: 3px; background: var(--bg); border-radius: 2px; margin-top: 6px; overflow: hidden; }
   .dur-fill { height: 100%; background: var(--accent); border-radius: 2px; }
@@ -453,6 +468,8 @@ export function renderOutlineHtml(
       if (t.tools > 0) badges.push('<span class="badge">' + t.tools + ' tool' + (t.tools === 1 ? '' : 's') + '</span>');
       if (t.files > 0) badges.push('<span class="badge">' + t.files + ' file' + (t.files === 1 ? '' : 's') + '</span>');
       if (t.dur) badges.push('<span class="badge dur">' + esc(t.dur) + '</span>');
+      if (t.tok) badges.push('<span class="badge">' + esc(t.tok) + '</span>');
+      if (t.cost) badges.push('<span class="badge cost">' + esc(t.cost) + '</span>');
       if (t.time) badges.push('<span class="badge time">' + esc(t.time) + '</span>');
       const pct = t.durMs > 0 ? Math.max(4, Math.min(100, Math.round((t.durMs / maxDur) * 100))) : 0;
       const gapDiv = t.gap ? '<div class="gap-divider"><span>' + esc(t.gap) + ' later</span></div>' : '';

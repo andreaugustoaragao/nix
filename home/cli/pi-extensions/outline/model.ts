@@ -24,8 +24,27 @@ export interface OutlineTurn {
 	assistantText: string;
 	tools: TurnToolSummary[];
 	touchedFiles: string[];
+	tokens: number;
+	costUsd: number;
 	hasError: boolean;
 	errorText?: string;
+}
+
+export function formatTokens(tokens: number | undefined): string {
+	if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return "";
+	if (tokens < 1000) return `${Math.round(tokens)}`;
+	if (tokens < 1_000_000) {
+		const k = tokens / 1000;
+		return k >= 100 ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, "")}k`;
+	}
+	return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
+export function formatCost(usd: number | undefined): string {
+	if (usd === undefined || !Number.isFinite(usd) || usd <= 0) return "";
+	if (usd < 0.005) return "<$0.01";
+	if (usd < 1) return `$${usd.toFixed(2)}`;
+	return `$${usd.toFixed(2)}`;
 }
 
 export function formatDuration(ms: number | undefined): string {
@@ -44,6 +63,8 @@ export function formatDuration(ms: number | undefined): string {
 export interface SessionTimingSummary {
 	activeMs: number;
 	spanMs: number;
+	totalTokens: number;
+	totalCostUsd: number;
 	label: string;
 }
 
@@ -51,10 +72,14 @@ export function summarizeSessionTiming(
 	items: readonly ResolvedOutlineTurn[],
 ): SessionTimingSummary {
 	let activeMs = 0;
+	let totalTokens = 0;
+	let totalCostUsd = 0;
 	let firstStart: number | undefined;
 	let lastEnd: number | undefined;
 	for (const { turn } of items) {
 		if (turn.durationMs && turn.durationMs > 0) activeMs += turn.durationMs;
+		totalTokens += turn.tokens;
+		totalCostUsd += turn.costUsd;
 		if (turn.timestamp !== undefined) {
 			if (firstStart === undefined || turn.timestamp < firstStart) firstStart = turn.timestamp;
 			const end = turn.endedAt ?? turn.timestamp;
@@ -66,13 +91,17 @@ export function summarizeSessionTiming(
 		: activeMs;
 	const activeStr = activeMs > 0 ? formatDuration(activeMs) : "";
 	const spanStr = spanMs > 0 ? formatDuration(spanMs) : "";
-	let label = "";
+	const parts: string[] = [];
 	if (activeStr && spanStr && spanMs > activeMs * 1.25 && spanMs - activeMs >= 60_000) {
-		label = `${activeStr} active · ${spanStr} span`;
-	} else {
-		label = activeStr || spanStr;
+		parts.push(`${activeStr} active · ${spanStr} span`);
+	} else if (activeStr || spanStr) {
+		parts.push(activeStr || spanStr);
 	}
-	return { activeMs, spanMs, label };
+	const tokStr = formatTokens(totalTokens);
+	const costStr = formatCost(totalCostUsd);
+	if (tokStr) parts.push(`${tokStr} tok`);
+	if (costStr) parts.push(costStr);
+	return { activeMs, spanMs, totalTokens, totalCostUsd, label: parts.join(" · ") };
 }
 
 export interface TurnSummary {
@@ -208,6 +237,8 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 				assistantText: "",
 				tools: [],
 				touchedFiles: [],
+				tokens: 0,
+				costUsd: 0,
 				hasError: false,
 			};
 			turns.push(current);
@@ -245,6 +276,22 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 								current.touchedFiles.push(formatted);
 							}
 						}
+					}
+				}
+			}
+			if (msg.usage && typeof msg.usage === "object") {
+				const u = msg.usage as Record<string, unknown>;
+				const summed =
+					(typeof u.input === "number" ? u.input : 0) +
+					(typeof u.output === "number" ? u.output : 0) +
+					(typeof u.cacheRead === "number" ? u.cacheRead : 0) +
+					(typeof u.cacheWrite === "number" ? u.cacheWrite : 0);
+				const total = typeof u.totalTokens === "number" && u.totalTokens > summed ? u.totalTokens : summed;
+				if (total > 0) current.tokens += total;
+				if (u.cost && typeof u.cost === "object") {
+					const c = (u.cost as Record<string, unknown>).total;
+					if (typeof c === "number" && Number.isFinite(c) && c > 0) {
+						current.costUsd += c;
 					}
 				}
 			}
