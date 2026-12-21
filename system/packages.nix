@@ -7,8 +7,23 @@
 }:
 
 {
-  # Enable nix-ld for running unpatched dynamic binaries (needed for VSCode/Cursor server)
-  programs.nix-ld.enable = true;
+  # Enable nix-ld for running unpatched dynamic binaries (needed for VSCode/Cursor server, Tern, etc.)
+  programs.nix-ld = {
+    enable = true;
+    libraries = lib.optionals (!isServer) (
+      with pkgs;
+      [
+        wayland
+        libxkbcommon
+        libxcb
+        vulkan-loader
+        libglvnd
+        alsa-lib
+        libpulseaudio
+        linux-pam
+      ]
+    );
+  };
 
   environment.enableDebugInfo = false;
 
