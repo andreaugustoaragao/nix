@@ -241,6 +241,22 @@ let
         probe_public "vaultwarden-public" "vw.faragao.net" "/alive" ""
         probe_public "matrix-public" "matrix.faragao.net" "/_matrix/client/versions" "\"versions\""
         probe_public "authentik-public" "auth.faragao.net" "/-/health/live/" ""
+
+        wan_ip="$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+        if [[ -z "$wan_ip" ]]; then
+          wan_ip="$(curl -4 -fsS --max-time 5 https://1.1.1.1/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+        fi
+        wg_a="$(dig +short +time=5 +tries=1 @1.1.1.1 wg.faragao.net A 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+        wg_aaaa="$(dig +short +time=5 +tries=1 @1.1.1.1 wg.faragao.net AAAA 2>/dev/null | grep -E ':' | head -n1 || true)"
+        if [[ -n "$wan_ip" && -n "$wg_a" ]]; then
+          wg_match=0
+          if [[ "$wg_a" == "$wan_ip" && -z "$wg_aaaa" ]]; then
+            wg_match=1
+          fi
+          printf '# HELP external_wg_dns_match Whether wg.faragao.net public A record matches current egress WAN IPv4 (1=match, 0=mismatch).\n'
+          printf '# TYPE external_wg_dns_match gauge\n'
+          printf 'external_wg_dns_match{host="wg.faragao.net"} %s\n' "$wg_match"
+        fi
       } > "$tmp"
 
       chmod 0644 "$tmp"
@@ -817,6 +833,36 @@ let
               description = "Matrix webhook/briefing/ChatOps daemon has been unreachable for 5m; SMTP email alerting remains unaffected.";
             };
           }
+          {
+            alert = "HostClockUnsynced";
+            expr = "node_timex_sync_status == 0 or abs(node_timex_offset_seconds) > 5";
+            "for" = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "System clock unsynchronized on {{ $labels.device }}";
+              description = "Host {{ $labels.device }} reports unsynchronized clock or >5s offset (check NTP and CMOS battery).";
+            };
+          }
+          {
+            alert = "LokiRingUnhealthy";
+            expr = ''loki_ring_members{job="loki",name="ingester",state="ACTIVE"} == 0'';
+            "for" = "3m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "Loki ingester ring has 0 active members on {{ $labels.device }}";
+              description = "Loki ingester ring on tala lost its active member (often after a large clock jump on boot).";
+            };
+          }
+          {
+            alert = "WireGuardDnsMismatch";
+            expr = ''external_wg_dns_match{host="wg.faragao.net"} == 0'';
+            "for" = "5m";
+            labels.severity = "critical";
+            annotations = {
+              summary = "WireGuard DDNS mismatch for wg.faragao.net";
+              description = "wg.faragao.net public DNS A record does not match current WAN IPv4 (or an unexpected AAAA record is present).";
+            };
+          }
         ];
       }
     ];
@@ -854,7 +900,11 @@ in
 
   systemd.services.maui-storage-metrics = {
     description = "Collect SMART, Btrfs, and ACME cert metrics for Prometheus node_exporter";
-    after = [ "data.mount" ];
+    after = [
+      "data.mount"
+      "time-sync.target"
+    ];
+    wants = [ "time-sync.target" ];
     requires = [ "data.mount" ];
     serviceConfig = {
       Type = "oneshot";
@@ -875,8 +925,14 @@ in
 
   systemd.services.maui-external-probe = {
     description = "Probe external Cloudflare HTTPS services bypassing internal split-DNS";
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
+    after = [
+      "network-online.target"
+      "time-sync.target"
+    ];
+    wants = [
+      "network-online.target"
+      "time-sync.target"
+    ];
     serviceConfig = {
       Type = "oneshot";
       User = "root";
@@ -899,8 +955,12 @@ in
     after = [
       "prometheus.service"
       "network-online.target"
+      "time-sync.target"
     ];
-    wants = [ "network-online.target" ];
+    wants = [
+      "network-online.target"
+      "time-sync.target"
+    ];
     serviceConfig = {
       Type = "oneshot";
       User = "root";

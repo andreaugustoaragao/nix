@@ -54,6 +54,11 @@
   # Set your time zone.
   time.timeZone = "America/Denver";
 
+  systemd.services.systemd-time-wait-sync = {
+    enable = true;
+    serviceConfig.TimeoutStartSec = "45s";
+  };
+
   # Select internationalisation properties.
   i18n.defaultLocale = "en_US.UTF-8";
 

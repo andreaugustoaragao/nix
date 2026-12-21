@@ -56,6 +56,7 @@ let
       pkgs.jq
       pkgs.rclone
       pkgs.restic
+      pkgs.util-linux
     ];
     text = builtins.readFile ./backup-maint.sh;
   };
@@ -83,11 +84,13 @@ in
       environment.RESTIC_CACHE_DIR = "/var/cache/tala-backup";
       after = [
         "network-online.target"
+        "time-sync.target"
         "postgresql.service"
         "netwatch.service"
       ];
       wants = [
         "network-online.target"
+        "time-sync.target"
         "netwatch.service"
       ];
       requires = [ "postgresql.service" ];
@@ -122,10 +125,12 @@ in
       environment.RESTIC_CACHE_DIR = "/var/cache/tala-backup";
       after = [
         "network-online.target"
+        "time-sync.target"
         "netwatch.service"
       ];
       wants = [
         "network-online.target"
+        "time-sync.target"
         "netwatch.service"
       ];
       serviceConfig = {

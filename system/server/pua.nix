@@ -144,11 +144,15 @@ in
     };
     systemd.services.pua-backup = {
       description = "Encrypted Pua snapshot and isolated restore on Teka";
-      wants = [ "network-online.target" ];
+      wants = [
+        "network-online.target"
+        "time-sync.target"
+      ];
       environment.RESTIC_CACHE_DIR = "/var/cache/pua-backup";
       after = [
         "pua.service"
         "network-online.target"
+        "time-sync.target"
       ];
       unitConfig.ConditionPathExists = approval;
       path = with pkgs; [
@@ -251,9 +255,13 @@ in
     systemd.services.pua = {
       requires = [ "pua-sandbox.socket" ];
       description = "Private Matrix archive assistant";
-      wants = [ "network-online.target" ];
+      wants = [
+        "network-online.target"
+        "time-sync.target"
+      ];
       after = [
         "network-online.target"
+        "time-sync.target"
         "searx.service"
         "pua-sandbox.socket"
       ];

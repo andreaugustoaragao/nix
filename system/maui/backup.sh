@@ -22,6 +22,8 @@ if [[ -z "$fleet_token" ]]; then
 fi
 
 install -d -m 0700 "$work"
+exec 9>"$work/restic.lock"
+flock -w 3600 9
 if [[ ! -f "$status_file" ]]; then
   printf '{"jobs":{}}\n' > "$status_file"
   chmod 0600 "$status_file"

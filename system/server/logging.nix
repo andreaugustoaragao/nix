@@ -571,6 +571,14 @@ in
         };
 
         loki = {
+          after = [
+            "network-online.target"
+            "time-sync.target"
+          ];
+          wants = [
+            "network-online.target"
+            "time-sync.target"
+          ];
           onFailure = lib.mkIf config.services.faragao-netwatch.enable [ "netwatch-unit-alert@loki.service" ];
         };
 
@@ -596,10 +604,12 @@ in
           after = [
             "loki.service"
             "network-online.target"
+            "time-sync.target"
           ];
           wants = [
             "loki.service"
             "network-online.target"
+            "time-sync.target"
           ];
           serviceConfig = {
             AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
@@ -612,6 +622,11 @@ in
 
         faragao-log-canary = {
           description = "Emit synthetic log canary marker into journald on tala";
+          after = [
+            "loki.service"
+            "alloy.service"
+            "time-sync.target"
+          ];
           serviceConfig = {
             Type = "oneshot";
             ExecStart = lib.getExe logCanaryScript;

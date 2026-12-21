@@ -3,6 +3,9 @@ umask 077
 
 work=/var/lib/maui-backup
 status_file="$work/last-status.json"
+install -d -m 0700 "$work"
+exec 9>"$work/restic.lock"
+flock -w 3600 9
 
 # shellcheck source=/dev/null
 source "$CREDENTIALS_DIRECTORY/maui_backup_env"
