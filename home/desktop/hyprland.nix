@@ -49,7 +49,7 @@ let
   hasVoxtype = hostName == "prl-dev-vm" || hostName == "workstation";
   voxtypeBin = lib.getExe (if hostName == "workstation" then pkgs.voxtype-vulkan else pkgs.voxtype);
   noctalia = lib.getExe unstable-pkgs.noctalia;
-  virtualOutputScale = if hostName == "prl-dev-vm" then "1.5" else "2.0";
+  virtualOutputScale = if hostName == "prl-dev-vm" then "1.25" else "2.0";
   # Daily-driver terminal selection (see ./default-terminal.nix). VMs
   # fall back to kitty because ghostty's OpenGL renderer needs a GL
   # version the guest 3D driver doesn't expose.
@@ -886,7 +886,11 @@ in
           match = {
             title = "Parallels Shared Clipboard";
           };
-          workspace = "special:hidden";
+          # The clipboard helper must not reveal the scratchpad: new apps would
+          # otherwise open there and cover every normal workspace switch.
+          workspace = "special:hidden silent";
+          no_initial_focus = true;
+          suppress_event = "activate activatefocus";
         }
         {
           name = "main_picker";

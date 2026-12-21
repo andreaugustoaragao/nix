@@ -161,4 +161,12 @@
   # `BindsTo=cups.service` in the upstream unit means it would also
   # auto-restart whenever CUPS bounces, which made this hard to spot.
   systemd.services.prlshprint.enable = false;
+
+  # Upstream hardware.parallels sets WantedBy=graphical-session.target on
+  # prlcc without PartOf, so switching Wayland compositors (e.g. Niri ->
+  # Hyprland) leaves prlcc attached to the dead previous display socket.
+  systemd.user.services.prlcc = {
+    partOf = [ "graphical-session.target" ];
+    after = [ "graphical-session.target" ];
+  };
 }

@@ -64,7 +64,7 @@ in
         match = displays.dp2;
       };
       right = console // {
-        match = displays.dp3 or "DP-4";
+        match = if displays.dp3 != null then displays.dp3 else "DP-4";
       };
       third = console // {
         match = "Virtual-3";

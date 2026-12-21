@@ -119,6 +119,10 @@ def hyprland_desired_scale(monitors, output_name="Virtual-1", drm_modes=None):
     monitor = by_name.get(output_name)
     if not monitor or not monitor.get("width"):
         return None
+    # An explicit user preference takes precedence over the docking heuristic.
+    scale_preference = os.environ.get("PRL_HYPRLAND_SCALE")
+    if scale_preference:
+        return float(scale_preference)
     docked = any(
         by_name.get(name, {}).get("width") for name in ("Virtual-2", "Virtual-3")
     )

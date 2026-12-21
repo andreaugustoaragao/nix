@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,6 +118,16 @@ class HeadLayoutTests(unittest.TestCase):
             ),
             1.5,
         )
+
+    def test_hyprland_scale_preference_survives_docking(self):
+        monitors = [
+            {"name": "Virtual-1", "width": 3008, "height": 1692, "scale": 1.5},
+            {"name": "Virtual-2", "width": 1688, "height": 3008, "scale": 1.25},
+            {"name": "Virtual-3", "width": 1688, "height": 3008, "scale": 1.25},
+        ]
+        with mock.patch.dict(os.environ, {"PRL_HYPRLAND_SCALE": "1.25"}):
+            self.assertEqual(layout_module.hyprland_desired_scale(monitors[:1]), 1.25)
+            self.assertEqual(layout_module.hyprland_desired_scale(monitors), 1.25)
 
     def test_docked_portrait_outputs_force_large_scale_even_at_1920_width(self):
         self.assertEqual(
