@@ -1350,17 +1350,19 @@
                             magic = f.read(4)
                         assert magic == b"\x7fELF", f"omp libexec target must be an ELF binary (got {magic!r})"
                         ' "$omp_elf"
-                        libpath_line="$(grep -F -- '--library-path' "$omp_bin")"
+                        libpath_line="$(grep -F -- 'LD_LIBRARY_PATH=' "$omp_bin")"
                         for libname in gcc alsa-lib libpulseaudio zlib; do
                           case "$libpath_line" in
                             *"$libname"*) ;;
                             *)
-                              echo "omp --library-path missing $libname: $libpath_line" >&2
+                              echo "omp LD_LIBRARY_PATH missing $libname: $libpath_line" >&2
                               exit 1
                               ;;
                           esac
                         done
                         "$omp_bin" --version >/dev/null
+                        exec_path="$(BUN_BE_BUN=1 "$omp_bin" -e 'console.log(process.execPath)')"
+                        test "$exec_path" = "$omp_elf"
                       ''
                     else
                       ''

@@ -56,7 +56,7 @@ stdenvNoCC.mkDerivation {
     url = "https://github.com/can1357/oh-my-pi/releases/download/v${version}/omp-${source.target}";
     inherit (source) hash;
   };
-  nativeBuildInputs = lib.optionals isX86_64Linux [ patchelf ];
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ patchelf ];
   dontUnpack = true;
   dontBuild = true;
   dontStrip = true;
@@ -68,19 +68,23 @@ stdenvNoCC.mkDerivation {
         ''
           # omp-linux-arm64 is a non-PIE ET_EXEC Bun binary whose dynamic relocations
           # SIGSEGV inside ld-linux if patchelf --set-rpath relocates .dynamic/.dynstr.
-          # Launching through glibc's dynamic linker with --library-path keeps the ELF
-          # intact, preserves NoNewPrivs=0 (so setuid sudo works), and avoids leaking
-          # LD_LIBRARY_PATH to child processes.
+          # Patch only PT_INTERP (--set-interpreter) and supply runtimeLibPath via
+          # LD_LIBRARY_PATH in the wrapper so process.execPath (/proc/self/exe) points
+          # to libexec/omp (needed for BUN_BE_BUN=1 subreaper/!command/daemon) and
+          # NoNewPrivs stays 0 (preserving setuid sudo for elevate).
           install -Dm755 "$src" "$out/libexec/omp"
+          patchelf \
+            --set-interpreter "${stdenv.cc.bintools.dynamicLinker}" \
+            "$out/libexec/omp"
           mkdir -p "$out/bin"
           cat > "$out/bin/omp" <<'EOF'
           #!${runtimeShell}
-          exec "${stdenv.cc.bintools.dynamicLinker}" \
-            --library-path "${runtimeLibPath}" \
-            --argv0 "$0" \
-            "@out@/libexec/omp" "$@"
+          export LD_LIBRARY_PATH="@runtimeLibPath@''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          exec -a "$0" "@out@/libexec/omp" "$@"
           EOF
-          substituteInPlace "$out/bin/omp" --replace-fail '@out@' "$out"
+          substituteInPlace "$out/bin/omp" \
+            --replace-fail '@runtimeLibPath@' "${runtimeLibPath}" \
+            --replace-fail '@out@' "$out"
           chmod 755 "$out/bin/omp"
         ''
       else
@@ -105,7 +109,9 @@ stdenvNoCC.mkDerivation {
       test "$(patchelf --print-rpath "$out/bin/omp")" = "${runtimeLibPath}"
     ''}
     ${lib.optionalString isAarch64Linux ''
-      grep -Fq -- '--library-path "${runtimeLibPath}"' "$out/bin/omp"
+      grep -Fq -- 'LD_LIBRARY_PATH="${runtimeLibPath}' "$out/bin/omp"
+      exec_path="$(BUN_BE_BUN=1 "$out/bin/omp" -e 'console.log(process.execPath)')"
+      test "$exec_path" = "$out/libexec/omp"
     ''}
     runHook postInstallCheck
   '';
