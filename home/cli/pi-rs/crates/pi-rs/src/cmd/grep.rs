@@ -337,6 +337,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     let skipped_oversized = AtomicU32::new(0);
     let dedup_needed = args.paths.len() > 1;
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let read_errors_mu = Mutex::new(Vec::<String>::new());
+    let symlinks_skipped = AtomicU32::new(0);
     let mut single_file_mode = false;
 
     for path_str in &args.paths {
@@ -376,7 +378,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 &glob_filter,
                 types_filter.as_ref(),
                 &skipped_oversized,
-                &missing_mu,
+                &symlinks_skipped,
+                &read_errors_mu,
             );
             for c in dir_candidates {
                 if dedup_needed {
@@ -392,7 +395,9 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         }
     }
 
-    let mut missing = missing_mu.into_inner().unwrap();
+    let missing = missing_mu.into_inner().unwrap();
+    let mut read_errors = read_errors_mu.into_inner().unwrap();
+    let symlinks_skipped_count = symlinks_skipped.load(Ordering::Relaxed);
     let skipped_oversized_count = skipped_oversized.load(Ordering::Relaxed);
     let files_searched = candidates.len() as u32;
     let binary_files_skipped = AtomicU32::new(0);
@@ -428,8 +433,17 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         match res {
             Ok(Some(hits)) => all.push(hits),
             Ok(None) => {}
-            Err(err) => missing.push(err),
+            Err(err) => read_errors.push(err),
         }
+    }
+    const MAX_READ_ERRORS: usize = 10;
+    let read_errors_total = read_errors.len();
+    if read_errors.len() > MAX_READ_ERRORS {
+        read_errors.truncate(MAX_READ_ERRORS);
+        read_errors.push(format!(
+            "... and {} more read error(s)",
+            read_errors_total - MAX_READ_ERRORS
+        ));
     }
     let binary_files_skipped_count = binary_files_skipped.load(Ordering::Relaxed);
     let raw_primary_matches_found = raw_primary_matches_found.load(Ordering::Relaxed);
@@ -500,6 +514,16 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             &glob_filter,
             types_filter.as_ref(),
         )
+        .or_else(|| {
+            if symlinks_skipped_count > 0 && files_searched == 0 {
+                Some(format!(
+                    "0 matches ({symlinks_skipped_count} symlink{} skipped; symlinks are not followed by default — search the symlink target directory directly)",
+                    if symlinks_skipped_count == 1 { "" } else { "s" }
+                ))
+            } else {
+                None
+            }
+        })
     } else {
         None
     };
@@ -529,6 +553,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             &visible_groups,
             single_file_mode,
             &missing,
+            &read_errors,
             hint.as_deref(),
             format_mode,
             &file_match_counts,
@@ -536,6 +561,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             before,
             after,
             false,
+            args.json,
         );
         if !visible_groups.is_empty() && !missing.is_empty() {
             content.push_str(&format!(
@@ -550,10 +576,17 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             .sum();
         let next = args.skip as usize + file_count;
         let note = if limit_reached {
-            format!(
-                "\n[showing {file_count} of {} matching files; continue with --skip {next}]\n",
-                file_match_counts.len()
-            )
+            if args.json {
+                format!(
+                    "\n[showing {file_count} of {} matching files; continue with skip: {next}]\n",
+                    file_match_counts.len()
+                )
+            } else {
+                format!(
+                    "\n[showing {file_count} of {} matching files; continue with --skip {next}]\n",
+                    file_match_counts.len()
+                )
+            }
         } else {
             String::new()
         };
@@ -574,7 +607,6 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         return proto::emit(
             &result.content,
             json!({
-                "recoveryPath": result.tee_path,
                 "truncated": result.truncated,
                 "pattern": args.pattern,
                 "filesOnly": true,
@@ -587,6 +619,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 "matches": [],
                 "limitReached": limit_reached,
                 "missingPaths": missing,
+                "readErrors": read_errors,
                 "hint": hint,
                 "skippedOversized": skipped_oversized_count,
                 "binaryFilesSkipped": binary_files_skipped_count,
@@ -624,6 +657,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             &visible_groups,
             single_file_mode,
             &missing,
+            &read_errors,
             hint.as_deref(),
             format_mode,
             &collated.file_match_counts,
@@ -634,11 +668,13 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             args.skip as usize,
             collated.total_matches,
             collated.limit_reached,
+            false,
         );
         let content = render_page(
             &visible_groups,
             single_file_mode,
             &missing,
+            &read_errors,
             hint.as_deref(),
             format_mode,
             &collated.file_match_counts,
@@ -649,6 +685,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             args.skip as usize,
             collated.total_matches,
             collated.limit_reached,
+            false,
         );
         let result = crate::compress::tee::truncate_with_tee(crate::compress::tee::TruncateRequest {
             content: &content,
@@ -704,6 +741,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         &chosen_groups,
         single_file_mode,
         &missing,
+        &read_errors,
         hint.as_deref(),
         format_mode,
         &collated.file_match_counts,
@@ -714,6 +752,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
         args.skip as usize,
         collated.total_matches,
         chosen_limit_reached,
+        args.json,
     );
 
     let mut effective_max_cols = max_cols;
@@ -730,6 +769,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                     &cand_groups,
                     single_file_mode,
                     &missing,
+                    &read_errors,
                     hint.as_deref(),
                     format_mode,
                     &collated.file_match_counts,
@@ -740,6 +780,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                     args.skip as usize,
                     collated.total_matches,
                     true,
+                    args.json,
                 );
                 if cand_content.len() <= budget {
                     best_k = mid;
@@ -759,6 +800,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 &chosen_groups,
                 single_file_mode,
                 &missing,
+                &read_errors,
                 hint.as_deref(),
                 format_mode,
                 &collated.file_match_counts,
@@ -769,6 +811,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                 args.skip as usize,
                 collated.total_matches,
                 chosen_limit_reached,
+                args.json,
             );
         }
 
@@ -787,6 +830,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                     &chosen_groups,
                     single_file_mode,
                     &missing,
+                    &read_errors,
                     hint.as_deref(),
                     format_mode,
                     &collated.file_match_counts,
@@ -797,6 +841,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                     args.skip as usize,
                     collated.total_matches,
                     chosen_limit_reached,
+                    args.json,
                 );
                 effective_max_cols = fallback_width;
                 if content.len() <= budget || fallback_width <= 32 {
@@ -864,7 +909,6 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     proto::emit(
         &content,
         json!({
-            "recoveryPath": serde_json::Value::Null,
             "truncated": budget_truncated,
             "pattern": args.pattern,
             "filesOnly": false,
@@ -877,6 +921,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             "matches": structured_matches,
             "limitReached": chosen_limit_reached,
             "missingPaths": missing,
+            "readErrors": read_errors,
             "hint": hint,
             "skippedOversized": skipped_oversized_count,
             "binaryFilesSkipped": binary_files_skipped_count,
@@ -884,6 +929,7 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn collect_dir_candidates(
     root: &Path,
@@ -893,7 +939,8 @@ fn collect_dir_candidates(
     glob_filter: &GlobFilter,
     types_filter: Option<&TypesFilter>,
     skipped_oversized: &AtomicU32,
-    missing_mu: &Mutex<Vec<String>>,
+    symlinks_skipped: &AtomicU32,
+    read_errors_mu: &Mutex<Vec<String>>,
 ) -> Vec<Candidate> {
     let mut wb = WalkBuilder::new(root);
     wb.hidden(!hidden)
@@ -926,10 +973,14 @@ fn collect_dir_candidates(
             let entry = match entry_res {
                 Ok(e) => e,
                 Err(e) => {
-                    missing_mu.lock().unwrap().push(e.to_string());
+                    read_errors_mu.lock().unwrap().push(e.to_string());
                     return WalkState::Continue;
                 }
             };
+            if entry.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+                symlinks_skipped.fetch_add(1, Ordering::Relaxed);
+                return WalkState::Continue;
+            }
             if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 return WalkState::Continue;
             }
@@ -965,6 +1016,7 @@ fn render_page(
     visible_groups: &[FileHits],
     single_file_mode: bool,
     missing: &[String],
+    read_errors: &[String],
     hint: Option<&str>,
     format_mode: FormatMode,
     file_match_counts: &BTreeMap<String, u32>,
@@ -975,11 +1027,13 @@ fn render_page(
     skip: usize,
     total_matches: u32,
     limit_reached: bool,
+    tool_mode: bool,
 ) -> String {
     let mut content = format_output_with_notes(
         visible_groups,
         single_file_mode,
         missing,
+        read_errors,
         hint,
         format_mode,
         file_match_counts,
@@ -987,6 +1041,7 @@ fn render_page(
         before,
         after,
         scope_context,
+        tool_mode,
     );
     if !visible_groups.is_empty() && !missing.is_empty() {
         content.push_str(&format!(
@@ -997,9 +1052,15 @@ fn render_page(
     let match_count: u32 = visible_groups.iter().map(|g| g.matches.len() as u32).sum();
     let next = skip + match_count as usize;
     if limit_reached {
-        content.push_str(&format!(
-            "\n[showing {match_count} of {total_matches} matches; continue with --skip {next}]\n"
-        ));
+        if tool_mode {
+            content.push_str(&format!(
+                "\n[showing {match_count} of {total_matches} matches; continue with skip: {next}]\n"
+            ));
+        } else {
+            content.push_str(&format!(
+                "\n[showing {match_count} of {total_matches} matches; continue with --skip {next}]\n"
+            ));
+        }
     }
     content
 }
@@ -1987,10 +2048,12 @@ struct LineEntry<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn format_output_with_notes(
     groups: &[FileHits],
     single_file_mode: bool,
     missing: &[String],
+    read_errors: &[String],
     hint: Option<&str>,
     mode: FormatMode,
     file_counts: &BTreeMap<String, u32>,
@@ -1998,22 +2061,21 @@ fn format_output_with_notes(
     before: usize,
     after: usize,
     scope_context: bool,
+    tool_mode: bool,
 ) -> String {
     if groups.is_empty() {
-        let base = if let Some(h) = hint {
+        let mut base = if let Some(h) = hint {
             format!("{h}\n")
         } else {
             "No matches found\n".to_string()
         };
-        return if missing.is_empty() {
-            base
-        } else {
-            format!(
-                "{}Skipped paths: {}\n",
-                base,
-                missing.join(", ")
-            )
-        };
+        if !missing.is_empty() {
+            base.push_str(&format!("Skipped paths: {}\n", missing.join(", ")));
+        }
+        if !read_errors.is_empty() {
+            base.push_str(&format!("Read errors: {}\n", read_errors.join(", ")));
+        }
+        return base;
     }
     if matches!(mode, FormatMode::FilesOnly) {
         let mut out = String::new();
@@ -2135,9 +2197,15 @@ fn format_output_with_notes(
         }
     }
     if clipped {
-        out.push_str(
-            "[line widths clipped; use --max-columns 0 or read FILE --from LINE --lines 1]\n",
-        );
+        if tool_mode {
+            out.push_str(
+                "[line widths clipped; use read(path, offset, limit) to inspect full lines]\n",
+            );
+        } else {
+            out.push_str(
+                "[line widths clipped; use --max-columns 0 or read FILE --from LINE --lines 1]\n",
+            );
+        }
     }
     out
 }

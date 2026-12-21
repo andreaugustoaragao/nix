@@ -63,8 +63,8 @@ const CodeSearchOutputSchema = Type.Object({
   ),
   limitReached: Type.Boolean(),
   truncated: Type.Boolean(),
-  recoveryPath: Type.Union([Type.String(), Type.Null()]),
   missingPaths: Type.Array(Type.String()),
+  readErrors: Type.Optional(Type.Array(Type.String())),
   hint: Type.Union([Type.String(), Type.Null()]),
   skippedOversized: Type.Integer(),
   binaryFilesSkipped: Type.Integer(),
@@ -89,8 +89,8 @@ interface CodeSearchDetails {
   }>;
   limitReached?: boolean;
   truncated?: boolean;
-  recoveryPath?: string | null;
   missingPaths?: string[];
+  readErrors?: string[];
   hint?: string | null;
   skippedOversized?: number;
   binaryFilesSkipped?: number;
@@ -115,6 +115,8 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Fast parallel regex/literal/AST-aware code search with ranking, filters, and pagination",
     promptGuidelines: [
       "Use code_search for repository text/regex searches (with globs, types, fixed_strings, definitions_only, exclude_comments, scope_context, or files_only) instead of shelling out to grep or rg via bash.",
+      "For symbol definition lookups, pass `definitions_only: true` instead of hand-writing `function|interface|class` regexes; use `exclude_comments: true` or `scope_context: true` when noise is high.",
+      "For repo-wide (`.`) or broad-directory searches, narrow with `types` or `globs` (e.g. `types: ['ts']`, `globs: ['!*.test.ts']`) and use `must_also_match` or `files_only: true` first to avoid truncated results.",
       "For structural AST metavariable queries (matching syntax trees with $VAR / $$$ wildcards), load ast_grep via tool_search.",
     ],
     annotations: {

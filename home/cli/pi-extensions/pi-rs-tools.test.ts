@@ -256,6 +256,9 @@ test("code_search supports Tier 1 & Tier 2 options and populates new structuredC
 		assert.equal(relSc.hint, null);
 		assert.equal(relSc.skippedOversized, 0);
 		assert.equal(relSc.binaryFilesSkipped, 0);
+		assert.equal("recoveryPath" in ((searchTool.outputSchema as any)?.properties ?? {}), false);
+		assert.ok("readErrors" in ((searchTool.outputSchema as any)?.properties ?? {}));
+		assert.ok(searchTool.promptGuidelines?.some((g) => g.includes("definitions_only")));
 		assert.ok(relSc.matches[0].column >= 1);
 
 		// 2. definitions_only + scope_context + must_also_match

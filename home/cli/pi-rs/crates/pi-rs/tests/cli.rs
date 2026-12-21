@@ -323,7 +323,7 @@ fn search_pages_reach_all_matches_beyond_the_old_per_file_cap() {
             );
         }
         if skip < 110 {
-            assert!(content.contains("continue with --skip"));
+            assert!(content.contains("continue with skip:"));
         }
     }
     assert_eq!(seen.len(), 114);
@@ -1050,7 +1050,13 @@ fn grep_json_skips_tee_when_only_line_width_is_clipped() {
     let val: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(val["details"]["matchCount"], 1);
     assert_eq!(val["details"]["truncated"], false);
-    assert!(val["details"]["recoveryPath"].is_null());
+    assert!(val["details"].get("recoveryPath").is_none());
+    let content = val["content"].as_str().unwrap();
+    assert!(
+        content.contains("read(path, offset, limit)"),
+        "expected tool-mode clipped footer, got: {content}"
+    );
+    assert!(!content.contains("--max-columns"));
     let tee_dir = tmp.path().join("data/pi-rs/tee");
     assert!(
         !tee_dir.exists() || fs::read_dir(&tee_dir).unwrap().count() == 0,
@@ -1299,7 +1305,13 @@ fn grep_relevance_sort_and_lossless_json_budget_pagination() {
     let p1: serde_json::Value = serde_json::from_str(&page1).unwrap();
     assert_eq!(p1["details"]["truncated"], true);
     assert_eq!(p1["details"]["limitReached"], true);
-    assert!(p1["details"]["recoveryPath"].is_null());
+    assert!(p1["details"].get("recoveryPath").is_none());
+    let p1_content = p1["content"].as_str().unwrap();
+    assert!(
+        p1_content.contains("continue with skip:"),
+        "expected tool-mode pagination footer, got: {p1_content}"
+    );
+    assert!(!p1_content.contains("--skip"));
     let k1 = p1["details"]["matchCount"].as_u64().unwrap();
     assert!(k1 > 0 && k1 < 40);
     assert_eq!(p1["details"]["matches"].as_array().unwrap().len(), k1 as usize);
@@ -1680,4 +1692,65 @@ fn grep_hyphen_patterns_anchors_scope_budget_binary_probe_and_eof_context() {
     let eof_v: serde_json::Value = serde_json::from_str(&eof_out).unwrap();
     let eof_content = eof_v["content"].as_str().unwrap();
     assert!(!eof_content.contains(" 3|"), "phantom EOF line in: {eof_content}");
+}
+
+#[test]
+fn grep_symlink_hint_and_read_errors_separation() {
+    let _serial = CLI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("target");
+    let link_dir = tmp.path().join("links");
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::create_dir_all(&link_dir).unwrap();
+    fs::write(target_dir.join("real.ts"), "export const needle = 1;\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target_dir.join("real.ts"), link_dir.join("real.ts")).unwrap();
+
+    let sym_out = stdout(
+        pi(tmp.path())
+            .args(["grep", "--json", "--no-hash", "-e", "needle", "-p", "links"])
+            .output()
+            .unwrap(),
+    );
+    let sym_v: serde_json::Value = serde_json::from_str(&sym_out).unwrap();
+    assert_eq!(sym_v["details"]["matchCount"], 0);
+    assert_eq!(sym_v["details"]["filesSearched"], 0);
+    let hint = sym_v["details"]["hint"].as_str().unwrap_or("");
+    assert!(
+        hint.contains("symlink") && hint.contains("skipped"),
+        "expected symlink-skipped hint, got: {hint}"
+    );
+    assert_eq!(sym_v["details"]["missingPaths"].as_array().unwrap().len(), 0);
+    assert_eq!(sym_v["details"]["readErrors"].as_array().unwrap().len(), 0);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = tmp.path().join("locked.txt");
+        fs::write(&locked, "needle\n").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err_out = stdout(
+            pi(tmp.path())
+                .args([
+                    "grep",
+                    "--json",
+                    "--no-hash",
+                    "-e",
+                    "needle",
+                    "-p",
+                    "locked.txt",
+                    "-p",
+                    "does_not_exist.txt",
+                ])
+                .output()
+                .unwrap(),
+        );
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+        let err_v: serde_json::Value = serde_json::from_str(&err_out).unwrap();
+        assert_eq!(err_v["details"]["missingPaths"], serde_json::json!(["does_not_exist.txt"]));
+        let read_errs = err_v["details"]["readErrors"].as_array().unwrap();
+        assert_eq!(read_errs.len(), 1);
+        assert!(read_errs[0].as_str().unwrap().contains("locked.txt"));
+    }
 }
