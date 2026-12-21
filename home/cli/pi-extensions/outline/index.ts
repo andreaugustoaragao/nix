@@ -14,6 +14,7 @@ import { execFile } from "node:child_process";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	OutlineLiveServer,
 	buildHerdrOutlinePayload,
 	detectOutlineHost,
 	openHostCard,
@@ -78,6 +79,7 @@ export default function (pi: ExtensionAPI) {
 	let overlayRequestRender: (() => void) | undefined;
 	let lastHerdrKey = "";
 	let htmlCardActive = false;
+	const liveServer = new OutlineLiveServer();
 
 	const syncHostOutputs = (ctx: ExtensionContext) => {
 		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
@@ -97,6 +99,13 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 		}
+		if (liveServer.isRunning()) {
+			liveServer.push(resolved, {
+				sessionId: ctx.sessionManager.getSessionId(),
+				cwd: ctx.cwd,
+				updatedAt: Date.now(),
+			});
+		}
 		if (htmlCardActive) {
 			try {
 				const html = renderOutlineHtml(resolved, {
@@ -114,21 +123,28 @@ export default function (pi: ExtensionAPI) {
 	const openCard = async (ctx: ExtensionContext, notifyPath = true) => {
 		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
 		const resolved = resolveOutlineTurns(turns, savedSummaries);
-		const html = renderOutlineHtml(resolved, {
+		const meta = {
 			sessionId: ctx.sessionManager.getSessionId(),
 			cwd: ctx.cwd,
 			updatedAt: Date.now(),
-		});
-		const filePath = writeOutlineHtml(ctx.sessionManager.getSessionId(), html);
+		};
+		const html = renderOutlineHtml(resolved, meta);
+		const filePath = writeOutlineHtml(meta.sessionId, html);
 		htmlCardActive = true;
+		let target = filePath;
+		try {
+			target = await liveServer.start(resolved, meta);
+		} catch {
+			// Fall back to static file if loopback bind fails.
+		}
 		const host = detectOutlineHost();
-		const res = await openHostCard(host, filePath);
+		const res = await openHostCard(host, target, process.env, filePath);
 		if (res.opened) {
 			ctx.ui.notify(`Outline card opened via ${res.method}`, "info");
 			return true;
 		}
 		if (notifyPath) {
-			ctx.ui.notify(`Outline card written to ${filePath}`, "info");
+			ctx.ui.notify(`Outline live card: ${target} (file: ${filePath})`, "info");
 		}
 		return false;
 	};
@@ -322,6 +338,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("session_shutdown", () => {
 		cancelInFlight();
+		liveServer.close();
 	});
 	pi.on("agent_end", async (_e, ctx) => {
 		if (ctx.mode !== "tui") return;

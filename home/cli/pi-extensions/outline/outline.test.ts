@@ -6,6 +6,7 @@ const { visibleWidth } = await import("@earendil-works/pi-tui");
 const outlineMod = await import("./index.ts");
 const {
 	OUTLINE_ENTRY_KEY,
+	OutlineLiveServer,
 	buildHerdrOutlinePayload,
 	buildOutlinePrompt,
 	detectOutlineHost,
@@ -241,4 +242,32 @@ test("renderOutlineHtml renders cards and escapes untrusted HTML", () => {
 	assert.ok(html.includes('class="card"'));
 	assert.ok(!html.includes("<script>alert(1)</script>"));
 	assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+});
+
+test("OutlineLiveServer serves HTML and streams SSE updates", async () => {
+	const items = resolveOutlineTurns(extractTurns(sampleBranch, "/repo"), {});
+	const srv = new OutlineLiveServer();
+	try {
+		const url = await srv.start(items, { sessionId: "s-live", cwd: "/repo", updatedAt: 1700000000000 });
+		assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+		const htmlRes = await fetch(url);
+		assert.equal(htmlRes.status, 200);
+		const html = await htmlRes.text();
+		assert.ok(html.includes('"/events"'));
+
+		const ac = new AbortController();
+		const sseRes = await fetch(`${url}events`, { signal: ac.signal });
+		assert.equal(sseRes.status, 200);
+		const reader = sseRes.body!.getReader();
+		const dec = new TextDecoder();
+		const first = await reader.read();
+		assert.ok(dec.decode(first.value).includes("event: update"));
+
+		srv.push(items.slice(0, 1), { sessionId: "s-live", cwd: "/repo", updatedAt: 1700000001000 });
+		const second = await reader.read();
+		assert.ok(dec.decode(second.value).includes('"count":1'));
+		ac.abort();
+	} finally {
+		srv.close();
+	}
 });

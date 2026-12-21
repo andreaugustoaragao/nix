@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ResolvedOutlineTurn } from "./model.ts";
@@ -91,9 +92,59 @@ function formatTime(ts: number | undefined): string {
 	return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+export interface OutlineCardMeta {
+	sessionId: string;
+	cwd: string;
+	updatedAt: number;
+	liveEventsUrl?: string;
+}
+
+interface OutlineCardPayload {
+	updated: string;
+	count: number;
+	turns: Array<{
+		i: number;
+		id: string;
+		topic: string;
+		bullets: string[];
+		prompt: string;
+		response: string;
+		files: string[];
+		tools: number;
+		err: boolean;
+		time: string;
+	}>;
+}
+
+function toCardPayload(
+	items: readonly ResolvedOutlineTurn[],
+	updatedAt: number,
+): OutlineCardPayload {
+	return {
+		updated: formatTime(updatedAt),
+		count: items.length,
+		turns: items.map(({ turn, summary }) => ({
+			i: turn.index,
+			id: turn.userEntryId,
+			topic: summary.topic,
+			bullets: summary.bullets,
+			prompt: turn.userPrompt,
+			response: turn.assistantText,
+			files: turn.touchedFiles,
+			tools: turn.tools.length,
+			err: turn.hasError,
+			time: formatTime(turn.timestamp),
+		})),
+	};
+}
+
+function escapeJsonForScript(data: unknown): string {
+	return JSON.stringify(data).replace(/<\//g, "<\\/");
+}
+
 export function renderOutlineHtml(
 	items: readonly ResolvedOutlineTurn[],
-	meta: { sessionId: string; cwd: string; updatedAt: number },
+	meta: OutlineCardMeta,
 ): string {
 	const cards = items
 		.map(({ turn, summary }) => {
@@ -114,7 +165,7 @@ export function renderOutlineHtml(
 				`${summary.topic} ${summary.bullets.join(" ")} ${turn.userPrompt} ${turn.assistantText}`.toLowerCase(),
 			);
 			return `
-			<article class="card${turn.hasError ? " is-error" : ""}" data-search="${searchText}">
+			<article class="card${turn.hasError ? " is-error" : ""}" data-id="${escapeHtml(turn.userEntryId)}" data-search="${searchText}">
 				<div class="card-head">
 					<span class="num">${turn.index}</span>
 					<h2 class="topic">${escapeHtml(summary.topic)}</h2>
@@ -133,6 +184,8 @@ export function renderOutlineHtml(
 		.join("\n");
 
 	const updated = formatTime(meta.updatedAt);
+	const initialPayload = escapeJsonForScript(toCardPayload(items, meta.updatedAt));
+	const liveUrlJson = escapeJsonForScript(meta.liveEventsUrl ?? "");
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -179,7 +232,10 @@ export function renderOutlineHtml(
     gap: 8px;
   }
   .title { font-size: 14px; font-weight: 700; color: var(--accent); margin: 0; }
-  .meta { font-size: 11px; color: var(--dim); }
+  .meta { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); display: inline-block; }
+  .dot.live { background: var(--ok); }
+  .dot.err { background: var(--err); }
   .controls { display: flex; gap: 6px; }
   input[type="search"] {
     flex: 1;
@@ -263,8 +319,11 @@ export function renderOutlineHtml(
 <body>
   <header>
     <div class="header-row">
-      <h1 class="title">Outline (${items.length} turn${items.length === 1 ? "" : "s"})</h1>
-      <span class="meta">${updated ? `updated ${escapeHtml(updated)}` : ""}</span>
+      <h1 class="title" id="title">Outline (${items.length} turn${items.length === 1 ? "" : "s"})</h1>
+      <span class="meta">
+        ${meta.liveEventsUrl ? '<span class="dot" id="live-dot"></span><span id="live-label">connecting</span>' : ""}
+        <span id="updated">${updated ? `updated ${escapeHtml(updated)}` : ""}</span>
+      </span>
     </div>
     <div class="controls">
       <input id="filter" type="search" placeholder="Filter turns, bullets, tools…" />
@@ -279,26 +338,183 @@ export function renderOutlineHtml(
   const filter = document.getElementById("filter");
   const toggle = document.getElementById("toggle");
   const reload = document.getElementById("reload");
-  const cards = [...document.querySelectorAll(".card")];
+  const list = document.getElementById("list");
+  const titleEl = document.getElementById("title");
+  const updatedEl = document.getElementById("updated");
+  const liveDot = document.getElementById("live-dot");
+  const liveLabel = document.getElementById("live-label");
+  const liveUrl = ${liveUrlJson};
   let compact = false;
-  filter.addEventListener("input", () => {
+  let current = ${initialPayload};
+
+  function esc(s) {
+    return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  }
+
+  function applyFilter() {
     const q = filter.value.trim().toLowerCase();
-    for (const card of cards) {
+    for (const card of list.querySelectorAll(".card")) {
       card.classList.toggle("hidden", Boolean(q) && !card.dataset.search.includes(q));
     }
-  });
-  toggle.addEventListener("click", () => {
-    compact = !compact;
+  }
+
+  function applyCompact() {
     toggle.textContent = compact ? "Expand" : "Compact";
-    for (const ul of document.querySelectorAll(".bullets")) {
+    for (const ul of list.querySelectorAll(".bullets")) {
       ul.classList.toggle("hidden", compact);
     }
-  });
+  }
+
+  function renderPayload(payload) {
+    current = payload;
+    const openIds = new Set(
+      [...list.querySelectorAll(".card")]
+        .filter((c) => c.querySelector("details")?.open)
+        .map((c) => c.dataset.id)
+    );
+    titleEl.textContent = "Outline (" + payload.count + " turn" + (payload.count === 1 ? "" : "s") + ")";
+    document.title = "Pi " + titleEl.textContent;
+    updatedEl.textContent = payload.updated ? "updated " + payload.updated : "";
+    if (!payload.turns.length) {
+      list.innerHTML = '<div class="empty">No turns yet.</div>';
+      return;
+    }
+    list.innerHTML = payload.turns.map((t) => {
+      const badges = [];
+      if (t.err) badges.push('<span class="badge err">error</span>');
+      if (t.tools > 0) badges.push('<span class="badge">' + t.tools + ' tool' + (t.tools === 1 ? '' : 's') + '</span>');
+      if (t.files > 0) badges.push('<span class="badge">' + t.files + ' file' + (t.files === 1 ? '' : 's') + '</span>');
+      if (t.time) badges.push('<span class="badge time">' + esc(t.time) + '</span>');
+      const bullets = t.bullets.length ? '<ul class="bullets">' + t.bullets.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>' : '';
+      const search = esc((t.topic + ' ' + t.bullets.join(' ') + ' ' + t.prompt + ' ' + t.response).toLowerCase());
+      const openAttr = openIds.has(t.id) ? ' open' : '';
+      return '<article class="card' + (t.err ? ' is-error' : '') + '" data-id="' + esc(t.id) + '" data-search="' + search + '">' +
+        '<div class="card-head"><span class="num">' + t.i + '</span><h2 class="topic">' + esc(t.topic) + '</h2><div class="badges">' + badges.join('') + '</div></div>' +
+        bullets +
+        '<details class="detail"' + openAttr + '><summary>View prompt &amp; response</summary>' +
+        '<div class="section-label">Prompt</div><pre>' + esc(t.prompt) + '</pre>' +
+        (t.response ? '<div class="section-label">Response</div><pre>' + esc(t.response) + '</pre>' : '') +
+        (t.files.length ? '<div class="section-label">Files</div><div class="files">' + t.files.map((f) => '<code>' + esc(f) + '</code>').join(' ') + '</div>' : '') +
+        '</details></article>';
+    }).join('');
+    applyCompact();
+    applyFilter();
+  }
+
+  filter.addEventListener("input", applyFilter);
+  toggle.addEventListener("click", () => { compact = !compact; applyCompact(); });
   reload.addEventListener("click", () => location.reload());
+
+  if (liveUrl && typeof EventSource !== "undefined") {
+    const es = new EventSource(liveUrl);
+    es.onopen = () => {
+      if (liveDot) liveDot.className = "dot live";
+      if (liveLabel) liveLabel.textContent = "live";
+    };
+    es.onerror = () => {
+      if (liveDot) liveDot.className = "dot err";
+      if (liveLabel) liveLabel.textContent = "reconnecting";
+    };
+    es.addEventListener("update", (ev) => {
+      try { renderPayload(JSON.parse(ev.data)); } catch {}
+    });
+  }
 </script>
 </body>
 </html>
 `;
+}
+
+export class OutlineLiveServer {
+	private server: Server | undefined;
+	private clients = new Set<ServerResponse>();
+	private url = "";
+	private latestItems: readonly ResolvedOutlineTurn[] = [];
+	private latestMeta: OutlineCardMeta = { sessionId: "session", cwd: "", updatedAt: Date.now() };
+
+	getUrl(): string {
+		return this.url;
+	}
+
+	isRunning(): boolean {
+		return Boolean(this.server && this.url);
+	}
+
+	async start(items: readonly ResolvedOutlineTurn[], meta: Omit<OutlineCardMeta, "liveEventsUrl">): Promise<string> {
+		this.latestItems = items;
+		this.latestMeta = { ...meta, liveEventsUrl: "/events" };
+		if (this.server && this.url) return this.url;
+
+		const server = createServer((req, res) => {
+			if (req.url === "/events") {
+				res.writeHead(200, {
+					"Content-Type": "text/event-stream",
+					"Cache-Control": "no-cache",
+					Connection: "keep-alive",
+				});
+				res.write(`event: update\ndata: ${JSON.stringify(toCardPayload(this.latestItems, this.latestMeta.updatedAt))}\n\n`);
+				this.clients.add(res);
+				req.on("close", () => {
+					this.clients.delete(res);
+				});
+				return;
+			}
+			const html = renderOutlineHtml(this.latestItems, this.latestMeta);
+			res.writeHead(200, {
+				"Content-Type": "text/html; charset=utf-8",
+				"Cache-Control": "no-store",
+			});
+			res.end(html);
+		});
+
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", () => resolve());
+		});
+		server.unref();
+		const addr = server.address();
+		if (!addr || typeof addr === "string") {
+			server.close();
+			throw new Error("Failed to bind OutlineLiveServer");
+		}
+		this.server = server;
+		this.url = `http://127.0.0.1:${addr.port}/`;
+		return this.url;
+	}
+
+	push(items: readonly ResolvedOutlineTurn[], meta: Omit<OutlineCardMeta, "liveEventsUrl">): void {
+		this.latestItems = items;
+		this.latestMeta = { ...meta, liveEventsUrl: "/events" };
+		if (this.clients.size === 0) return;
+		const frame = `event: update\ndata: ${JSON.stringify(toCardPayload(items, meta.updatedAt))}\n\n`;
+		for (const client of this.clients) {
+			try {
+				client.write(frame);
+			} catch {
+				this.clients.delete(client);
+			}
+		}
+	}
+
+	close(): void {
+		for (const client of this.clients) {
+			try {
+				client.end();
+			} catch {
+				// Ignore close errors.
+			}
+		}
+		this.clients.clear();
+		if (this.server) {
+			try {
+				this.server.close();
+			} catch {
+				// Ignore close errors.
+			}
+			this.server = undefined;
+		}
+		this.url = "";
+	}
 }
 
 export function getOutlineHtmlPath(sessionId: string): string {
@@ -329,25 +545,28 @@ function runExec(cmd: string, args: string[], timeout = 5000): Promise<OpenCardR
 
 export async function openHostCard(
 	host: OutlineHostKind,
-	filePath: string,
+	targetUrlOrPath: string,
 	env: Record<string, string | undefined> = process.env,
+	fallbackFilePath?: string,
 ): Promise<OpenCardResult> {
+	const isHttp = /^https?:\/\//i.test(targetUrlOrPath);
+	const browserUrl = isHttp ? targetUrlOrPath : `file://${targetUrlOrPath}`;
 	if (host === "tern") {
 		const pane = env.TERN_PANE?.trim();
 		if (pane) {
 			const op = JSON.stringify({
 				op: "open",
 				owner: pane,
-				url: `file://${filePath}`,
+				url: browserUrl,
 				how: "beside",
 			});
 			const res = await runExec("tern", ["browser", op], 6000);
 			if (res.opened) return { opened: true, method: "tern-browser" };
 		}
-		return runExec("tern", ["open", "--preview", filePath], 6000);
+		return runExec("tern", ["open", "--preview", fallbackFilePath ?? targetUrlOrPath], 6000);
 	}
 	if (host === "rex") {
-		return runExec("terminal-browser", ["open", filePath, "--split", "right", "--size", "0.35"], 8000);
+		return runExec("terminal-browser", ["open", targetUrlOrPath, "--split", "right", "--size", "0.35"], 8000);
 	}
 	return { opened: false, method: host, error: "no external card surface" };
 }
