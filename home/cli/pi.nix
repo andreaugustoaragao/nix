@@ -817,6 +817,20 @@ let
         plan reviews, keep `thinking: "high"` with `timeoutSec: 1800` and split
         multi-file reviews into parallel subsystem-scoped `tasks` rather than
         downgrading to `thinking: "low"`.
+
+      # CodeGraph
+
+      When `.codegraph/` exists in the workspace root, use CodeGraph for
+      architectural questions, multi-hop call flows, and blast-radius / impact
+      analysis instead of chaining many search+read hops:
+      - Main session: call `codegraph_explore` (via `mcp__codegraph` in
+        `codemode` or `tool_search` for `codegraph_explore`).
+      - Subagents (`--no-mcp`): run `codegraph explore "<query>"` via `bash`
+        (plus `codegraph query` / `codegraph node` as needed).
+      - Treat returned verbatim source as already read; if a staleness banner
+        appears, `read` that file directly.
+      - Keep `code_search` and `code_summary` as the default for targeted
+        literal/regex lookups, live uncommitted edits, and unindexed repos.
     ''
     + lib.optionalString isLinux (import ./browser-instructions.nix);
 
