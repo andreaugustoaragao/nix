@@ -9,6 +9,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 | `/plan [on\|off\|status]`, `Ctrl+Alt+P` | `plan-mode.ts` | Toggle read-only Plan Mode (blocks `edit`, `write`, `ast_edit`, `elevate`, `codemode`, mutating `lsp`, mutating `bash`); persists per branch. |
 | `/orchestrator [status\|planner <spec>\|executor <spec>\|reset]` | `orchestrator` | Inspect or override Planner/Executor model pairing for the `pi/orchestrator` virtual model; persists per branch. |
 | `/skills`, `$<name>`, mid-line `/skill:<name>` | `inline-skills.ts` | Autocomplete and expand multiple skills anywhere in a prompt (start, mid-sentence, or multi-line), or multi-select via `/skills`. |
+| Paste image / image file path (`Ctrl+V`, bracketed paste) | `inline-images.ts` | Replaces pasted clipboard images or image file paths with `[Image #N]` tokens, renders an inline preview widget above the editor, displays submitted images inline in the transcript, and prepends a deterministic positional index for the model. |
 | `/btw <question>` | `btw.ts` | Stream an ephemeral side-channel answer against recent session context without appending to history or busting prompt cache. |
 | `/context` | `context-view.ts` | Inspect context-window share across system prompt sections, active tool schemas, live branch turns, and heaviest tool results. |
 | `/history [query]` | `session-search.ts` | Search `~/.pi/agent/sessions/**/*.jsonl` interactively; press `Enter` to insert a session reference into the editor. |

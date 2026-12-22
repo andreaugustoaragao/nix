@@ -565,6 +565,7 @@ let
     "codemode-ui.ts" = ./pi-extensions/codemode-ui.ts;
     "context-view.ts" = ./pi-extensions/context-view.ts;
     "context7.ts" = context7Extension;
+    "inline-images.ts" = ./pi-extensions/inline-images.ts;
     "inline-skills.ts" = ./pi-extensions/inline-skills.ts;
     "lib/lifecycle.ts" = ./pi-extensions/lib/lifecycle.ts;
     "lib/osc.ts" = ./pi-extensions/lib/osc.ts;
