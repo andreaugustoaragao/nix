@@ -554,6 +554,7 @@ export async function runVaultAction(
 			const paired = await runVaultPair(clientChoice, profile, regId, opts);
 			return { ok: paired.ok, text: paired.message, details: { status: paired.ok ? "paired" : "error", profile, client: clientChoice } };
 		}
+		case "import":
 		case "update_login":
 		case "save_oauth":
 		case "decide_request": {
@@ -691,7 +692,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. save_item and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. import lets the owner copy one login from the paired everyday Vault via masked password preview/commit (optional defaults.origin only). save_item and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
 		parameters: Type.Object({
 			action: Type.Union(VAULT_ACTIONS.map((a) => Type.Literal(a))),
 			profile: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("personal"), Type.Literal("automation-work"), Type.Literal("automation-personal")])),
@@ -756,6 +757,7 @@ export default function (pi: ExtensionAPI) {
 									{ value: "create", label: "Create vault" },
 									{ value: "mode", label: "Change unlock mode" },
 									{ value: "save_item", label: "Add login item" },
+									{ value: "import", label: "Import login from everyday Vault" },
 									{ value: "update_login", label: "Update saved password or TOTP seed" },
 									{ value: "choose_login", label: "Choose or clear shared desktop account" },
 									{ value: "save_oauth", label: "Add OAuth sign-in" },

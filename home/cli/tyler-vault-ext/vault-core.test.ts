@@ -548,3 +548,89 @@ echo "Configured tyler_vault for agy (automation-personal)."
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("owner-controlled everyday-vault import previews metadata, commits selection, handles duplicates and cancels cleanly", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-import-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const previewLog = join(dir, "preview");
+	const commitLog = join(dir, "commit");
+	const cancelLog = join(dir, "cancel");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATE" ;;
+  *' call import_preview') cat > "${previewLog}"; echo "$PREVIEW" ;;
+  *' call import_commit') cat > "${commitLog}"; echo '{"imported":1}' ;;
+  *' call import_cancel') cat > "${cancelLog}"; echo '{}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const origin = "https://accounts.example.test";
+	const status = { profile: "automation-work", exists: true, locked: false, screen_locked: false };
+	const rows = [
+		{ alias: "Work Google", origins: [origin], fields: ["username", "password", "totp"], duplicate: false, ignored: false },
+		{ alias: "Existing Google", origins: [origin], fields: ["username", "password"], duplicate: true, ignored: false },
+		{ unsupported: true },
+	];
+	const env = {
+		...process.env,
+		STATE: JSON.stringify(status),
+		PREVIEW: JSON.stringify({ preview: "tok-123", rows, partial: true }),
+	};
+	const opts = { profile: "automation-work", vaultCtlBin: ctl, env } as const;
+
+	// Reject extra defaults or invalid origins
+	assert.equal((await runLoginWorkflow("import", { origin, password: "bad" }, {
+		select: async () => assert.fail("unexpected select"),
+		form: async () => assert.fail("unexpected form"),
+	}, opts)).details.status, "invalid_request");
+	assert.equal((await runLoginWorkflow("import", { origin: "http://insecure.test" }, {
+		select: async () => assert.fail("unexpected select"),
+		form: async () => assert.fail("unexpected form"),
+	}, opts)).details.status, "invalid_request");
+
+	// Locked Agent Vault stops cleanly
+	const lockedEnv = { ...env, STATE: JSON.stringify({ ...status, locked: true }) };
+	assert.equal((await runLoginWorkflow("import", { origin }, {
+		select: async () => assert.fail("unexpected select"),
+		form: async () => assert.fail("unexpected form"),
+	}, { ...opts, env: lockedEnv })).details.status, "locked");
+
+	// Cancel during row selection calls import_cancel
+	const cancelled = await runLoginWorkflow("import", { origin }, {
+		select: async (spec) => {
+			if (spec.title === "Everyday Vault source") return "cache";
+			assert.equal(spec.options.length, 3); // Cancel + 2 supported rows (unsupported excluded)
+			return "cancel";
+		},
+		form: async () => ({ password: "everyday-master-secret" }),
+	}, opts);
+	assert.equal(cancelled.details.status, "cancelled");
+	assert.deepEqual(JSON.parse(readFileSync(cancelLog, "utf8")), { preview: "tok-123" });
+	assert.throws(() => readFileSync(commitLog), /ENOENT/);
+
+	// Sync mode + duplicate row requires distinct alias and commits without leaking secrets/aliases
+	const imported = await runLoginWorkflow("import", { origin }, {
+		select: async (spec) => {
+			if (spec.title === "Everyday Vault source") return "sync";
+			if (spec.title === "Choose login to import") return "1";
+			return "import";
+		},
+		form: async (spec): Promise<Record<string, string>> => {
+			if (spec.title.startsWith("Unlock")) {
+				assert.deepEqual(spec.fields.map((f) => [f.name, f.required, f.secret]), [["password", true, true]]);
+				return { password: "everyday-master-secret" };
+			}
+			return { alias: "Work Google Copy" };
+		},
+	}, opts);
+	assert.equal(imported.ok, true);
+	assert.equal(imported.details.status, "imported");
+	assert.doesNotMatch(JSON.stringify(imported), /everyday-master-secret|Work Google|Existing Google|tok-123/);
+	assert.deepEqual(JSON.parse(readFileSync(previewLog, "utf8")), {
+		format: "backend", origin, password: "everyday-master-secret", sync: true,
+	});
+	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
+		preview: "tok-123", selected: [{ row: 1, alias: "Work Google Copy" }],
+	});
+});
