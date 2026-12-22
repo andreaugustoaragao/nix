@@ -37,6 +37,7 @@ const { loadExtensionFromFactory } = await import(
 	"@earendil-works/pi-coding-agent/dist/core/extensions/loader.js"
 );
 const { registerOrchestrator } = await import("./index.ts");
+const { AUDIT, Evidence, shadow, validCheck } = await import("./evidence.ts");
 const { HANDOFF_TOOL, isReadOnlyBash, readOnly, SAFE_SHELL_COMMANDS, STATIC_PROTOCOL } = await import("./protocol.ts");
 const {
 	createHandoffRenderers,
@@ -51,7 +52,7 @@ const executor = "gemini-helium";
 const handoffExecute = (
 	summary = "Update note.txt",
 	steps = ["update note.txt"],
-	verification = ["read it back"],
+	verification = ["read note.txt"],
 ) => tool(HANDOFF_TOOL, { action: "execute", summary, steps, verification });
 const handoffReplan = (reason = "The target is missing") => tool(HANDOFF_TOOL, { action: "replan", reason });
 const handoffReview = (summary = "Updated note.txt", checksRun = ["read note.txt"]) =>
@@ -166,7 +167,8 @@ async function fixture(t: TestContext, env: Record<string, string | undefined> =
 		session.dispose();
 		await rm(cwd, { recursive: true, force: true });
 	});
-	return { session, sm, cwd, models, virtual, requests, statuses, notices, prompt };
+	const audits = () => sm.getBranch().flatMap(e => e.type === "custom" && e.customType === AUDIT ? [e.data as Record<string, unknown>] : []);
+	return { session, sm, cwd, models, virtual, requests, statuses, notices, prompt, audits };
 }
 
 test("questions settle on Planner; deselected physical models get zero orchestration prompt, HUD noise, or handoff tool", async (t) => {
@@ -214,6 +216,7 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 		tool("read", { path: "note.txt" }),
 		handoffReview("Checked first version"),
 		writeNote("forbidden-in-review"),
+		tool("read", { path: "note.txt" }),
 		async () => {
 			assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "first");
 			return handoffExecute("Repair note.txt", ["write repaired"], ["read note.txt"]); // Review pass 1 requests one targeted repair
@@ -227,7 +230,7 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, planner, executor, executor, executor, planner, planner, executor, executor, planner, planner, planner],
+		[planner, planner, executor, executor, executor, planner, planner, planner, executor, executor, planner, planner, planner],
 	);
 	assert.equal(f.requests[5]!.status, "Planner review (neon)");
 
@@ -244,12 +247,14 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 
 	const preserved = (name: string) =>
 		f.sm.getBranch().filter((e) => e.type === "custom" && e.customType === name).length;
-	assert.equal(preserved("other.turn"), 12);
+	assert.equal(preserved("other.turn"), 13);
 	assert.equal(preserved("other.settle"), 1);
+	assert.equal(f.audits().filter(e => e.kind === "review" && e.repair).length, 1);
 });
 
 test("sibling tool calls with orchestrator_handoff succeed and defer phase flip to turn_end; duplicate handoff and phase guards reject", async (t) => {
 	const f = await fixture(t);
+	await writeFile(join(f.cwd, "note.txt"), "note");
 	await f.prompt(
 		"Test guards",
 		// Sibling read-only tool call + execute handoff in the same turn is allowed and transitions at turn_end
@@ -260,7 +265,7 @@ test("sibling tool calls with orchestrator_handoff succeed and defer phase flip 
 					action: "execute",
 					summary: "Mixed turn",
 					steps: ["step"],
-					verification: ["check"],
+					verification: ["read note.txt"],
 				}),
 			],
 			{ stopReason: "toolUse" },
@@ -281,6 +286,7 @@ test("sibling tool calls with orchestrator_handoff succeed and defer phase flip 
 		),
 		// Planner review cannot call replan
 		handoffReplan("Not in executor"),
+		tool("read", { path: "note.txt" }),
 		reply("Finished"),
 	);
 
@@ -290,6 +296,7 @@ test("sibling tool calls with orchestrator_handoff succeed and defer phase flip 
 			"Planner (neon)",
 			"Executor (helium)",
 			"Executor (helium)",
+			"Planner review (neon)",
 			"Planner review (neon)",
 			"Planner review (neon)",
 		],
@@ -317,12 +324,13 @@ test("failure accounting: ignores exit-1 rg search misses, resets on passing mut
 		tool("bash", { command: "exit 4" }), // failure 2
 		tool("bash", { command: "exit 5" }), // failure 3 -> auto-escalates to Planner with receipt!
 		reply("Blocked on build"), // Planner stops without handing off; fallback review triggers!
+		tool("read", { path: "note.txt" }),
 		reply("Reviewed earlier note.txt write despite build failure"),
 	);
 
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, executor, executor, executor, executor, executor, executor, executor, planner, planner],
+		[planner, executor, executor, executor, executor, executor, executor, executor, planner, planner, planner],
 	);
 	assert.equal(f.requests[8]!.status, "Planner (neon)");
 	assert.equal(f.requests[9]!.status, "Planner review (neon)");
@@ -349,6 +357,7 @@ test("explicit replan and mid-run user steering immediately return to Planner wh
 			return reply("Checked");
 		},
 		reply("Acknowledged user steer; no further edits"),
+		tool("read", { path: "note.txt" }),
 		reply("Reviewed the earlier note.txt edit"),
 	);
 	assert.deepEqual(
@@ -360,6 +369,7 @@ test("explicit replan and mid-run user steering immediately return to Planner wh
 			"Executor (helium)",
 			"Executor (helium)",
 			"Planner (neon)",
+			"Planner review (neon)",
 			"Planner review (neon)",
 		],
 	);
@@ -374,8 +384,8 @@ test("/plan is branch-authoritative: blocks execution handoff while enabled and 
 	assert.equal(f.requests[1]!.model, planner);
 
 	f.sm.appendCustomEntry("plan-mode:v1", { enabled: false });
-	await f.prompt("Now execute", handoffExecute(), reply("Executed read-only check"));
-	assert.equal(f.requests.at(-1)?.model, executor);
+	await f.prompt("Now execute", handoffExecute(), writeNote("done"), tool("read", { path: "note.txt" }), handoffReview(), tool("read", { path: "note.txt" }), reply("Verified"));
+	assert.equal(f.requests.at(-3)?.model, executor);
 });
 
 test("env defaults, branch overrides, /orchestrator reset, rejected specs, direct, and side-effect-free retry routing", async (t) => {
@@ -712,15 +722,16 @@ test("skipReview: true settles directly after Executor mutations without fallbac
 			action: "execute",
 			summary: "Bump port to 18888",
 			steps: ["Edit port in searx.nix"],
-			verification: ["read searx.nix"],
+			verification: ["read note.txt"],
 			skipReview: true,
 		}),
 		writeNote("trivial"),
+		tool("read", { path: "note.txt" }),
 		reply("Updated note.txt to trivial."),
 	);
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, executor, executor],
+		[planner, executor, executor, executor],
 	);
 	assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "trivial");
 	const receipts = f.sm
@@ -740,11 +751,12 @@ test("skipReview: true settles directly after Executor mutations without fallbac
 		}),
 		writeNote("bigger-than-expected"),
 		handoffReview("Actually touched more than expected", ["read note.txt"]),
+		tool("read", { path: "note.txt" }),
 		reply("Reviewed and confirmed."),
 	);
 	assert.deepEqual(
-		f.requests.slice(-4).map((r) => r.model),
-		[planner, executor, executor, planner],
+		f.requests.slice(-5).map((r) => r.model),
+		[planner, executor, executor, planner, planner],
 	);
 	assert.equal(f.requests.at(-1)?.status, "Planner review (neon)");
 });
@@ -809,7 +821,8 @@ test("orchestrator_handoff accepts 300-char summary (<=600) and rejects >600", a
 	await f.prompt(
 		"Handoff summary length limits",
 		handoffExecute(longSummary),
-		handoffExecute(okSummary),
+		tool(HANDOFF_TOOL, { action: "execute", summary: okSummary, steps: ["check"], verification: ["bash: test -d ."], skipReview: true }),
+		tool("bash", { command: "test -d ." }),
 		reply("Done"),
 	);
 
@@ -821,7 +834,7 @@ test("orchestrator_handoff accepts 300-char summary (<=600) and rejects >600", a
 	assert.equal(toolResults[1]!.isError, false);
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, planner, executor],
+		[planner, planner, executor, executor],
 	);
 });
 
@@ -853,6 +866,118 @@ test("ui extracts fallback error text when details.error is missing", () => {
 	);
 	assert.ok(line.includes("Handoff rejected"));
 	assert.ok(line.includes("summary must be <= 600 chars"));
+});
+
+test("evidence: a renderer startup line is not a frame; failed or stale checks block replacement", () => {
+	const e = new Evidence("/project");
+	const brief = { action: "execute" as const, summary: "Test candidate", steps: ["update renderer"],
+		verification: ["bash: cargo test", "runtime: ./isolated-render => FRAME_OK"] };
+	e.add(brief);
+	const replace = { command: "set -e\ncp -a target/release/tern ~/.local/share/tern/build/tern.new\nmv -f ~/.local/share/tern/build/tern.new ~/.local/share/tern/build/tern" };
+	const run = (command: string, ok: boolean, text = "") => e.observe("bash", { command }, ok, true, false, text);
+	assert.equal(e.status, "missing");
+	e.blocked("bash", { command: "cargo test" });
+	assert.equal(e.status, "blocked");
+	run("cargo test", false);
+	run("./isolated-render", true, "rendering gpu=virgl");
+	assert.deepEqual(e.audit(false).checks, ["failed", "failed"]);
+	assert.match(e.guard("bash", replace)!, /blocked deployment/);
+	run("cargo test", true);
+	run("./isolated-render", true, "rendering gpu=virgl\nFRAME_OK\n");
+	assert.equal(e.guard("bash", replace), undefined);
+	run(replace.command, true);
+	assert.equal(e.status, "passed");
+	e.observe("edit", { path: "renderer.rs" }, true, true, false, "");
+	e.add({ ...brief, verification: ["read: renderer.rs"] });
+	assert.deepEqual(e.audit(true).checks, ["missing", "missing", "missing"]);
+	assert.match(e.guard("bash", replace)!, /blocked/);
+	for (const bad of ["tests passed", "bash: go test || true", "bash: echo pass", "runtime: ./launch", "bash: git status --short"]) assert.equal(validCheck(bad), false, bad);
+});
+
+test("inline images: Pi edits require the TS build before activation, even on direct Planner", async t => {
+	const f = await fixture(t);
+	await f.prompt("Add extension", tool("write", { path: "home/cli/pi-extensions/test.ts", content: "export {};" }),
+		tool("bash", { command: "echo nixos-rebuild switch" }), reply("Verified!"),
+		tool("read", { path: "home/cli/pi-extensions/test.ts" }), reply("Verified!"));
+	const last = f.session.messages.at(-1)!;
+	assert.ok(last.role === "assistant");
+	assert.match(JSON.stringify(last.content), /not verified.*TypeScript/);
+	assert.ok(f.session.messages.some(m => m.role === "toolResult" && m.toolName === "bash" && m.isError));
+	assert.ok(f.audits().some(e => e.final && e.status !== "passed"));
+	const e = new Evidence(f.cwd);
+	e.observe("write", { path: "home/cli/pi-extensions/test.ts" }, true, true, false, "");
+	const activate = { argv: ["/run/current-system/sw/bin/nixos-rebuild", "switch"] };
+	assert.match(e.guard("elevate", activate)!, /TypeScript/);
+	const build = "nix build --builders '' --no-link .#checks.aarch64-linux.pi-extensions";
+	e.observe("bash", { command: build + " || true" }, true, false, false, "");
+	assert.match(e.guard("elevate", activate)!, /TypeScript/);
+	e.add({ action: "execute", summary: "Check TS", steps: ["check"], verification: [`bash: ${build}`, "bash: go test ./..."] });
+	e.observe("bash", { command: "pi-rs nix build --builders '' --no-link '.#checks.aarch64-linux.pi-extensions'" }, true, false, false, "");
+	e.observe("bash", { command: "pi-rs go test ./..." }, true, true, false, "");
+	assert.equal(e.guard("elevate", activate), undefined);
+});
+
+test("skipReview cannot settle a stale check or accept checksRun claims", async t => {
+	const f = await fixture(t);
+	await f.prompt("Edit and check", tool(HANDOFF_TOOL, { action: "execute", summary: "update", steps: ["edit"], verification: ["bash: test -f note.txt"], skipReview: true }),
+		writeNote("v1"), tool("bash", { command: "test -f note.txt" }), writeNote("v2"), reply("All passed!"),
+		tool("read", { path: "note.txt" }), reply("All passed!"));
+	assert.equal(f.requests.at(-1)?.status, "Planner review (neon)");
+	assert.match(JSON.stringify(f.session.messages.at(-1)), /not verified.*missing/);
+	assert.ok(f.audits().some(e => e.kind === "verification" && e.final && e.status === "missing"));
+	assert.ok(f.audits().some(e => e.kind === "routing" && e.actual === "executor" && e.recommendation === "planner"));
+});
+
+test("status-only Fulcrum review gets one bounded retry, never a verified result", async t => {
+	const f = await fixture(t);
+	await f.prompt("Check patch", handoffExecute(), writeNote("v1"), tool("read", { path: "note.txt" }), handoffReview(),
+		tool("bash", { command: "git status --short" }), tool("bash", { command: "git diff --stat" }), reply("Verified"), reply("Verified"));
+	assert.match(JSON.stringify(f.session.messages.at(-1)), /no substantive review/);
+	assert.ok(f.audits().some(e => e.kind === "review" && e.status === "insufficient"));
+	const e = new Evidence(f.cwd);
+	for (const command of ["git status --short", "git diff --stat"]) e.observe("bash", { command }, true, false, true, "file | 1 +");
+	assert.equal(e.reviewed, false);
+	e.observe("bash", { command: "git diff" }, true, false, true, "diff --git a/file b/file\n@@ -1 +1 @@\n-old\n+new");
+	assert.equal(e.reviewed, true);
+});
+
+test("evidence rejects concurrent, truncated, and unrelated inspection results", () => {
+	const e = new Evidence("/repo");
+	e.add({ action: "execute", summary: "update", steps: ["edit"], verification: ["read: note.txt"] });
+	const start = e.revision;
+	e.observe("write", { path: "note.txt" }, true, true, false, "");
+	e.observe("read", { path: "note.txt" }, true, false, true, "old", start);
+	e.observe("read", { path: "note.txt" }, true, false, true, "partial", e.revision, true);
+	e.observe("bash", { command: "git diff -- other" }, true, false, true, "--- a/other\n+++ b/other\n@@ -1 +1 @@\n-x\n+y");
+	assert.equal(e.status, "missing");
+	assert.equal(e.reviewed, false);
+	assert.equal(validCheck("bash: git diff --stat"), false);
+});
+
+test("replan with skipReview cannot erase an outstanding review", async t => {
+	const f = await fixture(t);
+	await f.prompt("Update", handoffExecute(), writeNote("v1"), handoffReplan(),
+		tool(HANDOFF_TOOL, { action: "execute", summary: "resume", steps: ["check"], verification: ["read note.txt"], skipReview: true }),
+		tool("read", { path: "note.txt" }), reply("Done"), tool("read", { path: "note.txt" }), reply("Confirmed"));
+	assert.equal(f.requests.at(-1)?.status, "Planner review (neon)");
+	assert.ok(f.audits().some(e => e.kind === "review" && e.status === "substantive" && !e.repair));
+});
+
+test("deployment must not share a batch with mutation", async t => {
+	const f = await fixture(t);
+	await f.prompt("Batch", reply([fauxToolCall("write", { path: "note.txt", content: "new" }),
+		fauxToolCall("bash", { command: "echo nixos-rebuild switch" })], { stopReason: "toolUse" }),
+		reply("Done"), reply("No proof"), reply("No proof"));
+	assert.ok(f.session.messages.some(m => m.role === "toolResult" && m.isError && JSON.stringify(m.content).includes("Run deployment alone")));
+});
+
+test("shadow recommendations use context, workload and cache without changing the actual target", () => {
+	const brief = { action: "execute" as const, summary: "test", steps: ["update A", "edit B", "add C"], verification: ["bash: go test"] };
+	assert.equal(shadow(250_000, null, brief).recommendation, "isolated");
+	assert.equal(shadow(250_000, 90, brief).recommendation, "executor");
+	assert.equal(shadow(250_000, 0, { ...brief, steps: ["edit"] }).recommendation, "planner");
+	assert.equal(shadow(250_000, 0, brief).actual, "executor");
+	assert.equal(shadow(10_000, null).actual, "planner");
 });
 
 test("session_shutdown unregisters the orchestrator virtual model", async (t) => {

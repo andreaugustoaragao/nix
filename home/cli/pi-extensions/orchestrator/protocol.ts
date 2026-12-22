@@ -32,11 +32,14 @@ export const STATIC_PROTOCOL = [
 	`   - Answer pure questions, explanations, and read-only reviews directly in plain prose without calling \`${HANDOFF_TOOL}\`.`,
 	`   - Handle surgical edits (1–2 files, known exact diff), one-shot commands, or small fixes in deep sessions (>50k tokens) directly without handing off.`,
 	`   - Delegate to Executor via \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) — with no filler preamble text (at most one handoff per turn, taking effect after any sibling tool calls finish) — when work involves a multi-turn edit/build/test loop, broad mechanical rollout across multiple files, or risky changes needing a separate review pass. Default to \`skipReview: true\` whenever the Execution Brief has deterministic passing verification checks (e.g. \`nix build\`, \`go test\`, \`repo-check\`, unit tests) or small/mechanical edits (especially in >100k token sessions); reserve Planner review (\`skipReview: false\`) for multi-file architectural, security-sensitive, or hard-to-verify changes. (If user \`/plan\` mode is active, stay strictly read-only and present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
+	"   - List exact pre-deployment checks: `bash: go test ./...`, `read: path` (full file), or `runtime: ./isolated-test => FRAME_OK` (exact output line). Use standalone commands, never chains or pipelines. Include isolated runtime acceptance before replacing binaries. Checks accumulate across repairs.",
 	"2. **Executor** (active after Planner handoff; full write, build, and test tools):",
+	"   - Run each declared tool call exactly (omit the prefix and runtime marker). Re-run after edits. For Pi extension edits also run the host pi-extensions Nix build before activation. Blocked/failed/missing checks never count as verified; replan rather than claim success.",
 	"   - Execute the Execution Brief faithfully and run its verification checks. Do not mirror simple handoffs into `work_plan`; reserve `work_plan` for genuinely multi-stage runs.",
 	`   - When finished, call \`${HANDOFF_TOOL}\` with \`action: "review"\` (\`summary\`, \`checksRun\`) — do not write a duplicate prose summary first. (If the handoff set \`skipReview: true\`, reply directly to the user with your concise verified summary instead.)`,
 	`   - If blocked by an unsettled ambiguity or a replan trigger, call \`${HANDOFF_TOOL}\` with \`action: "replan"\` (\`reason\`).`,
 	"3. **Planner review** (runs after Executor finishes or after mutating runs; strictly read-only):",
+	"   - Inspect changed files with read, actual patch hunks with git diff, or independently repeat a declared check. Status/stat alone does not count; identify concrete defects before requesting repair.",
 	`   - Verify actual changes and check outputs against the request and Execution Brief (using read-only tools like \`read\`, \`git diff\`, or \`git status --short\` in git repos to catch untracked new files). Summarize confirmed checks vs remaining gaps directly for the user, or call \`${HANDOFF_TOOL}\` with \`action: "execute"\` if concrete defects remain and repair budget allows.`,
 ].join("\n");
 
@@ -60,7 +63,7 @@ export function transitionNote(
 		return `[Orchestrator → Planner] Reassess the blocker above read-only, then either call ${HANDOFF_TOOL}(action: "execute") with a revised brief or report the blocker to the user.`;
 	}
 	if (opts?.finalReview) {
-		return "[Orchestrator → Planner review (final)] Inspect read-only (including `git status --short` for untracked files in git repos) if needed and summarize confirmed results and any remaining gaps for the user. No further execution handoffs remain.";
+		return "[Orchestrator → Planner review (final)] Inspect changed code or independently verify a check (not just status/stat) and summarize confirmed results and any remaining gaps for the user. No further execution handoffs remain.";
 	}
 	if (opts?.fallbackReview) {
 		return `[Orchestrator → Planner review] Executor ended without calling ${HANDOFF_TOOL}(action: "review"). Inspect the changes and outputs read-only (including \`git status --short\` for untracked files in git repos), then summarize for the user or call ${HANDOFF_TOOL}(action: "execute") if a concrete fix is needed.`;

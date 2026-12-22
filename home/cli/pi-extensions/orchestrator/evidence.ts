@@ -1,0 +1,190 @@
+import { resolve } from "node:path";
+import { parseReadOnlyShell, type HandoffPayload } from "./protocol.ts";
+
+export const AUDIT = "orchestrator.audit.v1";
+type Brief = Extract<HandoffPayload, { action: "execute" }>;
+type State = "missing" | "passed" | "failed" | "blocked";
+type Check = { kind: "bash" | "read" | "runtime" | "manual"; target: string; expected?: string; status: State };
+
+// Never execute a string from a brief. Only correlate an independently observed call.
+function requirement(label: string, cwd: string): Check {
+	const match = /^(read|bash|runtime)(?::\s*|\s+)(\S.*)$/.exec(label);
+	const kind = (match?.[1] ?? "manual") as Check["kind"];
+	const value = (match?.[2] ?? label).trim();
+	const [target, expected] = kind === "runtime" ? value.split(" => ") : [value];
+	return { kind, target: kind === "read" ? resolve(cwd, target) : target, expected, status: "missing" };
+}
+
+export function validCheck(label: string): boolean {
+	const check = requirement(label, "/");
+	if (check.kind === "read") return !/[\r\n]/.test(label) && (label.startsWith("read:") || /^read \S+$/.test(label));
+	if (check.kind === "manual" || !standalone(check.target) || activation(check.target) || replacement(check.target)) return false;
+	if (/\s--(?:help|version|dry-run)\b/.test(check.target)) return false;
+	if (check.kind === "runtime") return Boolean(check.expected?.trim()) && label.split(" => ").length === 2;
+	return /^(?:go (?:test|vet|run)|cargo (?:test|check|clippy)|nix (?:build|flake check|run \.#check --)|(?:node|bun) --test|(?:npm|pnpm|bun|yarn|deno) (?:test|run)|pytest|python3? -m (?:pytest|unittest)|make (?:check|test)|tsc|test|git diff --check|repo-check|\.\/[^\s]+)(?:\s|$)/.test(check.target);
+}
+
+function standalone(command: string): boolean {
+	const parts = parseReadOnlyShell(command);
+	return parts?.length === 1 && !/[|;&\n`]/.test(command) && !/^(?:!|true|echo|printf|exit|:|false)(?:\s|$)/.test(command);
+}
+
+// The managed pi-rs tool_call hook wraps commands and shell-quotes arguments.
+// Match a single argv, never substrings of compound shell commands.
+function argv(command: string): string[] {
+	const words = parseReadOnlyShell(command)?.[0] ?? [];
+	return words[0] === "pi-rs" ? words.slice(1) : words;
+}
+
+function sameCommand(actual: string, target: string): boolean {
+	if (actual === target) return true;
+	if (!actual.startsWith("pi-rs ") || !standalone(actual)) return false;
+	const words = argv(actual);
+	const expected = argv(target);
+	return words.length === expected.length && words.every((word, i) => word === expected[i]);
+}
+
+function extensionBuild(command: string): boolean {
+	const words = argv(command);
+	return standalone(command) && words[0] === "nix" && words[1] === "build" &&
+		words.some(word => /^\.#checks\.[\w-]+\.pi-extensions$/.test(word)) && !/--dry-run|--help|--version/.test(command);
+}
+
+function activation(command: string): boolean {
+	return /\b(?:nixos-rebuild|darwin-rebuild)\s+switch\b|\b(?:noctalia|darwin)-nix-rebuild\s+start\b|\bhome-manager\s+switch\b/.test(command);
+}
+
+function replacement(command: string): boolean {
+	return /(?:^|[\s/])(?:cp|mv|install|ln|rsync)\s+[^\n;]*(?:\/(?:s?bin)\/|\/\.local\/share\/[^/\s]+\/build\/)/.test(command);
+}
+
+export function deployment(name: string, args: Record<string, unknown>): "binary" | "activation" | undefined {
+	const cmd = commandFor(name, args);
+	if (replacement(cmd) || (["write", "edit"].includes(name) && /\/(?:s?bin|\.local\/share\/[^/]+\/build)\//.test(String(args.path)))) return "binary";
+	return activation(cmd) ? "activation" : undefined;
+}
+
+function commandFor(name: string, args: Record<string, unknown>): string {
+	if (name === "elevate" && Array.isArray(args.argv)) return args.argv.join(" ");
+	return name === "bash" && typeof args.command === "string" ? args.command.trim() : "";
+}
+
+export class Evidence {
+	cwd: string;
+	checks: Check[] = [];
+	changed = new Set<string>();
+	reviewed = false;
+	revision = 0;
+	private extensionCheck = false;
+	private extensionStatus: State = "missing";
+	private deployStatus?: State;
+	private runtimeRequired = false;
+
+	constructor(cwd: string) { this.cwd = cwd; }
+
+	add(brief: Brief) {
+		for (const label of brief.verification) {
+			const check = requirement(label, this.cwd);
+			if (!this.checks.some(c => c.kind === check.kind && c.target === check.target && c.expected === check.expected)) this.checks.push(check);
+		}
+		this.runtimeRequired ||= this.checks.some(c => c.kind === "runtime");
+	}
+
+	get status(): State {
+		for (const state of ["failed", "blocked", "missing"] as const) {
+			if (this.checks.some(c => c.status === state) || this.deployStatus === state || (this.extensionCheck && this.extensionStatus === state)) return state;
+		}
+		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) return "missing";
+		return "passed";
+	}
+
+	get gaps(): string {
+		const pending = this.checks.flatMap((c, i) => c.status === "passed" ? [] : [`#${i + 1} ${c.status}`]);
+		if (this.extensionCheck && this.extensionStatus !== "passed") pending.push(`pi-extensions TypeScript build ${this.extensionStatus}`);
+		if (this.deployStatus && this.deployStatus !== "passed") pending.push(`deployment ${this.deployStatus}`);
+		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) pending.push("runtime acceptance command required");
+		return pending.join(", ");
+	}
+
+	audit(final: boolean) {
+		return { kind: "verification", status: this.status, final, revision: this.revision,
+			checks: this.checks.map(c => c.status), extensionBuild: this.extensionCheck ? this.extensionStatus : undefined, deployment: this.deployStatus };
+	}
+
+	guard(name: string, args: Record<string, unknown>): string | undefined {
+		const kind = deployment(name, args);
+		if (!kind) return;
+		if (kind === "binary") this.runtimeRequired = true;
+		this.deployStatus = undefined;
+		if (this.status !== "passed") {
+			this.deployStatus = "blocked";
+			return `Orchestrator blocked deployment: ${this.gaps}. Run each required check separately first; replan if blocked.`;
+		}
+	}
+
+	observe(name: string, args: Record<string, unknown>, ok: boolean, mutating: boolean, review: boolean, output: string,
+		startedAt = this.revision, truncated = false) {
+		const cmd = commandFor(name, args);
+		const path = typeof args.path === "string" ? resolve(this.cwd, args.path) : undefined;
+		const current = startedAt === this.revision;
+		const read = name === "read" && path && args.limit === undefined && args.offset === undefined && !truncated;
+		const single = name === "bash" && standalone(cmd);
+		const build = name === "bash" && extensionBuild(cmd);
+		const matched = this.checks.filter(c => c.kind === "read" ? read && path === c.target :
+			(c.kind === "bash" || c.kind === "runtime") && single && sameCommand(cmd, c.target));
+		const sourceEdit = ["edit", "write", "ast_edit"].includes(name) || (name === "lsp" && mutating);
+		const deploy = deployment(name, args);
+		if (deploy) this.deployStatus = ok ? "passed" : "failed";
+		const validation = single && /^(?:go test|cargo test|nix (?:build|flake check)|node --test|nix run \.#check --|git (?:add|commit|push))(?:\s|$)/.test(argv(cmd).join(" "));
+		// Unknown mutators may have changed the tree even on partial failure. A bound
+		// test command is a check, not an edit; don't clear its sibling checks.
+		if (mutating && !deploy && !validation && !matched.length && (!sourceEdit || ok)) {
+			this.revision++;
+			this.reviewed = false;
+			this.extensionStatus = "missing";
+			for (const check of this.checks) check.status = "missing";
+			if (path) this.changed.add(path);
+			if (/home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(path ?? cmd)) this.extensionCheck = true;
+		}
+		// A test that started before the latest edit cannot certify that edit.
+		if (!current && (matched.length || build || review)) return false;
+		if (build) this.extensionStatus = ok ? "passed" : "failed";
+		for (const check of matched) {
+			const accepted = check.kind !== "runtime" || output.split(/\r?\n/).some(line => line.trim() === check.expected);
+			check.status = ok && accepted ? "passed" : "failed";
+		}
+		if (review && ok) {
+			const paths = [...output.matchAll(/^(?:--- a|\+\+\+ b)\/(.+)$/gm)].map(m => m[1]!);
+			const relevant = !this.changed.size || paths.some(file => [...this.changed].some(p => p.endsWith(`/${file}`)));
+			const patch = name === "bash" && /\bgit\b.*\bdiff\b/.test(cmd) && /^@@ .+ @@/m.test(output) && relevant;
+			const inspected = name === "read" && path && this.changed.has(path) && !truncated && output.trim().length > 0;
+			// Brief validation already limits matched commands to test/acceptance probes.
+			const independent = matched.some(c => c.status === "passed" && (c.kind !== "read" || !this.changed.size));
+			if (patch || inspected || independent || build) this.reviewed = true;
+		}
+		return sourceEdit && mutating && ok;
+	}
+
+	blocked(name: string, args: Record<string, unknown>) {
+		const command = commandFor(name, args);
+		if (deployment(name, args)) this.deployStatus = "blocked";
+		if (extensionBuild(command)) this.extensionStatus = "blocked";
+		for (const check of this.checks) {
+			if ((name === "bash" && check.kind !== "read" && sameCommand(command, check.target)) ||
+				(name === "read" && check.kind === "read" && check.target === resolve(this.cwd, String(args.path)))) check.status = "blocked";
+		}
+	}
+}
+
+// This is telemetry, never a routing instruction. A cold, deep session needs
+// substantially more independent work to justify sending its entire history.
+export function shadow(contextTokens: number, cacheHitPct: number | null, brief?: Brief, edits = 0) {
+	const plannedEdits = brief ? brief.steps.filter(step => /\b(?:add|edit|change|fix|write|update|implement|replace|create|modify|remove|migrate)\b/i.test(step)).length : edits;
+	const plannedChecks = brief?.verification.length ?? 0;
+	const large = plannedEdits + plannedChecks >= 4 || plannedEdits >= 3;
+	const warm = cacheHitPct !== null && cacheHitPct >= 75;
+	const deep = contextTokens >= 200_000;
+	const recommendation = deep && !warm ? (large ? "isolated" : "planner") :
+		large || (warm && plannedEdits > 0) ? "executor" : "planner";
+	return { kind: "routing", recommendation, actual: brief ? "executor" : "planner", contextTokens, cacheHitPct, plannedEdits, plannedChecks };
+}

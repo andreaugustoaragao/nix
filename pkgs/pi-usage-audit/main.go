@@ -27,6 +27,7 @@ type TokenSummary struct {
 type ToolStat struct {
 	Name       string  `json:"name"`
 	Calls      int     `json:"calls"`
+	Results    int     `json:"results"`
 	Errors     int     `json:"errors"`
 	ErrorPct   float64 `json:"errorPct"`
 	TotalChars int64   `json:"totalChars"`
@@ -59,34 +60,24 @@ type LargeOutput struct {
 	Summary string `json:"summary"`
 }
 
-type TransitionSummary struct {
-	Count       int     `json:"count"`
-	Input       int64   `json:"input"`
-	CacheRead   int64   `json:"cacheRead"`
-	CacheHitPct float64 `json:"cacheHitPct"`
-	WastedUSD   float64 `json:"wastedUsd"`
+type toolError struct {
+	Session string `json:"session"`
+	Line    int    `json:"line"`
+	Tool    string `json:"tool"`
+	Snippet string `json:"snippet"`
 }
 
-type OrchestratorSummary struct {
-	Sessions           int               `json:"sessions"`
-	PlannerTurns       int               `json:"plannerTurns"`
-	ExecutorTurns      int               `json:"executorTurns"`
-	PlannerCostUSD     float64           `json:"plannerCostUsd"`
-	ExecutorCostUSD    float64           `json:"executorCostUsd"`
-	PlanToExec         TransitionSummary `json:"planToExec"`
-	ExecToPlan         TransitionSummary `json:"execToPlan"`
-	ExecuteHandoffs    int               `json:"executeHandoffs"`
-	SkipReviewHandoffs int               `json:"skipReviewHandoffs"`
-	ReviewHandoffs     int               `json:"reviewHandoffs"`
-	ReplanHandoffs     int               `json:"replanHandoffs"`
-	ReviewRepairs      int               `json:"reviewRepairs"`
-	AutoReplans        int               `json:"autoReplans"`
-	FallbackReviews    int               `json:"fallbackReviews"`
-	ReadOnlyBlocks     int               `json:"readOnlyBlocks"`
-	Warnings           []string          `json:"warnings,omitempty"`
+type errorReport struct {
+	Counts map[string]int `json:"counts"`
+	Errors []toolError    `json:"errors"`
 }
 
 type Report struct {
+	Date                string  `json:"date,omitempty"`
+	MainCostUSD         float64 `json:"mainCostUsd"`
+	FooterAdjustmentUSD float64 `json:"footerAdjustmentUsd"`
+	SideSpend
+	ToolErrors         errorReport         `json:"-"`
 	Days               int                 `json:"days"`
 	Sessions           int                 `json:"sessions"`
 	TotalJSONLBytes    int64               `json:"totalJsonlBytes"`
@@ -107,6 +98,12 @@ type Report struct {
 }
 
 type rawEntry struct {
+	ID         string          `json:"id"`
+	Timestamp  time.Time       `json:"timestamp"`
+	Provider   string          `json:"provider"`
+	ModelID    string          `json:"modelId"`
+	Kind       string          `json:"kind"`
+	Usage      *rawUsage       `json:"usage"`
 	Type       string          `json:"type"`
 	CustomType string          `json:"customType"`
 	Data       json.RawMessage `json:"data"`
@@ -115,11 +112,15 @@ type rawEntry struct {
 }
 
 type costData struct {
-	Cost         float64 `json:"cost"`
-	ReplacedCost float64 `json:"replacedCost"`
+	Subagent     string          `json:"subagent"`
+	SubagentID   json.RawMessage `json:"subagentId"`
+	Cost         float64         `json:"cost"`
+	ReplacedCost float64         `json:"replacedCost"`
 }
 
 type rawMessage struct {
+	Timestamp    int64                      `json:"timestamp"`
+	Details      json.RawMessage            `json:"details"`
 	Role         string                     `json:"role"`
 	Model        string                     `json:"model"`
 	Provider     string                     `json:"provider"`
@@ -142,6 +143,7 @@ type rawUsage struct {
 }
 
 type rawCost struct {
+	Input float64 `json:"input"`
 	Total float64 `json:"total"`
 }
 
@@ -154,11 +156,15 @@ type contentBlock struct {
 }
 
 type callMeta struct {
-	Name string
-	Args map[string]any
+	Source *event
+	Name   string
+	Args   map[string]any
 }
 
 type auditOptions struct {
+	Session                  string
+	Date                     string
+	ToolErrors               bool
 	SessionsDir              string
 	Days                     int
 	Top                      int
@@ -212,13 +218,21 @@ func runAudit(opts auditOptions) (*Report, error) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	var cutoff time.Time
-	if opts.Days > 0 {
+	var cutoff, start, end time.Time
+	if opts.Date != "" {
+		var err error
+		start, err = time.ParseInLocation(time.DateOnly, opts.Date, opts.Now.Location())
+		if err != nil {
+			return nil, fmt.Errorf("invalid --date %q (expected YYYY-MM-DD): %w", opts.Date, err)
+		}
+		end = start.AddDate(0, 0, 1)
+		opts.Days = 0
+	} else if opts.Days > 0 {
 		cutoff = opts.Now.Add(-time.Duration(opts.Days) * 24 * time.Hour)
 	}
 
 	var resolvedPiRs string
-	if opts.PiRsBin != "" {
+	if !opts.ToolErrors && opts.PiRsBin != "" {
 		if p, err := exec.LookPath(opts.PiRsBin); err == nil {
 			resolvedPiRs = p
 		}
@@ -237,7 +251,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 			}
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") || !strings.Contains(d.Name(), opts.Session) {
 			return nil
 		}
 		info, err := d.Info()
@@ -257,7 +271,8 @@ func runAudit(opts auditOptions) (*Report, error) {
 
 	rep := &Report{
 		Days:               opts.Days,
-		Sessions:           len(files),
+		Date:               opts.Date,
+		ToolErrors:         errorReport{Counts: make(map[string]int), Errors: []toolError{}},
 		StopReasons:        make(map[string]int),
 		LatestSystemPrompt: make(map[string]int),
 	}
@@ -285,25 +300,23 @@ func runAudit(opts auditOptions) (*Report, error) {
 	var totalToolChars int64
 
 	for _, sf := range files {
-		rep.TotalJSONLBytes += sf.size
-		sessName := filepath.Base(sf.path)
-		if len(sessName) > 19 {
-			sessName = sessName[:19]
+		sessName := strings.TrimSuffix(filepath.Base(sf.path), ".jsonl")
+		matched := start.IsZero()
+		if matched {
+			rep.TotalJSONLBytes += sf.size
 		}
 		f, err := os.Open(sf.path)
 		if err != nil {
 			return nil, err
 		}
 		callMap := make(map[string]callMeta)
-		var prevOrchRole string
-		var isOrchSession bool
-		var inReview bool
-		var planToExecSeen int
-		var sessPlannerTurns, sessExecutorTurns int
-		var sessPlannerCost, sessExecutorCost float64
+		var events []*event
+		seenChildren := make(map[string]bool)
+		lineNo := 0
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 		for scanner.Scan() {
+			lineNo++
 			line := bytes.TrimSpace(scanner.Bytes())
 			if len(line) == 0 {
 				continue
@@ -312,46 +325,104 @@ func runAudit(opts auditOptions) (*Report, error) {
 			if err := json.Unmarshal(line, &entry); err != nil {
 				continue
 			}
+			var msg rawMessage
+			if entry.Type == "message" {
+				if json.Unmarshal(entry.Message, &msg) != nil {
+					continue
+				}
+				if entry.Timestamp.IsZero() && msg.Timestamp > 0 {
+					entry.Timestamp = time.UnixMilli(msg.Timestamp)
+				}
+			}
+			// Later responses and accepted handoffs can confirm an in-window
+			// user or brief. Keep attribution context, never later usage.
+			after := !end.IsZero() && !entry.Timestamp.Before(end)
+			if after && (!matched || entry.Type != "message" && entry.Type != "model_change" && entry.CustomType != "orchestrator.pair.v1") {
+				continue
+			}
+			count := !after && (start.IsZero() || !entry.Timestamp.Before(start))
+			if count && !start.IsZero() {
+				matched = true
+				rep.TotalJSONLBytes += int64(len(scanner.Bytes())) + 1
+			}
+			e := &event{line: lineNo, at: entry.Timestamp, count: count, after: after}
 			switch entry.Type {
-			case "compaction":
-				rep.Compactions++
+			case "session":
+				if entry.ID != "" {
+					sessName = entry.ID
+				}
+			case "model_change":
+				e.kind, e.name = entry.Type, modelName(entry.Provider, entry.ModelID)
+			case "compaction", "usage", "branch_summary":
+				if !count {
+					continue
+				}
+				if entry.Type == "compaction" {
+					rep.Compactions++
+				}
+				if entry.Usage == nil {
+					continue
+				}
+				e.kind, e.name = "background", entry.Kind
+				if e.name == "" {
+					e.name = entry.Type
+				}
+				e.setUsage(entry.Usage)
+				rep.SideSpend.add(e)
 			case "custom_message":
 				if entry.CustomType == "orchestrator.receipt.v1" {
-					isOrchSession = true
 					var det struct {
 						Kind string `json:"kind"`
 					}
 					if json.Unmarshal(entry.Details, &det) == nil {
-						switch det.Kind {
-						case "auto-replan":
-							rep.Orchestrator.AutoReplans++
-							inReview = false
-						case "fallback-review":
-							rep.Orchestrator.FallbackReviews++
-							inReview = true
-						}
+						e.kind, e.name = "receipt", det.Kind
 					}
 				}
 			case "custom":
-				if entry.CustomType == "usage-footer:cost:v1" {
+				switch entry.CustomType {
+				case "orchestrator.pair.v1":
+					if json.Unmarshal(entry.Data, &e.pair) == nil && e.pair != nil {
+						e.kind = "pair"
+					}
+				case "orchestrator.audit.v1":
+					if json.Unmarshal(entry.Data, &e.audit) == nil && e.audit != nil {
+						e.kind = "audit"
+					}
+				case "usage-footer:cost:v1":
 					var cd costData
-					if json.Unmarshal(entry.Data, &cd) == nil && cd.Cost > 0 {
-						delta := cd.Cost
-						if cd.ReplacedCost > 0 {
-							delta -= cd.ReplacedCost
+					if json.Unmarshal(entry.Data, &cd) != nil || cd.Cost <= 0 {
+						continue
+					}
+					childID := string(cd.SubagentID)
+					if childID == "null" {
+						childID = ""
+					}
+					if cd.Subagent != "" || childID != "" {
+						if childID != "" && seenChildren[childID] {
+							continue
 						}
-						rep.TotalCostUSD += delta
+						seenChildren[childID] = true
+						if !count {
+							continue
+						}
+						e.kind, e.name, e.cost = "subagent", cd.Subagent, cd.Cost
+						rep.SideSpend.add(e)
+					} else if count {
+						// A provider correction replaces, rather than adds to, assistant usage.
+						delta := cd.Cost - cd.ReplacedCost
+						if delta > 1e-12 || delta < -1e-12 {
+							rep.FooterAdjustmentUSD += delta
+						}
 					}
 				}
 			case "message":
-				var msg rawMessage
-				if json.Unmarshal(entry.Message, &msg) != nil {
-					continue
-				}
 				switch msg.Role {
 				case "user":
-					inReview = false
+					e.kind = "user"
 				case "system":
+					if !count {
+						continue
+					}
 					if len(msg.Sections) > 1 {
 						secs := make(map[string]int, len(msg.Sections))
 						for k, raw := range msg.Sections {
@@ -365,67 +436,22 @@ func runAudit(opts auditOptions) (*Report, error) {
 						rep.LatestSystemPrompt = secs
 					}
 				case "assistant":
-					rep.Turns++
-					if msg.StopReason != "" {
-						rep.StopReasons[msg.StopReason]++
-					}
-					if msg.ErrorMessage != "" {
-						rep.AssistantErrors++
-					}
-					if msg.Usage != nil {
-						rep.Tokens.Input += msg.Usage.Input
-						rep.Tokens.Output += msg.Usage.Output
-						rep.Tokens.CacheRead += msg.Usage.CacheRead
-						rep.Tokens.CacheWrite += msg.Usage.CacheWrite
-						if msg.Usage.Cost != nil && msg.Usage.Cost.Total > 0 {
-							rep.TotalCostUSD += msg.Usage.Cost.Total
+					e.kind, e.name, e.started = "assistant", modelName(msg.Provider, msg.Model), msg.Timestamp
+					e.reason, e.failed = msg.StopReason, msg.ErrorMessage != "" || msg.StopReason == "error"
+					e.setUsage(msg.Usage)
+					if count {
+						rep.Turns++
+						if e.reason != "" {
+							rep.StopReasons[e.reason]++
 						}
-						var role string
-						switch {
-						case strings.Contains(msg.Model, "neon"):
-							role = "planner"
-						case strings.Contains(msg.Model, "helium") || strings.Contains(msg.Model, "hydrogen"):
-							role = "executor"
+						if e.failed {
+							rep.AssistantErrors++
 						}
-						if role != "" {
-							if prevOrchRole != "" && prevOrchRole != role {
-								isOrchSession = true
-								if prevOrchRole == "planner" && role == "executor" {
-									rep.Orchestrator.PlanToExec.Count++
-									rep.Orchestrator.PlanToExec.Input += msg.Usage.Input
-									rep.Orchestrator.PlanToExec.CacheRead += msg.Usage.CacheRead
-									if planToExecSeen > 0 {
-										tot := msg.Usage.Input + msg.Usage.CacheRead
-										expectedIn := int64(0.05 * float64(tot))
-										if msg.Usage.Input > expectedIn {
-											rep.Orchestrator.PlanToExec.WastedUSD += float64(msg.Usage.Input-expectedIn) * (1.50 - 0.075) / 1e6
-										}
-									}
-									planToExecSeen++
-								} else if prevOrchRole == "executor" && role == "planner" {
-									rep.Orchestrator.ExecToPlan.Count++
-									rep.Orchestrator.ExecToPlan.Input += msg.Usage.Input
-									rep.Orchestrator.ExecToPlan.CacheRead += msg.Usage.CacheRead
-									tot := msg.Usage.Input + msg.Usage.CacheRead
-									expectedIn := int64(0.05 * float64(tot))
-									if msg.Usage.Input > expectedIn {
-										rep.Orchestrator.ExecToPlan.WastedUSD += float64(msg.Usage.Input-expectedIn) * (3.00 - 0.15) / 1e6
-									}
-								}
-							}
-							if role == "planner" {
-								sessPlannerTurns++
-								if msg.Usage.Cost != nil {
-									sessPlannerCost += msg.Usage.Cost.Total
-								}
-							} else {
-								sessExecutorTurns++
-								if msg.Usage.Cost != nil {
-									sessExecutorCost += msg.Usage.Cost.Total
-								}
-							}
-							prevOrchRole = role
-						}
+						rep.Tokens.Input += e.usage.Input
+						rep.Tokens.Output += e.usage.Output
+						rep.Tokens.CacheRead += e.usage.CacheRead
+						rep.Tokens.CacheWrite += e.usage.CacheWrite
+						rep.MainCostUSD += e.cost
 					}
 					var blocks []contentBlock
 					if json.Unmarshal(msg.Content, &blocks) == nil {
@@ -435,29 +461,11 @@ func runAudit(opts auditOptions) (*Report, error) {
 							}
 							var args map[string]any
 							_ = json.Unmarshal(blk.Arguments, &args)
-							callMap[blk.ID] = callMeta{Name: blk.Name, Args: args}
-							getTool(blk.Name).calls++
-							if blk.Name == "orchestrator_handoff" && args != nil {
-								isOrchSession = true
-								act, _ := args["action"].(string)
-								switch act {
-								case "execute":
-									rep.Orchestrator.ExecuteHandoffs++
-									if skip, _ := args["skipReview"].(bool); skip {
-										rep.Orchestrator.SkipReviewHandoffs++
-									}
-									if inReview {
-										rep.Orchestrator.ReviewRepairs++
-										inReview = false
-									}
-								case "review":
-									rep.Orchestrator.ReviewHandoffs++
-									inReview = true
-								case "replan":
-									rep.Orchestrator.ReplanHandoffs++
-									inReview = false
-								}
+							callMap[blk.ID] = callMeta{Name: blk.Name, Args: args, Source: e}
+							if !count {
+								continue
 							}
+							getTool(blk.Name).calls++
 							if blk.Name == "read" && args != nil {
 								if p, ok := args["path"].(string); ok && strings.Contains(p, "/pi-rs/tee/") {
 									rep.Bash.RecoveryRecalled++
@@ -467,9 +475,23 @@ func runAudit(opts auditOptions) (*Report, error) {
 					}
 				case "toolResult":
 					cm := callMap[msg.ToolCallID]
+					delete(callMap, msg.ToolCallID)
 					tname := msg.ToolName
 					if tname == "" {
 						tname = cm.Name
+					}
+					if tname == "" {
+						tname = "unknown"
+					}
+					e.kind, e.source, e.failed = "tool", cm.Source, msg.IsError
+					if tname == "orchestrator_handoff" {
+						e.handoff(msg, cm)
+					}
+					if !count {
+						if e.kind == "accepted" {
+							events = append(events, e)
+						}
+						continue
 					}
 					ta := getTool(tname)
 					if msg.IsError {
@@ -488,9 +510,14 @@ func runAudit(opts auditOptions) (*Report, error) {
 						}
 					}
 					text := textBuf.String()
-					if msg.IsError && strings.Contains(text, "Planner phase is read-only") {
-						isOrchSession = true
-						rep.Orchestrator.ReadOnlyBlocks++
+					if len(msg.Content) > 0 && msg.Content[0] == '"' {
+						_ = json.Unmarshal(msg.Content, &text)
+					}
+					e.blocked = msg.IsError && strings.Contains(text, "Planner phase is read-only")
+					if opts.ToolErrors && msg.IsError {
+						snippet := []rune(strings.Join(strings.Fields(text), " "))
+						rep.ToolErrors.Counts[tname]++
+						rep.ToolErrors.Errors = append(rep.ToolErrors.Errors, toolError{sessName, lineNo, tname, string(snippet[:min(180, len(snippet))])})
 					}
 					n := int64(len(text))
 					ta.total += n
@@ -541,23 +568,21 @@ func runAudit(opts auditOptions) (*Report, error) {
 					}
 				}
 			}
+			if e.kind != "" {
+				events = append(events, e)
+			}
 		}
 		_ = f.Close()
-		if isOrchSession {
-			rep.Orchestrator.Sessions++
-			rep.Orchestrator.PlannerTurns += sessPlannerTurns
-			rep.Orchestrator.ExecutorTurns += sessExecutorTurns
-			rep.Orchestrator.PlannerCostUSD += sessPlannerCost
-			rep.Orchestrator.ExecutorCostUSD += sessExecutorCost
+		if err := scanner.Err(); err != nil {
+			return nil, fmt.Errorf("%s: %w", sf.path, err)
+		}
+		if matched {
+			rep.Sessions++
+			rep.Orchestrator.session(sessName, events)
 		}
 	}
-
-	if tot := rep.Orchestrator.PlanToExec.Input + rep.Orchestrator.PlanToExec.CacheRead; tot > 0 {
-		rep.Orchestrator.PlanToExec.CacheHitPct = float64(rep.Orchestrator.PlanToExec.CacheRead) * 100 / float64(tot)
-	}
-	if tot := rep.Orchestrator.ExecToPlan.Input + rep.Orchestrator.ExecToPlan.CacheRead; tot > 0 {
-		rep.Orchestrator.ExecToPlan.CacheHitPct = float64(rep.Orchestrator.ExecToPlan.CacheRead) * 100 / float64(tot)
-	}
+	rep.TotalCostUSD = rep.MainCostUSD + rep.FooterAdjustmentUSD + rep.BackgroundCostUSD + rep.SubagentCostUSD
+	rep.Orchestrator.totals()
 
 	minHit := opts.MinPlanToExecHitPct
 	if minHit == 0 {
@@ -569,7 +594,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 	}
 	if minHit > 0 && minTrans > 0 && rep.Orchestrator.PlanToExec.Count >= minTrans && rep.Orchestrator.PlanToExec.CacheHitPct < minHit {
 		rep.Orchestrator.Warnings = append(rep.Orchestrator.Warnings,
-			fmt.Sprintf("plan->exec cacheHit %.1f%% < %.1f%% across %d transitions (est. wasted $%.2f)",
+			fmt.Sprintf("plan->exec cacheHit %.1f%% < %.1f%% across %d transitions (modeled repeat-entry premium vs 95%% warm: $%.2f)",
 				rep.Orchestrator.PlanToExec.CacheHitPct, minHit, rep.Orchestrator.PlanToExec.Count, rep.Orchestrator.PlanToExec.WastedUSD))
 	}
 
@@ -593,12 +618,14 @@ func runAudit(opts auditOptions) (*Report, error) {
 			mx = a.sizes[len(a.sizes)-1]
 		}
 		var errPct float64
-		if a.calls > 0 {
-			errPct = float64(a.errors) * 100 / float64(a.calls)
+		// Results and calls can land on different days.
+		if len(a.sizes) > 0 {
+			errPct = float64(a.errors) * 100 / float64(len(a.sizes))
 		}
 		rep.Tools = append(rep.Tools, ToolStat{
 			Name:       name,
 			Calls:      a.calls,
+			Results:    len(a.sizes),
 			Errors:     a.errors,
 			ErrorPct:   errPct,
 			TotalChars: a.total,
@@ -622,9 +649,23 @@ func runAudit(opts auditOptions) (*Report, error) {
 	return rep, nil
 }
 
+func countsText(counts map[string]int) string {
+	if len(counts) == 0 {
+		return "not logged"
+	}
+	var parts []string
+	for name, n := range counts {
+		parts = append(parts, fmt.Sprintf("%s:%d", name, n))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ", ")
+}
+
 func renderText(w io.Writer, r *Report) {
 	window := "all-time"
-	if r.Days > 0 {
+	if r.Date != "" {
+		window = r.Date + " local"
+	} else if r.Days > 0 {
 		window = fmt.Sprintf("last %d days", r.Days)
 	}
 	fmt.Fprintf(w, "Pi usage audit (%s): %d sessions (%.2f MB), %d turns, %d compactions, $%.2f\n",
@@ -635,11 +676,11 @@ func renderText(w io.Writer, r *Report) {
 
 	if len(r.Tools) > 0 {
 		fmt.Fprintln(w, "\nTools:")
-		fmt.Fprintf(w, "  %-24s %6s %5s %6s %9s %7s %7s %7s\n",
-			"Name", "Calls", "Errs", "Err%", "TotalKB", "AvgCh", "P90Ch", "MaxCh")
+		fmt.Fprintf(w, "  %-24s %6s %7s %5s %6s %9s %7s %7s %7s\n",
+			"Name", "Calls", "Results", "Errs", "Err%", "TotalKB", "AvgCh", "P90Ch", "MaxCh")
 		for _, t := range r.Tools {
-			fmt.Fprintf(w, "  %-24s %6d %5d %5.1f%% %8.1fK %7d %7d %7d\n",
-				t.Name, t.Calls, t.Errors, t.ErrorPct, float64(t.TotalChars)/1024, t.AvgChars, t.P90Chars, t.MaxChars)
+			fmt.Fprintf(w, "  %-24s %6d %7d %5d %5.1f%% %8.1fK %7d %7d %7d\n",
+				t.Name, t.Calls, t.Results, t.Errors, t.ErrorPct, float64(t.TotalChars)/1024, t.AvgChars, t.P90Chars, t.MaxChars)
 		}
 	}
 
@@ -655,16 +696,38 @@ func renderText(w io.Writer, r *Report) {
 		r.Codemode.Calls, r.Codemode.Truncations, float64(r.Codemode.TotalChars)/1024, r.Codemode.SharePct)
 	fmt.Fprintf(w, "Edit diffs injected: %d (%.1f KB)\n", r.EditDiffsInjected, float64(r.EditDiffChars)/1024)
 
-	if r.Orchestrator.Sessions > 0 {
+	fmt.Fprintf(w, "Spend: main=$%.2f footer adjustment=$%.2f background=$%.2f subagents=$%.2f\n", r.MainCostUSD, r.FooterAdjustmentUSD, r.BackgroundCostUSD, r.SubagentCostUSD)
+	if r.Orchestrator.SelectedSessions > 0 || len(r.Orchestrator.PerSession) > 0 {
 		o := r.Orchestrator
 		fmt.Fprintf(w, "\nOrchestrator (%d sessions): planner=%d turns ($%.2f) executor=%d turns ($%.2f)\n",
 			o.Sessions, o.PlannerTurns, o.PlannerCostUSD, o.ExecutorTurns, o.ExecutorCostUSD)
-		fmt.Fprintf(w, "  Transitions: plan->exec=%d (cacheHit=%.1f%% wasted=$%.2f) exec->plan=%d (cacheHit=%.1f%% wasted=$%.2f)\n",
-			o.PlanToExec.Count, o.PlanToExec.CacheHitPct, o.PlanToExec.WastedUSD,
-			o.ExecToPlan.Count, o.ExecToPlan.CacheHitPct, o.ExecToPlan.WastedUSD)
-		fmt.Fprintf(w, "  Handoffs: execute=%d (skipReview=%d) review=%d (repairs=%d) replan=%d | autoReplan=%d fallbackReview=%d readOnlyBlocks=%d\n",
-			o.ExecuteHandoffs, o.SkipReviewHandoffs, o.ReviewHandoffs, o.ReviewRepairs, o.ReplanHandoffs,
-			o.AutoReplans, o.FallbackReviews, o.ReadOnlyBlocks)
+		fmt.Fprintf(w, "  Selected=%d planner-only=%d switches away=%d in-flight=%d user messages=%d delegated=%d\n", o.SelectedSessions, o.PlannerOnlySessions, o.SwitchesAway, o.InFlightTurns, o.UserMessages, o.DelegatedUserMessages)
+		fmt.Fprintf(w, "  Recorded: main=$%.2f background=$%.2f subagents=$%.2f total=$%.2f\n", o.MainCostUSD, o.BackgroundCostUSD, o.SubagentCostUSD, o.RecordedCostUSD)
+		fmt.Fprintf(w, "  Transitions: plan->exec=%d (cacheHit=%.1f%% cost=$%.2f) exec->plan=%d (cacheHit=%.1f%% cost=$%.2f)\n",
+			o.PlanToExec.Count, o.PlanToExec.CacheHitPct, o.PlanToExec.CostUSD,
+			o.ExecToPlan.Count, o.ExecToPlan.CacheHitPct, o.ExecToPlan.CostUSD)
+		fmt.Fprintf(w, "  Accepted: execute=%d (skipReview=%d) review=%d replan=%d | rejected=%d (%d outside selection)\n", o.ExecuteHandoffs, o.SkipReviewHandoffs, o.ReviewHandoffs, o.ReplanHandoffs, o.RejectedHandoffs, o.RejectedOutsideSelection)
+		fmt.Fprintf(w, "  Stops=%d interruptions=%d (%d inferred) autoReplan=%d fallbackReview=%d readOnlyBlocks=%d\n", o.DirectStops, o.Interruptions, o.InferredInterruptions, o.AutoReplans, o.FallbackReviews, o.ReadOnlyBlocks)
+		fmt.Fprintf(w, "  Explicit review: %d turns ($%.3f), re-executions=%d, outcomes: %s", o.ReviewTurns, o.ReviewCostUSD, o.ReviewReexecutes, countsText(o.Reviews))
+		if len(o.Reviews) > 0 {
+			fmt.Fprintf(w, ", observed repairs=%d", o.ReviewRepairs)
+		}
+		fmt.Fprintf(w, "\n  Verification: %s | final: %s | routing: %s\n", countsText(o.Verification), countsText(o.FinalVerification), countsText(o.Routing))
+		fmt.Fprintf(w, "  Ordinary tool errors: planner=%d/%d executor=%d/%d\n", o.PlannerTools.Errors, o.PlannerTools.Results, o.ExecutorTools.Errors, o.ExecutorTools.Results)
+		for _, group := range []struct {
+			label string
+			spend SpendByName
+		}{{"Virtual", o.VirtualModels}, {"Physical", o.PhysicalModels}, {"Background", o.Background}, {"Subagent", o.Subagents}} {
+			var names []string
+			for name := range group.spend {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				s := group.spend[name]
+				fmt.Fprintf(w, "  %s %s: %d ($%.2f)\n", group.label, name, s.Calls, s.CostUSD)
+			}
+		}
 		for _, warn := range o.Warnings {
 			fmt.Fprintf(w, "  WARNING: %s\n", warn)
 		}
@@ -701,7 +764,8 @@ func main() {
 	defaultDir := filepath.Join(home, ".pi", "agent", "sessions")
 
 	sessionsDir := flag.String("sessions-dir", defaultDir, "Directory containing Pi session JSONL logs")
-	days := flag.Int("days", 30, "Lookback window in days (<=0 for all sessions)")
+	days := flag.Int("days", 30, "Lookback window in days by session mtime (<=0 for all sessions)")
+	date := flag.String("date", "", "Local event date YYYY-MM-DD (overrides --days)")
 	top := flag.Int("top", 10, "Number of largest tool outputs to list")
 	piRsBin := flag.String("pi-rs-bin", "pi-rs", "pi-rs binary for rewrite-coverage probing (empty to disable)")
 	sessionSub := flag.String("session", "", "Filter session JSONL filename by substring")
@@ -712,75 +776,11 @@ func main() {
 	asJSON := flag.Bool("json", false, "Emit JSON report")
 	flag.Parse()
 
-	if *toolErrors {
-		type toolErrEntry struct {
-			Tool    string `json:"tool"`
-			Snippet string `json:"snippet"`
-		}
-		var matches []toolErrEntry
-		counts := map[string]int{}
-		_ = filepath.WalkDir(*sessionsDir, func(p string, d os.DirEntry, walkErr error) error {
-			if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
-				return nil
-			}
-			if *sessionSub != "" && !strings.Contains(d.Name(), *sessionSub) {
-				return nil
-			}
-			raw, rErr := os.ReadFile(p)
-			if rErr != nil {
-				return nil
-			}
-			for _, line := range strings.Split(string(raw), "\n") {
-				if !strings.Contains(line, `"isError":true`) {
-					continue
-				}
-				var rec struct {
-					Message struct {
-						ToolName string `json:"toolName"`
-						IsError  bool   `json:"isError"`
-						Content  []struct {
-							Type string `json:"type"`
-							Text string `json:"text"`
-						} `json:"content"`
-					} `json:"message"`
-				}
-				if json.Unmarshal([]byte(line), &rec) != nil || !rec.Message.IsError {
-					continue
-				}
-				tool := rec.Message.ToolName
-				if tool == "" {
-					tool = "unknown"
-				}
-				counts[tool]++
-				snip := ""
-				for _, c := range rec.Message.Content {
-					if c.Type == "text" && c.Text != "" {
-						snip = strings.Join(strings.Fields(c.Text), " ")
-						if len(snip) > 180 {
-							snip = snip[:180]
-						}
-						break
-					}
-				}
-				matches = append(matches, toolErrEntry{Tool: tool, Snippet: snip})
-			}
-			return nil
-		})
-		if *asJSON {
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"counts": counts, "errors": matches})
-			return
-		}
-		for k, v := range counts {
-			fmt.Printf("%s: %d\n", k, v)
-		}
-		for i, e := range matches {
-			fmt.Printf("%d. [%s] %s\n", i+1, e.Tool, e.Snippet)
-		}
-		return
-	}
-
 	rep, err := runAudit(auditOptions{
 		SessionsDir:              *sessionsDir,
+		Session:                  *sessionSub,
+		Date:                     *date,
+		ToolErrors:               *toolErrors,
 		Days:                     *days,
 		Top:                      *top,
 		PiRsBin:                  *piRsBin,
@@ -790,6 +790,24 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
 		os.Exit(1)
+	}
+	if *toolErrors {
+		if *asJSON {
+			if err := json.NewEncoder(os.Stdout).Encode(rep.ToolErrors); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+		for _, t := range rep.Tools {
+			if t.Errors > 0 {
+				fmt.Printf("%s: %d\n", t.Name, t.Errors)
+			}
+		}
+		for i, e := range rep.ToolErrors.Errors {
+			fmt.Printf("%d. [%s] %s:%d %s\n", i+1, e.Tool, e.Session, e.Line, e.Snippet)
+		}
+		return
 	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)

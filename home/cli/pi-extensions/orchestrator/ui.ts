@@ -166,7 +166,7 @@ export function buildBriefLines(details: HandoffToolDetails, width: number, them
 		}
 		if (details.skipReview) {
 			lines.push(sectionRule("Review", width, theme));
-			pushWrapped(lines, "Skipped (trivial mechanical change; Executor replies directly).", width);
+			pushWrapped(lines, "Conditional: Executor may settle directly only with passing verification evidence.", width);
 		}
 		return lines;
 	}

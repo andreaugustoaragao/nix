@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, SessionBoundaryDraft, ToolAnnotations } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import { AUDIT, deployment, Evidence, shadow, validCheck } from "./evidence.ts";
 import { branchData, defaults, overrides, PAIR_ENTRY, shortModelLabel, target, type Role } from "./pair.ts";
 import {
 	classifyFailure,
@@ -8,6 +9,7 @@ import {
 	STATIC_PROTOCOL,
 	transitionNote,
 	validateHandoffInput,
+	type HandoffPayload,
 	type Phase,
 } from "./protocol.ts";
 import {
@@ -41,7 +43,7 @@ const HandoffSchema = Type.Object({
 		Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Concrete execution steps (execute)." }),
 	),
 	verification: Type.Optional(
-		Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Verification checks to run (execute)." }),
+		Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Mandatory pre-deploy checks: 'bash: <exact standalone test command>', 'read: <path>', or 'runtime: <isolated test command> => <exact success line>'. No prose, chains or install steps." }),
 	),
 	replanTriggers: Type.Optional(
 		Type.Array(Type.String({ minLength: 1 }), { description: "Optional conditions that should trigger replan (execute)." }),
@@ -74,7 +76,15 @@ interface Run {
 	recoveredThisTurn: boolean;
 	failedCalls: Set<string>;
 	seenResultIds: Set<string>;
-	pendingTransition?: { phase: Phase; skipReview: boolean };
+	pendingTransition?: { phase: Phase; skipReview: boolean; brief?: Extract<HandoffPayload, { action: "execute" }> };
+	evidence?: Evidence;
+	contextTokens: number;
+	directEdits: number;
+	entryPending: boolean;
+	repairPending?: boolean;
+	reviewRetried: boolean;
+	batchSize: number;
+	inFlight: Map<string, { name: string; args: Record<string, unknown>; revision: number }>;
 }
 
 function createRun(locked = false): Run {
@@ -90,6 +100,12 @@ function createRun(locked = false): Run {
 		recoveredThisTurn: false,
 		failedCalls: new Set(),
 		seenResultIds: new Set(),
+		contextTokens: 0,
+		directEdits: 0,
+		entryPending: false,
+		reviewRetried: false,
+		batchSize: 0,
+		inFlight: new Map(),
 	};
 }
 
@@ -114,6 +130,10 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	let run: Run | undefined;
 	let deferred = false;
 	let lastStatus: string | undefined;
+	let lastEntry: { model: string; hit: number; timestamp: number } | undefined;
+	const recentHit = (ctx: ExtensionContext) => lastEntry && Date.now() - lastEntry.timestamp < 300_000 &&
+		lastEntry.model === (overrides(ctx).executor ?? base.executor) ? lastEntry.hit : null;
+	const reviewEvent = (e: Evidence) => ({ kind: "review", status: e.reviewed ? "substantive" : "insufficient", repair: false });
 
 	const isSelected = (ctx: ExtensionContext) => ctx.model?.provider === PROVIDER && ctx.model.id === MODEL;
 	const isActive = (ctx: ExtensionContext) => isSelected(ctx) && !deferred;
@@ -221,6 +241,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				// while preserving `needsReview` for any mutations already executed.
 				run.reviews = 0;
 				run.handoffs = 0;
+				run.repairs = 0;
 				run.phase = "plan";
 				run.skipReview = false;
 				run.failures = 0;
@@ -303,11 +324,19 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || (run.reviews > 0 && run.repairs >= 1)) {
 					return rejectedHandoff("execute", "Orchestrator handoff budget exhausted; summarize results for the user.");
 				}
+				if (!payload.verification.every(validCheck)) {
+					return rejectedHandoff("execute", "Use exact checks: 'bash: go test ./...', 'read: path', or 'runtime: ./isolated-test => FRAME_OK'. No prose, pipelines, chained commands or deployment steps.");
+				}
+				if (run.phase === "review" && !run.evidence?.reviewed) {
+					return rejectedHandoff("execute", "Inspect a changed file, patch hunks, or independently run a declared check before requesting repair. Status/stat alone is not review.");
+				}
 				if (run.reviews > 0) run.repairs++;
 				run.handoffs++;
-				run.pendingTransition = { phase: "execute", skipReview: Boolean(payload.skipReview) };
+				const runtime = payload.verification.some(check => /^runtime[:\s]/.test(check));
+				const skipReview = !runtime && Boolean(payload.skipReview) && (!run.needsReview || run.phase === "review");
+				run.pendingTransition = { phase: "execute", skipReview, brief: payload };
 				return {
-					content: [{ type: "text", text: transitionNote("execute", { skipReview: payload.skipReview }) }],
+					content: [{ type: "text", text: transitionNote("execute", { skipReview }) }],
 					details: {
 						action: "execute",
 						accepted: true,
@@ -315,7 +344,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 						steps: payload.steps,
 						verification: payload.verification,
 						replanTriggers: payload.replanTriggers,
-						...(payload.skipReview ? { skipReview: true } : {}),
+						skipReview,
 					},
 				};
 			}
@@ -346,7 +375,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			run.pendingTransition = { phase: "review", skipReview: false };
 			const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || locked;
 			return {
-				content: [{ type: "text", text: transitionNote("review", { finalReview }) }],
+				content: [{ type: "text", text: transitionNote("review", { finalReview }) + (run.evidence?.gaps ? ` Outstanding: ${run.evidence.gaps}.` : "") }],
 				details: {
 					action: "review",
 					accepted: true,
@@ -373,9 +402,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	pi.on("message_start", (event, ctx) => {
 		// Mid-run user steering/follow-ups skip `before_agent_start`; flip back to Planner immediately.
 		if (!isActive(ctx) || !run || event.message.role !== "user") return;
+		if (run.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
+		if (run.phase === "review" && !run.evidence?.reviewed) run.needsReview = true;
 		run.phase = "plan";
 		run.skipReview = false;
 		run.pendingTransition = undefined;
+		run.entryPending = false;
 		run.failures = 0;
 		run.recoveredThisTurn = false;
 		run.failedCalls.clear();
@@ -386,9 +418,21 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (!isActive(ctx)) return;
 		const phase = run?.phase ?? "plan";
 		const locked = isPlanMode(ctx);
+		const args = (event.input ?? {}) as Record<string, unknown>;
+		if (run && !locked && phase !== "review" && deployment(event.toolName, args)) {
+			run.evidence ??= new Evidence(ctx.cwd);
+			if (run.batchSize > 1 || event.parentToolCallId) {
+				run.evidence.blocked(event.toolName, args);
+				return { block: true, reason: "Run deployment alone, outside codemode, after verification completes." };
+			}
+		}
+		if (run && event.toolName !== HANDOFF_TOOL) {
+			run.inFlight.set(event.toolCallId, { name: event.toolName, args, revision: run.evidence?.revision ?? 0 });
+			const reason = !locked && phase !== "review" && run.evidence?.guard(event.toolName, args);
+			if (reason) return { block: true, reason };
+		}
 		if (!locked && phase !== "review") return;
 
-		const args = (event.input ?? {}) as Record<string, unknown>;
 		if (readOnly(event.toolName, args, lookupAnnotations(event.toolName))) return;
 
 		if (locked) {
@@ -404,19 +448,26 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	});
 
 	pi.on("tool_result", (event, ctx) => {
-		if (!isActive(ctx) || run?.phase !== "execute") return;
-		if (event.toolName === HANDOFF_TOOL) return;
-		run.seenResultIds.add(event.toolCallId);
-
+		if (!isActive(ctx) || !run || event.toolName === HANDOFF_TOOL) return;
+		const started = run.inFlight.get(event.toolCallId)?.revision;
+		run.inFlight.delete(event.toolCallId);
 		const args = (event.input ?? {}) as Record<string, unknown>;
-		const annotations = lookupAnnotations(event.toolName);
-		const mutating = event.toolName !== "codemode" && !readOnly(event.toolName, args, annotations);
-		const fileEditOnly = event.toolName === "edit" || event.toolName === "write" || event.toolName === "ast_edit";
+		const mutating = !readOnly(event.toolName, args, lookupAnnotations(event.toolName));
+		const failure = classifyFailure(event.toolName, args, event.isError, event.structuredContent, event.content);
+		if (run.phase === "plan" && !event.isError && ["write", "edit", "ast_edit"].includes(event.toolName)) run.directEdits++;
+		if (mutating && /home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(String(args.path ?? args.command ?? ""))) {
+			run.evidence ??= new Evidence(ctx.cwd);
+		}
+		const output = run.evidence ? event.content.map(b => b.type === "text" ? b.text : "").join("\n") : "";
+		const truncated = Boolean((event.details as { truncation?: unknown } | undefined)?.truncation);
+		const edited = run.evidence?.observe(event.toolName, args, failure === "none", mutating, run.phase === "review", output, started, truncated);
+		if (run.phase !== "execute") return;
+		if (edited && run.repairPending !== undefined) run.repairPending = true;
+		run.seenResultIds.add(event.toolCallId);
 
 		// Multi-step commands can mutate state even when exiting non-zero; review conservatively unless skipReview was chosen.
 		if (mutating && !run.skipReview) run.needsReview = true;
 
-		const failure = classifyFailure(event.toolName, args, event.isError, event.structuredContent, event.content);
 		if (failure === "real") {
 			// Count distinct failing calls without double-counting a codemode wrapper propagating a child error.
 			const childAlreadyRecorded = [...run.failedCalls].some((id) => id.startsWith(`${event.toolCallId}/`));
@@ -430,11 +481,33 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	});
 
 	pi.on("tool_execution_end", (event, ctx) => {
-		if (!isActive(ctx) || run?.phase !== "execute") return;
-		if (event.toolName === HANDOFF_TOOL) return;
-		if (!run.seenResultIds.has(event.toolCallId) && event.isError) {
+		if (!isActive(ctx) || !run || event.toolName === HANDOFF_TOOL) return;
+		const pending = run.inFlight.get(event.toolCallId);
+		if (pending && event.isError) run.evidence?.blocked(pending.name, pending.args);
+		run.inFlight.delete(event.toolCallId);
+		if (run.phase === "execute" && !run.seenResultIds.has(event.toolCallId) && event.isError) {
 			run.failedCalls.add(event.toolCallId);
 		}
+	});
+
+	// Replace the finalized answer, not just the HUD: neither a free-text success
+	// claim nor checksRun can authorize settlement. Never alter tool calls or errors.
+	pi.on("message_end", (event, ctx) => {
+		const msg = event.message;
+		if (!isActive(ctx) || !run || msg.role !== "assistant") return;
+		run.batchSize = msg.content.filter(b => b.type === "toolCall").length;
+		const tokens = msg.usage.input + msg.usage.cacheRead + msg.usage.cacheWrite;
+		run.contextTokens = tokens + msg.usage.output;
+		if (run.entryPending && tokens && msg.stopReason !== "error") {
+			lastEntry = { model: overrides(ctx).executor ?? base.executor, hit: 100 * msg.usage.cacheRead / tokens, timestamp: Date.now() };
+			run.entryPending = false;
+		}
+		const e = run.evidence;
+		if (!e || msg.stopReason !== "stop" || msg.content.some(b => b.type === "toolCall")) return;
+		const reason = e.gaps || (run.phase === "review" && !e.reviewed ? "no substantive review evidence" :
+			run.phase !== "review" && run.needsReview ? "Planner review pending" : "");
+		if (!reason) return;
+		return { message: { ...msg, content: [{ type: "text" as const, text: `Orchestrator: not verified — ${reason}.` }] } };
 	});
 
 	const fallbackTransition = (
@@ -476,7 +549,20 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		}
 
 		if (run.pendingTransition) {
-			run.phase = run.pendingTransition.phase;
+			const { brief, phase } = run.pendingTransition;
+			if (brief) {
+				if (run.phase === "review") run.repairPending = false;
+				run.evidence ??= new Evidence(ctx.cwd);
+				run.evidence.add(brief);
+				run.evidence.reviewed = false;
+				run.entryPending = true;
+				run.needsReview = !run.pendingTransition.skipReview;
+				pi.appendEntry(AUDIT, shadow(run.contextTokens, recentHit(ctx), brief));
+			} else if (run.evidence) {
+				pi.appendEntry(AUDIT, run.evidence.audit(false));
+				if (phase === "review") run.evidence.reviewed = false;
+			}
+			run.phase = phase;
 			run.skipReview = run.pendingTransition.skipReview;
 			run.pendingTransition = undefined;
 			run.failures = 0;
@@ -485,10 +571,6 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			run.seenResultIds.clear();
 			syncStatus(ctx);
 			return;
-		}
-
-		if (run.phase === "review" && event.context.pendingMessages.length === 0) {
-			run.needsReview = false;
 		}
 
 		if (run.failedCalls.size > 0) {
@@ -504,6 +586,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		run.locked = locked;
 
 		if (run.phase === "execute" && run.failures >= FAILURE_THRESHOLD && event.context.pendingMessages.length === 0) {
+			if (run.evidence) pi.appendEntry(AUDIT, run.evidence.audit(false));
 			return fallbackTransition(
 				run,
 				"plan",
@@ -516,15 +599,24 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	});
 
 	pi.on("agent_before_settle", (event, ctx) => {
-		if (
-			!isActive(ctx) ||
-			!run?.needsReview ||
-			event.outcome !== "completed" ||
-			event.context.pendingMessages.length > 0 ||
-			run.reviews >= MAX_REVIEWS
-		) {
-			return;
+		if (!isActive(ctx) || !run || event.outcome !== "completed" || event.context.pendingMessages.length || event.continue) return;
+		const e = run.evidence;
+		if (!run.handoffs && !run.reviews) pi.appendEntry(AUDIT, shadow(run.contextTokens, recentHit(ctx), undefined, run.directEdits));
+		if (!e) return;
+		const reviewing = run.phase === "review";
+		const retry = reviewing && !e.reviewed && !run.reviewRetried;
+		const fallback = !reviewing && (run.needsReview || e.status !== "passed");
+		const again = (retry || fallback) && run.reviews < MAX_REVIEWS;
+		if (run.repairPending !== undefined && (e.status === "passed" || !again)) {
+			pi.appendEntry(AUDIT, { kind: "review", status: "substantive", repair: run.repairPending && e.status === "passed" });
+			run.repairPending = undefined;
 		}
+		if (reviewing && !again) pi.appendEntry(AUDIT, reviewEvent(e));
+		const outcome = e.audit(!again);
+		if (reviewing && !e.reviewed && outcome.status === "passed") outcome.status = "missing";
+		pi.appendEntry(AUDIT, outcome);
+		if (!again) return;
+		if (retry) run.reviewRetried = true;
 		run.reviews++;
 		run.needsReview = false;
 		const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || isPlanMode(ctx);
@@ -532,13 +624,16 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			run,
 			"review",
 			event.entries,
-			transitionNote("review", { finalReview, fallbackReview: true }),
+			transitionNote("review", { finalReview, fallbackReview: true }) +
+				(e.gaps ? ` Outstanding checks: ${e.gaps}.` : "") +
+				(retry ? " Status alone is insufficient. Inspect changed code or independently verify a check now." : ""),
 			{ kind: "fallback-review", finalReview },
 			ctx,
 		);
 	});
 
-	pi.on("agent_settled", (_e, ctx) => {
+	pi.on("agent_settled", (event, ctx) => {
+		if (event.aborted && run?.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
 		reset(ctx);
 		syncHandoffTool(ctx);
 	});
@@ -565,10 +660,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		}
 	});
 	pi.on("session_start", (_e, ctx) => {
+		lastEntry = undefined;
 		reset(ctx);
 		syncHandoffTool(ctx);
 	});
 	pi.on("session_tree", (_e, ctx) => {
+		lastEntry = undefined;
 		reset(ctx);
 		syncHandoffTool(ctx);
 	});
@@ -589,6 +686,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			syncHandoffTool(ctx);
 			return;
 		}
+		if (run?.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
+		lastEntry = undefined;
 		reset(ctx);
 		if (ctx.isIdle()) syncHandoffTool(ctx);
 	});
