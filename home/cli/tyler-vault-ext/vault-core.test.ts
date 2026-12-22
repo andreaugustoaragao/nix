@@ -568,8 +568,8 @@ esac
 	const origin = "https://accounts.example.test";
 	const status = { profile: "automation-work", exists: true, locked: false, screen_locked: false };
 	const rows = [
-		{ alias: "Work Google", origins: [origin], fields: ["username", "password", "totp"], duplicate: false, ignored: false },
-		{ alias: "Existing Google", origins: [origin], fields: ["username", "password"], duplicate: true, ignored: false },
+		{ alias: "Work Google", username: "work@example.test", origins: [origin], fields: ["username", "password", "totp", "passkey_rp_id", "passkey_credential_id", "passkey_private_key", "passkey_user_handle"], duplicate: false, ignored: false },
+		{ alias: "Existing Google", username: "existing@example.test", origins: [origin], fields: ["username", "password"], duplicate: true, ignored: false },
 		{ unsupported: true },
 	];
 	const env = {
@@ -600,6 +600,7 @@ esac
 	const cancelled = await runLoginWorkflow("import", { origin }, {
 		select: async (spec) => {
 			assert.equal(spec.options.length, 4); // 2 supported rows + Sync + Cancel (unsupported excluded)
+			assert.match(spec.options[0]!.label, /Work Google \(work@example\.test\) \[passkey, password, totp\]/);
 			return "cancel";
 		},
 		form: async () => ({ password: "everyday-master-secret" }),
@@ -625,9 +626,9 @@ esac
 	}, opts);
 	assert.equal(imported.ok, true);
 	assert.equal(imported.details.status, "imported");
-	assert.doesNotMatch(JSON.stringify(imported), /everyday-master-secret|Work Google|Existing Google|tok-123/);
+	assert.doesNotMatch(JSON.stringify(imported), /everyday-master-secret|Work Google|Existing Google|work@example|existing@example|tok-123/);
 	assert.deepEqual(JSON.parse(readFileSync(previewLog, "utf8")), {
-		format: "backend", paired: true, origin, password: "everyday-master-secret", sync: true,
+		format: "backend", paired: true, include_account: true, origin, password: "everyday-master-secret", sync: true,
 	});
 	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
 		preview: "tok-123", selected: [{ row: 1, alias: "Work Google Copy" }],
@@ -643,7 +644,7 @@ esac
 	}, opts);
 	assert.equal(byQuery.ok, true);
 	assert.deepEqual(JSON.parse(readFileSync(previewLog, "utf8")), {
-		format: "backend", paired: true, query: "google", password: "", sync: false,
+		format: "backend", paired: true, include_account: true, query: "google", password: "", sync: false,
 	});
 	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
 		preview: "tok-123", selected: [{ row: 0 }],

@@ -664,10 +664,18 @@ export async function importFromEverydayVault(
 	const fetchPreview = (sync: boolean) => runVaultCtlCall("import_preview", {
 		format: "backend",
 		paired: true,
+		include_account: true,
 		...(origin !== undefined ? { origin } : { query: query ?? "" }),
 		password,
 		sync,
 	}, opts);
+	const formatFactors = (fields: string[]): string => {
+		const badges: string[] = [];
+		if (fields.includes("passkey_credential_id")) badges.push("passkey");
+		if (fields.includes("password")) badges.push("password");
+		if (fields.includes("totp")) badges.push("totp");
+		return badges.length ? badges.join(", ") : fields.join(", ");
+	};
 	let synced = false;
 	while (true) {
 		const previewRes = await fetchPreview(synced);
@@ -686,6 +694,7 @@ export async function importFromEverydayVault(
 				unsupported: row?.unsupported === true,
 				duplicate: row?.duplicate === true,
 				alias: typeof row?.alias === "string" ? row.alias : "",
+				username: typeof row?.username === "string" ? row.username : "",
 				origins: Array.isArray(row?.origins) ? row.origins.filter((o): o is string => typeof o === "string") : [],
 				fields: Array.isArray(row?.fields) ? row.fields.filter((f): f is string => typeof f === "string") : [],
 			}))
@@ -713,10 +722,14 @@ export async function importFromEverydayVault(
 			title: `Import into ${profile}`,
 			prompt: `Select a login to copy from ${everydayName} everyday Vault (standard agents in ${profile} can use it for blind login):`,
 			options: [
-				...candidates.map((r) => ({
-					value: String(r.index),
-					label: `${r.alias} · ${r.fields.join(", ")} · ${r.origins.join(", ")}${r.duplicate ? " (duplicate)" : ""}`,
-				})),
+				...candidates.map((r) => {
+					const acct = r.username && r.username !== r.alias ? ` (${r.username})` : "";
+					const siteSuffix = origin === undefined ? ` · ${r.origins.join(", ")}` : "";
+					return {
+						value: String(r.index),
+						label: `${r.alias}${acct} [${formatFactors(r.fields)}]${siteSuffix}${r.duplicate ? " [dup]" : ""}`,
+					};
+				}),
 				...(!synced ? [{ value: "sync", label: "↻ Sync latest from everyday Vault & refresh" }] : []),
 				{ value: "cancel", label: "Cancel" },
 			],
