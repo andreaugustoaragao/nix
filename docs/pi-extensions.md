@@ -40,7 +40,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 - `PI_WEB_SEARCH_CACHE`, `PI_WEB_SEARCH_CACHE_DIR` — control `web_search` disk TTL caching (default `~/.pi/agent/webcache/search`, 30m TTL or 5m for `recency=day`; set `PI_WEB_SEARCH_CACHE=0` to disable).
 - `PI_LSP_AUTO_DIAGNOSTICS=0` — disable automatic LSP error diagnostics appended to `edit`/`write` results by `lsp.ts` (reports only newly introduced errors via multiset baseline diffing for already-open files, and suppresses Nix-store `TS2307`/`TS2503`/`TS2580`/`TS2591`/`TS7006` cascades when local `node_modules/` is absent).
 - `PI_EDIT_MODE` — override `smart-edit.ts` edit mode: `auto` (default), `hashline` (always emit `LINE+HASH|TEXT` anchors on `read` and steer `edit` to `lines[]`), or `replace` (disable hashline `read` anchoring; `lines[]` still works if passed explicitly).
-- `PI_HASHLINE_MODELS` — case-insensitive regex of model IDs that activate hashline mode under `PI_EDIT_MODE=auto` (default: `hydrogen|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local`).
+- `PI_HASHLINE_MODELS` — case-insensitive regex of model IDs that activate hashline mode under `PI_EDIT_MODE=auto` (default: `hydrogen|helium|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local`).
 - `PI_EDIT_STRICT_STALENESS=1` — reject `edit` immediately when a previously read/edited file changed externally on disk (default `0`: non-blocking unless matching fails, in which case the mismatch error is annotated with an external-change notice).
 
 ## Deferred & Interactive Tools

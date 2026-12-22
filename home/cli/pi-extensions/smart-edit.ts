@@ -42,7 +42,8 @@ export type MatchTier =
 
 export type EditMode = "hashline" | "replace";
 
-export const DEFAULT_HASHLINE_MODELS_PATTERN = /hydrogen|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local/i;
+export const DEFAULT_HASHLINE_MODELS_PATTERN =
+	/hydrogen|helium|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local/i;
 
 export function resolveEditMode(modelId: string | undefined, env: Record<string, string | undefined> = process.env): EditMode {
 	const raw = env.PI_EDIT_MODE?.trim().toLowerCase();
@@ -1125,7 +1126,7 @@ export interface SmartEditOptions {
 }
 
 const HASHLINE_GUIDELINE =
-	"read output includes LINE+HASH|TEXT anchors for this model; prefer edit with lines: [{ op, start, end?, content? }] referencing those anchors directly (no need to reproduce oldText).";
+	"read output includes LINE+HASH|TEXT anchors for this model; prefer edit with lines: [{ op, start, end?, content? }] referencing those anchors directly (batch disjoint ops in one lines[] call, or use edits[] with replaceAll: true for bulk renames).";
 
 export function createSmartEditToolDefinition(
 	operations: EditOperations = DEFAULT_OPERATIONS,

@@ -495,6 +495,7 @@ test("createSmartEditToolDefinition supports hashline lines[] preserving BOM and
 
 test("resolveEditMode routes models adaptively and honors env overrides", () => {
 	assert.equal(resolveEditMode("gemini-4-hydrogen", {}), "hashline");
+	assert.equal(resolveEditMode("gemini-helium", {}), "hashline");
 	assert.equal(resolveEditMode("qwen4-35b-a3b-local", {}), "hashline");
 	assert.equal(resolveEditMode("bonsai-2-27b-local", {}), "hashline");
 	assert.equal(resolveEditMode("gemini-4-neon", {}), "replace");
