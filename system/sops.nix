@@ -250,6 +250,15 @@
         group = "root";
         mode = "0400";
       };
+      # ACME — Cloudflare API token for DNS-01 certificate issuance (fulcrum.faragao.net).
+      # File contents: CLOUDFLARE_DNS_API_TOKEN=<token>
+      "acme_cloudflare_env" = {
+        sopsFile = ../secrets/prl-dev-vm.yaml;
+        owner = "acme";
+        group = "acme";
+        mode = "0400";
+        restartUnits = [ "acme-fulcrum.faragao.net.service" ];
+      };
     }
     // lib.optionalAttrs (isServer && hostName != "tala") {
       # ACME — Cloudflare API token for DNS-01 challenge.

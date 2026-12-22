@@ -377,8 +377,9 @@ in
     + lib.optionalString (hostName == "prl-dev-vm") ''
       # SSH to this VM is only used by its Parallels Mac host.
       iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 22 -j nixos-fw-accept
-      # Allow iPad WireGuard peer (192.168.60.4) to reach private Fulcrum HTTPS gateway (:3443).
-      iptables -w -A nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p tcp --dport 3443 -j nixos-fw-accept
+      # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach private Fulcrum HTTPS gateway (:443).
+      iptables -w -A nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p tcp --dport 443 -j nixos-fw-accept
+      iptables -w -A nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p tcp --dport 443 -j nixos-fw-accept
     '';
   };
 
@@ -418,41 +419,81 @@ in
     }
   ];
 
+  security.acme = lib.mkIf (hostName == "prl-dev-vm") {
+    acceptTerms = true;
+    defaults = {
+      email = "adm@faragao.net";
+      dnsProvider = "cloudflare";
+      dnsResolver = "1.1.1.1";
+    };
+    certs."fulcrum.faragao.net" = {
+      environmentFile = config.sops.secrets.acme_cloudflare_env.path;
+      group = config.services.nginx.group;
+    };
+  };
+
   services.nginx = lib.mkIf (hostName == "prl-dev-vm") {
     enable = true;
-    virtualHosts."192.168.60.3" = {
+    clientMaxBodySize = "50m";
+    virtualHosts."fulcrum.faragao.net" = {
+      onlySSL = true;
+      useACMEHost = "fulcrum.faragao.net";
       listen = [
         {
           addr = "192.168.60.3";
-          port = 3443;
+          port = 443;
           ssl = true;
         }
       ];
-      sslCertificate = "/home/aragao/.local/share/fulcrum/certs/localhost.pem";
-      sslCertificateKey = "/home/aragao/.local/share/fulcrum/certs/localhost-key.pem";
       locations."/" = {
         proxyPass = "https://127.0.0.1:3100";
         proxyWebsockets = true;
         extraConfig = ''
           proxy_ssl_verify off;
-          include /run/fulcrum-ipad-auth.conf;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_buffering off;
+          proxy_read_timeout 3600s;
+          include /run/fulcrum-vpn-auth/auth.conf;
         '';
       };
     };
   };
 
+  systemd.services.fulcrum-vpn-auth-conf = lib.mkIf (hostName == "prl-dev-vm") {
+    description = "Generate nginx Bearer auth include for Fulcrum VPN gateway";
+    after = [ "local-fs.target" ];
+    before = [ "nginx.service" ];
+    wantedBy = [ "nginx.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "fulcrum-vpn-auth-conf" ''
+        set -euo pipefail
+        install -d -o root -g nginx -m 0750 /run/fulcrum-vpn-auth
+        key_file="/home/aragao/.local/share/fulcrum-v2/app/access.key"
+        tmp_file="/run/fulcrum-vpn-auth/auth.conf.tmp"
+        if [ -r "$key_file" ]; then
+          token="$(tr -d '\r\n' < "$key_file")"
+          printf 'proxy_set_header Authorization "Bearer %s";\n' "$token" > "$tmp_file"
+        else
+          : > "$tmp_file"
+        fi
+        chown root:nginx "$tmp_file"
+        chmod 0640 "$tmp_file"
+        mv "$tmp_file" /run/fulcrum-vpn-auth/auth.conf
+      '';
+    };
+  };
+
   systemd.services.nginx = lib.mkIf (hostName == "prl-dev-vm") {
-    serviceConfig.ExecStartPre = pkgs.writeShellScript "fulcrum-ipad-auth-conf" ''
-      set -euo pipefail
-      key_file="/home/aragao/.local/share/fulcrum/access.key"
-      if [ -r "$key_file" ]; then
-        token="$(tr -d '\r\n' < "$key_file")"
-        printf 'proxy_set_header Authorization "Bearer %s";\n' "$token" > /run/fulcrum-ipad-auth.conf
-      else
-        : > /run/fulcrum-ipad-auth.conf
-      fi
-      chown nginx:nginx /run/fulcrum-ipad-auth.conf
-      chmod 0600 /run/fulcrum-ipad-auth.conf
-    '';
+    after = [
+      "wireguard-wg0.service"
+      "fulcrum-vpn-auth-conf.service"
+    ];
+    wants = [ "wireguard-wg0.service" ];
+    requires = [ "fulcrum-vpn-auth-conf.service" ];
   };
 }
