@@ -149,7 +149,14 @@ render = function()
     local isRecording = type(state) == "table" and state.status == "recording"
     local canStart = type(state) == "table" and state.canStartRecording == true
     local targetDir = effectiveTargetDir()
-    local targetName = targetDir and recording.formatShortTimestamp(baseName(targetDir)) or nil
+    local targetStartedAt = nil
+    for _, call in ipairs(recentCalls) do
+        if call.dir == targetDir then targetStartedAt = call.startedAt; break end
+    end
+    if not targetStartedAt and type(state) == "table" and state.outputDir == targetDir then
+        targetStartedAt = state.startedAt
+    end
+    local targetName = targetDir and recording.formatShortTimestamp(baseName(targetDir), targetStartedAt) or nil
 
     local headerRight = {
         ui.button({
@@ -281,7 +288,7 @@ render = function()
             }),
         }
         for _, job in ipairs(backgroundJobs) do
-            local labelText = recording.formatShortTimestamp(job.name) .. " · " .. job.stageLabel
+            local labelText = recording.formatShortTimestamp(job.name, job.startedAt) .. " · " .. job.stageLabel
             if job.elapsedSec and job.elapsedSec >= 0 then
                 labelText ..= string.format(" (%ds)", math.floor(job.elapsedSec))
             end
@@ -302,6 +309,32 @@ render = function()
             table.insert(jobRows, ui.column({ gap = 4 }, rowChildren))
         end
         table.insert(children, ui.column({ gap = 6, padding = 8, radius = 8, fill = "surface_container" }, jobRows))
+    end
+
+    if #recentCalls > 0 then
+        local recentButtons = {
+            ui.label({
+                text = "Recent",
+                fontSize = 11,
+                fontWeight = "semibold",
+                color = "on_surface_variant",
+            }),
+        }
+        for idx, call in ipairs(recentCalls) do
+            local label = recording.formatShortTimestamp(call.name, call.startedAt)
+            if call.status == "recording" then
+                label ..= " ●"
+            elseif call.processing then
+                label ..= " ⋯"
+            end
+            table.insert(recentButtons, ui.button({
+                text = label,
+                variant = (targetDir == call.dir) and "primary" or "outline",
+                controlSize = "sm",
+                onClick = "onSelectRecent_" .. idx,
+            }))
+        end
+        table.insert(children, ui.row({ gap = 6, align = "center" }, recentButtons))
     end
 
     local parsed = recording.parseTranscriptLines(rawTranscript, filterQuery, MAX_TRANSCRIPT_LINES)
@@ -383,30 +416,10 @@ render = function()
         padding = 8,
         radius = 8,
         fill = "surface_container",
-        minHeight = 220,
-        flexGrow = 1,
+        height = 380,
         stickToBottom = autoScroll,
         scrollToBottomRev = autoScroll and scrollRev or nil,
     }, lineNodes))
-
-    if #recentCalls > 0 then
-        local recentButtons = {}
-        for idx, call in ipairs(recentCalls) do
-            local label = recording.formatShortTimestamp(call.name)
-            if call.status == "recording" then
-                label ..= " ●"
-            elseif call.processing then
-                label ..= " ⋯"
-            end
-            table.insert(recentButtons, ui.button({
-                text = label,
-                variant = (targetDir == call.dir) and "primary" or "outline",
-                controlSize = "sm",
-                onClick = "onSelectRecent_" .. idx,
-            }))
-        end
-        table.insert(children, ui.row({ gap = 6, align = "center" }, recentButtons))
-    end
 
     panel.render(ui.column({ gap = 10, padding = 12 }, children))
 end
@@ -446,6 +459,7 @@ local function refreshDirectoriesAndTranscript(forceScan)
                         local item = {
                             dir = dir,
                             name = name,
+                            startedAt = manifest.startedAt,
                             status = manifest.status,
                             processing = proc,
                             diarStatus = diar.status,
@@ -474,6 +488,7 @@ local function refreshDirectoriesAndTranscript(forceScan)
                                 slot = #backgroundJobs + 1,
                                 dir = dir,
                                 name = name,
+                                startedAt = manifest.startedAt,
                                 stageLabel = stageLabel,
                                 progress = progress,
                                 elapsedSec = elapsedSec,

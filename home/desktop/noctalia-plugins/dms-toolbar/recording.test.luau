@@ -53,8 +53,9 @@ assert(string.find(warned.tooltip, "Microphone source warning", 1, true))
 assert(type(warned.warnings) == "table" and #warned.warnings == 4)
 
 -- Helper tests: formatShortTimestamp & parseTranscriptLines
-assert(recording.formatShortTimestamp("20261222-180756") == "18:07")
-assert(recording.formatShortTimestamp("20261222-093001-transcribed") == "09:30")
+assert(recording.formatShortTimestamp("20261222-180756") == os.date("%H:%M", recording.epoch("2026-12-22T18:07:56Z")))
+assert(recording.formatShortTimestamp("20261222-093001-transcribed") == os.date("%H:%M", recording.epoch("2026-12-22T09:30:01Z")))
+assert(recording.formatShortTimestamp("custom-name", "2026-12-22T18:07:56Z") == os.date("%H:%M", recording.epoch("2026-12-22T18:07:56Z")))
 assert(recording.formatShortTimestamp("custom-name") == "custom-name")
 local parsed = recording.parseTranscriptLines(
     "[00:01] Speaker 1: Hello world\n\nYou: Hi there\nPlain line\n",

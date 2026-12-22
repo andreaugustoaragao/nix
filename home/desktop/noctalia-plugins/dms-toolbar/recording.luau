@@ -37,7 +37,17 @@ end
 M.epoch = epoch
 M.elapsed = elapsed
 
-function M.formatShortTimestamp(name)
+function M.formatShortTimestamp(name, startedAt)
+    local ts = epoch(startedAt)
+    if not ts and type(name) == "string" then
+        local y, mo, d, h, mi, s = string.match(name, "^(%d%d%d%d)(%d%d)(%d%d)%-(%d%d)(%d%d)(%d%d)")
+        if y then
+            ts = epoch(string.format("%s-%s-%sT%s:%s:%sZ", y, mo, d, h, mi, s))
+        end
+    end
+    if ts and type(os) == "table" and type(os.date) == "function" then
+        return os.date("%H:%M", ts)
+    end
     if type(name) ~= "string" then return tostring(name or "") end
     local hour, minute = string.match(name, "^%d%d%d%d%d%d%d%d%-(%d%d)(%d%d)%d%d")
     if hour and minute then return hour .. ":" .. minute end
