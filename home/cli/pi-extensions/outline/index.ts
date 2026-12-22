@@ -117,7 +117,7 @@ export default function (pi: ExtensionAPI) {
 			const paneId = process.env.TERN_PANE?.trim();
 			if (paneId) {
 				const sessionId = ctx.sessionManager.getSessionId();
-				const key = `${paneId}|${sessionId}|${JSON.stringify(resolved.map((r) => [r.turn.userEntryId, r.turn.tools.length, r.turn.hasError, r.turn.durationMs, r.turn.tokens, r.turn.costUsd, r.summary.source, r.summary.topic, r.summary.bullets]))}`;
+				const key = `${paneId}|${sessionId}|${JSON.stringify(resolved.map((r) => [r.turn.userEntryId, r.turn.tools.length, r.turn.toolErrors.length, r.turn.hasError, r.turn.durationMs, r.turn.tokens, r.turn.costUsd, r.summary.source, r.summary.topic, r.summary.bullets]))}`;
 				if (key !== lastTernKey) {
 					lastTernKey = key;
 					try {
@@ -297,7 +297,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	const openOverlay = async (ctx: ExtensionContext | ExtensionCommandContext) => {
+	const openOverlay = async (ctx: ExtensionContext | ExtensionCommandContext, initialView: "turns" | "errors" = "turns") => {
 		if (ctx.mode !== "tui" || !ctx.hasUI) return;
 		syncFromBranch(ctx);
 
@@ -329,6 +329,7 @@ export default function (pi: ExtensionAPI) {
 							done();
 						},
 					},
+					{ initialView },
 				);
 			},
 			{
@@ -379,6 +380,10 @@ export default function (pi: ExtensionAPI) {
 			lastTernKey = "";
 		}
 	});
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (ctx.mode !== "tui" || !event.isError) return;
+		syncHostOutputs(ctx);
+	});
 	pi.on("agent_end", async (_e, ctx) => {
 		if (ctx.mode !== "tui") return;
 		syncHostOutputs(ctx);
@@ -413,6 +418,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (lower === "tui") {
 				await openOverlay(ctx);
+				return;
+			}
+			if (lower === "errors") {
+				await openOverlay(ctx, "errors");
 				return;
 			}
 			if (lower === "card" || lower === "html") {

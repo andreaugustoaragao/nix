@@ -14,6 +14,7 @@ export interface HerdrOutlineTurn {
 	topic: string;
 	bullets: string[];
 	err?: boolean;
+	toolErrs?: number;
 	tools?: number;
 	files?: number;
 	time?: string;
@@ -29,6 +30,7 @@ export interface HerdrOutlineTurn {
 export interface HerdrOutlinePayload {
 	v: 1;
 	count: number;
+	toolErrorCount?: number;
 	timing?: string;
 	dataFile?: string;
 	turns: HerdrOutlineTurn[];
@@ -67,6 +69,7 @@ export function buildHerdrOutlinePayload(
 			bullets: summary.bullets.slice(0, 4),
 		};
 		if (turn.hasError) entry.err = true;
+		if (turn.toolErrors.length > 0) entry.toolErrs = turn.toolErrors.length;
 		if (turn.tools.length > 0) entry.tools = turn.tools.length;
 		if (turn.touchedFiles.length > 0) entry.files = turn.touchedFiles.length;
 		const time = formatTime(turn.timestamp);
@@ -90,9 +93,12 @@ export function buildHerdrOutlinePayload(
 	});
 
 	const timing = summarizeSessionTiming(items, allEntries).label || undefined;
+	let toolErrorCount = 0;
+	for (const { turn } of items) toolErrorCount += turn.toolErrors?.length ?? 0;
 	let payload: HerdrOutlinePayload = {
 		v: 1,
 		count: items.length,
+		...(toolErrorCount > 0 ? { toolErrorCount } : {}),
 		...(timing ? { timing } : {}),
 		...(dataFile ? { dataFile } : {}),
 		turns,
@@ -104,7 +110,15 @@ export function buildHerdrOutlinePayload(
 		Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_HERDR_JSON_BYTES
 	) {
 		turns.shift();
-		payload = { v: 1, count: items.length, ...(timing ? { timing } : {}), ...(dataFile ? { dataFile } : {}), turns, updatedAt };
+		payload = {
+			v: 1,
+			count: items.length,
+			...(toolErrorCount > 0 ? { toolErrorCount } : {}),
+			...(timing ? { timing } : {}),
+			...(dataFile ? { dataFile } : {}),
+			turns,
+			updatedAt,
+		};
 	}
 
 	return payload;
@@ -134,9 +148,19 @@ export interface OutlineCardMeta {
 	allEntries?: readonly unknown[];
 }
 
+export interface CardToolError {
+	id: string;
+	tool: string;
+	target?: string;
+	args?: string;
+	snippet: string;
+	output: string;
+}
+
 interface OutlineCardPayload {
 	updated: string;
 	count: number;
+	toolErrorCount: number;
 	timing: string;
 	maxDurMs: number;
 	turns: Array<{
@@ -149,6 +173,7 @@ interface OutlineCardPayload {
 		files: string[];
 		tools: number;
 		err: boolean;
+		toolErrors: CardToolError[];
 		time: string;
 		durMs: number;
 		dur: string;
@@ -166,13 +191,16 @@ function toCardPayload(
 	allEntries?: readonly unknown[],
 ): OutlineCardPayload {
 	let maxDurMs = 1000;
+	let toolErrorCount = 0;
 	for (const { turn } of items) {
 		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
+		toolErrorCount += turn.toolErrors?.length ?? 0;
 	}
 	const timing = summarizeSessionTiming(items, allEntries).label;
 	return {
 		updated: formatTime(updatedAt),
 		count: items.length,
+		toolErrorCount,
 		timing,
 		maxDurMs,
 		turns: items.map(({ turn, summary }) => ({
@@ -185,6 +213,14 @@ function toCardPayload(
 			files: turn.touchedFiles,
 			tools: turn.tools.length,
 			err: turn.hasError,
+			toolErrors: (turn.toolErrors ?? []).map((e) => ({
+				id: e.toolCallId,
+				tool: e.tool,
+				target: e.target,
+				args: e.argsText,
+				snippet: e.snippet,
+				output: e.output,
+			})),
 			time: formatTime(turn.timestamp),
 			durMs: turn.durationMs ?? 0,
 			dur: turn.durationMs !== undefined ? formatDuration(turn.durationMs) : "",
@@ -224,7 +260,11 @@ export function renderOutlineHtml(
 				.map((b) => `<li>${escapeHtml(b)}</li>`)
 				.join("");
 			const badges: string[] = [];
-			if (turn.hasError) badges.push(`<span class="badge err">error</span>`);
+			if (turn.toolErrors && turn.toolErrors.length > 0) {
+				badges.push(`<span class="badge err">✗${turn.toolErrors.length} err</span>`);
+			} else if (turn.hasError) {
+				badges.push(`<span class="badge err">error</span>`);
+			}
 			if (turn.tools.length > 0) {
 				badges.push(`<span class="badge">${turn.tools.length} tool${turn.tools.length === 1 ? "" : "s"}</span>`);
 			}
@@ -246,8 +286,18 @@ export function renderOutlineHtml(
 			const imgsHtml = turn.images.length > 0
 				? `<div class="imgs">${turn.images.map((p) => `<span class="img-chip">🖼 ${escapeHtml(p.split("/").pop() || p)}</span>`).join("")}</div>`
 				: "";
+			const toolErrorsHtml = turn.toolErrors && turn.toolErrors.length > 0
+				? `<div class="section-label err-label">Tool Errors (${turn.toolErrors.length})</div>` +
+					turn.toolErrors
+						.map((e) => {
+							const head = `${e.tool}${e.target ? ` · ${e.target}` : ""}`;
+							return `<div class="tool-err"><div class="tool-err-head">✗ ${escapeHtml(head)}</div><pre class="err-pre">${escapeHtml(e.output || e.snippet)}</pre></div>`;
+						})
+						.join("")
+				: "";
+			const hasErr = turn.hasError || (turn.toolErrors && turn.toolErrors.length > 0);
 			return `${gapDivider}
-			<article class="card${turn.hasError ? " is-error" : ""}" data-id="${escapeHtml(turn.userEntryId)}" data-search="${searchText}">
+			<article class="card${hasErr ? " is-error" : ""}" data-id="${escapeHtml(turn.userEntryId)}" data-search="${searchText}" data-has-err="${hasErr ? "1" : "0"}">
 				<div class="card-head">
 					<span class="num">${turn.index}</span>
 					<h2 class="topic">${escapeHtml(summary.topic)}</h2>
@@ -260,6 +310,7 @@ export function renderOutlineHtml(
 					<summary>View prompt &amp; response</summary>
 					<div class="section-label">Prompt</div>
 					<pre>${escapeHtml(turn.userPrompt)}</pre>
+					${toolErrorsHtml}
 					${turn.assistantText ? `<div class="section-label">Response</div><pre>${escapeHtml(turn.assistantText)}</pre>` : ""}
 					${turn.touchedFiles.length > 0 ? `<div class="section-label">Files</div><div class="files">${turn.touchedFiles.map((f) => `<code>${escapeHtml(f)}</code>`).join(" ")}</div>` : ""}
 				</details>
@@ -397,6 +448,11 @@ export function renderOutlineHtml(
   .detail summary { font-size: 11px; color: var(--dim); cursor: pointer; }
   .detail summary:hover { color: var(--accent); }
   .section-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); margin: 8px 0 3px; }
+  .section-label.err-label { color: var(--err); }
+  .tool-err { margin-top: 4px; }
+  .tool-err-head { font-size: 11px; color: var(--err); font-weight: 600; margin-bottom: 2px; }
+  pre.err-pre { border-color: var(--err); color: var(--err); }
+  button.is-active { border-color: var(--err); color: var(--err); }
   pre {
     margin: 0;
     background: var(--bg);
@@ -433,6 +489,7 @@ export function renderOutlineHtml(
     </div>
     <div class="controls">
       <input id="filter" type="search" placeholder="Filter turns, bullets, tools…" />
+      <button id="errors-btn">Errors (${items.reduce((s, r) => s + (r.turn.toolErrors?.length ?? 0), 0)})</button>
       <button id="toggle">Compact</button>
       <button id="reload">Reload</button>
     </div>
@@ -442,6 +499,7 @@ export function renderOutlineHtml(
   </main>
 <script>
   const filter = document.getElementById("filter");
+  const errorsBtn = document.getElementById("errors-btn");
   const toggle = document.getElementById("toggle");
   const reload = document.getElementById("reload");
   const list = document.getElementById("list");
@@ -451,6 +509,7 @@ export function renderOutlineHtml(
   const liveLabel = document.getElementById("live-label");
   const liveUrl = ${liveUrlJson};
   let compact = false;
+  let errorsOnly = false;
   let current = ${initialPayload};
 
   function esc(s) {
@@ -460,8 +519,17 @@ export function renderOutlineHtml(
   function applyFilter() {
     const q = filter.value.trim().toLowerCase();
     for (const card of list.querySelectorAll(".card")) {
-      card.classList.toggle("hidden", Boolean(q) && !card.dataset.search.includes(q));
+      const matchText = !q || card.dataset.search.includes(q);
+      const matchErr = !errorsOnly || card.dataset.hasErr === "1";
+      card.classList.toggle("hidden", !(matchText && matchErr));
     }
+    if (errorsBtn) errorsBtn.classList.toggle("is-active", errorsOnly);
+  }
+  if (errorsBtn) {
+    errorsBtn.addEventListener("click", () => {
+      errorsOnly = !errorsOnly;
+      applyFilter();
+    });
   }
 
   function applyCompact() {
@@ -483,6 +551,7 @@ export function renderOutlineHtml(
     titleEl.textContent = "Outline (" + payload.count + " turn" + (payload.count === 1 ? "" : "s") + (payload.timing ? " · " + payload.timing : "") + ")";
     document.title = "Pi " + titleEl.textContent;
     updatedEl.textContent = payload.updated ? "updated " + payload.updated : "";
+    if (errorsBtn) errorsBtn.textContent = "Errors (" + (payload.toolErrorCount || 0) + ")";
     if (!payload.turns.length) {
       list.innerHTML = '<div class="empty">No turns yet.</div>';
       return;
@@ -503,15 +572,22 @@ export function renderOutlineHtml(
       const durBar = pct > 0 ? '<div class="dur-track"><div class="dur-fill' + (t.err ? ' is-error' : '') + '" style="width:' + pct + '%"></div></div>' : '';
       const bullets = t.bullets.length ? '<ul class="bullets">' + t.bullets.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>' : '';
       const imgsHtml = (t.imgs && t.imgs.length) ? '<div class="imgs">' + t.imgs.map((p) => '<span class="img-chip">🖼 ' + esc(p.split('/').pop() || p) + '</span>').join('') + '</div>' : '';
-      const search = esc((t.topic + ' ' + t.bullets.join(' ') + ' ' + t.prompt + ' ' + t.response).toLowerCase());
+      const toolErrs = Array.isArray(t.toolErrors) ? t.toolErrors : [];
+      const hasErr = Boolean(t.err) || toolErrs.length > 0;
+      const toolErrorsHtml = toolErrs.length
+        ? '<div class="section-label err-label">Tool Errors (' + toolErrs.length + ')</div>' +
+          toolErrs.map((e) => '<div class="tool-err"><div class="tool-err-head">✗ ' + esc(e.tool + (e.target ? ' · ' + e.target : '')) + '</div><pre class="err-pre">' + esc(e.output || e.snippet) + '</pre></div>').join('')
+        : '';
+      const search = esc((t.topic + ' ' + t.bullets.join(' ') + ' ' + t.prompt + ' ' + t.response + ' ' + toolErrs.map((e) => e.tool + ' ' + (e.target || '') + ' ' + e.snippet).join(' ')).toLowerCase());
       const openAttr = openIds.has(t.id) ? ' open' : '';
-      return gapDiv + '<article class="card' + (t.err ? ' is-error' : '') + '" data-id="' + esc(t.id) + '" data-search="' + search + '">' +
+      return gapDiv + '<article class="card' + (hasErr ? ' is-error' : '') + '" data-id="' + esc(t.id) + '" data-search="' + search + '" data-has-err="' + (hasErr ? '1' : '0') + '">' +
         '<div class="card-head"><span class="num">' + t.i + '</span><h2 class="topic">' + esc(t.topic) + '</h2><div class="badges">' + badges.join('') + '</div></div>' +
         durBar +
         bullets +
         imgsHtml +
         '<details class="detail"' + openAttr + '><summary>View prompt &amp; response</summary>' +
         '<div class="section-label">Prompt</div><pre>' + esc(t.prompt) + '</pre>' +
+        toolErrorsHtml +
         (t.response ? '<div class="section-label">Response</div><pre>' + esc(t.response) + '</pre>' : '') +
         (t.files.length ? '<div class="section-label">Files</div><div class="files">' + t.files.map((f) => '<code>' + esc(f) + '</code>').join(' ') + '</div>' : '') +
         '</details></article>';

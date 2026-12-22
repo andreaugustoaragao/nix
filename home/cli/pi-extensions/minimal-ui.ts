@@ -181,6 +181,7 @@ export function extractErrorSnippet(content: readonly { type: string; text?: str
 }
 
 export type ActionItem = {
+	id?: string;
 	tool: string;
 	category: ActionCategory;
 	target: string;
@@ -651,6 +652,7 @@ function formatResultText(result: unknown): string {
 export class ToolInspectorComponent implements Component, Focusable {
 	focused = false;
 	private query = "";
+	private errorsOnly = false;
 	private selectedIndex = 0;
 	private detailMode = false;
 	private scrollOffset = 0;
@@ -665,28 +667,44 @@ export class ToolInspectorComponent implements Component, Focusable {
 		theme: Theme,
 		getRecords: () => readonly ToolCallRecord[],
 		onClose: () => void,
-		initialQuery = "",
+		options?: string | { initialQuery?: string; errorsOnly?: boolean; initialDetailId?: string },
 	) {
 		this.tui = tui;
 		this.theme = theme;
 		this.getRecords = getRecords;
 		this.onClose = onClose;
-		this.query = initialQuery.trim();
+		if (typeof options === "string") {
+			this.query = options.trim();
+		} else if (options) {
+			this.query = (options.initialQuery ?? "").trim();
+			this.errorsOnly = !!options.errorsOnly;
+			if (options.initialDetailId) {
+				const list = this.filteredRecords();
+				const idx = list.findIndex((r) => r.id === options.initialDetailId);
+				if (idx >= 0) {
+					this.selectedIndex = idx;
+					this.detailMode = true;
+				}
+			}
+		}
 	}
 
 	private filteredRecords(): ToolCallRecord[] {
 		const all = this.getRecords();
 		const q = this.query.trim().toLowerCase();
-		if (!q) return [...all].reverse();
 		return [...all]
 			.reverse()
-			.filter(
-				(r) =>
+			.filter((r) => {
+				if (this.errorsOnly && r.status !== "error") return false;
+				if (!q) return true;
+				return (
 					r.tool.toLowerCase().includes(q) ||
 					r.target.toLowerCase().includes(q) ||
 					(r.outcome?.toLowerCase().includes(q) ?? false) ||
-					(r.errorSnippet?.toLowerCase().includes(q) ?? false),
-			);
+					(r.errorSnippet?.toLowerCase().includes(q) ?? false) ||
+					r.resultText.toLowerCase().includes(q)
+				);
+			});
 	}
 
 	handleInput(data: string): void {
@@ -727,9 +745,19 @@ export class ToolInspectorComponent implements Component, Focusable {
 			return;
 		}
 
+		if (matchesKey(data, "ctrl+e")) {
+			this.errorsOnly = !this.errorsOnly;
+			this.selectedIndex = 0;
+			this.tui.requestRender();
+			return;
+		}
 		if (matchesKey(data, "escape")) {
 			if (this.query.length > 0) {
 				this.query = "";
+				this.selectedIndex = 0;
+				this.tui.requestRender();
+			} else if (this.errorsOnly) {
+				this.errorsOnly = false;
 				this.selectedIndex = 0;
 				this.tui.requestRender();
 			} else {
@@ -839,12 +867,13 @@ export class ToolInspectorComponent implements Component, Focusable {
 
 		const body: string[] = [];
 		const filterDisplay = this.query ? theme.fg("text", this.query) : theme.fg("dim", "type to filter…");
-		body.push(`${theme.fg("muted", "Filter:")} ${filterDisplay}  ${theme.fg("dim", `(${filtered.length} calls)`)}`);
+		const scopeBadge = this.errorsOnly ? ` ${theme.fg("error", "[errors only]")}` : "";
+		body.push(`${theme.fg("muted", "Filter:")} ${filterDisplay}${scopeBadge}  ${theme.fg("dim", `(${filtered.length} calls)`)}`);
 		body.push("");
 
 		const maxListRows = 14;
 		if (filtered.length === 0) {
-			body.push(theme.fg("muted", "No matching tool calls recorded in this session."));
+			body.push(theme.fg("muted", this.errorsOnly ? "No failed tool calls recorded in this session." : "No matching tool calls recorded in this session."));
 		} else {
 			const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxListRows / 2), filtered.length - maxListRows));
 			const slice = filtered.slice(start, start + maxListRows);
@@ -865,9 +894,12 @@ export class ToolInspectorComponent implements Component, Focusable {
 			}
 		}
 
-		const footer = `↑/↓ j/k select · Enter/Tab inspect · Esc clear/close · q close`;
+		const footer = `↑/↓ j/k select · Enter/Tab inspect · Ctrl+E errors · Esc clear/close · q close`;
+		const title = this.errorsOnly
+			? theme.bold(theme.fg("error", "Tool Inspector · Errors"))
+			: theme.bold(theme.fg("accent", "Tool Inspector"));
 		return [
-			rule("╭", "╮", theme.bold(theme.fg("accent", "Tool Inspector"))),
+			rule("╭", "╮", title),
 			...body.map(padRow),
 			rule("╰", "╯", theme.fg("dim", footer)),
 		];
@@ -897,6 +929,7 @@ type RenderState = {
 	nativeState?: Record<string, unknown>;
 	call?: Component;
 	result?: Component;
+	buildResult?: () => Component;
 	detailView?: FrameViewport;
 };
 
@@ -955,11 +988,14 @@ export default function (pi: ExtensionAPI) {
 		rec.resultText = formatResultText(result);
 	}
 
-	async function openToolInspector(ctx: ExtensionContext, initialQuery = "") {
+	async function openToolInspector(
+		ctx: ExtensionContext,
+		options?: string | { initialQuery?: string; errorsOnly?: boolean; initialDetailId?: string },
+	) {
 		if (!interactive || !ctx.hasUI) return;
 		await ctx.ui.custom<void>(
 			(tui, theme, _kb, done) =>
-				new ToolInspectorComponent(tui, theme, () => toolHistory, () => done(undefined), initialQuery),
+				new ToolInspectorComponent(tui, theme, () => toolHistory, () => done(undefined), options),
 			{
 				overlay: true,
 				overlayOptions: {
@@ -980,9 +1016,21 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("tools", {
-		description: "Open Tool Call Inspector (/tools [filter])",
+		description: "Open Tool Call Inspector (/tools [filter|errors])",
 		handler: async (args, ctx) => {
-			await openToolInspector(ctx, args);
+			const trimmed = args.trim();
+			if (trimmed.toLowerCase() === "errors") {
+				await openToolInspector(ctx, { errorsOnly: true });
+				return;
+			}
+			await openToolInspector(ctx, trimmed);
+		},
+	});
+
+	pi.registerCommand("errors", {
+		description: "Open Tool Call Inspector filtered to failed tool calls",
+		handler: async (args, ctx) => {
+			await openToolInspector(ctx, { errorsOnly: true, initialQuery: args.trim() });
 		},
 	});
 
@@ -1028,10 +1076,14 @@ export default function (pi: ExtensionAPI) {
 				ACTIVITY_WIDGET_KEY,
 				(tui, theme) => {
 					widgetTui = tui;
+					let renderedLines: RenderedLine[] = [];
 					return {
 						invalidate() {},
 						render(width: number): string[] {
-							if (liveOrder.length === 0) return [];
+							if (liveOrder.length === 0) {
+								renderedLines = [];
+								return [];
+							}
 							const completed: ActionItem[] = [];
 							for (const id of liveOrder) {
 								const item = liveItems.get(id);
@@ -1039,10 +1091,34 @@ export default function (pi: ExtensionAPI) {
 									completed.push(item);
 								}
 							}
-							if (completed.length === 0) return [];
+							if (completed.length === 0) {
+								renderedLines = [];
+								return [];
+							}
 							const groups = buildActionGroups(completed, { settled: true });
-							const lines = renderActionLines(groups, width, 1, theme, { settled: true }).map((l) => l.text);
-							return lines.slice(-2);
+							const allLines = renderActionLines(groups, width, 1, theme, { settled: true });
+							renderedLines = allLines.slice(-2);
+							return renderedLines.map((l) => l.text);
+						},
+						handleMouse(event: TuiMouseEvent) {
+							if (event.type !== "click" || event.button !== "left") return;
+							const target = renderedLines[event.y];
+							if (!target) return;
+							const group = target.group;
+							if (!group) {
+								void openToolInspector(ctx, { errorsOnly: true });
+								return { handled: true };
+							}
+							if (group.items.length === 1 && group.items[0]?.id) {
+								void openToolInspector(ctx, { initialDetailId: group.items[0].id });
+								return { handled: true };
+							}
+							if (group.kind === "error") {
+								void openToolInspector(ctx, { errorsOnly: true });
+								return { handled: true };
+							}
+							void openToolInspector(ctx);
+							return { handled: true };
 						},
 					};
 				},
@@ -1128,6 +1204,7 @@ export default function (pi: ExtensionAPI) {
 		if (!interactive || !isHandledTool(event.toolName)) return;
 		if (streamingRun) activeRunIds.add(event.toolCallId);
 		const item: ActionItem = {
+			id: event.toolCallId,
 			tool: event.toolName,
 			category: classifyTool(event.toolName),
 			target: summarizeTarget(event.toolName, event.args, ctx.cwd),
@@ -1256,7 +1333,8 @@ export default function (pi: ExtensionAPI) {
 						tone: context.isError ? "error" : "borderMuted",
 						body: (w) => {
 							const call = trimBlankRows(state.call!.render(w));
-							const result = trimBlankRows(state.result?.render(w) ?? []);
+							const resultComp = (state.result ??= state.buildResult?.());
+							const result = trimBlankRows(resultComp?.render(w) ?? []);
 							if (context.isError && result.length) {
 								const errBlock = calloutBox(theme, { title: "Error", tone: "error", lines: result, width: w });
 								return call.length ? [...call, sectionRule("Output", w, theme, "error"), ...errBlock] : errBlock;
@@ -1474,7 +1552,6 @@ export default function (pi: ExtensionAPI) {
 						}
 					}
 				}
-				if (!row?.globalExpanded && !options.expanded) return EMPTY;
 				const native = {
 					...context,
 					outputPad: 0,
@@ -1482,7 +1559,8 @@ export default function (pi: ExtensionAPI) {
 					state: (state.nativeState ??= {}),
 					lastComponent: state.result,
 				};
-				state.result =
+				state.result = undefined;
+				state.buildResult = () =>
 					builtin?.renderResult?.(result, { ...options, expanded: true }, theme, native) ??
 					new Text(
 						result.content
@@ -1491,6 +1569,8 @@ export default function (pi: ExtensionAPI) {
 						0,
 						0,
 					);
+				if (!row?.globalExpanded && !options.expanded) return EMPTY;
+				state.result = state.buildResult();
 				return EMPTY; // The call frame renders both native components together.
 			},
 		};

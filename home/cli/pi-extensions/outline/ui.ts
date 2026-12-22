@@ -8,7 +8,17 @@ import {
 	type Focusable,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { filterOutlineTurns, formatCost, formatDuration, formatTokens, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
+import {
+	countToolErrors,
+	filterOutlineTurns,
+	flattenToolErrors,
+	formatCost,
+	formatDuration,
+	formatTokens,
+	summarizeSessionTiming,
+	type OutlineToolErrorEntry,
+	type ResolvedOutlineTurn,
+} from "./model.ts";
 
 export interface OutlineViewData {
 	items: ResolvedOutlineTurn[];
@@ -70,6 +80,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 	private lastItemCount = 0;
 	private detailMode = false;
 	private compact = false;
+	private errorsView = false;
 	private filterMode = false;
 	private filterQuery = "";
 	private readonly tui: TUI;
@@ -82,11 +93,13 @@ export class OutlineOverlayComponent implements Component, Focusable {
 		theme: Theme,
 		getData: () => OutlineViewData,
 		cb: OutlineOverlayCallbacks,
+		options?: { initialView?: "turns" | "errors" },
 	) {
 		this.tui = tui;
 		this.theme = theme;
 		this.getData = getData;
 		this.cb = cb;
+		this.errorsView = options?.initialView === "errors";
 		const items = getData().items;
 		this.lastItemCount = items.length;
 		this.selectedIndex = Math.max(0, items.length - 1);
@@ -94,6 +107,20 @@ export class OutlineOverlayComponent implements Component, Focusable {
 
 	private getFiltered(): ResolvedOutlineTurn[] {
 		return filterOutlineTurns(this.getData().items, this.filterQuery);
+	}
+
+	private getFilteredErrors(): OutlineToolErrorEntry[] {
+		const all = flattenToolErrors(this.getData().items);
+		const q = this.filterQuery.trim().toLowerCase();
+		if (!q) return all;
+		return all.filter(
+			(e) =>
+				e.tool.toLowerCase().includes(q) ||
+				(e.target ?? "").toLowerCase().includes(q) ||
+				e.snippet.toLowerCase().includes(q) ||
+				e.output.toLowerCase().includes(q) ||
+				e.topic.toLowerCase().includes(q),
+		);
 	}
 
 	private clampSelection(list: ResolvedOutlineTurn[]): void {
@@ -174,7 +201,20 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			this.tui.requestRender();
 			return;
 		}
+		if (data === "e" || data === "E") {
+			this.errorsView = !this.errorsView;
+			this.detailMode = false;
+			this.scrollOffset = 0;
+			this.selectedIndex = 0;
+			this.tui.requestRender();
+			return;
+		}
 		if (data === "g" || data === "G") {
+			if (this.errorsView) {
+				const errEntry = this.getFilteredErrors()[this.selectedIndex];
+				if (errEntry) this.cb.onJump(errEntry.userEntryId);
+				return;
+			}
 			const selected = filtered[this.selectedIndex];
 			if (selected) this.cb.onJump(selected.turn.userEntryId);
 			return;
@@ -184,8 +224,9 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			this.tui.requestRender();
 			return;
 		}
+		const maxLen = this.errorsView ? this.getFilteredErrors().length : filtered.length;
 		if (matchesKey(data, "down") || data === "j") {
-			this.selectedIndex = Math.min(Math.max(0, filtered.length - 1), this.selectedIndex + 1);
+			this.selectedIndex = Math.min(Math.max(0, maxLen - 1), this.selectedIndex + 1);
 			this.tui.requestRender();
 			return;
 		}
@@ -195,7 +236,7 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			return;
 		}
 		if (matchesKey(data, "pageDown") || data === " ") {
-			this.selectedIndex = Math.min(Math.max(0, filtered.length - 1), this.selectedIndex + 6);
+			this.selectedIndex = Math.min(Math.max(0, maxLen - 1), this.selectedIndex + 6);
 			this.tui.requestRender();
 			return;
 		}
@@ -233,7 +274,12 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			}
 			const durStr = dur ? ` ${theme.fg("accent", dur)}` : "";
 			const suffix = `${bar}${durStr}${time ? ` ${theme.fg("dim", time)}` : ""}`;
-			const err = item.turn.hasError ? ` ${theme.fg("error", "!")}` : "";
+			const toolErrCount = item.turn.toolErrors?.length ?? 0;
+			const err = toolErrCount > 0
+				? ` ${theme.fg("error", `✗${toolErrCount}`)}`
+				: item.turn.hasError
+					? ` ${theme.fg("error", "!")}`
+					: "";
 			const titleText = `${num}${item.summary.topic}`;
 			const titleMax = Math.max(8, width - 2 - visibleWidth(suffix) - visibleWidth(err));
 			const styledTitle = isSelected
@@ -309,7 +355,17 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			}
 		}
 
-		if (turn.hasError && turn.errorText) {
+		if (turn.toolErrors && turn.toolErrors.length > 0) {
+			out.push("");
+			out.push(theme.bold(theme.fg("error", `Tool Errors (${turn.toolErrors.length})`)));
+			for (const err of turn.toolErrors) {
+				const target = err.target ? ` ${err.target}` : "";
+				out.push(theme.fg("error", `  ✗ ${err.tool}${target}`));
+				for (const line of wrapLines(err.snippet, Math.max(10, width - 4))) {
+					out.push(theme.fg("dim", `    ${line}`));
+				}
+			}
+		} else if (turn.hasError && turn.errorText) {
 			out.push("");
 			out.push(theme.bold(theme.fg("error", "Error")));
 			for (const line of wrapLines(turn.errorText, Math.max(10, width - 2))) {
@@ -317,6 +373,50 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			}
 		}
 
+		return out.slice(0, Math.max(4, maxRows));
+	}
+
+	private renderErrorListLines(errors: OutlineToolErrorEntry[], width: number, maxRows: number): string[] {
+		const theme = this.theme;
+		if (errors.length === 0) {
+			return [theme.fg("muted", this.filterQuery ? "  No matching tool errors." : "  No tool errors in this session.")];
+		}
+		const out: string[] = [];
+		const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxRows / 3), Math.max(0, errors.length - Math.floor(maxRows / 2))));
+		for (let i = start; i < errors.length && out.length < maxRows; i++) {
+			const e = errors[i]!;
+			const isSelected = i === this.selectedIndex;
+			const marker = isSelected ? theme.fg("error", "▸ ") : "  ";
+			const title = `T${e.turnIndex} · ${e.tool}${e.target ? ` ${e.target}` : ""}`;
+			const head = isSelected
+				? theme.bold(theme.fg("error", truncateToWidth(title, Math.max(8, width - 2), "…")))
+				: theme.fg("error", truncateToWidth(title, Math.max(8, width - 2), "…"));
+			out.push(`${marker}${head}`);
+			if (out.length < maxRows) {
+				out.push(`     ${theme.fg("dim", truncateToWidth(e.snippet, Math.max(8, width - 6), "…"))}`);
+			}
+		}
+		return out;
+	}
+
+	private renderErrorDetailLines(err: OutlineToolErrorEntry | undefined, width: number, maxRows: number): string[] {
+		const theme = this.theme;
+		if (!err) return [theme.fg("muted", "  Select a tool error to inspect.")];
+		const out: string[] = [];
+		out.push(theme.bold(theme.fg("error", `✗ ${err.tool}${err.target ? ` · ${err.target}` : ""}`)));
+		out.push(theme.fg("dim", `Turn ${err.turnIndex}: ${err.topic}`));
+		if (err.argsText) {
+			out.push("");
+			out.push(theme.bold(theme.fg("toolTitle", "Arguments")));
+			for (const line of wrapLines(err.argsText, Math.max(10, width - 2))) {
+				out.push(`  ${line}`);
+			}
+		}
+		out.push("");
+		out.push(theme.bold(theme.fg("error", "Error Output")));
+		for (const line of wrapLines(err.output || err.snippet, Math.max(10, width - 2))) {
+			out.push(theme.fg("error", `  ${line}`));
+		}
 		return out.slice(0, Math.max(4, maxRows));
 	}
 
@@ -344,11 +444,14 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			return `${border(`${left}─ `)}${clean}${border(` ${"─".repeat(tail)}${right}`)}`;
 		};
 
+		const totalErrs = countToolErrors(d.items);
 		const countLabel = this.filterQuery
 			? `${filtered.length}/${d.items.length} turns`
 			: `${d.items.length} turn${d.items.length === 1 ? "" : "s"}`;
+		const errBadge = totalErrs > 0 ? ` · ${theme.fg("error", `${totalErrs} err`)}` : "";
 		const timingLabel = summarizeSessionTiming(d.items, d.allEntries).label;
-		const headerTitle = `Outline (${countLabel}${timingLabel ? ` · ${timingLabel}` : ""})${d.refreshing ? " · syncing…" : ""}`;
+		const viewTag = this.errorsView ? " · Errors" : "";
+		const headerTitle = `Outline${viewTag} (${countLabel}${errBadge}${timingLabel ? ` · ${timingLabel}` : ""})${d.refreshing ? " · syncing…" : ""}`;
 
 		const out: string[] = [rule("╭", "╮", headerTitle)];
 
@@ -356,6 +459,35 @@ export class OutlineOverlayComponent implements Component, Focusable {
 			const cursor = this.filterMode ? theme.fg("accent", "█") : "";
 			out.push(padRow(`${theme.fg("accent", "/")} ${this.filterQuery}${cursor}`));
 			out.push(rule("├", "┤"));
+		}
+
+		if (this.errorsView) {
+			const errs = this.getFilteredErrors();
+			if (this.selectedIndex >= errs.length) this.selectedIndex = Math.max(0, errs.length - 1);
+			const selErr = errs[this.selectedIndex];
+			const isSplitErr = panelW >= 110 && !this.detailMode;
+			if (isSplitErr) {
+				const leftW = Math.floor((innerW - 3) * 0.44);
+				const rightW = innerW - 3 - leftW;
+				const leftLines = this.renderErrorListLines(errs, leftW, maxBodyRows);
+				const rightLines = this.renderErrorDetailLines(selErr, rightW, maxBodyRows);
+				const rows = Math.max(leftLines.length, rightLines.length, 6);
+				for (let i = 0; i < rows; i++) {
+					const l = truncateToWidth(leftLines[i] ?? "", leftW, "…");
+					const r = truncateToWidth(rightLines[i] ?? "", rightW, "…");
+					const lPad = Math.max(0, leftW - visibleWidth(l));
+					const rPad = Math.max(0, rightW - visibleWidth(r));
+					out.push(`${border("│")} ${l}${" ".repeat(lPad)} ${theme.fg("dim", "│")} ${r}${" ".repeat(rPad)} ${border("│")}`);
+				}
+			} else if (this.detailMode) {
+				for (const line of this.renderErrorDetailLines(selErr, innerW, maxBodyRows)) out.push(padRow(line));
+			} else {
+				for (const line of this.renderErrorListLines(errs, innerW, maxBodyRows)) out.push(padRow(line));
+			}
+			const status = d.status ? ` · ${d.status}` : "";
+			const footer = `e turns · ↑/↓ select · Enter detail · g jump · / filter · q close${status}`;
+			out.push(rule("╰", "╯", theme.fg("dim", footer)));
+			return out;
 		}
 
 		const isSplit = panelW >= 110 && !this.detailMode;

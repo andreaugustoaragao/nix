@@ -15,6 +15,22 @@ export interface TurnToolSummary {
 	detail?: string;
 }
 
+export interface TurnToolError {
+	toolCallId: string;
+	tool: string;
+	target?: string;
+	argsText?: string;
+	snippet: string;
+	output: string;
+	timestamp?: number;
+}
+
+export interface OutlineToolErrorEntry extends TurnToolError {
+	turnIndex: number;
+	userEntryId: string;
+	topic: string;
+}
+
 export interface OutlineTurn {
 	index: number;
 	userEntryId: string;
@@ -25,6 +41,7 @@ export interface OutlineTurn {
 	userPrompt: string;
 	assistantText: string;
 	tools: TurnToolSummary[];
+	toolErrors: TurnToolError[];
 	touchedFiles: string[];
 	images: string[];
 	tokens: number;
@@ -293,12 +310,33 @@ function summarizeToolArgs(name: string, rawArgs: unknown, cwd: string): string 
 	return undefined;
 }
 
+const MAX_TOOL_ERROR_OUTPUT = 4000;
+
+function formatToolArgsText(rawArgs: unknown): string | undefined {
+	if (rawArgs === undefined || rawArgs === null) return undefined;
+	if (typeof rawArgs === "string") return stripTerminalSequences(rawArgs).slice(0, 1000);
+	try {
+		return stripTerminalSequences(JSON.stringify(rawArgs, null, 2)).slice(0, 1000);
+	} catch {
+		return stripTerminalSequences(String(rawArgs)).slice(0, 1000);
+	}
+}
+
+function extractToolErrorSnippet(text: string): string {
+	const firstLine = text
+		.split(/\r?\n/)
+		.map(cleanText)
+		.find((line) => line.length > 0);
+	return truncateText(firstLine ?? "Tool failed", 96);
+}
+
 export function extractTurns(
 	branch: readonly unknown[],
 	cwd: string,
 	checkExists: (path: string) => boolean = existsSync,
 ): OutlineTurn[] {
 	const turns: OutlineTurn[] = [];
+	const callsById = new Map<string, { tool: string; target?: string; argsText?: string }>();
 	let current: OutlineTurn | undefined;
 
 	for (const raw of branch) {
@@ -334,6 +372,7 @@ export function extractTurns(
 				userPrompt: prompt,
 				assistantText: "",
 				tools: [],
+				toolErrors: [],
 				touchedFiles: [],
 				images: [],
 				tokens: 0,
@@ -357,6 +396,27 @@ export function extractTurns(
 		if (role === "toolResult") {
 			const toolText = extractMessageText(msg.content);
 			if (toolText) extractImagePaths(toolText, cwd, current.images, checkExists);
+			if (msg.isError === true) {
+				const callId = typeof msg.toolCallId === "string" ? msg.toolCallId : `err-${current.toolErrors.length + 1}`;
+				const callMeta = callsById.get(callId);
+				const toolName =
+					(typeof msg.toolName === "string" && msg.toolName.trim()) ||
+					callMeta?.tool ||
+					"tool";
+				const output = stripTerminalSequences(toolText || "").slice(0, MAX_TOOL_ERROR_OUTPUT);
+				const snippet = extractToolErrorSnippet(output || `${toolName} failed`);
+				current.toolErrors.push({
+					toolCallId: callId,
+					tool: toolName,
+					target: callMeta?.target,
+					argsText: callMeta?.argsText,
+					snippet,
+					output: output || snippet,
+					timestamp,
+				});
+				current.hasError = true;
+				if (!current.errorText) current.errorText = snippet;
+			}
 		}
 
 		if (role === "toolResult" && msg.usage) {
@@ -390,6 +450,13 @@ export function extractTurns(
 					if (rec.type !== "toolCall" || typeof rec.name !== "string") continue;
 					const detail = summarizeToolArgs(rec.name, rec.arguments, cwd);
 					current.tools.push({ name: rec.name, detail });
+					if (typeof rec.id === "string" && rec.id.trim()) {
+						callsById.set(rec.id, {
+							tool: rec.name,
+							target: detail,
+							argsText: formatToolArgsText(rec.arguments),
+						});
+					}
 					if (FILE_MUTATING_TOOLS.has(rec.name) && rec.arguments && typeof rec.arguments === "object") {
 						const args = rec.arguments as Record<string, unknown>;
 						if (typeof args.path === "string") {
@@ -511,6 +578,29 @@ export function resolveOutlineTurns(
 	}));
 }
 
+export function flattenToolErrors(items: readonly ResolvedOutlineTurn[]): OutlineToolErrorEntry[] {
+	const out: OutlineToolErrorEntry[] = [];
+	for (const item of items) {
+		for (const err of item.turn.toolErrors ?? []) {
+			out.push({
+				...err,
+				turnIndex: item.turn.index,
+				userEntryId: item.turn.userEntryId,
+				topic: item.summary.topic,
+			});
+		}
+	}
+	return out;
+}
+
+export function countToolErrors(items: readonly ResolvedOutlineTurn[]): number {
+	let total = 0;
+	for (const item of items) {
+		total += item.turn.toolErrors?.length ?? 0;
+	}
+	return total;
+}
+
 export function filterOutlineTurns(
 	items: readonly ResolvedOutlineTurn[],
 	query: string,
@@ -523,6 +613,17 @@ export function filterOutlineTurns(
 		if (turn.userPrompt.toLowerCase().includes(q)) return true;
 		if (turn.assistantText.toLowerCase().includes(q)) return true;
 		if (turn.tools.some((t) => t.name.toLowerCase().includes(q) || (t.detail ?? "").toLowerCase().includes(q))) {
+			return true;
+		}
+		if (
+			(turn.toolErrors ?? []).some(
+				(e) =>
+					e.tool.toLowerCase().includes(q) ||
+					(e.target ?? "").toLowerCase().includes(q) ||
+					e.snippet.toLowerCase().includes(q) ||
+					e.output.toLowerCase().includes(q),
+			)
+		) {
 			return true;
 		}
 		return false;

@@ -12,9 +12,11 @@ const {
 	OutlineLiveServer,
 	buildHerdrOutlinePayload,
 	buildOutlinePrompt,
+	countToolErrors,
 	detectOutlineHost,
 	extractTurns,
 	filterOutlineTurns,
+	flattenToolErrors,
 	formatCost,
 	formatDuration,
 	formatTokens,
@@ -71,6 +73,84 @@ const sampleBranch = [
 		},
 	},
 ];
+
+test("extractTurns captures toolResult errors separately and exposes them in Outline", () => {
+	const branchWithError = [
+		{
+			type: "message",
+			id: "u1",
+			message: { role: "user", content: "Check the PR status", timestamp: 1700000000000 },
+		},
+		{
+			type: "message",
+			id: "a1",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "call-1", name: "bash", arguments: { command: "gh pr view 42" } },
+				],
+			},
+		},
+		{
+			type: "message",
+			id: "tr1",
+			message: {
+				role: "toolResult",
+				toolCallId: "call-1",
+				toolName: "bash",
+				isError: true,
+				content: [{ type: "text", text: "X Pull request Solutions-and-Technology/infinite#42 not found\nTry gh pr list" }],
+				timestamp: 1700000002000,
+			},
+		},
+	];
+
+	const turns = extractTurns(branchWithError, "/repo");
+	assert.equal(turns.length, 1);
+	assert.equal(turns[0]!.hasError, true);
+	assert.equal(turns[0]!.toolErrors.length, 1);
+	assert.equal(turns[0]!.toolErrors[0]!.tool, "bash");
+	assert.equal(turns[0]!.toolErrors[0]!.toolCallId, "call-1");
+	assert.match(turns[0]!.toolErrors[0]!.target ?? "", /gh pr view 42/);
+	assert.match(turns[0]!.toolErrors[0]!.snippet, /Pull request Solutions-and-Technology/);
+	assert.match(turns[0]!.toolErrors[0]!.output, /Try gh pr list/);
+
+	const resolved = resolveOutlineTurns(turns, {});
+	assert.equal(countToolErrors(resolved), 1);
+	assert.equal(flattenToolErrors(resolved).length, 1);
+	assert.equal(filterOutlineTurns(resolved, "infinite#42").length, 1);
+
+	const herdr = buildHerdrOutlinePayload(resolved, 1700000005000);
+	assert.equal(herdr.toolErrorCount, 1);
+	assert.equal(herdr.turns[0]!.toolErrs, 1);
+
+	const html = renderOutlineHtml(resolved, {
+		sessionId: "sess-err",
+		cwd: "/repo",
+		updatedAt: 1700000005000,
+	});
+	assert.match(html, /✗1 err/);
+	assert.match(html, /id="errors-btn">Errors \(1\)</);
+	assert.match(html, /Tool Errors \(1\)/);
+	assert.match(html, /Try gh pr list/);
+
+	const testTheme = {
+		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	};
+	const overlay = new OutlineOverlayComponent(
+		{ requestRender: () => {} } as never,
+		testTheme as never,
+		() => ({ items: resolved, refreshing: false }),
+		{ onRefresh: () => {}, onJump: () => {}, onClose: () => {} },
+		{ initialView: "errors" },
+	);
+	const rendered = overlay.render(120).join("\n");
+	assert.match(rendered, /Outline · Errors/);
+	assert.match(rendered, /gh pr view 42/);
+	assert.match(rendered, /Error Output/);
+	assert.match(rendered, /Try gh pr list/);
+});
 
 test("extractTurns groups user prompts with assistant text, tools, and touched files", () => {
 	const turns = extractTurns(sampleBranch, "/repo");

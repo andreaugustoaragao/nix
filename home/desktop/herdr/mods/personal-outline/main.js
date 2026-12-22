@@ -50,6 +50,7 @@ export default class PersonalOutline extends View {
     this.scroll = gpuiBase.ScrollHandle?.new?.() ?? null;
     this.follow = true;
     this.compact = false;
+    this.viewMode = "turns";
     this.lastAddress = null;
     this.lastKey = "";
     this.selectedTurnId = null;
@@ -85,6 +86,85 @@ export default class PersonalOutline extends View {
         cx.notify();
       }
     });
+  }
+
+  renderErrorsView(t, button, piOutline) {
+    const srcTurns = Array.isArray(this.fullData?.turns) ? this.fullData.turns : [];
+    const errors = [];
+    for (const turn of srcTurns) {
+      const list = Array.isArray(turn?.toolErrors) ? turn.toolErrors : [];
+      for (const err of list) {
+        errors.push({ turn, err });
+      }
+    }
+    return v_flex()
+      .id("personal-outline-errors")
+      .size_full()
+      .min_w(0)
+      .min_h(0)
+      .bg(t.surface)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .flex_none()
+          .px(12)
+          .py(9)
+          .gap(8)
+          .items_center()
+          .border_b(1)
+          .border_color(t.border)
+          .child(button("errs-back", "← Outline", (_e, cx) => {
+            this.viewMode = "turns";
+            cx.notify();
+          }))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(t.blocked ?? t.accent).child(`Tool Errors (${errors.length})`)),
+      )
+      .child(
+        errors.length === 0
+          ? v_flex()
+              .flex_1()
+              .p(20)
+              .gap(6)
+              .child(div().text_size(12).text_color(t.muted).child("No tool errors recorded in this session."))
+          : v_flex()
+              .id("personal-outline-errors-body")
+              .flex_1()
+              .min_w(0)
+              .min_h(0)
+              .overflow_y_scrollbar()
+              .p(10)
+              .gap(8)
+              .children(
+                errors.map(({ turn, err }, idx) =>
+                  v_flex()
+                    .id(`outline-err-item-${idx}`)
+                    .flex_none()
+                    .min_w(0)
+                    .p(8)
+                    .gap(4)
+                    .rounded(6)
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.blocked ?? t.border)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .on_click((_e, cx) => {
+                      this.viewMode = "turns";
+                      this.selectedTurnId = turn.id;
+                      this.ensureFullData(piOutline, cx);
+                      cx.notify();
+                    })
+                    .child(
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .child(div().flex_none().px(4).py(1).rounded(4).bg(t.surface).text_size(9.5).font_semibold().text_color(t.blocked ?? t.accent).child(`T${turn.i}`))
+                        .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.blocked ?? t.foreground).child(`✗ ${err.tool}${err.target ? ` · ${err.target}` : ""}`)),
+                    )
+                    .child(div().text_size(10.5).text_color(t.muted).child(err.output || err.snippet)),
+                ),
+              ),
+      );
   }
 
   renderImageView(t, button) {
@@ -134,6 +214,7 @@ export default class PersonalOutline extends View {
     const bullets = Array.isArray(turn?.bullets) ? turn.bullets : [];
     const usageLabel = [turn?.tok, turn?.cache, turn?.cost].filter(Boolean).join(" · ");
 
+    const toolErrors = Array.isArray(fullTurn?.toolErrors) ? fullTurn.toolErrors : [];
     return v_flex()
       .id("personal-outline-detail")
       .size_full()
@@ -242,6 +323,27 @@ export default class PersonalOutline extends View {
                 .children(files.map((f) => div().text_size(10.5).text_color(t.muted).child(f))),
             ),
           )
+          .when(toolErrors.length > 0, (el) =>
+            el.child(
+              v_flex()
+                .gap(6)
+                .child(div().text_size(10).font_semibold().text_color(t.blocked ?? t.accent).child(`TOOL ERRORS (${toolErrors.length})`))
+                .children(
+                  toolErrors.map((err, errIdx) =>
+                    v_flex()
+                      .id(`detail-err-${errIdx}`)
+                      .p(8)
+                      .gap(4)
+                      .rounded(6)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.blocked ?? t.border)
+                      .child(div().text_size(11).font_semibold().text_color(t.blocked ?? t.foreground).child(`✗ ${err.tool}${err.target ? ` · ${err.target}` : ""}`))
+                      .child(div().text_size(10.5).text_color(t.muted).child(err.output || err.snippet)),
+                  ),
+                ),
+            ),
+          )
           .when(Boolean(fullTurn?.response), (el) =>
             el.child(
               v_flex()
@@ -304,6 +406,10 @@ export default class PersonalOutline extends View {
         .on_click(onClick)
         .child(label);
 
+    if (this.viewMode === "errors") {
+      return this.renderErrorsView(t, button, piOutline);
+    }
+
     if (this.selectedImage) {
       return this.renderImageView(t, button);
     }
@@ -350,6 +456,20 @@ export default class PersonalOutline extends View {
               .text_size(10)
               .text_color(t.muted)
               .child(piOutline?.timing || ""),
+          )
+          .when((piOutline?.toolErrorCount ?? 0) > 0, (hdr) =>
+            hdr.child(
+              button(
+                "errors",
+                `Errors (${piOutline.toolErrorCount})`,
+                (_e, cx) => {
+                  this.viewMode = "errors";
+                  this.ensureFullData(piOutline, cx);
+                  cx.notify();
+                },
+                this.viewMode === "errors",
+              ),
+            ),
           )
           .child(
             button(
@@ -548,7 +668,7 @@ export default class PersonalOutline extends View {
                                   .bg(t.surface)
                                   .text_size(9.5)
                                   .text_color(t.blocked ?? t.foreground)
-                                  .child("err"),
+                                  .child(turn.toolErrs ? `✗${turn.toolErrs}` : "err"),
                               ),
                             ),
                         )

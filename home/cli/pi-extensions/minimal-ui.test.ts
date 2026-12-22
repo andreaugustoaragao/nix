@@ -316,7 +316,7 @@ test("2-step inline progressive disclosure unfolds multi-call groups and opens i
 	assert.equal(c1.render(100).length, 1);
 });
 
-test("ToolInspectorComponent filters, selects, and opens detail view; alt+t and /tools are registered", () => {
+test("ToolInspectorComponent filters, selects, and opens detail view; alt+t, /tools, and /errors are registered", () => {
 	const shortcuts = new Map<string, (ctx: any) => Promise<void>>();
 	const commands = new Map<string, (args: string, ctx: any) => Promise<void>>();
 	const fakePi = {
@@ -329,6 +329,7 @@ test("ToolInspectorComponent filters, selects, and opens detail view; alt+t and 
 	minimalUi.default(fakePi as never);
 	assert.ok(shortcuts.has("alt+t"));
 	assert.ok(commands.has("tools"));
+	assert.ok(commands.has("errors"));
 
 	const records: import("./minimal-ui.ts").ToolCallRecord[] = [
 		{
@@ -344,13 +345,14 @@ test("ToolInspectorComponent filters, selects, and opens detail view; alt+t and 
 		},
 		{
 			id: "2",
-			tool: "codemode",
+			tool: "bash",
 			category: "command",
-			target: "const x = 1;",
-			status: "done",
+			target: "gh pr view",
+			status: "error",
 			durationMs: 95,
-			argsText: '{"code": "const x = 1;"}',
-			resultText: "ok",
+			errorSnippet: "X Pull request not found",
+			argsText: '{"command": "gh pr view"}',
+			resultText: "X Pull request Solutions-and-Technology/infinite not found",
 			timestamp: 2,
 		},
 	];
@@ -364,7 +366,7 @@ test("ToolInspectorComponent filters, selects, and opens detail view; alt+t and 
 
 	const initial = inspector.render(80).join("\n");
 	assert.match(initial, /Tool Inspector/);
-	assert.match(initial, /codemode/);
+	assert.match(initial, /bash/);
 	assert.match(initial, /read/);
 
 	// Filter to "read"
@@ -383,4 +385,91 @@ test("ToolInspectorComponent filters, selects, and opens detail view; alt+t and 
 	// q -> close
 	inspector.handleInput("q");
 	assert.equal(closed, 1);
+
+	// errorsOnly + initialDetailId opens directly into the failed tool call detail
+	const errInspector = new minimalUi.ToolInspectorComponent(
+		{ requestRender: () => {} } as never,
+		plainTheme as never,
+		() => records,
+		() => {},
+		{ errorsOnly: true, initialDetailId: "2" },
+	);
+	const errDetail = errInspector.render(80).join("\n");
+	assert.match(errDetail, /Tool Inspector · Detail/);
+	assert.match(errDetail, /gh pr view/);
+	assert.match(errDetail, /Solutions-and-Technology\/infinite/);
+
+	// Back to list -> errors only shows only the failed call
+	errInspector.handleInput("\t");
+	const errList = errInspector.render(80).join("\n");
+	assert.match(errList, /Tool Inspector · Errors/);
+	assert.match(errList, /\[errors only\]/);
+	assert.match(errList, /\(1 calls\)/);
+});
+
+test("clicking a collapsed failed command bullet lazily materializes its error output frame", () => {
+	const handlers = new Map<string, (...args: any[]) => unknown>();
+	let toolRendererFactory: ((tool: string, next: () => any) => any) | undefined;
+
+	const fakePi = {
+		on: (event: string, fn: (...args: any[]) => unknown) => { handlers.set(event, fn); },
+		registerToolRenderer: (fn: (tool: string, next: () => any) => any) => { toolRendererFactory = fn; },
+		registerShortcut: () => {},
+		registerCommand: () => {},
+		events: { on: () => {}, emit: () => {} },
+	};
+	minimalUi.default(fakePi as never);
+
+	const fakeCtx = {
+		mode: "tui",
+		hasUI: true,
+		cwd: "/repo",
+		sessionManager: { getBranch: () => [] },
+		ui: { setWidget: () => {} },
+	};
+	handlers.get("session_start")!({}, fakeCtx);
+	handlers.get("message_update")!(
+		{
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "toolCall", id: "e1", name: "bash", arguments: { command: "gh pr view 42" } },
+				],
+			},
+			assistantMessageEvent: { type: "toolcall_end" },
+		},
+		fakeCtx,
+	);
+
+	const renderer = toolRendererFactory!("bash", () => undefined);
+	const state: Record<string, unknown> = {};
+	const mkCtx = () => ({
+		toolCallId: "e1",
+		cwd: "/repo",
+		outputPad: 0,
+		expanded: false,
+		isPartial: false,
+		executionStarted: true,
+		argsComplete: true,
+		isError: true,
+		state,
+		invalidate: () => {},
+	});
+
+	const comp = renderer.renderCall({ command: "gh pr view 42" }, plainTheme, mkCtx());
+	renderer.renderResult(
+		{ content: [{ type: "text", text: "X Pull request Solutions-and-Technology/infinite#42 not found" }] },
+		{ expanded: false, isPartial: false },
+		plainTheme,
+		mkCtx(),
+	);
+
+	const collapsed = comp.render(100);
+	assert.equal(collapsed.length, 1);
+	assert.match(collapsed[0]!, /Failed 1 command/);
+
+	comp.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
+	const expanded = comp.render(100).join("\n");
+	assert.match(expanded, /Error/);
+	assert.match(expanded, /Solutions-and-Technology\/infinite#42 not found/);
 });

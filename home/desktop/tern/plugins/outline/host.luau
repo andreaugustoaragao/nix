@@ -2,6 +2,15 @@
 -- Tern Outline host half: renders a native `outline.panel` beside block
 -- driven by Pi per-pane JSON snapshots or omp transcripts pushed by window.luau.
 
+type OutlineToolError = {
+	id: string?,
+	tool: string?,
+	target: string?,
+	args: string?,
+	snippet: string?,
+	output: string?,
+}
+
 type OutlineTurn = {
 	i: number,
 	id: string,
@@ -12,6 +21,7 @@ type OutlineTurn = {
 	files: { string }?,
 	tools: number?,
 	err: boolean?,
+	toolErrors: { OutlineToolError }?,
 	time: string?,
 	durMs: number?,
 	dur: string?,
@@ -30,6 +40,7 @@ type OutlinePayload = {
 	cwd: string?,
 	updated: string?,
 	count: number?,
+	toolErrorCount: number?,
 	timing: string?,
 	turns: { OutlineTurn }?,
 }
@@ -37,6 +48,7 @@ type OutlinePayload = {
 type BlockState = {
 	targetPane: string?,
 	compact: boolean,
+	errorsOnly: boolean,
 	expandedId: string?,
 	selectedIndex: number,
 	payload: OutlinePayload?,
@@ -160,6 +172,19 @@ local function renderHeader(state: BlockState): Node
 	if timing then
 		table.insert(rightItems, ui.text({ ui.span(timing, "muted num") }))
 	end
+	local toolErrTotal = if payload and type(payload.toolErrorCount) == "number" then payload.toolErrorCount else 0
+	if toolErrTotal > 0 then
+		table.insert(
+			rightItems,
+			ui.button("Errors (" .. tostring(toolErrTotal) .. ")", {
+				key = "errors",
+				size = "sm",
+				variant = if state.errorsOnly then "danger" else "quiet",
+				on = state.errorsOnly,
+				actions = { click = "toggle_errors" },
+			})
+		)
+	end
 	table.insert(
 		rightItems,
 		ui.button("Compact", {
@@ -214,7 +239,9 @@ local function buildMetaEndNode(turn: OutlineTurn, parentId: string): (Node, str
 	if toolsCount > 0 then
 		table.insert(items, ui.badge(tostring(toolsCount) .. "t", "neutral"))
 	end
-	if turn.err then
+	if turn.toolErrors and #turn.toolErrors > 0 then
+		table.insert(items, ui.badge("✗" .. tostring(#turn.toolErrors) .. " err", "error"))
+	elseif turn.err then
 		table.insert(items, ui.badge("err", "error"))
 	end
 	if type(turn.dur) == "string" and turn.dur ~= "" then
@@ -287,6 +314,22 @@ local function renderTurnCard(state: BlockState, turn: OutlineTurn, index: numbe
 			table.insert(detailNodes, ui.text({ ui.span("Prompt", "strong muted") }))
 			local promptText = if #turn.prompt > 1200 then string.sub(turn.prompt, 1, 1200) .. "\n…" else turn.prompt
 			table.insert(detailNodes, ui.text(promptText))
+		end
+
+		if type(turn.toolErrors) == "table" and #turn.toolErrors > 0 then
+			table.insert(detailNodes, ui.text({ ui.span("Tool Errors (" .. tostring(#turn.toolErrors) .. ")", "strong error") }))
+			for ei, err in turn.toolErrors do
+				local errHead = "✗ " .. (if type(err.tool) == "string" then err.tool else "tool")
+				if type(err.target) == "string" and err.target ~= "" then
+					errHead = errHead .. " · " .. err.target
+				end
+				table.insert(detailNodes, ui.text({ ui.span(errHead, "strong error") }))
+				local errBody = if type(err.output) == "string" and err.output ~= "" then err.output else (if type(err.snippet) == "string" then err.snippet else "")
+				if errBody ~= "" then
+					local clipped = if #errBody > 1200 then string.sub(errBody, 1, 1200) .. "\n…" else errBody
+					table.insert(detailNodes, ui.text({ ui.span(clipped, "error") }))
+				end
+			end
 		end
 
 		if type(turn.response) == "string" and trim(turn.response) ~= "" then
@@ -409,6 +452,7 @@ local def: BlockDef<BlockState> = {
 		local state: BlockState = {
 			targetPane = targetPane,
 			compact = compact,
+			errorsOnly = false,
 			expandedId = nil,
 			selectedIndex = 0,
 			payload = payload,
@@ -443,13 +487,16 @@ local def: BlockDef<BlockState> = {
 			local turnNodes: { Node } = {}
 			local usedKeys: { [string]: number } = {}
 			for i, turn in turns do
-				if type(turn.gap) == "string" and turn.gap ~= "" then
-					table.insert(
-						turnNodes,
-						ui.node("rule", { key = "gap-" .. tostring(i), label = turn.gap .. " later" })
-					)
+				local hasToolErr = type(turn.toolErrors) == "table" and #turn.toolErrors > 0
+				if not state.errorsOnly or turn.err or hasToolErr then
+					if type(turn.gap) == "string" and turn.gap ~= "" then
+						table.insert(
+							turnNodes,
+							ui.node("rule", { key = "gap-" .. tostring(i), label = turn.gap .. " later" })
+						)
+					end
+					table.insert(turnNodes, renderTurnCard(state, turn, i, usedKeys))
 				end
-				table.insert(turnNodes, renderTurnCard(state, turn, i, usedKeys))
 			end
 			table.insert(mainChildren, ui.node("col", { key = "turns", gap = "sm" }, turnNodes))
 		end
@@ -479,6 +526,8 @@ local def: BlockDef<BlockState> = {
 		local act = ev.act
 		if act == "compact" then
 			state.compact = not state.compact
+		elseif act == "toggle_errors" then
+			state.errorsOnly = not state.errorsOnly
 		elseif act == "refresh" then
 			if state.targetPane then
 				local freshPi = readPiSnapshot(state.targetPane)
@@ -523,6 +572,9 @@ local def: BlockDef<BlockState> = {
 		local turns = getTurns(state)
 		if key.name == "c" then
 			state.compact = not state.compact
+			return true
+		elseif key.name == "e" then
+			state.errorsOnly = not state.errorsOnly
 			return true
 		elseif key.name == "r" then
 			if state.targetPane then
