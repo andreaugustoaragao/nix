@@ -18,6 +18,7 @@ let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   enablePairing = isLinux && useTyler;
   tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
+  tylerOAuthLogin = pkgs.callPackage ../../pkgs/tyler-oauth-login.nix { };
 
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
   # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450
@@ -251,6 +252,7 @@ in
     lib.optionals isLinux [
       tylerPkg
       tylerBrowserMcp
+      tylerOAuthLogin
     ]
     ++ lib.optionals enablePairing [ vaultPair ];
 
