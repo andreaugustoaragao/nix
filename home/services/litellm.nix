@@ -32,7 +32,11 @@ in
       baseUrl = "@@LITELLM_BASE_URL@@";
       api = "openai-completions";
       apiKey = "!cat /run/secrets/litellm_api_key";
-      compat.supportsDeveloperRole = false;
+      compat = {
+        supportsDeveloperRole = false;
+        promptCacheKeyMode = "enabled";
+        sendSessionAffinityHeaders = true;
+      };
       models = map (
         model:
         {
