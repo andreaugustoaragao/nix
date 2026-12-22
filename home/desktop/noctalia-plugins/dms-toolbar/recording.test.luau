@@ -50,4 +50,28 @@ assert(warned.label == "00:12 !")
 assert(string.find(warned.tooltip, "No browser audio", 1, true))
 assert(string.find(warned.tooltip, "1.5 s unverified", 1, true))
 assert(string.find(warned.tooltip, "Microphone source warning", 1, true))
+assert(type(warned.warnings) == "table" and #warned.warnings == 4)
+
+-- Helper tests: formatShortTimestamp & parseTranscriptLines
+assert(recording.formatShortTimestamp("20261222-180756") == "18:07")
+assert(recording.formatShortTimestamp("20261222-093001-transcribed") == "09:30")
+assert(recording.formatShortTimestamp("custom-name") == "custom-name")
+local parsed = recording.parseTranscriptLines(
+    "[00:01] Speaker 1: Hello world\n\nYou: Hi there\nPlain line\n",
+    "",
+    10
+)
+assert(parsed.total == 3 and not parsed.truncated)
+assert(parsed.lines[1].speaker == "Speaker 1" and parsed.lines[1].text == "Hello world")
+assert(parsed.lines[2].speaker == "You" and parsed.lines[2].text == "Hi there")
+assert(parsed.lines[3].speaker == nil and parsed.lines[3].text == "Plain line")
+local filtered = recording.parseTranscriptLines(
+    "Speaker 1: Deploy tomorrow\nYou: Sounds good\n",
+    "deploy",
+    10
+)
+assert(filtered.total == 1 and filtered.lines[1].text == "Deploy tomorrow")
+local capped = recording.parseTranscriptLines("a\nb\nc\nd\n", "", 2)
+assert(capped.total == 4 and capped.truncated and #capped.lines == 2 and capped.lines[1].text == "c")
+
 print("Recorder controls passed: timing, start/stop, finalization, recovery, warnings, and blocked states.")

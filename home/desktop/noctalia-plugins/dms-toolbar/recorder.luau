@@ -13,7 +13,7 @@ local function render()
     barWidget.setText(busy and "Updating" or view.label)
     barWidget.setColor(commandError and "error" or view.color)
     barWidget.setGlyphColor(commandError and "error" or view.color)
-    barWidget.setTooltip(commandError or view.tooltip)
+    barWidget.setTooltip((commandError or view.tooltip) .. "\nClick for panel · Right-click for quick start/stop")
 end
 
 local function requestRefresh()
@@ -57,8 +57,16 @@ local function execute(action)
     if not accepted then busy = false; commandError = "Could not run recorder command"; render() end
 end
 
-function onClick() execute(view.left) end
-function onRightClick() execute(view.right) end
+function onClick()
+    noctalia.togglePanel("aragao/dms-toolbar:recorder-panel")
+end
+function onRightClick()
+    if type(state) == "table" and state.status == "recording" then
+        execute(view.left)
+    else
+        execute(view.right or view.left)
+    end
+end
 function onIpc(event) if event == "refresh" then requestRefresh() end end
 function update()
     if type(state) == "table" and state.status == "recording" then

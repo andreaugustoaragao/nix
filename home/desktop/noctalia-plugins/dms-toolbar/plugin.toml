@@ -34,3 +34,10 @@ default = "disk"
 [[widget]]
 id = "recorder"
 entry = "recorder.luau"
+
+[[panel]]
+id = "recorder-panel"
+entry = "recorder-panel.luau"
+width = 520
+height = "content"
+max_height = 680

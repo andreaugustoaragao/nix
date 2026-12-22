@@ -34,6 +34,52 @@ local function elapsed(startedAt, now)
     return string.format("%02d:%02d", minutes, seconds % 60)
 end
 
+M.epoch = epoch
+M.elapsed = elapsed
+
+function M.formatShortTimestamp(name)
+    if type(name) ~= "string" then return tostring(name or "") end
+    local hour, minute = string.match(name, "^%d%d%d%d%d%d%d%d%-(%d%d)(%d%d)%d%d")
+    if hour and minute then return hour .. ":" .. minute end
+    return name
+end
+
+function M.parseTranscriptLines(raw, filterQuery, maxLines)
+    local all = {}
+    if type(raw) ~= "string" or raw == "" then
+        return { lines = all, total = 0, truncated = false }
+    end
+    local needle = type(filterQuery) == "string" and string.lower(string.match(filterQuery, "^%s*(.-)%s*$") or "") or ""
+    for rawLine in string.gmatch(raw .. "\n", "([^\r\n]*)\r?\n") do
+        local line = string.match(rawLine, "^%s*(.-)%s*$") or ""
+        if line ~= "" then
+            if needle == "" or string.find(string.lower(line), needle, 1, true) then
+                local ts, rest = string.match(line, "^%[([^%]]+)%]%s*(.*)$")
+                local body = rest or line
+                local speaker, text = string.match(body, "^([A-Za-z0-9 _%-]+):%s+(.+)$")
+                if not speaker then text = body end
+                table.insert(all, {
+                    raw = line,
+                    ts = ts,
+                    speaker = speaker,
+                    text = text,
+                })
+            end
+        end
+    end
+    local total = #all
+    local limit = tonumber(maxLines) or 200
+    local truncated = total > limit
+    if truncated then
+        local sliced = {}
+        for i = total - limit + 1, total do
+            table.insert(sliced, all[i])
+        end
+        all = sliced
+    end
+    return { lines = all, total = total, truncated = truncated }
+end
+
 function M.view(state, now)
     if type(state) ~= "table" or not phases[state.status] then
         return { label = "Rec!", tooltip = "Recorder status is unavailable", color = "error" }
@@ -97,6 +143,7 @@ function M.view(state, now)
         result.tooltip ..= "\n" .. table.concat(warnings, "\n")
         if recording then result.label ..= " !" end
     end
+    result.warnings = warnings
     if result.left then
         local action = result.left[1]
         if action == "salvage" then result.tooltip ..= "\nClick to recover retained audio as a partial transcript"

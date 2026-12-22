@@ -53,6 +53,9 @@ noctalia = {
     setUpdateInterval = function(ms)
         if currentRegister == "service" then serviceUpdateInterval = ms end
     end,
+    togglePanel = function(id)
+        table.insert(execs, { "togglePanel", id })
+    end,
     json = {
         decode = function(raw)
             if raw == "idle" then
@@ -82,7 +85,7 @@ noctalia = {
                 f"    setTooltip = function(v) widgets[{idx}].tooltip = v end,\n"
                 "}\n"
                 + widget_src
-                + f"\nw{idx}.onClick = onClick; w{idx}.update = update; w{idx}.onIpc = onIpc\nend\n"
+                + f"\nw{idx}.onClick = onClick; w{idx}.onRightClick = onRightClick; w{idx}.update = update; w{idx}.onIpc = onIpc\nend\n"
             )
         assertions = r'''
 -- Before widgets subscribe, service should not poll; once subscribed, only ONE poll is launched for two bars.
@@ -111,12 +114,14 @@ serviceUpdateFn()
 assert(#execs == 3, "must poll active recording after 2s")
 table.remove(pending, 1).cb({ exitCode = 0, stdout = "recording" })
 
--- Clicking widget 1 triggers command + single shared refresh updating both widgets.
+-- Left-click toggles the panel; right-click triggers quick stop/start + shared refresh updating both widgets.
 w1.onClick()
-assert(#execs == 4 and execs[4][2] == "stop")
+assert(#execs == 4 and execs[4][1] == "togglePanel" and execs[4][2] == "aragao/dms-toolbar:recorder-panel")
+w1.onRightClick()
+assert(#execs == 5 and execs[5][2] == "stop")
 assert(widgets[1].text == "Updating")
 table.remove(pending, 1).cb({ exitCode = 0 })
-assert(#execs == 5 and execs[5][2] == "status")
+assert(#execs == 6 and execs[6][2] == "status")
 table.remove(pending, 1).cb({ exitCode = 0, stdout = "idle" })
 assert(widgets[1].text == "Rec" and widgets[2].text == "Rec")
 print("Shared recorder service passed: single poller, 10s idle / 2s active, and shared click refresh.")
@@ -124,16 +129,16 @@ print("Shared recorder service passed: single poller, 10s idle / 2s active, and 
 -- Periodic poll in flight must not swallow an explicit post-click refresh (nor queue periodic ticks).
 nowMs = nowMs + 10000
 serviceUpdateFn()
-assert(#execs == 6 and execs[6][2] == "status")
+assert(#execs == 7 and execs[7][2] == "status")
 nowMs = nowMs + 10000
 serviceUpdateFn()
-assert(#execs == 6, "periodic tick must not queue while polling")
-w1.onClick()
-assert(#execs == 7 and execs[7][2] == "start")
+assert(#execs == 7, "periodic tick must not queue while polling")
+w1.onRightClick()
+assert(#execs == 8 and execs[8][2] == "start")
 table.remove(pending, 2).cb({ exitCode = 0 })
-assert(#execs == 7, "queued refresh waits until in-flight poll finishes")
+assert(#execs == 8, "queued refresh waits until in-flight poll finishes")
 table.remove(pending, 1).cb({ exitCode = 0, stdout = "idle" })
-assert(#execs == 8 and execs[8][2] == "status", "stale pre-click poll must trigger coalesced trailing refresh")
+assert(#execs == 9 and execs[9][2] == "status", "stale pre-click poll must trigger coalesced trailing refresh")
 table.remove(pending, 1).cb({ exitCode = 0, stdout = "recording" })
 assert(widgets[1].color == "error" and widgets[2].color == "error")
 '''
@@ -142,6 +147,169 @@ assert(widgets[1].color == "error" and widgets[2].color == "error")
             (tmp / "recording.luau").write_text((PLUGINS / "recording.luau").read_text())
             script = tmp / "recorder_service.test.luau"
             script.write_text(script_body + assertions)
+            subprocess.run([LUAU, str(script)], check=True)
+
+    def test_recorder_panel_live_transcript_and_background_processing(self):
+        host = r'''
+local values, watchers, execs, copied = {}, {}, {}, {}
+local nowMs = 1794189615000 -- 2026-11-09T02:00:15Z
+local renderedTree, wantsTicks, closed = nil, false, false
+local pendingAsyncReads = {}
+
+local files = {
+    ["/calls/20261109-020000/recording.json"] = "active_manifest",
+    ["/calls/20261109-020000/.record-call/state.json"] = "active_state",
+    ["/calls/20261109-020000/transcript.txt"] = "Speaker 1: Deploy tomorrow\nYou: Sounds good\n",
+    ["/calls/20261109-010000/recording.json"] = "bg_manifest",
+    ["/calls/20261109-010000/.record-call/state.json"] = "bg_state",
+    ["/calls/20261109-010000/transcript.diarized.turns.txt"] = "Alice: Welcome back\n",
+}
+
+local jsonMap = {
+    active_manifest = { status = "recording", startedAt = "2026-11-09T02:00:00.000Z" },
+    active_state = { finalization_stage = "capturing", diarization = { status = "pending" } },
+    bg_manifest = { status = "finalizing", startedAt = "2026-11-09T01:00:00.000Z", finalization = { completedWindows = 3, totalWindows = 4 } },
+    bg_state = { finalization_stage = "diarizing", diarization = { status = "running", startedAt = "2026-11-09T02:00:05.000Z" } },
+}
+
+local function makeNode(kind)
+    return function(props, children)
+        return { kind = kind, props = props or {}, children = children or {} }
+    end
+end
+ui = {}
+for _, name in ipairs({"row", "column", "label", "glyph", "button", "progress", "toggle", "input", "scroll"}) do
+    ui[name] = makeNode(name)
+end
+
+panel = {
+    render = function(tree) renderedTree = tree end,
+    setWantsSecondTicks = function(v) wantsTicks = v end,
+    close = function() closed = true end,
+}
+
+noctalia = {
+    nowMs = function() return nowMs end,
+    state = {
+        get = function(key) return values[key] end,
+        set = function(key, value)
+            values[key] = value
+            for _, cb in ipairs(watchers[key] or {}) do cb(value) end
+        end,
+        watch = function(key, cb)
+            watchers[key] = watchers[key] or {}
+            table.insert(watchers[key], cb)
+        end,
+    },
+    listDir = function(dir)
+        if dir == "/calls" then return { "20261109-010000", "20261109-020000" } end
+        return nil
+    end,
+    readFile = function(path) return files[path] end,
+    fileExists = function(path) return files[path] ~= nil end,
+    fileInfo = function(path)
+        local c = files[path]
+        if not c then return nil end
+        return { mtime = 100, size = #c, isDir = false }
+    end,
+    readFileAsync = function(path, cb)
+        table.insert(pendingAsyncReads, { path = path, cb = cb })
+        return true
+    end,
+    copyToClipboard = function(text, mime)
+        table.insert(copied, { text = text, mime = mime })
+        return true
+    end,
+    runAsync = function(argv, cb)
+        table.insert(execs, argv)
+        cb({ exitCode = 0, stdout = "", stderr = "" })
+        return true
+    end,
+    json = {
+        decode = function(raw)
+            if jsonMap[raw] then return jsonMap[raw] end
+            error("unexpected json: " .. tostring(raw))
+        end,
+    },
+}
+
+local function findText(node, needle)
+    if not node then return false end
+    if node.props and type(node.props.text) == "string" and string.find(node.props.text, needle, 1, true) then
+        return true
+    end
+    for _, ch in ipairs(node.children or {}) do
+        if findText(ch, needle) then return true end
+    end
+    return false
+end
+
+local function findKind(node, kind)
+    if not node then return nil end
+    if node.kind == kind then return node end
+    for _, ch in ipairs(node.children or {}) do
+        local hit = findKind(ch, kind)
+        if hit then return hit end
+    end
+    return nil
+end
+'''
+        panel_src = (PLUGINS / "recorder-panel.luau").read_text().replace("./recording.luau", "./recording")
+        assertions = r'''
+values.recorderState = {
+    state = {
+        status = "recording",
+        recordingId = "rec-active",
+        startedAt = "2026-11-09T02:00:00.000Z",
+        outputDir = "/calls/20261109-020000",
+        canStartRecording = false,
+    },
+}
+onOpen()
+assert(wantsTicks == true)
+assert(renderedTree ~= nil)
+assert(findText(renderedTree, "Background processing"), "expected background processing card")
+assert(findText(renderedTree, "Identifying speakers (10s)"), "expected diarizing elapsed time")
+local prog = findKind(renderedTree, "progress")
+assert(prog ~= nil and prog.props.progress == 0.75, "expected 75% progress bar")
+assert(#pendingAsyncReads == 1 and pendingAsyncReads[1].path == "/calls/20261109-020000/transcript.txt")
+local req = table.remove(pendingAsyncReads, 1)
+req.cb(files[req.path], nil)
+assert(findText(renderedTree, "Deploy tomorrow"))
+assert(findText(renderedTree, "Sounds good"))
+
+-- Filter narrows transcript lines
+onFilterChanged("deploy")
+assert(findText(renderedTree, "Deploy tomorrow"))
+assert(not findText(renderedTree, "Sounds good"))
+onFilterChanged("")
+
+-- Copy sends raw transcript to clipboard
+onCopyClicked()
+assert(#copied == 1 and copied[1].mime == "text/plain" and string.find(copied[1].text, "Deploy tomorrow", 1, true))
+
+-- Action buttons invoke record-call stop / route / two-step cancel
+onCancelClicked()
+assert(findText(renderedTree, "Confirm Cancel") and findText(renderedTree, "Keep"))
+onAbortCancelClicked()
+assert(not findText(renderedTree, "Confirm Cancel"))
+onCancelClicked()
+onConfirmCancelClicked()
+assert(#execs == 1 and execs[1][2] == "cancel")
+onStopClicked()
+assert(#execs == 2 and execs[2][2] == "stop")
+onRouteClicked()
+assert(#execs == 3 and execs[3][2] == "route")
+
+onClose()
+assert(wantsTicks == false)
+print("Recorder panel passed: live transcript, background diarizing queue, filter, copy, actions, and close.")
+'''
+        with tempfile.TemporaryDirectory(prefix="noctalia-toolbar-panel-") as directory:
+            tmp = pathlib.Path(directory)
+            (tmp / "recording.luau").write_text((PLUGINS / "recording.luau").read_text())
+            script = tmp / "recorder_panel.test.luau"
+            script.write_text(host + "\n" + panel_src + "\n" + assertions)
             subprocess.run([LUAU, str(script)], check=True)
 
     def test_volume_controls_and_queued_drag_updates(self):
