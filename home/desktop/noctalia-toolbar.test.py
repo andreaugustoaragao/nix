@@ -158,18 +158,19 @@ local pendingAsyncReads = {}
 
 local files = {
     ["/calls/20261109-020000/recording.json"] = "active_manifest",
-    ["/calls/20261109-020000/.record-call/state.json"] = "active_state",
     ["/calls/20261109-020000/transcript.txt"] = "Speaker 1: Deploy tomorrow\nYou: Sounds good\n",
     ["/calls/20261109-010000/recording.json"] = "bg_manifest",
-    ["/calls/20261109-010000/.record-call/state.json"] = "bg_state",
     ["/calls/20261109-010000/transcript.diarized.turns.txt"] = "Alice: Welcome back\n",
 }
 
 local jsonMap = {
     active_manifest = { status = "recording", startedAt = "2026-11-09T02:00:00.000Z" },
-    active_state = { finalization_stage = "capturing", diarization = { status = "pending" } },
     bg_manifest = { status = "finalizing", startedAt = "2026-11-09T01:00:00.000Z", finalization = { completedWindows = 3, totalWindows = 4 } },
-    bg_state = { finalization_stage = "diarizing", diarization = { status = "running", startedAt = "2026-11-09T02:00:05.000Z" } },
+    bg_status = {
+        status = "finalizing",
+        finalization = { stage = "diarizing", completedWindows = 3, totalWindows = 4 },
+        diarization = { status = "running", startedAt = "2026-11-09T02:00:05.000Z" },
+    },
 }
 
 local function makeNode(kind)
@@ -205,7 +206,10 @@ noctalia = {
         if dir == "/calls" then return { "20261109-010000", "20261109-020000" } end
         return nil
     end,
-    readFile = function(path) return files[path] end,
+    readFile = function(path)
+        assert(not string.find(path, "state.json", 1, true), "must never read huge state.json: " .. path)
+        return files[path]
+    end,
     fileExists = function(path) return files[path] ~= nil end,
     fileInfo = function(path)
         local c = files[path]
@@ -221,6 +225,10 @@ noctalia = {
         return true
     end,
     runAsync = function(argv, cb)
+        if argv[2] == "status" and argv[3] == "--json" and argv[4] == "/calls/20261109-010000" then
+            cb({ exitCode = 0, stdout = "bg_status", stderr = "" })
+            return true
+        end
         table.insert(execs, argv)
         cb({ exitCode = 0, stdout = "", stderr = "" })
         return true
@@ -269,6 +277,7 @@ onOpen()
 assert(wantsTicks == true)
 assert(renderedTree ~= nil)
 assert(findText(renderedTree, "Background processing"), "expected background processing card")
+update()
 assert(findText(renderedTree, "Identifying speakers (10s)"), "expected diarizing elapsed time")
 local prog = findKind(renderedTree, "progress")
 assert(prog ~= nil and prog.props.progress == 0.75, "expected 75% progress bar")

@@ -19,6 +19,11 @@ local filterQuery = ""
 local selectedDir = nil
 local recentCalls = {}
 local backgroundJobs = {}
+local manifestCache = {}
+local bgStatusCache = {}
+local bgStatusInFlight = {}
+local lastDirScanMs = 0
+local DIR_SCAN_INTERVAL_MS = 2000
 
 local loadedPath = nil
 local loadedSig = nil
@@ -29,6 +34,8 @@ local transcriptSourceLabel = nil
 local transcriptErr = nil
 local scrollRev = 0
 
+local fetchBgStatusAsync
+local render
 local function parentDir(path)
     if type(path) ~= "string" then return nil end
     local trimmed = string.gsub(path, "/+$", "")
@@ -81,12 +88,12 @@ local function effectiveTargetDir()
 end
 
 local function pickTranscriptFile(dir, diarStatus)
+    local _ = diarStatus
     if type(dir) ~= "string" or dir == "" then return nil, nil end
-    if diarStatus == "ready" or diarStatus == "partial" then
-        local diarPath = dir .. "/transcript.diarized.turns.txt"
-        if noctalia.fileExists(diarPath) then
-            return diarPath, "Diarized"
-        end
+    local diarPath = dir .. "/transcript.diarized.turns.txt"
+    local diarInfo = noctalia.fileInfo(diarPath)
+    if diarInfo and (tonumber(diarInfo.size) or 0) > 0 then
+        return diarPath, "Diarized"
     end
     local livePath = dir .. "/transcript.txt"
     if noctalia.fileExists(livePath) then
@@ -95,7 +102,46 @@ local function pickTranscriptFile(dir, diarStatus)
     return nil, nil
 end
 
-local function render()
+local function readManifestCached(dir)
+    local path = dir .. "/recording.json"
+    local info = noctalia.fileInfo(path)
+    if not info then return nil end
+    local sig = tostring(info.mtime or 0) .. ":" .. tostring(info.size or 0)
+    local cached = manifestCache[dir]
+    if cached and cached.sig == sig then
+        return cached.data
+    end
+    local decoded = decodeJsonFile(path)
+    manifestCache[dir] = { sig = sig, data = decoded }
+    return decoded
+end
+
+local function fetchBgStatusAsync(dir, nowMs)
+    if bgStatusInFlight[dir] then return end
+    local cached = bgStatusCache[dir]
+    if cached and (nowMs - (cached.atMs or 0)) < DIR_SCAN_INTERVAL_MS then
+        return
+    end
+    bgStatusInFlight[dir] = true
+    local accepted = noctalia.runAsync({ "noctalia-record-call", "status", "--json", dir }, function(result)
+        bgStatusInFlight[dir] = nil
+        local ok, decoded = false, nil
+        if result.exitCode == 0 and not result.timedOut and not result.stdoutTruncated then
+            ok, decoded = pcall(noctalia.json.decode, result.stdout or "")
+        end
+        if ok and type(decoded) == "table" then
+            bgStatusCache[dir] = { atMs = noctalia.nowMs(), data = decoded }
+            if isOpen then
+                render()
+            end
+        end
+    end)
+    if not accepted then
+        bgStatusInFlight[dir] = nil
+    end
+end
+
+render = function()
     if not isOpen then return end
     local now = noctalia.nowMs() / 1000
     local view = recording.view(state, now)
@@ -365,64 +411,94 @@ local function render()
     panel.render(ui.column({ gap = 10, padding = 12 }, children))
 end
 
-local function refreshDirectoriesAndTranscript()
+local function refreshDirectoriesAndTranscript(forceScan)
     if not isOpen then return end
-    local root = recordingsRoot()
-    local names = noctalia.listDir(root)
-    local now = noctalia.nowMs() / 1000
-    recentCalls = {}
-    backgroundJobs = {}
-    if type(names) == "table" then
-        table.sort(names, function(a, b) return a > b end)
-        local scanned = 0
-        for _, name in ipairs(names) do
-            if scanned >= MAX_SCAN_DIRS then break end
-            if string.match(name, "^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d") then
-                local dir = root .. "/" .. name
-                local manifest = decodeJsonFile(dir .. "/recording.json")
-                if manifest then
-                    scanned += 1
-                    local st = decodeJsonFile(dir .. "/.record-call/state.json")
-                    local diar = type(st) == "table" and type(st.diarization) == "table" and st.diarization or {}
-                    local proc = isProcessing(manifest, st)
-                    local item = {
-                        dir = dir,
-                        name = name,
-                        status = manifest.status,
-                        processing = proc,
-                        diarStatus = diar.status,
-                    }
-                    if #recentCalls < MAX_RECENT_CALLS then
-                        table.insert(recentCalls, item)
-                    end
-                    if proc then
-                        local fin = type(manifest.finalization) == "table" and manifest.finalization or {}
-                        local stage = type(st) == "table" and st.finalization_stage or fin.stage
-                        local stageLabel = "Finalizing"
-                        local progress = nil
-                        local elapsedSec = nil
-                        if diar.status == "running" or stage == "diarizing" then
-                            stageLabel = "Identifying speakers"
-                            local started = recording.epoch(diar.startedAt)
-                            if started then elapsedSec = math.max(0, now - started) end
-                        elseif stage == "transcribing" then
-                            stageLabel = "Transcribing"
+    local nowMs = noctalia.nowMs()
+    local now = nowMs / 1000
+    if forceScan or lastDirScanMs == 0 or (nowMs - lastDirScanMs) >= DIR_SCAN_INTERVAL_MS then
+        lastDirScanMs = nowMs
+        local root = recordingsRoot()
+        local names = noctalia.listDir(root)
+        recentCalls = {}
+        backgroundJobs = {}
+        if type(names) == "table" then
+            table.sort(names, function(a, b) return a > b end)
+            local scanned = 0
+            for _, name in ipairs(names) do
+                if scanned >= MAX_SCAN_DIRS then break end
+                if string.match(name, "^%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d") then
+                    local dir = root .. "/" .. name
+                    local manifest = readManifestCached(dir)
+                    if manifest then
+                        scanned += 1
+                        local summary = nil
+                        if type(state) == "table" and state.outputDir == dir then
+                            summary = state
+                        elseif manifest.status == "finalizing" or manifest.status == "diarizing" then
+                            local cached = bgStatusCache[dir]
+                            summary = cached and cached.data or nil
+                            fetchBgStatusAsync(dir, nowMs)
                         end
-                        local totalW = tonumber(fin.totalWindows) or 0
-                        local doneW = tonumber(fin.completedWindows) or 0
-                        if totalW > 0 then
-                            progress = math.clamp(doneW / totalW, 0, 1)
-                        end
-                        table.insert(backgroundJobs, {
-                            slot = #backgroundJobs + 1,
+                        local diar = type(summary) == "table" and type(summary.diarization) == "table" and summary.diarization or {}
+                        local fin = type(summary) == "table" and type(summary.finalization) == "table" and summary.finalization
+                            or (type(manifest.finalization) == "table" and manifest.finalization or {})
+                        local proc = isProcessing(manifest, summary)
+                        local item = {
                             dir = dir,
                             name = name,
-                            stageLabel = stageLabel,
-                            progress = progress,
-                            elapsedSec = elapsedSec,
-                        })
+                            status = manifest.status,
+                            processing = proc,
+                            diarStatus = diar.status,
+                        }
+                        if #recentCalls < MAX_RECENT_CALLS then
+                            table.insert(recentCalls, item)
+                        end
+                        if proc then
+                            local stage = fin.stage or manifest.status
+                            local stageLabel = "Finalizing"
+                            local progress = nil
+                            local elapsedSec = nil
+                            if diar.status == "running" or stage == "diarizing" then
+                                stageLabel = "Identifying speakers"
+                                local started = recording.epoch(diar.startedAt)
+                                if started then elapsedSec = math.max(0, now - started) end
+                            elseif stage == "transcribing" then
+                                stageLabel = "Transcribing"
+                            end
+                            local totalW = tonumber(fin.totalWindows) or 0
+                            local doneW = tonumber(fin.completedWindows) or 0
+                            if totalW > 0 then
+                                progress = math.clamp(doneW / totalW, 0, 1)
+                            end
+                            table.insert(backgroundJobs, {
+                                slot = #backgroundJobs + 1,
+                                dir = dir,
+                                name = name,
+                                stageLabel = stageLabel,
+                                progress = progress,
+                                elapsedSec = elapsedSec,
+                            })
+                        end
                     end
                 end
+            end
+        end
+    else
+        -- Keep elapsed seconds ticking on already-discovered background jobs.
+        for _, job in ipairs(backgroundJobs) do
+            local summary = (type(state) == "table" and state.outputDir == job.dir) and state
+                or (bgStatusCache[job.dir] and bgStatusCache[job.dir].data or nil)
+            local diar = type(summary) == "table" and type(summary.diarization) == "table" and summary.diarization or {}
+            local fin = type(summary) == "table" and type(summary.finalization) == "table" and summary.finalization or {}
+            if diar.status == "running" or fin.stage == "diarizing" then
+                job.stageLabel = "Identifying speakers"
+                local started = recording.epoch(diar.startedAt)
+                if started then job.elapsedSec = math.max(0, now - started) end
+            end
+            local totalW = tonumber(fin.totalWindows) or 0
+            local doneW = tonumber(fin.completedWindows) or 0
+            if totalW > 0 then
+                job.progress = math.clamp(doneW / totalW, 0, 1)
             end
         end
     end
@@ -601,7 +677,7 @@ local function applySnapshot(nextSnapshot)
         commandErrorRecordingId = nil
     end
     if isOpen then
-        refreshDirectoriesAndTranscript()
+        refreshDirectoriesAndTranscript(true)
         render()
     end
 end
@@ -614,7 +690,7 @@ function onOpen()
     state = type(snapshot) == "table" and snapshot.state or nil
     noctalia.state.set("recorderSubscribed", true)
     panel.setWantsSecondTicks(true)
-    refreshDirectoriesAndTranscript()
+    refreshDirectoriesAndTranscript(true)
     render()
 end
 
