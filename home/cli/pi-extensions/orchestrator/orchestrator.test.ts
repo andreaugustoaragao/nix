@@ -390,9 +390,13 @@ test("failure accounting: ignores exit-1 rg search misses, resets on passing mut
 		tool("bash", { command: "rg definitely_missing_token ." }), // exit 1 search -> benign, ignored!
 		tool("bash", { command: "exit 2" }), // failure 1
 		writeNote("reset-streak"), // passing mutation -> resets failure streak to 0!
-		tool("bash", { command: "exit 3" }), // failure 1
-		tool("bash", { command: "exit 4" }), // failure 2
-		tool("bash", { command: "exit 5" }), // failure 3 -> auto-escalates to Planner with receipt!
+		reply([{ type: "toolCall", id: "pf1", name: "bash", arguments: { command: "exit 3" } }, { type: "toolCall", id: "pf2", name: "bash", arguments: { command: "exit 4" } }, { type: "toolCall", id: "pf3", name: "bash", arguments: { command: "exit 5" } }]), // parallel batch of 3 failures counts as 1 failing turn
+		tool("bash", { command: "true" }), // passing non-invalidating check -> resets failure streak to 0!
+		tool("bash", { command: "exit 2" }), // failure 1
+		tool("bash", { command: "exit 3" }), // failure 2
+		tool("bash", { command: "exit 4" }), // failure 3
+		tool("bash", { command: "exit 5" }), // failure 4
+		tool("bash", { command: "exit 6" }), // failure 5 -> auto-escalates to Planner with receipt!
 		reply("Blocked on build"), // Planner stops without handing off; fallback review triggers!
 		tool("read", { path: "note.txt" }),
 		reply("Reviewed earlier note.txt write despite build failure"),
@@ -400,10 +404,10 @@ test("failure accounting: ignores exit-1 rg search misses, resets on passing mut
 
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, executor, executor, executor, executor, executor, executor, executor, planner, planner, planner],
+		[planner, executor, executor, executor, executor, executor, executor, executor, executor, executor, executor, executor, planner, planner, planner],
 	);
-	assert.equal(f.requests[8]!.status, "Planner (neon)");
-	assert.equal(f.requests[9]!.status, "Planner review (neon)");
+	assert.equal(f.requests[12]!.status, "Planner (neon)");
+	assert.equal(f.requests[13]!.status, "Planner review (neon)");
 
 	const receipts = f.sm
 		.getBranch()

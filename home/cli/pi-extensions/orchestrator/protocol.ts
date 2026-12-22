@@ -45,7 +45,7 @@ export const STATIC_PROTOCOL = [
 
 export function transitionNote(
 	next: Phase,
-	opts?: { planOnly?: boolean; finalReview?: boolean; autoReplan?: boolean; fallbackReview?: boolean; skipReview?: boolean },
+	opts?: { planOnly?: boolean; finalReview?: boolean; autoReplan?: boolean; fallbackReview?: boolean; directPlan?: boolean; skipReview?: boolean },
 ): string {
 	if (next === "execute") {
 		if (opts?.skipReview) {
@@ -66,6 +66,9 @@ export function transitionNote(
 		return "[Orchestrator → Planner review (final)] Inspect changed code or independently verify a check (not just status/stat). The maximum review/repair cycle limit has been reached — no further execution handoffs remain for this prompt. Clearly explain to the operator that the cycle limit was reached, summarize confirmed results, list remaining unresolved issues, and note they can send a follow-up prompt to continue.";
 	}
 	if (opts?.fallbackReview) {
+		if (opts.directPlan) {
+			return `[Orchestrator → Planner review] Outstanding verification checks remain from this Planner turn. Inspect the changes and outputs read-only (including \`git status --short\` for untracked files in git repos), then summarize for the user or call ${HANDOFF_TOOL}(action: "execute") if a concrete fix is needed.`;
+		}
 		return `[Orchestrator → Planner review] Executor ended without calling ${HANDOFF_TOOL}(action: "review"). Inspect the changes and outputs read-only (including \`git status --short\` for untracked files in git repos), then summarize for the user or call ${HANDOFF_TOOL}(action: "execute") if a concrete fix is needed.`;
 	}
 	return `[Orchestrator → Planner review] Compare the completed changes and verification output against the user's request and Execution Brief (including \`git status --short\` for untracked files in git repos). Summarize for the user if verified, or call ${HANDOFF_TOOL}(action: "execute") if a concrete fix is needed.`;

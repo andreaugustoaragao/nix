@@ -25,7 +25,7 @@ const MODEL = "orchestrator";
 const MAX_REVIEWS = 4; // Initial review + up to 3 targeted repair cycles + final verdict.
 const MAX_REPAIRS = 3; // Max review -> execute repair passes per user prompt.
 const MAX_HANDOFFS = 6; // Hard cap on plan/review -> execute transitions per user prompt.
-const FAILURE_THRESHOLD = 3;
+const FAILURE_THRESHOLD = 5;
 
 const PHASE_LABELS: Record<Phase, string> = {
 	plan: "Planner",
@@ -489,7 +489,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				const key = event.parentToolCallId ? `${event.parentToolCallId}/${event.toolCallId}` : event.toolCallId;
 				run.failedCalls.add(key);
 			}
-		} else if (failure === "none" && mutating) {
+		} else if (failure === "none" && (mutating || nonInvalidating)) {
 			run.recoveredThisTurn = true;
 		}
 	});
@@ -592,7 +592,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		}
 
 		if (run.failedCalls.size > 0) {
-			run.failures += run.failedCalls.size;
+			run.failures += 1;
 		} else if (run.recoveredThisTurn) {
 			run.failures = 0;
 		}
@@ -638,11 +638,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		run.reviews++;
 		run.needsReview = false;
 		const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || isPlanMode(ctx);
+		const directPlan = run.phase === "plan" && !run.handoffs;
 		return fallbackTransition(
 			run,
 			"review",
 			event.entries,
-			transitionNote("review", { finalReview, fallbackReview: true }) +
+			transitionNote("review", { finalReview, fallbackReview: true, directPlan }) +
 				(e.gaps ? ` Outstanding checks: ${e.gaps}.` : "") +
 				(retry ? " Status alone is insufficient. Inspect changed code or independently verify a check now." : ""),
 			{ kind: "fallback-review", finalReview },
