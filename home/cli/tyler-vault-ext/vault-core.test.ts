@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
 	assertNoSecretKeys,
+	chooseVaultDecision,
 	formatVaultSummary,
 	isSecretKey,
 	redactSecrets,
@@ -54,6 +55,42 @@ test("assertNoSecretKeys and redactSecrets catch nested and suffixed secret fiel
 		nested: { recovery_key: "[REDACTED]", proof: "[REDACTED]", ok: true },
 		items: [{ token: "[REDACTED]", id: "1" }],
 	});
+});
+
+test("decision is bound to the selected request and shows the only eligible account before approval", async () => {
+	const result = await chooseVaultDecision([
+		{ id: "old", decided: true },
+		{ id: "other", choices: [{ item: "wrong", alias: "unrelated" }] },
+		{ id: "target", name: "agent", origin: "https://example.test", operation: "login", choices: [{ item: "right", alias: "web" }] },
+	], async ({ title, prompt, options }) => {
+		if (title === "Pending Requests") {
+			assert.deepEqual(options.map((o) => o.value), ["other", "target"]);
+			return "target";
+		}
+		assert.equal(title, "Request Decision");
+		assert.match(prompt ?? "", /agent · login · https:\/\/example\.test\nAccount: web/);
+		return "once";
+	});
+	assert.deepEqual(result, { id: "target", decision: "once", item: "right" });
+});
+
+test("decision allows only offered accounts, preserves deny and cancellation, and rejects stale choices", async () => {
+	const choices = [{ item: "a", alias: "alpha" }, { item: "b", alias: "beta" }];
+	const choose = (available: unknown, ...answers: (string | null)[]) =>
+		chooseVaultDecision([{ id: "req", choices: available }], async ({ title, options }) => {
+			if (title === "Select Account") assert.deepEqual(options.map((o) => o.label), ["alpha", "beta"]);
+			assert.ok(answers.length > 0, `Unexpected ${title} prompt`);
+			return answers.shift() ?? null;
+		});
+	assert.deepEqual(await choose(choices, "req", "task", "b"), { id: "req", decision: "task", item: "b" });
+	assert.equal(await choose(choices, "req", "always", "other"), null);
+	assert.equal(await choose(choices, "req", "once", null), null);
+	assert.equal(await choose(choices, "req", null), null);
+	assert.equal(await choose(choices, "gone"), null);
+	for (const bad of [undefined, [], [null, { id: "a", alias: "alpha" }]]) {
+		assert.equal(await choose(bad, "req", "once"), null);
+		assert.deepEqual(await choose(bad, "req", "deny"), { id: "req", decision: "deny" });
+	}
 });
 
 test("runVaultCtlRead, runVaultCtlCall, runVaultCtlPrompt, and runVaultPair roundtrip cleanly via stdin and redact output", async () => {

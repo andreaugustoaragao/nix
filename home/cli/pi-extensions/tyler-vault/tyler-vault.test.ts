@@ -147,6 +147,10 @@ echo "ARGV:$*" >> ${JSON.stringify(log)}
 if printf '%s' "$*" | grep -q ' call '; then
   STDIN=$(cat)
   echo "STDIN:$STDIN" >> ${JSON.stringify(log)}
+  if printf '%s' "$*" | grep -q ' call requests$'; then
+    echo '{"requests":[{"id":"req","choices":[{"item":"item-2","alias":"web"}]}]}'
+    exit 0
+  fi
   echo '{"ok":true,"id":"item-1","agent":"${"C".repeat(43)}"}'
   exit 0
 fi
@@ -190,6 +194,13 @@ fi
 		assert.equal(createdUnlocked.details.status, "created");
 		assert.match(createdUnlocked.text, /replace_recovery/);
 
+		const strict = await runVaultAction(
+			makeTui([{ alias: "strict", origins: "https://example.test", username: "u", password: "p", mode: "" }]),
+			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(strict.ok, true);
+		assert.match(readFileSync(log, "utf8"), /"alias":"strict".*"fields":\{"username":"u","password":"p"\}\}/);
+
 		// 2. Screen-locked native create, mode, save_item, enroll_agent send reauth_password via stdin
 		writeFileSync(stateFile, "locked");
 		const createdLocked = await runVaultAction(
@@ -207,18 +218,34 @@ fi
 
 		const saveRes = await runVaultAction(
 			makeTui([
-				{ alias: "gh", origins: "https://github.com", username: "u", password: "p", totp: "" },
+				{ alias: "gh", origins: "https://github.com", username: "u", password: "p", totp: "", mode: "web_app" },
 				Buffer.from("reauth-save"),
 			]),
 			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
 		);
 		assert.equal(saveRes.ok, true);
 
+		const badModeRes = await runVaultAction(
+			makeTui([{ alias: "gh", origins: "https://github.com", username: "u", password: "p", totp: "", mode: "invalid" }]),
+			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(badModeRes.ok, false);
+		assert.equal(badModeRes.details.status, "invalid_mode");
+
 		const enrollRes = await runVaultAction(
 			makeTui([{ name: "pi-personal" }, Buffer.from("reauth-enroll"), false]),
 			{ action: "enroll_agent", profile: "personal", vaultCtlBin: ctl },
 		);
 		assert.equal(enrollRes.ok, true);
+
+		const decision = await runVaultAction(
+			makeTui([Buffer.from("reauth-decision"), "req", "once"]),
+			{ action: "decide_request", profile: "personal", vaultCtlBin: ctl },
+		);
+		assert.equal(decision.ok, true);
+		const decisionLog = readFileSync(log, "utf8");
+		assert.doesNotMatch(decisionLog, /ARGV:.* list$/m);
+		assert.match(decisionLog, /STDIN:\{"id":"req","decision":"once","item":"item-2","reauth_password":"reauth-decision"\}/);
 
 		// 3. Interactive read retries with reauth_password; non-interactive never opens UI
 		const readNoUi = await runVaultAction(
@@ -237,12 +264,13 @@ fi
 		assert.doesNotMatch(logText, / prompt /);
 		assert.match(logText, /ARGV:--profile automation-personal --auto-spawn call create/);
 		assert.match(logText, /STDIN:\{"mode":"unattended","password":"newpw","reauth_password":"curpw"\}/);
+		assert.match(logText, /"fields":\{"username":"u","password":"p","mode":"web_app"\}/);
 		assert.match(logText, /"reauth_password":"reauth-save"/);
 		assert.match(logText, /"reauth_password":"reauth-enroll"/);
 		assert.match(logText, /STDIN:\{"reauth_password":"reauth-read"\}/);
 		assert.doesNotMatch(
 			logText.split("\n").filter((l) => l.startsWith("ARGV:")).join("\n"),
-			/reauth-save|reauth-enroll|reauth-read|curpw|newpw/,
+			/reauth-save|reauth-enroll|reauth-read|reauth-decision|curpw|newpw/,
 		);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

@@ -168,6 +168,54 @@ export function isValidRegistrationId(id: string): boolean {
 	return PUBLIC_ID_RE.test(id);
 }
 
+interface DecisionOption {
+	value: string;
+	label: string;
+}
+
+// The queue is authoritative. The vault-wide item list can include accounts
+// that are suspended or ineligible for this particular request.
+export async function chooseVaultDecision(
+	requests: Record<string, unknown>[],
+	select: (spec: { title: string; prompt?: string; options: DecisionOption[] }) => Promise<string | null>,
+): Promise<{ id: string; decision: string; item?: string } | null> {
+	const pending = requests.filter((r) => r && typeof r.id === "string" && r.id.trim() && !r.decided);
+	if (!pending.length) return null;
+	const options = pending.map((r) => ({
+		value: String(r.id),
+		label: `${r.name ?? r.agent ?? "Agent"} · ${r.operation ?? "request"} · ${r.origin ?? ""}${r.resource ?? ""}`,
+	}));
+	const id = await select({ title: "Pending Requests", options });
+	const index = pending.findIndex((r) => r.id === id);
+	if (!id || index < 0) return null;
+	const choices = pending[index]!.choices;
+	const accounts: DecisionOption[] = [];
+	if (Array.isArray(choices)) {
+		for (const choice of choices) {
+			if (typeof choice?.item === "string" && choice.item.trim() && typeof choice.alias === "string" && choice.alias.trim()) {
+				accounts.push({ value: choice.item, label: choice.alias });
+			}
+		}
+	}
+	const context = options[index]!.label;
+	const account = accounts.length === 1 ? accounts[0] : undefined;
+	const permissions = accounts.length ? [
+		{ value: "once", label: "Allow once" },
+		{ value: "task", label: "Allow for this task" },
+		{ value: "always", label: "Always allow" },
+	] : [];
+	const decision = await select({
+		title: "Request Decision",
+		prompt: `${context}\n${account ? `Account: ${account.label}` : accounts.length ? "Choose an account after allowing." : "No eligible account. Esc to cancel."}`,
+		options: [...permissions, { value: "deny", label: "Deny" }],
+	});
+	if (decision === "deny") return { id, decision };
+	if (!decision || !permissions.some((p) => p.value === decision)) return null;
+	const item = account?.value ?? await select({ title: "Select Account", prompt: context, options: accounts });
+	if (!item || !accounts.some((a) => a.value === item)) return null;
+	return { id, decision, item };
+}
+
 interface ExecResult {
 	code: number | null;
 	stdout: string;

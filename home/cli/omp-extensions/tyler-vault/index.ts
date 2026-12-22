@@ -7,6 +7,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	assertNoSecretKeys,
+	chooseVaultDecision,
 	formatVaultSummary,
 	PAIR_CLIENTS,
 	READ_OPS,
@@ -380,6 +381,7 @@ export async function runVaultAction(
 								{ name: "username", label: "Username", required: true, defaultValue: String(defaults.username ?? "") },
 								{ name: "password", label: "Password", secret: true, required: true },
 								{ name: "totp", label: "TOTP seed (optional)", secret: true },
+								{ name: "mode", label: "Mode (web_app or blank)", defaultValue: String(defaults.mode ?? "web_app") },
 							],
 						},
 						done,
@@ -387,9 +389,14 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			);
 			if (!form) return { ok: false, text: "Save item cancelled.", details: { status: "cancelled", profile } };
+			const mode = (form.mode ?? "").trim();
+			if (mode && mode !== "web_app") {
+				return { ok: false, text: 'Invalid login mode (use "web_app" or leave blank).', details: { status: "invalid_mode", profile } };
+			}
 			const origins = form.origins.split(",").map((s) => s.trim()).filter(Boolean);
 			const fields: Record<string, string> = { username: form.username, password: form.password };
 			if (form.totp) fields.totp = form.totp;
+			if (mode === "web_app") fields.mode = "web_app";
 			const payload: Record<string, unknown> = { kind: "login", alias: form.alias, origins, fields };
 			if (screenLocked) {
 				const reauth = await collectReauthPassword(
@@ -524,63 +531,23 @@ export async function runVaultAction(
 				reauth = pw;
 			}
 			const reqRes = await readVaultWithReauth("requests", opts, reauth);
-			const requests = Array.isArray(reqRes.data?.requests) ? (reqRes.data.requests as Array<Record<string, unknown>>) : [];
+			if (!reqRes.ok || !Array.isArray(reqRes.data?.requests)) {
+				return { ok: false, text: reqRes.error ?? "Failed to read pending requests.", details: { status: "error", profile } };
+			}
+			const requests = reqRes.data.requests.filter((r) => r && !r.decided);
 			if (requests.length === 0) {
 				return { ok: true, text: `No pending Agent Vault requests in ${profile}.`, details: { status: "empty", profile } };
 			}
-			const reqId = await ctx.ui.custom<string | null>(
-				(_ui, _theme, _kb, done) =>
-					createVaultSelectOverlayView(
-						{
-							title: "Pending Requests",
-							profile,
-							options: requests.map((r) => ({ value: String(r.id ?? ""), label: `${String(r.operation ?? "request")} · ${String(r.origin ?? r.id ?? "")}` })),
-						},
-						done,
-					),
-				{ overlay: true, signal: params.signal },
+			const selected = await chooseVaultDecision(requests, (spec) =>
+				ctx.ui.custom<string | null>(
+					(_ui, _theme, _kb, done) => createVaultSelectOverlayView({ ...spec, profile }, done),
+					{ overlay: true, signal: params.signal },
+				),
 			);
-			if (!reqId) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
-			const decision = await ctx.ui.custom<string | null>(
-				(_ui, _theme, _kb, done) =>
-					createVaultSelectOverlayView(
-						{
-							title: "Request Decision",
-							profile,
-							options: [
-								{ value: "once", label: "Allow once" },
-								{ value: "task", label: "Allow for this task" },
-								{ value: "always", label: "Always allow" },
-								{ value: "deny", label: "Deny" },
-							],
-						},
-						done,
-					),
-				{ overlay: true, signal: params.signal },
-			);
-			if (!decision) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
-			const payload: Record<string, unknown> = { id: reqId, decision };
+			if (!selected) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
+			const { decision } = selected;
+			const payload: Record<string, unknown> = { ...selected };
 			if (reauth !== undefined) payload.reauth_password = reauth;
-			if (decision !== "deny") {
-				const listRes = await readVaultWithReauth("list", opts, reauth);
-				const items = Array.isArray(listRes.data?.items) ? (listRes.data.items as Array<Record<string, unknown>>) : [];
-				if (items.length > 0) {
-					const itemId = await ctx.ui.custom<string | null>(
-						(_ui, _theme, _kb, done) =>
-							createVaultSelectOverlayView(
-								{
-									title: "Select Account",
-									profile,
-									options: items.map((i) => ({ value: String(i.id ?? ""), label: String(i.alias ?? i.id ?? "item") })),
-								},
-								done,
-							),
-						{ overlay: true, signal: params.signal },
-					);
-					if (!itemId) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
-					payload.item = itemId;
-				}
-			}
 			const res = await runVaultCtlCall("decide", payload, opts);
 			return res.ok
 				? { ok: true, text: `Recorded decision "${decision}" for request in ${profile}.`, details: { status: "decided", profile, decision } }
