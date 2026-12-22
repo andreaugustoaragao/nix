@@ -1,7 +1,7 @@
 import { View, div, image } from "gpui-kit";
 import * as gpuiBase from "gpui-base";
-import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, panes, focused, readTextFile, theme } from "herdr";
+import { h_flex, v_flex, TextView } from "gpui-base";
+import { agents, terminals, panes, focused, appHome, readTextFile, theme } from "herdr";
 
 function resolveFocusedAddress() {
   const focus = focused();
@@ -70,9 +70,10 @@ export default class PersonalOutline extends View {
     if (key === this.fullDataKey) return;
     this.fullDataBusy = true;
     this.fullDataKey = key;
+    const fullPath = file.startsWith("/") ? file : `${appHome()}/${file}`;
     cx.spawn(async (cx) => {
       try {
-        const raw = await readTextFile(file);
+        const raw = await readTextFile(fullPath);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.turns)) this.fullData = parsed;
@@ -121,7 +122,7 @@ export default class PersonalOutline extends View {
           .p(12)
           .gap(8)
           .items_center()
-          .child(image(imgPath).w_full())
+          .child(image(imgPath).w(340).h(240))
           .child(div().text_size(10).text_color(t.dim).child(imgPath)),
       );
   }
@@ -208,34 +209,28 @@ export default class PersonalOutline extends View {
           .when(imgs.length > 0, (el) =>
             el.child(
               v_flex()
-                .gap(4)
+                .gap(6)
                 .child(div().text_size(10).font_semibold().text_color(t.accent).child("IMAGES"))
-                .child(
-                  h_flex()
-                    .gap(5)
-                    .flex_wrap()
-                    .children(
-                      imgs.map((imgPath, imgIdx) =>
-                        div()
-                          .id(`detail-img-${imgIdx}`)
-                          .px(6)
-                          .py(3)
-                          .rounded(4)
-                          .bg(t.raised)
-                          .border_1()
-                          .border_color(t.border)
-                          .text_size(10.5)
-                          .text_color(t.foreground)
-                          .cursor_pointer()
-                          .hover((s) => s.border_color(t.accent).text_color(t.accent))
-                          .tooltip(imgPath)
-                          .on_click((_e, cx) => {
-                            this.selectedImage = imgPath;
-                            cx.notify();
-                          })
-                          .child(`🖼 ${basename(imgPath)}`),
-                      ),
-                    ),
+                .children(
+                  imgs.map((imgPath, imgIdx) =>
+                    v_flex()
+                      .id(`detail-img-${imgIdx}`)
+                      .p(6)
+                      .gap(4)
+                      .rounded(6)
+                      .bg(t.raised)
+                      .border_1()
+                      .border_color(t.border)
+                      .cursor_pointer()
+                      .hover((s) => s.border_color(t.accent))
+                      .tooltip(imgPath)
+                      .on_click((_e, cx) => {
+                        this.selectedImage = imgPath;
+                        cx.notify();
+                      })
+                      .child(image(imgPath).w(310).h(180))
+                      .child(div().text_size(10).text_color(t.muted).child(`🖼 ${basename(imgPath)}`)),
+                  ),
                 ),
             ),
           )
@@ -252,7 +247,15 @@ export default class PersonalOutline extends View {
               v_flex()
                 .gap(4)
                 .child(div().text_size(10).font_semibold().text_color(t.accent).child("RESPONSE"))
-                .child(div().p(8).rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground).child(fullTurn.response)),
+                .child(
+                  div()
+                    .p(10)
+                    .rounded(6)
+                    .bg(t.raised)
+                    .border_1()
+                    .border_color(t.border)
+                    .child(TextView.markdown(`outline-resp-${turn?.id ?? "turn"}`, fullTurn.response).selectable(true).scrollable(false)),
+                ),
             ),
           )
           .when(!fullTurn?.prompt && !fullTurn?.response, (el) =>

@@ -19,8 +19,8 @@ import {
 	detectOutlineHost,
 	openHostCard,
 	renderOutlineHtml,
+	writeHerdrOutlineData,
 	writeOutlineHtml,
-	writeOutlineJson,
 } from "./host.ts";
 import {
 	OUTLINE_ENTRY_KEY,
@@ -91,12 +91,15 @@ export default function (pi: ExtensionAPI) {
 			const termId = process.env.HC_TERMINAL_ID?.trim();
 			if (termId) {
 				let dataFile: string | undefined;
+				let mirroredImgs: Map<string, string> | undefined;
 				try {
-					dataFile = writeOutlineJson(ctx.sessionManager.getSessionId(), resolved, Date.now(), allEntries);
+					const written = writeHerdrOutlineData(ctx.sessionManager.getSessionId(), resolved, Date.now(), allEntries);
+					dataFile = written.dataFile;
+					mirroredImgs = written.mirroredImgs;
 				} catch {
 					// Best-effort detail snapshot.
 				}
-				const payload = buildHerdrOutlinePayload(resolved, Date.now(), allEntries, dataFile);
+				const payload = buildHerdrOutlinePayload(resolved, Date.now(), allEntries, dataFile, mirroredImgs);
 				const json = JSON.stringify(payload);
 				const key = `${termId}|${json}`;
 				if (key !== lastHerdrKey) {

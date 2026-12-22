@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { formatCost, formatDuration, formatTokens, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
 
 export type OutlineHostKind = "herdr" | "tern" | "rex" | "tui";
@@ -55,6 +56,7 @@ export function buildHerdrOutlinePayload(
 	updatedAt = Date.now(),
 	allEntries?: readonly unknown[],
 	dataFile?: string,
+	mirroredImgs?: ReadonlyMap<string, string>,
 ): HerdrOutlinePayload {
 	const recent = items.slice(-MAX_HERDR_TURNS);
 	const turns: HerdrOutlineTurn[] = recent.map(({ turn, summary }) => {
@@ -81,7 +83,9 @@ export function buildHerdrOutlinePayload(
 		if (turn.cacheHitPct !== undefined) entry.cache = `${turn.cacheHitPct}%⚡`;
 		const cost = formatCost(turn.costUsd);
 		if (cost) entry.cost = cost;
-		if (turn.images.length > 0) entry.imgs = turn.images.slice(0, 4);
+		if (turn.images.length > 0) {
+			entry.imgs = turn.images.slice(0, 4).map((p) => mirroredImgs?.get(p) ?? p);
+		}
 		return entry;
 	});
 
@@ -650,23 +654,59 @@ export function writeOutlineHtml(sessionId: string, html: string): string {
 	return filePath;
 }
 
-export function getOutlineJsonPath(sessionId: string): string {
-	const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "session";
-	const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-	return join(stateHome, "pi-outline", `${safeId}.json`);
+export function getHerdrOutlineDataDir(): string {
+	const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+	return join(configHome, "herdr-app", "data", "personal-outline");
 }
 
-export function writeOutlineJson(
+function mirrorImageForHerdr(absPath: string): string | undefined {
+	try {
+		if (!existsSync(absPath)) return undefined;
+		const st = statSync(absPath);
+		if (!st.isFile() || st.size > 10 * 1024 * 1024) return undefined;
+		const ext = extname(absPath).toLowerCase() || ".png";
+		const hash = createHash("sha1").update(`${absPath}:${st.mtimeMs}:${st.size}`).digest("hex").slice(0, 16);
+		const fileName = `img-${hash}${ext}`;
+		const dir = getHerdrOutlineDataDir();
+		mkdirSync(dir, { recursive: true });
+		const dest = join(dir, fileName);
+		if (!existsSync(dest)) copyFileSync(absPath, dest);
+		return `data/personal-outline/${fileName}`;
+	} catch {
+		return undefined;
+	}
+}
+
+export function writeHerdrOutlineData(
 	sessionId: string,
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt: number,
 	allEntries?: readonly unknown[],
-): string {
-	const filePath = getOutlineJsonPath(sessionId);
-	mkdirSync(join(filePath, ".."), { recursive: true });
+): { dataFile: string; mirroredImgs: Map<string, string> } {
+	const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "session";
+	const dir = getHerdrOutlineDataDir();
+	mkdirSync(dir, { recursive: true });
+	const mirroredImgs = new Map<string, string>();
+	for (const { turn } of items) {
+		for (const imgPath of turn.images) {
+			if (!mirroredImgs.has(imgPath)) {
+				const rel = mirrorImageForHerdr(imgPath);
+				if (rel) mirroredImgs.set(imgPath, rel);
+			}
+		}
+	}
 	const payload = toCardPayload(items, updatedAt, allEntries);
-	writeFileSync(filePath, JSON.stringify({ v: 1, sessionId, updatedAt, ...payload }), "utf8");
-	return filePath;
+	const enrichedTurns = payload.turns.map((t) => ({
+		...t,
+		imgs: t.imgs.map((p) => mirroredImgs.get(p) ?? p),
+	}));
+	const fileName = `${safeId}.json`;
+	writeFileSync(
+		join(dir, fileName),
+		JSON.stringify({ v: 1, sessionId, updatedAt, ...payload, turns: enrichedTurns }),
+		"utf8",
+	);
+	return { dataFile: `data/personal-outline/${fileName}`, mirroredImgs };
 }
 
 function runExec(cmd: string, args: string[], timeout = 5000): Promise<OpenCardResult> {
