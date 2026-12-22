@@ -1,0 +1,106 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestScorecardLocalDayPrivacyAndReruns(t *testing.T) {
+	dir := t.TempDir()
+	// Just after the spring transition: subtracting 24 hours would give March 7.
+	zone, err := time.LoadLocation("America/Denver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := auditOptions{SessionsDir: dir, Now: time.Date(2026, 3, 9, 0, 15, 0, 0, zone)}
+	log := `{"type":"session","timestamp":"2026-03-08T06:30:00Z","id":"0123abcd-private"}
+{"type":"model_change","provider":"pi","modelId":"orchestrator","timestamp":"2026-03-08T06:30:01Z"}
+{"type":"message","timestamp":"2026-03-08T06:59:59Z","message":{"role":"assistant","model":"gemini-4-neon","usage":{"cost":{"total":2}}}}
+{"type":"message","timestamp":"2026-03-08T07:00:00Z","message":{"role":"user","content":"private prompt"}}
+{"type":"message","timestamp":"2026-03-08T07:01:00Z","message":{"role":"assistant","model":"gemini-4-neon","usage":{"cost":{"total":0.2}},"content":[{"type":"toolCall","name":"bash","id":"a","arguments":{"command":"private command"}}]}}
+{"type":"message","timestamp":"2026-03-08T07:02:00Z","message":{"role":"toolResult","toolCallId":"a","toolName":"bash","isError":true,"content":"private output"}}
+{"type":"custom","timestamp":"2026-03-08T07:03:00Z","customType":"orchestrator.audit.v1","data":{"kind":"routing","recommendation":"isolated","actual":"planner"}}
+{"type":"custom","timestamp":"2026-03-08T07:03:01Z","customType":"orchestrator.audit.v1","data":{"kind":"review","status":"insufficient"}}
+{"type":"custom","timestamp":"2026-03-08T07:03:02Z","customType":"orchestrator.audit.v1","data":{"kind":"verification","status":"blocked","final":true}}
+{"type":"usage","timestamp":"2026-03-08T07:04:00Z","kind":"next-step","usage":{"input":80,"cost":{"total":0.1}}}
+{"type":"custom","timestamp":"2026-03-08T07:05:00Z","customType":"usage-footer:cost:v1","data":{"subagent":"private reviewer","cost":0.4}}
+{"type":"message","timestamp":"2026-03-09T06:00:00Z","message":{"role":"assistant","model":"gemini-4-neon","usage":{"cost":{"total":999}}}}`
+	if err := os.WriteFile(filepath.Join(dir, "private-file.jsonl"), []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var preview bytes.Buffer
+	if err := scorecard(&preview, opts, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2026-03-08 | 2026-03-07", "Recorded total (USD) | 0.70 | 2.00", "0123abcd", "Tool errors | 1/1", "Final checks: blocked:1", "insufficient:1", "Shadow disagreements | 1/1", "Next-step: $0.10", "Inspect evidence"} {
+		if !strings.Contains(preview.String(), want) {
+			t.Fatalf("missing %q in %s", want, preview.String())
+		}
+	}
+	for _, bad := range []string{"private", "999", "NaN", "Inf"} {
+		if strings.Contains(preview.String(), bad) {
+			t.Fatalf("unexpected %q in %s", bad, preview.String())
+		}
+	}
+	cards := filepath.Join(t.TempDir(), "cards")
+	for range 2 {
+		if err := scorecard(io.Discard, opts, cards); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(cards)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected exactly two files, got %v, %v", entries, err)
+	}
+	for _, name := range []string{"2026-03-08.md", "latest.md"} {
+		path := filepath.Join(cards, name)
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(got, preview.Bytes()) {
+			t.Fatalf("%s differs from preview: %v", name, err)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0600 {
+			t.Fatalf("not private: %v %v", fi, err)
+		}
+	}
+	opts.Date = "2026-03-07"
+	if err := scorecard(io.Discard, opts, cards); err != nil {
+		t.Fatal(err)
+	}
+	opts.SessionsDir = filepath.Join(dir, "unavailable")
+	opts.Date = ""
+	if err := scorecard(io.Discard, opts, cards); err == nil {
+		t.Fatal("expected missing source error")
+	}
+	if data, err := os.ReadFile(filepath.Join(cards, "latest.md")); err != nil || !bytes.Equal(data, preview.Bytes()) {
+		t.Fatal("backfill or failed scan overwrote latest")
+	}
+}
+
+func TestScorecardPreviewAndArchiveBoundaries(t *testing.T) {
+	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
+	opts := auditOptions{SessionsDir: t.TempDir(), Now: now, Date: "2026-12-21"}
+	var out bytes.Buffer
+	if err := scorecard(&out, opts, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"in progress", "No Orchestrator model calls", "Passing final checks | — | —", "not logged"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in %s", want, out.String())
+		}
+	}
+	for _, date := range []string{"2026-12-21", "2026-12-22", "not-a-date"} {
+		opts.Date = date
+		if err := scorecard(io.Discard, opts, t.TempDir()); err == nil {
+			t.Errorf("accepted %q for archive", date)
+		}
+	}
+	opts.Date, opts.Session = "2026-12-20", "partial"
+	if err := scorecard(io.Discard, opts, t.TempDir()); err == nil {
+		t.Error("accepted filtered archive")
+	}
+}

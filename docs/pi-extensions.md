@@ -22,6 +22,17 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 | `Ctrl+O` | `minimal-ui.ts` | Expand/collapse semantic tool bullets into full native tool detail frames (in fullscreen Pi, click a bullet directly). |
 | `Ctrl+T` | core Pi | Toggle collapsed thinking blocks. |
 
+## Daily Orchestrator scorecard
+
+On hosts with `pi/orchestrator` enabled, Home Manager schedules `pi-usage-audit --scorecard` at **00:15 local time** for the previous calendar day. Linux uses the persistent `pi-orchestrator-scorecard.timer` user timer; macOS uses `org.nix-home.pi-orchestrator-scorecard` at login and on schedule. A missed run covers the most recently completed day, not a backlog.
+
+- Read `${XDG_STATE_HOME:-$HOME/.local/state}/pi-usage-audit/orchestrator/latest.md` or a dated `YYYY-MM-DD.md` in the same directory. Files are local, mode `0600`, and replaced atomically. No model calls, shell rewrite probes, uploads, prompts, commands, or tool snippets are needed in a report.
+- Preview today: `pi-usage-audit --scorecard --date "$(date +%F)"`. Filter a preview with `--session <id-prefix>`. Only complete, unfiltered days may be saved.
+- Rerun on Linux: `systemctl --user start pi-orchestrator-scorecard.service`. To backfill a specific date, run `pi-usage-audit --scorecard --date YYYY-MM-DD --scorecard-dir "${XDG_STATE_HOME:-$HOME/.local/state}/pi-usage-audit/orchestrator"`. Backfills older than yesterday leave `latest.md` alone.
+- Compare logged outcomes, tool errors, delegation, weighted transition cache hits, actual vs shadow routing and spend with the preceding local day. Missing evidence is **not logged**, not zero successes. A direct stop is not proof of acceptance. Use `pi-usage-audit --date YYYY-MM-DD --session <id-prefix> --json` for the underlying session.
+
+Run `go run -C home/cli/pi-extensions/orchestrator/verification .` for the bounded TLC checks and required counterexample replays. See the [verification skill](../.agents/skills/verify-orchestrator/SKILL.md) for the model’s scope.
+
 ## Environment Knobs
 
 - `PI_ORCHESTRATOR_PLANNER`, `PI_ORCHESTRATOR_EXECUTOR` — default `provider/id[:thinking]` specs for `pi/orchestrator` (defaults: `litellm/gemini-4-neon` planner, `litellm/gemini-helium` executor). Mid-run switches to `pi/orchestrator` defer activation until the next prompt; small/mechanical handoffs may request `skipReview: true`, conditional on current verification evidence. See [Orchestrator handoffs](adr/0013-orchestrator-tool-handoffs.md).

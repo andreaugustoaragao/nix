@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,6 +60,105 @@ func loadTLC() ([]byte, error) {
 	return data, nil
 }
 
+type checkCase struct{ model, mode, violation string }
+
+var cases = []checkCase{
+	{"Orchestrator", "fixed", ""},
+	{"Orchestrator", "midturn_flip", "NoMidTurnPhaseFlip"},
+	{"Orchestrator", "budget_overflow", "BoundedHandoffs"},
+	{"EvidenceGate", "evidence", ""},
+	{"EvidenceGate", "missing", "NoMissingCheck"},
+	{"EvidenceGate", "failed", "NoFailedCheck"},
+	{"EvidenceGate", "blocked", "NoBlockedCheck"},
+	{"EvidenceGate", "keep_after_edit", "FreshEvidence"},
+	{"EvidenceGate", "late_result", "FreshEvidence"},
+	{"EvidenceGate", "mixed_deploy", "IsolatedDeployment"},
+	{"EvidenceGate", "skip_ts", "ExtensionBuilt"},
+	{"EvidenceGate", "startup", "RuntimeAccepted"},
+	{"EvidenceGate", "no_probe", "ReplacementNeedsProbe"},
+	{"EvidenceGate", "ignore_deploy_failure", "DeploymentSucceeded"},
+	{"EvidenceGate", "status_only", "SubstantiveReview"},
+	{"EvidenceGate", "skip_on_resume", "ReviewPreserved"},
+	{"EvidenceGate", "deny_deploy", "GoodEvidenceUsable"},
+	{"EvidenceGate", "shadow_route", "ShadowIndependent"},
+}
+
+// Pinned TLC exits 12 on a safety violation. Match the entire diagnostic,
+// not identifiers mentioned in traces, parse errors or other invariants.
+func expectedResult(exit int, output, violation string) bool {
+	var completed, violated bool
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		switch line {
+		case "Model checking completed. No error has been found.":
+			completed = true
+		case "Error: Invariant " + violation + " is violated.":
+			if violated {
+				return false
+			}
+			violated = true
+		case "Error: The behavior up to this point is:":
+			if !violated {
+				return false
+			}
+		default:
+			if strings.HasPrefix(line, "Error:") {
+				return false
+			}
+		}
+	}
+	if violation == "" {
+		return exit == 0 && completed && !violated
+	}
+	return exit == 12 && violated && !completed
+}
+
+func (tc checkCase) run(root string) error {
+	dir := filepath.Join(root, tc.mode)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	spec := tc.model + ".tla"
+	model, err := os.ReadFile(spec)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, spec), model, 0600); err != nil {
+		return err
+	}
+	cfg := tc.mode + ".cfg"
+	if tc.model == "EvidenceGate" {
+		cfg = "evidence.cfg"
+	}
+	config, err := os.ReadFile(cfg)
+	if err != nil {
+		return err
+	}
+	if tc.model == "EvidenceGate" && tc.violation != "" {
+		config = []byte(strings.Replace(string(config), `Bug = "fixed"`, `Bug = "`+tc.mode+`"`, 1))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.cfg"), config, 0600); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "java", "-XX:+UseParallelGC", "-XX:TieredStopAtLevel=1", "-Xmx256m",
+		"-Djava.io.tmpdir=.", "-cp", "../tlc.jar", "tlc2.TLC", "-workers", "1", "-fp", "0", "-seed", "1",
+		"-cleanup", "-config", "run.cfg", spec)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("%s: %w\n%s", tc.mode, ctx.Err(), out)
+	}
+	if cmd.ProcessState == nil {
+		return fmt.Errorf("%s: starting TLC: %w", tc.mode, err)
+	}
+	if !expectedResult(cmd.ProcessState.ExitCode(), string(out), tc.violation) {
+		return fmt.Errorf("%s: unexpected TLC result (expected violation %q): %v\n%s", tc.mode, tc.violation, err, out)
+	}
+	return nil
+}
+
 func check() error {
 	data, err := loadTLC()
 	if err != nil {
@@ -72,42 +172,30 @@ func check() error {
 	if err := os.WriteFile(filepath.Join(dir, "tlc.jar"), data, 0600); err != nil {
 		return err
 	}
-	spec, err := os.ReadFile("Orchestrator.tla")
-	if err != nil {
-		return err
+	// Isolate TLC's state and module extraction per case. Bound concurrent
+	// JVMs and report in declaration order regardless of scheduling.
+	errs := make([]error, len(cases))
+	slots := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for i, tc := range cases {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = tc.run(dir)
+			<-slots
+		}()
 	}
-	if err := os.WriteFile(filepath.Join(dir, "Orchestrator.tla"), spec, 0600); err != nil {
-		return err
-	}
-	for _, tc := range []struct{ mode, violation string }{
-		{"fixed", ""},
-		{"midturn_flip", "NoMidTurnPhaseFlip"},
-		{"budget_overflow", "BoundedHandoffs"},
-	} {
-		config, err := os.ReadFile(tc.mode + ".cfg")
-		if err != nil {
-			return err
+	wg.Wait()
+	for i, tc := range cases {
+		if errs[i] != nil {
+			return errs[i]
 		}
-		if err := os.WriteFile(filepath.Join(dir, "run.cfg"), config, 0600); err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		cmd := exec.CommandContext(ctx, "java", "-XX:+UseParallelGC", "-cp", "tlc.jar", "tlc2.TLC", "-workers", "1", "-cleanup", "-config", "run.cfg", "Orchestrator.tla")
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		cancel()
-		text := string(out)
 		if tc.violation == "" {
-			if err != nil || !strings.Contains(text, "No error has been found") {
-				return fmt.Errorf("%s failed: %v\n%s", tc.mode, err, text)
-			}
 			fmt.Printf("PASS %s\n", tc.mode)
-			continue
+		} else {
+			fmt.Printf("REPLAYED %s -> %s\n", tc.mode, tc.violation)
 		}
-		if err == nil || !strings.Contains(text, tc.violation) {
-			return fmt.Errorf("%s expected violation %s:\n%s", tc.mode, tc.violation, text)
-		}
-		fmt.Printf("REPLAYED %s -> %s\n", tc.mode, tc.violation)
 	}
 	return nil
 }

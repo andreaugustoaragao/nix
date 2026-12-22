@@ -162,6 +162,7 @@ type callMeta struct {
 }
 
 type auditOptions struct {
+	Scorecard                bool
 	Session                  string
 	Date                     string
 	ToolErrors               bool
@@ -256,6 +257,9 @@ func runAudit(opts auditOptions) (*Report, error) {
 		}
 		info, err := d.Info()
 		if err != nil {
+			if opts.Scorecard && !os.IsNotExist(err) {
+				return err
+			}
 			return nil
 		}
 		if !cutoff.IsZero() && info.ModTime().Before(cutoff) {
@@ -460,9 +464,11 @@ func runAudit(opts auditOptions) (*Report, error) {
 								continue
 							}
 							var args map[string]any
-							_ = json.Unmarshal(blk.Arguments, &args)
+							if !opts.Scorecard || blk.Name == "orchestrator_handoff" {
+								_ = json.Unmarshal(blk.Arguments, &args)
+							}
 							callMap[blk.ID] = callMeta{Name: blk.Name, Args: args, Source: e}
-							if !count {
+							if !count || opts.Scorecard {
 								continue
 							}
 							getTool(blk.Name).calls++
@@ -492,6 +498,12 @@ func runAudit(opts auditOptions) (*Report, error) {
 							events = append(events, e)
 						}
 						continue
+					}
+					// Daily cards only consume Orchestrator attribution and counts.
+					// Don't summarize arguments, collect tool bodies or probe shell rewrites.
+					if opts.Scorecard {
+						e.blocked = msg.IsError && bytes.Contains(msg.Content, []byte("Planner phase is read-only"))
+						break
 					}
 					ta := getTool(tname)
 					if msg.IsError {
@@ -766,6 +778,8 @@ func main() {
 	sessionsDir := flag.String("sessions-dir", defaultDir, "Directory containing Pi session JSONL logs")
 	days := flag.Int("days", 30, "Lookback window in days by session mtime (<=0 for all sessions)")
 	date := flag.String("date", "", "Local event date YYYY-MM-DD (overrides --days)")
+	card := flag.Bool("scorecard", false, "Print the Orchestrator Markdown scorecard (default: yesterday, local time)")
+	cardDir := flag.String("scorecard-dir", "", "Save a complete --scorecard privately in this directory instead of printing")
 	top := flag.Int("top", 10, "Number of largest tool outputs to list")
 	piRsBin := flag.String("pi-rs-bin", "pi-rs", "pi-rs binary for rewrite-coverage probing (empty to disable)")
 	sessionSub := flag.String("session", "", "Filter session JSONL filename by substring")
@@ -776,7 +790,7 @@ func main() {
 	asJSON := flag.Bool("json", false, "Emit JSON report")
 	flag.Parse()
 
-	rep, err := runAudit(auditOptions{
+	opts := auditOptions{
 		SessionsDir:              *sessionsDir,
 		Session:                  *sessionSub,
 		Date:                     *date,
@@ -786,7 +800,19 @@ func main() {
 		PiRsBin:                  *piRsBin,
 		MinPlanToExecHitPct:      *minPlanToExecHit,
 		MinPlanToExecTransitions: *minPlanToExecTransitions,
-	})
+	}
+	if *cardDir != "" && !*card || *card && (*asJSON || *toolErrors || *failOnWarn) {
+		fmt.Fprintln(os.Stderr, "use --scorecard [--scorecard-dir DIR] without --json, --tool-errors or --fail-on-warn")
+		os.Exit(2)
+	}
+	if *card {
+		if err := scorecard(os.Stdout, opts, *cardDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	rep, err := runAudit(opts)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
 		os.Exit(1)

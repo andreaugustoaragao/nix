@@ -5,6 +5,7 @@
   personalOnly,
   isServer ? false,
   isCloudAgent ? false,
+  isDarwinHost ? false,
   appearance,
   ...
 }:
@@ -20,6 +21,12 @@ let
   enableLiteLLM = !personalOnly && (!isServer || isCloudAgent);
   piRs = pkgs.callPackage ./pi-rs { };
   piUsageAudit = pkgs.callPackage ../../pkgs/pi-usage-audit { };
+  scorecardArgs = [
+    (lib.getExe piUsageAudit)
+    "--scorecard"
+    "--scorecard-dir"
+    "${config.xdg.stateHome}/pi-usage-audit/orchestrator"
+  ];
   piWt = pkgs.callPackage ../../pkgs/pi-wt.nix { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
   piElevateExtension = pkgs.runCommand "pi-elevate-extension" { } ''
@@ -923,6 +930,45 @@ in
 
   config = lib.mkMerge [
     settings
+    (lib.optionalAttrs (enableLiteLLM && !isDarwinHost) {
+      systemd.user.services.pi-orchestrator-scorecard = {
+        Unit = {
+          Description = "Summarize the previous local day of Pi Orchestrator activity";
+          ConditionPathIsDirectory = "%h/.pi/agent/sessions";
+        };
+        Service = {
+          Type = "oneshot";
+          ExecStart = lib.escapeShellArgs scorecardArgs;
+          UMask = "0077";
+          NoNewPrivileges = true;
+          RestrictAddressFamilies = "AF_UNIX";
+        };
+      };
+      systemd.user.timers.pi-orchestrator-scorecard = {
+        Unit.Description = "Daily private Pi Orchestrator scorecard";
+        Timer = {
+          OnCalendar = "*-*-* 00:15:00";
+          Persistent = true;
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
+    })
+    (lib.optionalAttrs (enableLiteLLM && isDarwinHost) {
+      launchd.agents.pi-orchestrator-scorecard = {
+        enable = true;
+        config = {
+          Label = "org.nix-home.pi-orchestrator-scorecard";
+          ProgramArguments = scorecardArgs;
+          StartCalendarInterval = [
+            {
+              Hour = 0;
+              Minute = 15;
+            }
+          ];
+          RunAtLoad = true;
+        };
+      };
+    })
     {
       home.file = lib.mapAttrs' (
         name: _:
