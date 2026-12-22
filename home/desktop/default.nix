@@ -56,6 +56,7 @@ in
     ./web-apps-launcher.nix
     ./do-not-disturb.nix
     ./noctalia.nix
+    ./tern.nix
   ]
   ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation") [
     ./vscode.nix

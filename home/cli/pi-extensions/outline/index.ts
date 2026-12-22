@@ -18,9 +18,11 @@ import {
 	buildHerdrOutlinePayload,
 	detectOutlineHost,
 	openHostCard,
+	removeTernOutlineData,
 	renderOutlineHtml,
 	writeHerdrOutlineData,
 	writeOutlineHtml,
+	writeTernOutlineData,
 } from "./host.ts";
 import {
 	OUTLINE_ENTRY_KEY,
@@ -79,6 +81,7 @@ export default function (pi: ExtensionAPI) {
 	let lastStatus = "idle";
 	let overlayRequestRender: (() => void) | undefined;
 	let lastHerdrKey = "";
+	let lastTernKey = "";
 	let htmlCardActive = false;
 	const liveServer = new OutlineLiveServer();
 
@@ -107,6 +110,21 @@ export default function (pi: ExtensionAPI) {
 					execFile("hc", ["label", termId, `pi.outline=${json}`], { timeout: 2000 }, () => {
 						// Best-effort label sync; ignore missing socket or transient errors.
 					});
+				}
+			}
+		}
+		if (host === "tern" && process.env.PI_OUTLINE_TERN !== "0") {
+			const paneId = process.env.TERN_PANE?.trim();
+			if (paneId) {
+				const sessionId = ctx.sessionManager.getSessionId();
+				const key = `${paneId}|${sessionId}|${JSON.stringify(resolved.map((r) => [r.turn.userEntryId, r.turn.tools.length, r.turn.hasError, r.turn.durationMs, r.turn.tokens, r.turn.costUsd, r.summary.source, r.summary.topic, r.summary.bullets]))}`;
+				if (key !== lastTernKey) {
+					lastTernKey = key;
+					try {
+						writeTernOutlineData(paneId, sessionId, ctx.cwd, resolved, Date.now(), allEntries);
+					} catch {
+						// Best-effort snapshot publish; never break the session loop.
+					}
 				}
 			}
 		}
@@ -355,6 +373,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		cancelInFlight();
 		liveServer.close();
+		const paneId = process.env.TERN_PANE?.trim();
+		if (detectOutlineHost() === "tern" && paneId) {
+			removeTernOutlineData(paneId);
+			lastTernKey = "";
+		}
 	});
 	pi.on("agent_end", async (_e, ctx) => {
 		if (ctx.mode !== "tui") return;

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import "../lib/test-setup.ts";
 
@@ -15,12 +18,15 @@ const {
 	formatCost,
 	formatDuration,
 	formatTokens,
+	getTernOutlinePanePath,
 	parseOutlineResponse,
+	removeTernOutlineData,
 	renderOutlineHtml,
 	resolveOutlineTurns,
 	selectOutlineModel,
 	sumSessionUsage,
 	summarizeTurnDeterministic,
+	writeTernOutlineData,
 } = outlineMod;
 const outlineExtension = outlineMod.default;
 type TurnSummary = import("./index.ts").TurnSummary;
@@ -367,4 +373,33 @@ test("extractTurns collects existing image paths and ignores nonexistent ones", 
 	assert.ok(html.includes('<span class="img-chip">🖼 shot.png</span>'));
 	assert.ok(html.includes('<span class="img-chip">🖼 diagram.svg</span>'));
 	assert.ok(!html.includes('<span class="img-chip">🖼 missing.png</span>'));
+});
+
+test("writeTernOutlineData publishes atomic per-pane JSON snapshots and removeTernOutlineData cleans up", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-outline-tern-"));
+	const env = { XDG_STATE_HOME: dir };
+	try {
+		const turns = extractTurns(sampleBranch, "/repo");
+		const items = resolveOutlineTurns(turns, {});
+		const outPath = writeTernOutlineData("pane:42", "sess-1", "/repo", items, 1700000060000, sampleBranch, env);
+		assert.equal(outPath, getTernOutlinePanePath("pane:42", env));
+		assert.ok(outPath.endsWith("pane_42.json"));
+		assert.ok(existsSync(outPath));
+		const parsed = JSON.parse(readFileSync(outPath, "utf8"));
+		assert.equal(parsed.v, 1);
+		assert.equal(parsed.source, "pi");
+		assert.equal(parsed.pane, "pane:42");
+		assert.equal(parsed.sessionId, "sess-1");
+		assert.equal(parsed.cwd, "/repo");
+		assert.equal(parsed.count, 2);
+		assert.equal(parsed.turns[0].id, "u1");
+		assert.equal(parsed.turns[0].tools, 1);
+		assert.equal(parsed.turns[1].files[0], "home/cli/pi-extensions/outline/model.ts");
+		removeTernOutlineData("pane:42", env);
+		assert.ok(!existsSync(outPath));
+		// Removing a missing snapshot must be a no-op.
+		removeTernOutlineData("pane:42", env);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

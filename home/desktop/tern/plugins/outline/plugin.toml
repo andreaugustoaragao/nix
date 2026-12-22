@@ -1,0 +1,13 @@
+schema = 1
+id = "outline"
+name = "Outline"
+version = "0.1.0"
+description = "Live conversation outline beside Pi and omp panes."
+icon = "list"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "panel"
+title = "Outline"
+icon = "list"

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { extname, join } from "node:path";
@@ -707,6 +707,67 @@ export function writeHerdrOutlineData(
 		"utf8",
 	);
 	return { dataFile: `data/personal-outline/${fileName}`, mirroredImgs };
+}
+
+export interface TernOutlineSnapshot extends OutlineCardPayload {
+	v: 1;
+	source: "pi";
+	pane: string;
+	sessionId: string;
+	cwd: string;
+	updatedAt: number;
+}
+
+export function getTernOutlineDataDir(env: Record<string, string | undefined> = process.env): string {
+	const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+	return join(stateHome, "pi-outline", "panes");
+}
+
+export function getTernOutlinePanePath(
+	paneId: string,
+	env: Record<string, string | undefined> = process.env,
+): string {
+	const safePaneId = paneId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "pane";
+	return join(getTernOutlineDataDir(env), `${safePaneId}.json`);
+}
+
+export function writeTernOutlineData(
+	paneId: string,
+	sessionId: string,
+	cwd: string,
+	items: readonly ResolvedOutlineTurn[],
+	updatedAt: number,
+	allEntries?: readonly unknown[],
+	env: Record<string, string | undefined> = process.env,
+): string {
+	const filePath = getTernOutlinePanePath(paneId, env);
+	const dir = getTernOutlineDataDir(env);
+	mkdirSync(dir, { recursive: true });
+	const snapshot: TernOutlineSnapshot = {
+		v: 1,
+		source: "pi",
+		pane: paneId,
+		sessionId,
+		cwd,
+		updatedAt,
+		...toCardPayload(items, updatedAt, allEntries),
+	};
+	const tmpPath = `${filePath}.tmp-${process.pid}`;
+	writeFileSync(tmpPath, JSON.stringify(snapshot), "utf8");
+	renameSync(tmpPath, filePath);
+	return filePath;
+}
+
+export function removeTernOutlineData(
+	paneId: string,
+	env: Record<string, string | undefined> = process.env,
+): void {
+	const filePath = getTernOutlinePanePath(paneId, env);
+	try {
+		unlinkSync(filePath);
+	} catch {
+		// Ignore missing or already-removed snapshot files.
+	}
 }
 
 function runExec(cmd: string, args: string[], timeout = 5000): Promise<OpenCardResult> {
