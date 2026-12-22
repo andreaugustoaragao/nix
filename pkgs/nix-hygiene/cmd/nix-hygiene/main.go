@@ -1049,6 +1049,10 @@ func checkHerdrDesktop(root string) []string {
 		}
 	}
 
+	layoutsNixContent := ""
+	if b, err := os.ReadFile(filepath.Join(root, "home/desktop/herdr-layouts.nix")); err == nil {
+		layoutsNixContent = string(b)
+	}
 	layoutsDir := filepath.Join(herdrRoot, "layouts")
 	if entries, err := os.ReadDir(layoutsDir); err == nil {
 		for _, e := range entries {
@@ -1064,9 +1068,56 @@ func checkHerdrDesktop(root string) []string {
 			var parsed any
 			if err := json.Unmarshal(data, &parsed); err != nil {
 				errs = append(errs, fmt.Sprintf("home/desktop/herdr/layouts/%s: [herdr-layout-json] Invalid JSON (%v).", e.Name(), err))
+				continue
+			}
+			errs = append(errs, validateHerdrLayoutTree(root, "home/desktop/herdr/layouts/"+e.Name(), layoutsNixContent, parsed)...)
+		}
+	}
+	return errs
+}
+
+func validateHerdrLayoutTree(root, relPath, layoutsNix string, node any) []string {
+	var errs []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch m := v.(type) {
+		case map[string]any:
+			if img, ok := m["image"].(string); ok && strings.HasPrefix(img, "backgrounds/") {
+				file := strings.TrimPrefix(img, "backgrounds/")
+				if file == "" || strings.Contains(file, "/") {
+					errs = append(errs, fmt.Sprintf("%s: [herdr-layout-background] Invalid background image path %q.", relPath, img))
+				} else {
+					assetPath := filepath.Join(root, "assets/wallpapers", file)
+					if _, err := os.Stat(assetPath); err != nil {
+						errs = append(errs, fmt.Sprintf("%s: [herdr-layout-background] Referenced %q does not exist at assets/wallpapers/%s.", relPath, img, file))
+					}
+					if layoutsNix != "" && !strings.Contains(layoutsNix, file) {
+						errs = append(errs, fmt.Sprintf("%s: [herdr-layout-background] Referenced %q is not wired in home/desktop/herdr-layouts.nix.", relPath, img))
+					}
+				}
+			}
+			if _, hasCorners := m["corners"]; hasCorners && m["corners"] != nil {
+				if r, hasRadius := m["radius"]; hasRadius && r != nil {
+					if rv, ok := r.(float64); !ok || rv > 0 {
+						errs = append(errs, fmt.Sprintf("%s: [herdr-layout-corners] Object combines `corners` with `radius`, which disables herdr-app's corner mask.", relPath))
+					}
+				}
+				if s, hasShadow := m["shadow"]; hasShadow && s != nil {
+					if sv, ok := s.(string); ok && (sv == "sm" || sv == "md" || sv == "lg") {
+						errs = append(errs, fmt.Sprintf("%s: [herdr-layout-corners] Object combines `corners` with `shadow` (%q), which disables herdr-app's corner mask.", relPath, sv))
+					}
+				}
+			}
+			for _, child := range m {
+				walk(child)
+			}
+		case []any:
+			for _, item := range m {
+				walk(item)
 			}
 		}
 	}
+	walk(node)
 	return errs
 }
 

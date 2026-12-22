@@ -411,3 +411,27 @@ buildGoModule {
 		t.Fatalf("expected only pkgs/demo.nix to fail, got:\n%s", strings.Join(errs, "\n"))
 	}
 }
+
+func TestCatchesHerdrLayoutBackgroundAndCornerIssues(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "assets/wallpapers/real.jpg", "jpg")
+	writeFixture(t, root, "home/desktop/herdr-layouts.nix", `{}: { backgrounds = [ "real.jpg" ]; }`)
+	writeFixture(t, root, "home/desktop/herdr/layouts/good.json", `{"id":"root","background":{"image":"backgrounds/real.jpg","fit":"cover"}}`)
+	if errs := checkHerdrDesktop(root); len(errs) != 0 {
+		t.Fatalf("expected valid layout to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	writeFixture(t, root, "home/desktop/herdr/layouts/missing-bg.json", `{"id":"root","background":{"image":"backgrounds/missing.jpg","fit":"cover"}}`)
+	joined := strings.Join(checkHerdrDesktop(root), "\n")
+	if !strings.Contains(joined, "[herdr-layout-background]") || !strings.Contains(joined, "missing.jpg") {
+		t.Fatalf("expected [herdr-layout-background] for missing.jpg, got:\n%s", joined)
+	}
+
+	writeFixture(t, root, "home/desktop/herdr/layouts/bad-corners.json", `{"id":"panel","corners":{"radii":[11,11,11,11],"outside":"canvas"},"radius":12,"shadow":"md"}`)
+	joined = strings.Join(checkHerdrDesktop(root), "\n")
+	if !strings.Contains(joined, "[herdr-layout-corners]") {
+		t.Fatalf("expected [herdr-layout-corners], got:\n%s", joined)
+	}
+}

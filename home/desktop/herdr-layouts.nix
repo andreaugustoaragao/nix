@@ -42,6 +42,7 @@ let
   ];
   customLayouts = [
     "main-flat"
+    "main-floating"
     "main-preview"
   ];
 in
@@ -92,14 +93,14 @@ in
         run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
           --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/herdr-layout.sha256"} \
           --require-unset WAYLAND_DISPLAY \
-          --store main-flat \
+          --store main-floating \
           --store ${lib.escapeShellArg "${customRoot}/programs.json"} \
           --file ${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/programs.json"} \
           --file ${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/shared.json"} \
-          --file ${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/layouts/main-flat.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.configHome}/herdr-app/layouts/main-floating.json"} \
           -- ${lib.getExe pkgs.python3} ${./herdr-configure.py} \
           --root ${lib.escapeShellArg "${config.xdg.configHome}/herdr-app"} \
-          --layout main-flat \
+          --layout main-floating \
           --programs ${lib.escapeShellArg "${customRoot}/programs.json"} \
           --app ${
             if isDarwinHost then "herdr-app" else lib.getExe (pkgs.callPackage ../../pkgs/herdr-app.nix { })
