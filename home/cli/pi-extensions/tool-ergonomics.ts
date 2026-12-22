@@ -16,10 +16,11 @@
  *    set to `0` to disable) when the model omits `timeout`.
  */
 
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
 	isBashToolResult,
 	isEditToolResult,
@@ -474,6 +475,220 @@ const CODE_SEARCH_REPLACEMENT_RULE =
 const CODEMODE_GUIDELINE =
 	"In codemode scripts, filter/slice results before returning (avoid returning raw tools.read/tools.bash arrays); never batch tools.edit in Promise.all; do not run parallel nix commands in Promise.all; `tools.read` appends a truncation footer on large files (use `jq` via tools.bash for JSON parsing instead of `JSON.parse(await tools.read(...))`); `process` is unavailable in the sandbox.";
 
+function splitLeadingIndent(line: string): { indent: string; rest: string } {
+	const m = /^([ \t]*)(.*)$/.exec(line);
+	return { indent: m?.[1] ?? "", rest: m?.[2] ?? line };
+}
+
+/**
+ * If `oldText` does not match `fileContent` verbatim, look for a UNIQUE
+ * contiguous line window where every non-blank line matches after trimming
+ * leading whitespace and shares a single uniform indentation delta.
+ * Returns the exact file slice and uniformly re-indented `newText`, or `null`
+ * when already exact, unmatched, ambiguous (>1 match), or mixed-indent.
+ */
+export function realignEditIndentation(
+	fileContent: string,
+	oldText: string,
+	newText: string,
+): { oldText: string; newText: string } | null {
+	if (!oldText || fileContent.includes(oldText)) return null;
+	const hasCRLF = fileContent.includes("\r\n");
+	const normFile = hasCRLF ? fileContent.replace(/\r\n/g, "\n") : fileContent;
+	const normOld = oldText.replace(/\r\n/g, "\n");
+	const normNew = newText.replace(/\r\n/g, "\n");
+	if (normFile.includes(normOld)) return null;
+
+	const fileLines = normFile.split("\n");
+	const oldLines = normOld.split("\n");
+	if (oldLines.length === 0 || oldLines.length > fileLines.length) return null;
+
+	const oldParts = oldLines.map(splitLeadingIndent);
+	const firstNonBlankIdx = oldParts.findIndex((p) => p.rest.length > 0);
+	if (firstNonBlankIdx === -1) return null;
+
+	const matches: Array<{ startLine: number; baseOldIndent: string; baseFileIndent: string }> = [];
+	const maxStart = fileLines.length - oldLines.length;
+	for (let s = 0; s <= maxStart; s++) {
+		let ok = true;
+		let deltaKind: "none" | "add" | "strip" = "none";
+		let deltaPrefix = "";
+		for (let i = 0; i < oldLines.length; i++) {
+			const op = oldParts[i]!;
+			const fp = splitLeadingIndent(fileLines[s + i]!);
+			if (op.rest !== fp.rest) {
+				ok = false;
+				break;
+			}
+			if (op.rest.length === 0) continue;
+			if (fp.indent === op.indent) {
+				if (deltaKind === "none") {
+					deltaKind = "add";
+					deltaPrefix = "";
+				} else if (deltaPrefix !== "") {
+					ok = false;
+					break;
+				}
+			} else if (fp.indent.startsWith(op.indent)) {
+				const add = fp.indent.slice(op.indent.length);
+				if (deltaKind === "none") {
+					deltaKind = "add";
+					deltaPrefix = add;
+				} else if (deltaKind !== "add" || deltaPrefix !== add) {
+					ok = false;
+					break;
+				}
+			} else if (op.indent.startsWith(fp.indent)) {
+				const strip = op.indent.slice(fp.indent.length);
+				if (deltaKind === "none") {
+					deltaKind = "strip";
+					deltaPrefix = strip;
+				} else if (deltaKind !== "strip" || deltaPrefix !== strip) {
+					ok = false;
+					break;
+				}
+			} else {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			matches.push({
+				startLine: s,
+				baseOldIndent: oldParts[firstNonBlankIdx]!.indent,
+				baseFileIndent: splitLeadingIndent(fileLines[s + firstNonBlankIdx]!).indent,
+			});
+			if (matches.length > 1) return null; // ambiguous
+		}
+	}
+	if (matches.length !== 1) return null;
+	const hit = matches[0]!;
+	const matchedSlice = fileLines.slice(hit.startLine, hit.startLine + oldLines.length).join("\n");
+
+	let reindentedNew: string;
+	if (hit.baseFileIndent.startsWith(hit.baseOldIndent)) {
+		const add = hit.baseFileIndent.slice(hit.baseOldIndent.length);
+		reindentedNew = normNew
+			.split("\n")
+			.map((line) => (line.trim().length === 0 ? line : `${add}${line}`))
+			.join("\n");
+	} else if (hit.baseOldIndent.startsWith(hit.baseFileIndent)) {
+		const strip = hit.baseOldIndent.slice(hit.baseFileIndent.length);
+		const newLines = normNew.split("\n");
+		// Only strip when every non-blank newText line shares the exact stripped prefix.
+		for (const line of newLines) {
+			if (line.trim().length > 0 && !line.startsWith(strip)) return null;
+		}
+		reindentedNew = newLines
+			.map((line) => (line.trim().length === 0 ? line : line.slice(strip.length)))
+			.join("\n");
+	} else {
+		return null;
+	}
+
+	const eol = hasCRLF ? "\r\n" : "\n";
+	return {
+		oldText: hasCRLF ? matchedSlice.replace(/\n/g, eol) : matchedSlice,
+		newText: hasCRLF ? reindentedNew.replace(/\n/g, eol) : reindentedNew,
+	};
+}
+
+function unquoteShellToken(tok: string): string {
+	const trimmed = tok.trim();
+	if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+		return trimmed.slice(1, -1);
+	}
+	return trimmed;
+}
+
+function resolveGitRepoDir(command: string, cwd: string): string {
+	const cFlag = /\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)/.exec(command);
+	if (cFlag?.[1]) return resolve(cwd, unquoteShellToken(cFlag[1]));
+	const cdMatch = /(?:^|&&|\|\||;|\n)\s*cd\s+("[^"]+"|'[^']+'|\S+)/.exec(command);
+	if (cdMatch?.[1]) return resolve(cwd, unquoteShellToken(cdMatch[1]));
+	return cwd;
+}
+
+function runGitQuiet(repoDir: string, args: string[], timeoutMs = 5_000): string | null {
+	try {
+		return execFileSync("git", ["-C", repoDir, ...args], {
+			encoding: "utf8",
+			timeout: timeoutMs,
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Deterministic pre-flight checks for common multi-session Git hazards:
+ * 1. `git add ... && git commit ...` without `--only`/`-o`/`--amend` when
+ *    pre-existing staged files are already in the index (prevents sweeping
+ *    another session's staged work).
+ * 2. `git push` (non-force, non-delete, non-dry-run) when the remote branch
+ *    is ahead of local HEAD (fast-fails before running slow pre-push hooks).
+ */
+export function checkGitBashGuardrails(
+	command: string,
+	cwd: string,
+): { block: true; reason: string } | undefined {
+	const hasGitAdd = /(?:^|&&|\|\||;|\n)\s*git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))?\s+add\b/.test(command);
+	const commitMatch = /(?:^|&&|\|\||;|\n)\s*git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))?\s+commit\b([^\n;&|]*)/.exec(command);
+	if (hasGitAdd && commitMatch) {
+		const commitArgs = commitMatch[1] ?? "";
+		const hasOnly = /(?:^|\s)(?:--only|-o|--amend)(?:\s|$)/.test(commitArgs);
+		if (!hasOnly) {
+			const repoDir = resolveGitRepoDir(command, cwd);
+			const staged = runGitQuiet(repoDir, ["diff", "--cached", "--name-only"]);
+			if (staged) {
+				const files = staged.split("\n").filter(Boolean);
+				const preview = files.slice(0, 5).join(", ") + (files.length > 5 ? ` (+${files.length - 5} more)` : "");
+				return {
+					block: true,
+					reason: `Blocked \`git add && git commit\` because ${files.length} file(s) are already staged in ${repoDir}: ${preview}. Use \`git commit --only <files> -m "..."\` to avoid sweeping concurrent edits.`,
+				};
+			}
+		}
+	}
+
+	const pushMatch = /(?:^|&&|\|\||;|\n)\s*git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))?\s+push\b([^\n;&|]*)/.exec(command);
+	if (pushMatch) {
+		const rawArgs = (pushMatch[1] ?? "").trim();
+		if (/(?:^|\s)(?:-f|--force|--force-with-lease|--delete|-d|--dry-run|-n|--tags|--all)(?:\s|$)/.test(rawArgs)) {
+			return undefined;
+		}
+		const repoDir = resolveGitRepoDir(command, cwd);
+		// Skip when the same command already ran git merge/rebase/pull (it may advance HEAD right before push).
+		if (/\bgit(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))?\s+(?:merge|rebase|pull)\b/.test(command)) {
+			return undefined;
+		}
+		const tokens = rawArgs.split(/\s+/).filter((t) => t && !t.startsWith("-"));
+		const remote = tokens[0] || "origin";
+		let branch: string | undefined = tokens[1];
+		if (!branch) {
+			branch = runGitQuiet(repoDir, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? undefined;
+		} else if (branch.includes(":")) {
+			branch = branch.split(":")[1] ?? "";
+		}
+		if (!branch || branch === "HEAD") return undefined;
+
+		const lsRemote = runGitQuiet(repoDir, ["ls-remote", "--heads", remote, `refs/heads/${branch}`], 5_000);
+		if (!lsRemote) return undefined; // fail-open when offline, auth-gated, or branch does not exist remotely
+		const remoteSha = lsRemote.split(/\s+/)[0]?.trim();
+		if (!remoteSha || !/^[0-9a-f]{40}$/i.test(remoteSha)) return undefined;
+		const isAncestor = runGitQuiet(repoDir, ["merge-base", "--is-ancestor", remoteSha, "HEAD"]);
+		if (isAncestor === null) {
+			return {
+				block: true,
+				reason: `Blocked \`git push ${remote} ${branch}\`: remote (${remoteSha.slice(0, 8)}) is ahead of local HEAD. Run \`git fetch ${remote} && git merge/rebase ${remote}/${branch}\` first.`,
+			};
+		}
+	}
+
+	return undefined;
+}
+
 export default function toolErgonomics(pi: ExtensionAPI) {
 	const config = resolveConfig();
 
@@ -511,12 +726,36 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("tool_call", (event) => {
+	pi.on("tool_call", (event, ctx) => {
+		const cwd = ctx?.cwd ?? process.cwd();
+		if (isToolCallEventType("edit", event)) {
+			const edits = event.input.edits;
+			const targetPath = event.input.path;
+			if (!targetPath || !Array.isArray(edits) || edits.length === 0) return;
+			const absPath = resolve(cwd, targetPath);
+			if (!existsSync(absPath)) return;
+			let content: string;
+			try {
+				content = readFileSync(absPath, "utf8");
+			} catch {
+				return;
+			}
+			for (const edit of edits) {
+				const realigned = realignEditIndentation(content, edit.oldText, edit.newText);
+				if (realigned) {
+					edit.oldText = realigned.oldText;
+					edit.newText = realigned.newText;
+				}
+			}
+			return;
+		}
 		if (!isToolCallEventType("bash", event)) return;
 		if (config.defaultBashTimeoutS > 0 && event.input.timeout === undefined) {
 			event.input.timeout = config.defaultBashTimeoutS;
 		}
 		const cmd = event.input.command ?? "";
+		const gitGuard = checkGitBashGuardrails(cmd, cwd);
+		if (gitGuard) return gitGuard;
 		const nixBuildInCmdPos = /(?:^|&&|\|\||;|\||\n)\s*(?:pi-rs\s+)?nix\s+build\b/.test(cmd);
 		const m = /(?:^|[\s'"])\.?#(?:checks|packages|devShells|apps|legacyPackages)\.(x86_64-linux|aarch64-linux|aarch64-darwin|x86_64-darwin)\b/.exec(cmd);
 		if (nixBuildInCmdPos && m && !/--remote\b/.test(cmd) && !/--dry-run\b/.test(cmd)) {

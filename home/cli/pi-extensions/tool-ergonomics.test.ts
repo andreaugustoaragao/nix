@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,10 +9,12 @@ import "./lib/test-setup.ts";
 
 const {
 	default: toolErgonomics,
+	checkGitBashGuardrails,
 	collapseCarriageReturns,
 	formatEditDiffSnippet,
 	formatEditMismatchContext,
 	handleToolResult,
+	realignEditIndentation,
 	resolveConfig,
 	splitBashStatusSuffix,
 	truncateMiddle,
@@ -403,4 +406,93 @@ test("formatEditMismatchContext anchors on most distinctive line and lists non-u
 	const dupRes = formatEditMismatchContext("dup.txt", dupContent, "x\ny", "Found 3 occurrences of edits[0]");
 	assert.ok(dupRes);
 	assert.match(dupRes, /Matches at line 2, line 5, line 8 in dup\.txt:/);
+});
+
+test("realignEditIndentation handles uniform indent/dedent and rejects ambiguous or exact matches", () => {
+	const file = [
+		"function demo() {",
+		"    if (ok) {",
+		"        doA();",
+		"        doB();",
+		"    }",
+		"}",
+	].join("\n");
+
+	// Verbatim match -> null (no-op)
+	assert.equal(realignEditIndentation(file, "        doA();\n        doB();", "        doC();"), null);
+
+	// Under-indented unique match -> adds 4 spaces
+	const added = realignEditIndentation(file, "    doA();\n    doB();", "    doC();\n    doD();");
+	assert.deepEqual(added, {
+		oldText: "        doA();\n        doB();",
+		newText: "        doC();\n        doD();",
+	});
+
+	// Over-indented unique match -> strips 4 spaces
+	const stripped = realignEditIndentation(file, "            doA();\n            doB();", "            doC();");
+	assert.deepEqual(stripped, {
+		oldText: "        doA();\n        doB();",
+		newText: "        doC();",
+	});
+
+	// Mixed indentation delta -> null
+	assert.equal(realignEditIndentation(file, "    doA();\n  doB();", "    doC();"), null);
+
+	// Ambiguous (>1 match) -> null
+	const dup = "    x();\n    y();\n        x();\n        y();\n";
+	assert.equal(realignEditIndentation(dup, "x();\ny();", "z();"), null);
+});
+
+test("checkGitBashGuardrails blocks pre-staged sweeps and remote-ahead pushes", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-git-guard-"));
+	const remoteDir = join(dir, "remote.git");
+	const repoA = join(dir, "repoA");
+	const repoB = join(dir, "repoB");
+	try {
+		const git = (cwd: string, args: string[]) =>
+			execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+				cwd,
+				env: {
+					...process.env,
+					GIT_AUTHOR_NAME: "Test",
+					GIT_AUTHOR_EMAIL: "test@example.com",
+					GIT_COMMITTER_NAME: "Test",
+					GIT_COMMITTER_EMAIL: "test@example.com",
+				},
+				stdio: ["ignore", "pipe", "pipe"],
+			});
+		git(dir, ["init", "--bare", "-b", "main", remoteDir]);
+		git(dir, ["clone", remoteDir, repoA]);
+		git(repoA, ["checkout", "-B", "main"]);
+		writeFileSync(join(repoA, "a.txt"), "1\n");
+		git(repoA, ["add", "a.txt"]);
+		git(repoA, ["commit", "-m", "init"]);
+		git(repoA, ["push", "-u", "origin", "main"]);
+
+		// 1. Pre-staged file sweep guard
+		writeFileSync(join(repoA, "other.txt"), "other\n");
+		git(repoA, ["add", "other.txt"]);
+		writeFileSync(join(repoA, "mine.txt"), "mine\n");
+		const blockedSweep = checkGitBashGuardrails('git add mine.txt && git commit -m "mine"', repoA);
+		assert.equal(blockedSweep?.block, true);
+		assert.match(blockedSweep?.reason ?? "", /other\.txt/);
+		assert.equal(checkGitBashGuardrails('git add mine.txt && git commit --only mine.txt -m "mine"', repoA), undefined);
+
+		// 2. Remote-ahead push guard
+		git(dir, ["clone", remoteDir, repoB]);
+		writeFileSync(join(repoB, "b.txt"), "2\n");
+		git(repoB, ["add", "b.txt"]);
+		git(repoB, ["commit", "-m", "remote-commit"]);
+		git(repoB, ["push", "origin", "main"]);
+
+		const blockedPush = checkGitBashGuardrails("git push origin main", repoA);
+		assert.equal(blockedPush?.block, true);
+		assert.match(blockedPush?.reason ?? "", /ahead of local HEAD/);
+		assert.equal(checkGitBashGuardrails("git push --dry-run origin main", repoA), undefined);
+		assert.equal(checkGitBashGuardrails("git push --force-with-lease origin main", repoA), undefined);
+		// repoB is up to date with remote -> allowed
+		assert.equal(checkGitBashGuardrails("git push origin main", repoB), undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
