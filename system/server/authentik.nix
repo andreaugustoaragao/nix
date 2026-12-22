@@ -45,7 +45,7 @@ in
 
     version = lib.mkOption {
       type = lib.types.str;
-      default = "2026.11.0";
+      default = "2026.11.1";
       description = "Pinned Authentik OCI image version tag tracked by netwatch.";
     };
 

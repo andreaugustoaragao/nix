@@ -178,6 +178,7 @@ func TestFleetSNMPReviewDueEoLAndCISAKEVMatching(t *testing.T) {
 			"CVE-2024-10441": {CVEID: "CVE-2024-10441", VendorProject: "Synology", Product: "DiskStation Manager (DSM)"},
 			"CVE-2023-25717": {CVEID: "CVE-2023-25717", VendorProject: "Ruckus Wireless", Product: "Unleashed"},
 			"CVE-2021-43798": {CVEID: "CVE-2021-43798", VendorProject: "Grafana Labs", Product: "Grafana"},
+			"CVE-2025-4123":  {CVEID: "CVE-2025-4123", VendorProject: "Grafana Labs", Product: "Grafana"},
 			// Unrelated products from same vendors that must NOT fire false positives:
 			"CVE-2026-34910": {CVEID: "CVE-2026-34910", VendorProject: "Ubiquiti", Product: "UniFi OS"},
 			"CVE-2025-1976":  {CVEID: "CVE-2025-1976", VendorProject: "Broadcom", Product: "Brocade Fabric OS"},
@@ -226,6 +227,7 @@ func TestFleetSNMPReviewDueEoLAndCISAKEVMatching(t *testing.T) {
 		"fleet:kev:teka:CVE-2024-10441",
 		"fleet:kev:ruckus-secondfloor:CVE-2023-25717",
 		"fleet:kev:maui:CVE-2021-43798",
+		"fleet:kev:maui:CVE-2025-4123",
 		"fleet:kev:chief-tui:CVE-2026-34910",
 		"fleet:kev:tamatoa:CVE-2025-1976",
 	} {

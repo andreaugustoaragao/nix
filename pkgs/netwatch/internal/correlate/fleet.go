@@ -552,8 +552,8 @@ func kevMatchesDevice(d model.FleetDevicePosture, entry feeds.KEVEntry) bool {
 		if !strings.Contains(vp, "grafana") {
 			return false
 		}
-		if cve == "CVE-2021-43798" || cve == "CVE-2021-39226" {
-			return false // Patched well before Grafana 13.3.1
+		if cve == "CVE-2021-43798" || cve == "CVE-2021-39226" || cve == "CVE-2025-4123" {
+			return false // Patched well before Grafana 13.3.x
 		}
 		return true
 	}

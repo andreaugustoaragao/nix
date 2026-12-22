@@ -67,11 +67,9 @@ let
       diff_text="''${diff_text:0:$max}"$'\n'"...(truncated)"
     fi
 
-    room=$(${pkgs.curl}/bin/curl -fsS --max-time 10 \
-      "https://matrix.faragao.net/_matrix/client/v3/directory/room/%23ops-changes%3Amatrix.faragao.net" \
-      | ${pkgs.jq}/bin/jq -r '.room_id // empty' || true)
+    room=$(${pkgs.coreutils}/bin/cat "$CREDENTIALS_DIRECTORY/matrix-room")
     if [[ -z "$room" ]]; then
-      echo "warn: could not resolve #ops-changes:matrix.faragao.net; skipping upgrade report" >&2
+      echo "warn: no Matrix notification room configured; skipping upgrade report" >&2
       exit 0
     fi
 
@@ -177,6 +175,7 @@ lib.mkIf (hostName != "prl-dev-vm" && hostName != "workstation") {
       RuntimeDirectory = "nixos-upgrade";
       LoadCredential = [
         "matrix-token:${config.sops.secrets."matrix/bot_token".path}"
+        "matrix-room:${config.sops.secrets."matrix/alert_room_id".path}"
       ];
       # Both hooks are prefixed with "-" so a Matrix or libnotify
       # delivery failure doesn't flip the unit to failed (which would

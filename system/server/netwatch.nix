@@ -19,7 +19,7 @@ let
           update_channel = "26.7";
           cadence = "manual / daily audit";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 14;
           advisory_url = "https://forum.opnsense.org/index.php?board=11.0";
           notes = "Live inventory via opn-audit-export + pkg audit + KEV + Core/Plugins GHSA";
@@ -28,13 +28,13 @@ let
           device = "maui";
           role = "services-hub";
           vendor = "NixOS";
-          product = "NixOS 26.11 (Zokor) + Grafana 13.3.1 / Vaultwarden / Continuwuity";
-          running_version = "26.11.20261203.dd3cfca";
+          product = "NixOS 26.11 (Zokor) + Grafana 13.3.3 / Vaultwarden / Palpo";
+          running_version = "26.11.20261220.1fbe61b";
           version_source = "verified_inventory";
           update_channel = "nixos-26.11";
           cadence = "Daily 04:30 switch (nixos-26.11, no auto-reboot)";
           auto_update = true;
-          last_verified_at = "2026-12-04T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 30;
           notes = "DEF-04 resolved on nixos-26.11; overridden live by maui-fleet-versions";
         }
@@ -46,7 +46,7 @@ let
           update_channel = "nixos-26.11";
           cadence = "Daily 03:00 switch (nixos-26.11, no auto-reboot)";
           auto_update = true;
-          last_verified_at = "2026-12-04T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 30;
           notes = "Live version read from local /etc/os-release + nixos-upgrade.service";
         }
@@ -55,13 +55,13 @@ let
           role = "admin-workstation";
           vendor = "NixOS";
           product = "NixOS 26.11 (Zokor)";
-          running_version = "26.11.20261203.dd3cfca";
-          kernel_version = "7.3.6";
+          running_version = "26.11.20261220.1fbe61b";
+          kernel_version = "7.3.10";
           version_source = "verified_inventory";
           update_channel = "nixos-26.11";
           cadence = "manual interactive rebuild";
           auto_update = false;
-          last_verified_at = "2026-12-04T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 30;
           notes = "Intentionally excluded from auto-upgrade and unscraped across Work/Servers boundary";
         }
@@ -75,7 +75,7 @@ let
           update_channel = "v3.x";
           cadence = "manual / KEV + 30d review";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 30;
           advisory_url = "https://community.ui.com/releases";
           notes = "Standby WAN offline; matched against CISA KEV EdgeOS/EdgeRouter feeds";
@@ -90,7 +90,7 @@ let
           update_channel = "08.0.30u";
           cadence = "EoL mitigated / KEV + 90d review";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 90;
           eol_status = "EoL mitigated by mgmt_access + ACL 91 + SSH-only";
           advisory_url = "https://support.ruckuswireless.com/security";
@@ -106,7 +106,7 @@ let
           update_channel = "200.19";
           cadence = "manual / KEV + 30d review";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 30;
           advisory_url = "https://support.ruckuswireless.com/security";
           notes = "SNMPv3 off (owner-accepted RO-without-RW limitation); monitored via Blackbox + tamatoa 1/1/13";
@@ -121,7 +121,7 @@ let
           update_channel = "200.19";
           cadence = "manual / KEV + 30d review";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 30;
           advisory_url = "https://support.ruckuswireless.com/security";
           notes = "SNMPv3 off (owner-accepted RO-without-RW limitation); monitored via HTTPS/Blackbox + tamatoa 1/1/14";
@@ -136,7 +136,7 @@ let
           update_channel = "DSM 7.3 LTS";
           cadence = "manual / KEV + 14d review";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 14;
           advisory_url = "https://www.synology.com/en-global/support/security/advisory";
           notes = "Upgraded 7.1.1-42962 Update 9 -> DSM 7.3.2-86009 Update 6 in TRK-33; live synoDSMVersion/synoUpgradeAvailable pushed from maui SNMPv3";
@@ -151,7 +151,7 @@ let
           update_channel = "ghcr.io/goauthentik/server";
           cadence = "pinned OCI tag + GitHub Release/GHSA/KEV";
           auto_update = false;
-          last_verified_at = "2026-11-27T00:00:00Z";
+          last_verified_at = "2026-12-21T00:00:00Z";
           review_interval_days = 14;
           advisory_url = "https://github.com/goauthentik/authentik/security/advisories";
           notes = "Pinned ghcr.io/goauthentik/server OCI on tala; tracked against goauthentik/authentik releases, GHSAs, and CISA KEV";
