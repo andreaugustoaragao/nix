@@ -38,6 +38,7 @@ in
     ./portable-skills.nix
     ./pocock.nix
     ./graphify.nix
+    ./codegraph.nix
     ./unslop-ui.nix
     ./inference-optimisation.nix
     ./modern-web-guidance.nix
