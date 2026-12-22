@@ -55,9 +55,6 @@ home/desktop/niri-dropdown.py
 home/desktop/niri-dropdown.test.py
 home/desktop/niri-workspace.py
 home/desktop/niri-workspace.test.py
-home/desktop/noctalia-herdr.test.py
-home/desktop/noctalia-nix-rebuild.py
-home/desktop/noctalia-nix-rebuild.test.py
 home/desktop/noctalia-toolbar.test.py
 home/desktop/parallels-display-layout.py
 home/desktop/parallels-display-layout.test.py

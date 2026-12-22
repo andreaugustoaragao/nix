@@ -281,7 +281,7 @@
   assertions = [
     {
       assertion = !config.security.polkit.enable || (config.security.wrappers.pkexec.enable or false);
-      message = "Graphical NixOS hosts with polkit enabled must enable security.wrappers.pkexec (security.polkit.enablePkexecWrapper) for noctalia-nix-rebuild and GUI privilege elevation.";
+      message = "Graphical NixOS hosts with polkit enabled must enable security.wrappers.pkexec (security.polkit.enablePkexecWrapper) for GUI privilege elevation.";
     }
   ];
 

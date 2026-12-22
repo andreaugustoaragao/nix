@@ -1,7 +1,7 @@
 /**
  * Unprivileged NixOS closure build and safety guards for in-Pi activation.
  *
- * Mirrors `noctalia-nix-rebuild.py` invariants:
+ * Safe NixOS activation invariants:
  * - Builds strictly as the unprivileged user (`nix build --json --no-write-lock-file`).
  * - Validates that the build produced exactly one host-matching system closure.
  * - Rejects live `tmp.mount` transitions that could tear down D-Bus/logind.

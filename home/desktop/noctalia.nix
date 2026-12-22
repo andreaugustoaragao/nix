@@ -15,13 +15,6 @@
 let
   term = import ./default-terminal.nix { inherit isVm; };
   package = unstable-pkgs.callPackage ../../pkgs/noctalia.nix { };
-  rebuild = pkgs.callPackage ./noctalia-nix-rebuild.nix {
-    inherit hostName;
-    logViewer = pkgs.callPackage ../../pkgs/rebuild-log-rune.nix {
-      zig = unstable-pkgs.zig_0_17;
-    };
-    repository = "${config.home.homeDirectory}/projects/personal/nix";
-  };
   recorder = pkgs.writeShellApplication {
     name = "noctalia-record-call";
     text = ''
@@ -79,7 +72,6 @@ in
     home.packages = [
       package
       recorder
-      rebuild
     ];
 
     systemd.user.services.noctalia = {
@@ -118,7 +110,6 @@ in
             lib.makeBinPath [
               package
               recorder
-              rebuild
               pkgs.wireplumber
               pkgs.glib
               pkgs.darkman

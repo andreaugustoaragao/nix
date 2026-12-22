@@ -127,7 +127,7 @@ in
     # alt-s window switcher: aerospace list-windows + mac-menu +
     # aerospace focus. macOS counterpart to home/desktop/window-switcher.nix.
     # User-triggered nix-darwin build + macOS GUI-authorized activation
-    # (`darwin-nix-rebuild`, Darwin counterpart to noctalia-nix-rebuild).
+    # (`darwin-nix-rebuild`, macOS desktop rebuild helper).
     ./darwin-nix-rebuild.nix
     ./aerospace-window-switcher.nix
     # `notes` picker — mac-menu + osascript fallback + Ghostty/nvim.

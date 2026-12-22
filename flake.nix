@@ -545,9 +545,6 @@
             browser-task = self.packages.${system}.browser-task;
             zig = inputs.nixpkgs-unstable.legacyPackages.${system}.zig_0_17;
           };
-          rebuild-log-rune = pkgs.callPackage ./pkgs/rebuild-log-rune.nix {
-            zig = inputs.nixpkgs-unstable.legacyPackages.${system}.zig_0_17;
-          };
           gruvbox-trial = pkgs.callPackage ./pkgs/gruvbox-trial.nix {
             noctalia = self.packages.${system}.noctalia;
           };
@@ -1549,33 +1546,7 @@
           email-send = inputs.google-ws-tools.checks.${system}.email-send;
           chat-send-worker = inputs.google-ws-tools.checks.${system}.chat-send-worker;
           gws = inputs.google-ws-tools.checks.${system}.gws;
-          noctalia-nix-rebuild =
-            pkgs.runCommand "check-noctalia-nix-rebuild"
-              {
-                nativeBuildInputs = [
-                  pkgs.python3
-                  pkgs.git
-                  pkgs.luau
-                ];
-              }
-              ''
-                export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-nix-rebuild.test.py
-                touch "$out"
-              '';
           darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
-          noctalia-herdr =
-            pkgs.runCommand "check-noctalia-herdr"
-              {
-                nativeBuildInputs = [
-                  pkgs.python3
-                  pkgs.luau
-                ];
-              }
-              ''
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-herdr.test.py
-                touch "$out"
-              '';
           noctalia-toolbar =
             pkgs.runCommand "check-noctalia-toolbar"
               {

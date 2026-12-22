@@ -348,8 +348,6 @@ let
     network = cfg.widget.network;
     inlineVolume = cfg.widget."inline-volume".type;
     recorder = cfg.widget.recorder.type;
-    rebuild = cfg.widget."nix-rebuild".type;
-    herdr = cfg.widget.herdr.type;
     plugins = cfg.plugins.enabled;
     bluetooth = cfg.widget.bluetooth;
     privacy = cfg.widget.privacy;
@@ -390,9 +388,7 @@ in {
             "disk",
             "download",
             "upload",
-            "herdr",
             "recorder",
-            "nix-rebuild",
             "volume",
             "battery",
             "control-center",
@@ -469,9 +465,7 @@ in {
             self.assertEqual(output["network"], {"show_label": False, "vpn_status": "both"})
             self.assertEqual(output["inlineVolume"], "aragao/dms-toolbar:volume")
             self.assertEqual(output["recorder"], "aragao/dms-toolbar:recorder")
-            self.assertEqual(output["rebuild"], "aragao/nix-rebuild:rebuild")
-            self.assertEqual(output["herdr"], "aragao/herdr:radar")
-            self.assertEqual(output["plugins"], ["aragao/dms-toolbar", "aragao/nix-rebuild", "aragao/herdr"])
+            self.assertEqual(output["plugins"], ["aragao/dms-toolbar"])
             self.assertEqual(output["bluetooth"], {"hide_when_adapter_off": True})
             self.assertEqual(output["privacy"], {"hide_inactive": True})
             self.assertEqual(output["panel"]["launcher_placement"], "floating")
@@ -565,7 +559,6 @@ in {
   disk = cfg.widget.disk.type;
   download = cfg.widget.download;
   upload = cfg.widget.upload;
-  rebuild = cfg.widget."nix-rebuild".type;
 }
 '''.replace("__NIXPKGS__", json.dumps(nixpkgs)).replace("__SETTINGS__", json.dumps(str(settings)))
         result = subprocess.run(
@@ -596,9 +589,7 @@ in {
             "disk",
             "download",
             "upload",
-            "herdr",
             "recorder",
-            "nix-rebuild",
             "volume",
             "battery",
             "control-center",
@@ -698,7 +689,6 @@ in {
         self.assertEqual(rendered["download"]["stat"], "net_rx")
         self.assertEqual(rendered["upload"]["visualization"], "none")
         self.assertEqual(rendered["upload"]["stat"], "net_tx")
-        self.assertEqual(rendered["rebuild"], "aragao/nix-rebuild:rebuild")
 
 
 if __name__ == "__main__":

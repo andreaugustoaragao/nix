@@ -980,6 +980,41 @@ test("shadow recommendations use context, workload and cache without changing th
 	assert.equal(shadow(10_000, null).actual, "planner");
 });
 
+test("evidence preserves passed checks across safe nix-apply closure builds and invalidates unsafe ones", () => {
+	const activate = { argv: ["/run/current-system/sw/bin/nixos-rebuild", "switch", "--store-path", "/nix/store/aaaa-nixos-system-prl-dev-vm", "--no-reexec"] };
+	const setup = () => {
+		const e = new Evidence("/repo");
+		e.observe("edit", { path: "home/cli/pi-extensions/orchestrator/evidence.ts" }, true, true, false, "");
+		const tsCheck = "nix build --builders '' --no-link .#checks.aarch64-linux.pi-extensions";
+		e.add({ action: "execute", summary: "Verify", steps: ["test"], verification: [`bash: ${tsCheck}`] });
+		e.observe("bash", { command: tsCheck }, true, false, false, "");
+		assert.equal(e.guard("elevate", activate), undefined);
+		return e;
+	};
+
+	const safe = setup();
+	const preflight = [
+		'mkdir -p "$HOME/.local/state/pi-nix-apply"',
+		'nix build --json --no-write-lock-file --print-build-logs --out-link "$HOME/.local/state/pi-nix-apply/result" .#nixosConfigurations.prl-dev-vm.config.system.build.toplevel | jq -r ".[0].outputs.out"',
+	].join(" && ");
+	safe.observe("bash", { command: preflight }, true, true, false, "/nix/store/aaaa-nixos-system-prl-dev-vm");
+	safe.observe("bash", { command: "git add home/cli/pi-extensions/orchestrator/evidence.ts && git status --short" }, true, true, false, "");
+	assert.equal(safe.guard("elevate", activate), undefined);
+
+	for (const unsafe of [
+		"nix build --out-link home/foo.nix .#foo",
+		'nix build --out-link "$HOME/.local/state/../../../etc/evil" .#foo',
+		"nix build --update-input nixpkgs .#checks.aarch64-linux.fast",
+		"mkdir -p ./home/newdir",
+		"sed -i 's/a/b/' x.ts && nix build --no-link .#checks.aarch64-linux.fast",
+		"nix build --no-link .#checks.aarch64-linux.fast && echo bad > file.ts",
+	]) {
+		const e = setup();
+		e.observe("bash", { command: unsafe }, true, true, false, "");
+		assert.match(e.guard("elevate", activate)!, /blocked deployment/, unsafe);
+	}
+});
+
 test("session_shutdown unregisters the orchestrator virtual model", async (t) => {
 	const f = await fixture(t);
 	assert.ok(f.models.getModel("pi", "orchestrator"));

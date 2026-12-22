@@ -45,5 +45,5 @@ Wayland voice-to-text input via **Voxtype** (compositor `F9` toggle, `wtype` out
 _Avoid_: speech-to-text, whisper
 
 **Desktop Rebuild**:
-The unprivileged-build, GUI-authenticated activation flow (`noctalia-nix-rebuild` on NixOS, `darwin-nix-rebuild` on macOS) that applies an exact built closure without terminal `sudo`.
+The unprivileged-build, interactively authenticated activation flow (`elevate` / `/nix-apply` on NixOS, `darwin-nix-rebuild` on macOS) that applies an exact built closure without terminal `sudo`.
 _Avoid_: nix switch, system update

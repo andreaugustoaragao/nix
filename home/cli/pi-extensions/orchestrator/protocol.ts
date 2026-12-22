@@ -497,7 +497,7 @@ function resolveSystemctlSub(args: readonly string[]): string | undefined {
 	return undefined;
 }
 
-function isReadOnlySegment(rawSeg: readonly string[]): boolean {
+export function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 	const { seg, unsafeEnv } = stripEnvPrefix(rawSeg);
 	if (unsafeEnv) return false;
 	if (seg.length === 0) return true;

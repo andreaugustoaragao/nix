@@ -39,11 +39,9 @@ in
           "disk"
           "download"
           "upload"
-          "herdr"
         ]
         ++ lib.optional (!personalOnly) "recorder"
         ++ [
-          "nix-rebuild"
           "volume"
           "battery"
           "control-center"
@@ -64,7 +62,7 @@ in
         match = displays.dp2;
       };
       right = console // {
-        match = if displays.dp3 != null then displays.dp3 else "DP-4";
+        match = if (displays.dp3 or null) != null then displays.dp3 else "DP-4";
       };
       third = console // {
         match = "Virtual-3";
@@ -157,8 +155,6 @@ in
     control-center = band;
     inline-volume.type = "aragao/dms-toolbar:volume";
     recorder.type = "aragao/dms-toolbar:recorder";
-    nix-rebuild.type = "aragao/nix-rebuild:rebuild";
-    herdr.type = "aragao/herdr:radar";
     download = band // {
       type = "sysmon";
       stat = "net_rx";
@@ -196,8 +192,6 @@ in
   plugins = {
     enabled = [
       "aragao/dms-toolbar"
-      "aragao/nix-rebuild"
-      "aragao/herdr"
     ];
     auto_update = "none";
     source = [

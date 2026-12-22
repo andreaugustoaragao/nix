@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { parseReadOnlyShell, type HandoffPayload } from "./protocol.ts";
+import { isReadOnlySegment, parseReadOnlyShell, type HandoffPayload } from "./protocol.ts";
 
 export const AUDIT = "orchestrator.audit.v1";
 type Brief = Extract<HandoffPayload, { action: "execute" }>;
@@ -44,6 +44,75 @@ function sameCommand(actual: string, target: string): boolean {
 	return words.length === expected.length && words.every((word, i) => word === expected[i]);
 }
 
+function safeOutLink(value: string): boolean {
+	return !value.split("/").includes("..") && /^(?:result|\/tmp\/.+|(?:\/home\/[^/\s]+|\$HOME)\/\.local\/state\/.+)$/.test(value);
+}
+
+function safeStateDir(value: string): boolean {
+	return !value.split("/").includes("..") && /^(?:\/tmp(?:\/.*)?|(?:\/home\/[^/\s]+|\$HOME)\/\.local\/state\/pi-nix-apply(?:\/.*)?)$/.test(value);
+}
+
+function isSafeNixValidation(words: readonly string[]): boolean {
+	const args = words.slice(1);
+	const pos: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i]!;
+		if (
+			a === "--write-to" ||
+			a.startsWith("--write-to=") ||
+			a === "--update-input" ||
+			a === "--recreate-lock-file" ||
+			a === "--commit-lock-file"
+		) {
+			return false;
+		}
+		if (a === "-o" || a === "--out-link") {
+			const next = args[i + 1];
+			if (!next || !safeOutLink(next)) return false;
+			i++;
+			continue;
+		}
+		if (a.startsWith("--out-link=")) {
+			if (!safeOutLink(a.slice("--out-link=".length))) return false;
+			continue;
+		}
+		if (a === "--option") {
+			i += 2;
+			continue;
+		}
+		if (a === "--builders" || a === "--extra-experimental-features" || a === "--store") {
+			i += 1;
+			continue;
+		}
+		if (a === "--") {
+			pos.push("--");
+			break;
+		}
+		if (!a.startsWith("-")) pos.push(a);
+	}
+	if (pos[0] === "build") return true;
+	if (pos[0] === "flake" && pos[1] === "check") return true;
+	if (pos[0] === "run" && pos[1] === ".#check" && pos[2] === "--") return true;
+	return false;
+}
+
+function isValidationSegment(rawSeg: readonly string[]): boolean {
+	const words = rawSeg[0] === "pi-rs" ? rawSeg.slice(1) : rawSeg;
+	if (words.length === 0) return false;
+	if (words[0] === "nix") return isSafeNixValidation(words);
+	if (words[0] === "mkdir") {
+		const args = words.slice(1);
+		const dirs = args.filter(a => a !== "-p");
+		return dirs.length > 0 && args.every(a => a === "-p" || safeStateDir(a));
+	}
+	return /^(?:go test|cargo test|node --test|git (?:add|commit|push))(?:\s|$)/.test(words.join(" "));
+}
+
+function nonInvalidatingBash(command: string): boolean {
+	const segments = parseReadOnlyShell(command);
+	return Boolean(segments && segments.length > 0 && segments.every(seg => isReadOnlySegment(seg) || isValidationSegment(seg)));
+}
+
 function extensionBuild(command: string): boolean {
 	const words = argv(command);
 	return standalone(command) && words[0] === "nix" && words[1] === "build" &&
@@ -51,7 +120,7 @@ function extensionBuild(command: string): boolean {
 }
 
 function activation(command: string): boolean {
-	return /\b(?:nixos-rebuild|darwin-rebuild)\s+switch\b|\b(?:noctalia|darwin)-nix-rebuild\s+start\b|\bhome-manager\s+switch\b/.test(command);
+	return /\b(?:nixos-rebuild|darwin-rebuild)\s+switch\b|\bdarwin-nix-rebuild\s+start\b|\bhome-manager\s+switch\b/.test(command);
 }
 
 function replacement(command: string): boolean {
@@ -135,7 +204,7 @@ export class Evidence {
 		const sourceEdit = ["edit", "write", "ast_edit"].includes(name) || (name === "lsp" && mutating);
 		const deploy = deployment(name, args);
 		if (deploy) this.deployStatus = ok ? "passed" : "failed";
-		const validation = single && /^(?:go test|cargo test|nix (?:build|flake check)|node --test|nix run \.#check --|git (?:add|commit|push))(?:\s|$)/.test(argv(cmd).join(" "));
+		const validation = name === "bash" && nonInvalidatingBash(cmd);
 		// Unknown mutators may have changed the tree even on partial failure. A bound
 		// test command is a check, not an edit; don't clear its sibling checks.
 		if (mutating && !deploy && !validation && !matched.length && (!sourceEdit || ok)) {

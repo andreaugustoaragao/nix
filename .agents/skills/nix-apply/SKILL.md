@@ -7,16 +7,13 @@ description: Apply this Nix repository's configuration to the current NixOS or m
 
 Select the activation flow for the current OS and host harness:
 
-- **Linux inside an interactive Pi or OMP TUI (when the `elevate` tool is available):**
+- **Linux (interactive Pi or OMP TUI with `elevate` tool):**
   prefer in-session activation — build the host closure strictly unprivileged as the
   normal user, verify `tmp.mount` parity, and activate that exact immutable
   closure via the `elevate` tool (`nixos-rebuild switch --store-path <closure>
   --no-reexec`). Users can also invoke `/nix-apply` directly in Pi or OMP. No
   external Polkit window steals focus, and it works over SSH/Rex/Herdr as well as
   local Wayland.
-- **Linux outside Pi/OMP or when `elevate` is unavailable (`noctalia-nix-rebuild`):**
-  builds as the normal user, then uses Polkit (`pkexec --disable-internal-agent`)
-  to activate the exact built closure via a transient `systemd --user` unit.
 - **macOS / nix-darwin (`Darwin`):** `darwin-nix-rebuild` — builds as the normal
   user, then invokes macOS's native SecurityAgent GUI dialog (`osascript`
   `with administrator privileges`, supporting Touch ID / password) to activate
@@ -30,13 +27,15 @@ Select the activation flow for the current OS and host harness:
 2. Build the host toplevel closure strictly unprivileged:
 
    ```sh
-   mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/pi-nix-apply"
+   mkdir -p "$HOME/.local/state/pi-nix-apply" && \
    nix build --json --no-write-lock-file --print-build-logs \
-     --out-link "${XDG_STATE_HOME:-$HOME/.local/state}/pi-nix-apply/result" \
-     ".#nixosConfigurations.$(hostname).config.system.build.toplevel"
+     --out-link "$HOME/.local/state/pi-nix-apply/result" \
+     ".#nixosConfigurations.<host>.config.system.build.toplevel"
    ```
 
-   Validate that JSON stdout returns **one** `/nix/store/<32-chars>-nixos-system-<host>-...`
+   Substitute `<host>` with the local hostname (avoiding `$(...)` / `${...}`
+   shell expansions so orchestrator evidence checks stay valid). Validate that
+   JSON stdout returns **one** `/nix/store/<32-chars>-nixos-system-<host>-...`
    closure, and refuse live activation if `/run/current-system/etc/systemd/system/tmp.mount`
    presence differs from `<closure>/etc/systemd/system/tmp.mount`.
 3. Call the `elevate` tool with:
@@ -48,10 +47,10 @@ Select the activation flow for the current OS and host harness:
 4. Verify `readlink -f /run/current-system` equals `<closure>` and check changed
    installed files/services before reporting changes as applied.
 
-## Desktop helper flow (`noctalia-nix-rebuild` / `darwin-nix-rebuild`)
+## macOS helper flow (`darwin-nix-rebuild`)
 
-Both helpers run independently of the agent and desktop shell so activation can
-restart services without losing the rebuild job.
+`darwin-nix-rebuild` runs independently of the agent so activation cannot lose
+the rebuild job.
 
 An explicit request to apply the current changes authorizes this workflow;
 do not ask for the same approval again. Creating or reading this skill alone
@@ -64,32 +63,22 @@ does not authorize a rebuild. This workflow targets the local desktop host
    checks before starting. Preserve unrelated user changes. Stage intended new
    files as the project requires; do not commit, stash, or reset anything unless
    the user asked to commit.
-2. Run `<helper> status` (`noctalia-nix-rebuild status` on Linux,
-   `darwin-nix-rebuild status` on macOS). Check that `repository` identifies
-   this checkout. A rebuild includes all tracked working-tree changes, not only
-   this task's diff. If `busy` is true, monitor that job rather than starting
+2. Run `darwin-nix-rebuild status`. Check that `repository` identifies this
+   checkout. A rebuild includes all tracked working-tree changes, not only this
+   task's diff. If `busy` is true, monitor that job rather than starting
    another. A previous `done` status does not mean newer edits are applied.
-3. Check that the graphical session is available:
-   - **Linux:** confirm the graphical session and Polkit agent are running:
+3. Confirm the current session is the interactive Aqua GUI session:
 
-     ```sh
-     systemctl --user is-active graphical-session.target
-     ps -eo comm,args | rg '[h]yprpolkitagent|[p]olkit.*agent'
-     ```
+   ```sh
+   launchctl managername  # must print Aqua
+   ```
 
-   - **macOS:** confirm the current session is the interactive Aqua GUI session:
-
-     ```sh
-     launchctl managername  # must print Aqua
-     ```
-
-4. Run `noctalia-nix-rebuild start --wait` (or `<helper> start --allow-clean`
+4. Run `darwin-nix-rebuild start --wait` (or `darwin-nix-rebuild start --allow-clean`
    when activating a clean checkout after committing verified changes, or
-   `noctalia-nix-rebuild wait` to join an already-busy job). Read the returned
+   `darwin-nix-rebuild wait` to join an already-busy job). Read the returned
    `started` and `busy` fields. Without `--allow-clean`, the helper refuses to
    start when Git is clean; never make dummy edits just to dirty the working
-   tree — pass `--allow-clean` (supported by both `noctalia-nix-rebuild` and
-   `darwin-nix-rebuild`) or report the clean status if no clean-checkout
+   tree — pass `--allow-clean` or report the clean status if no clean-checkout
    activation was intended.
 Use the helper's installed configuration and entry point. If it is missing
 (e.g. before the first activation that installs it), points at another
@@ -98,20 +87,18 @@ problem instead of substituting terminal sudo or changing authentication policy.
 
 ## Monitor and authenticate
 
-Poll `<helper> status` at sensible intervals and keep the user informed.
+Poll `darwin-nix-rebuild status` at sensible intervals and keep the user informed.
 `building` means an unprivileged build; `applying` means the helper has reached
 GUI authorization or activation. Read the returned `log` path with focused reads
-or `<helper> log`.
+or `darwin-nix-rebuild log`.
 
-Tell the user when authentication is ready. Let them enter the password (or use
-Touch ID on macOS) in the system's GUI dialog. Never collect credentials in chat
-or tools, use `sudo -S`, or enable passwordless access.
+Tell the user when authentication is ready. Let them enter the password or use
+Touch ID in the system's GUI dialog. Never collect credentials in chat or tools,
+use `sudo -S`, or enable passwordless access.
 
-- On **Linux**, `pkexec --disable-internal-agent` cannot fall back to a terminal
-  prompt; Polkit controls whether cached authorization requires a new prompt.
-- On **macOS**, `osascript ... with administrator privileges` opens the native
-  SecurityAgent dialog (no terminal fallback). Cancelling returns `-128`, which
-  the helper records as `phase = "cancelled"`.
+`osascript ... with administrator privileges` opens the native SecurityAgent
+dialog (no terminal fallback). Cancelling returns `-128`, which the helper
+records as `phase = "cancelled"`.
 
 Continue independent work while authentication is pending. Do not launch
 duplicate jobs or bypass a cancelled or rejected authorization. If the job
@@ -130,5 +117,4 @@ After `phase` becomes `done` and `busy` is false:
 - Report what is active, any remaining restart or login requirement, and
   any failure or cancellation. Git dirtiness is not activation status.
 
-Linux implementation: `home/desktop/noctalia-nix-rebuild.{nix,py}` (`docs/noctalia-nix-rebuild.md`).
 macOS implementation: `home/cli/darwin-nix-rebuild.nix`, `pkgs/darwin-nix-rebuild/`.
