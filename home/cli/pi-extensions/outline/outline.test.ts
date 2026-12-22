@@ -364,7 +364,7 @@ test("extractTurns collects existing image paths and ignores nonexistent ones", 
 	const payload = buildHerdrOutlinePayload(items, 123);
 	assert.deepEqual(payload.turns[0]!.imgs, ["/tmp/shot.png", "/repo/out/diagram.svg"]);
 	const html = renderOutlineHtml(items, { sessionId: "s-img", cwd: "/repo", updatedAt: 123 });
-	assert.ok(html.includes("shot.png"));
-	assert.ok(html.includes("diagram.svg"));
-	assert.ok(!html.includes("missing.png"));
+	assert.ok(html.includes('<span class="img-chip">🖼 shot.png</span>'));
+	assert.ok(html.includes('<span class="img-chip">🖼 diagram.svg</span>'));
+	assert.ok(!html.includes('<span class="img-chip">🖼 missing.png</span>'));
 });
