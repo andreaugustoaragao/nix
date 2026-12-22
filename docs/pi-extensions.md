@@ -31,6 +31,13 @@ On hosts with `pi/orchestrator` enabled, Home Manager schedules `pi-usage-audit 
 - Rerun on Linux: `systemctl --user start pi-orchestrator-scorecard.service`. To backfill a specific date, run `pi-usage-audit --scorecard --date YYYY-MM-DD --scorecard-dir "${XDG_STATE_HOME:-$HOME/.local/state}/pi-usage-audit/orchestrator"`. Backfills older than yesterday leave `latest.md` alone.
 - Compare logged outcomes, tool errors, delegation, weighted transition cache hits, actual vs shadow routing and spend with the preceding local day. Missing evidence is **not logged**, not zero successes. A direct stop is not proof of acceptance. Use `pi-usage-audit --date YYYY-MM-DD --session <id-prefix> --json` for the underlying session.
 
+### Trends, cost scenarios and regression alerts
+
+- **Trends:** the seven local calendar days ending on the report date versus the preceding seven, pooled by observation (cache by tokens). Active-day counts expose sparse weeks. Today's preview includes the partial day. All 14 days use a single pass over local session logs; prior Markdown reports are not required.
+- **Economics:** for comparable Neon → Helium/Hydrogen blocks, compare recorded brief + execution spend against the same work priced as direct Neon with 90%, 95% or 98% entry cache hits. Positive modeled savings favor delegation. Costs are not added to the recorded total; neither quality nor time saved can be inferred. Excluded blocks and missing data are shown explicitly.
+- **Alerts:** compare the report day against the **preceding** seven days (the day itself is excluded). Flag a fall of at least 10 percentage points in the final verification pass rate or either transition cache rate, requiring at least 5 daily and 15 baseline observations per metric. The existing absolute low-cache warning is informational, not a regression notification.
+- The scheduled desktop job passes `--notify` to deliver one combined, local notification per affected date, with aggregate metrics only. No delivery for previews, explicit dates, filtered reports or servers. If the notification fails the report remains saved; rerunning the service retries delivery. A private `.notified-YYYY-MM-DD` marker prevents repeat notifications. To generate a report without alerting, omit `--notify`.
+
 Run `go run -C home/cli/pi-extensions/orchestrator/verification .` for the bounded TLC checks and required counterexample replays. See the [verification skill](../.agents/skills/verify-orchestrator/SKILL.md) for the model’s scope.
 
 ## Environment Knobs

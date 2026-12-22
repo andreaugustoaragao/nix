@@ -42,7 +42,8 @@ func differentRoutes(routes map[string]int) int {
 	return totalCounts(routes) - routes["planner->planner"] - routes["executor->executor"]
 }
 
-func renderScorecard(day, previous *Report, partial bool) []byte {
+func renderScorecard(h *scoreHistory, partial bool, alertText string) []byte {
+	day, previous := &h[0].Report, &h[1].Report
 	var b bytes.Buffer
 	p := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	o, prev := day.Orchestrator, previous.Orchestrator
@@ -91,6 +92,8 @@ func renderScorecard(day, previous *Report, partial bool) []byte {
 		}
 		return fmt.Sprintf("%.3f", x.MainCostUSD/float64(x.UserMessages))
 	})
+	b.WriteString(alertText)
+	b.WriteString(h.trends())
 	p("\n## Signals\n\n")
 	p("- Final checks: %s. Reviews: %s.\n", countsText(o.FinalVerification), countsText(o.Reviews))
 	p("- Shadow recommendation → actual: %s. Recommendations do not change routing.\n", countsText(o.Routing))
@@ -175,16 +178,13 @@ func scorecard(out io.Writer, opts auditOptions, dir string) error {
 	}
 	opts.PiRsBin = ""
 	opts.Scorecard = true
+	opts.history = newHistory(date)
 	day, err := runAudit(opts)
 	if err != nil {
 		return err
 	}
-	opts.Date = date.AddDate(0, 0, -1).Format(time.DateOnly)
-	previous, err := runAudit(opts)
-	if err != nil {
-		return err
-	}
-	data := renderScorecard(day, previous, day.Date > yesterday)
+	alertText, alerts := opts.history.regressions()
+	data := renderScorecard(opts.history, day.Date > yesterday, alertText)
 	if dir == "" {
 		_, err = out.Write(data)
 		return err
@@ -193,7 +193,12 @@ func scorecard(out io.Writer, opts auditOptions, dir string) error {
 		return err
 	}
 	if day.Date == yesterday {
-		return writeCard(dir, "latest.md", data)
+		if err := writeCard(dir, "latest.md", data); err != nil {
+			return err
+		}
+		if opts.notify {
+			return notifyOnce(dir, day.Date, alerts, desktopAlert)
+		}
 	}
 	return nil
 }

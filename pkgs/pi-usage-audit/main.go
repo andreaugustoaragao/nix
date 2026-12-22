@@ -180,6 +180,8 @@ type callMeta struct {
 
 type auditOptions struct {
 	Scorecard                bool
+	history                  *scoreHistory
+	notify                   bool
 	Session                  string
 	Date                     string
 	ToolErrors               bool
@@ -244,6 +246,9 @@ func runAudit(opts auditOptions) (*Report, error) {
 			return nil, fmt.Errorf("invalid --date %q (expected YYYY-MM-DD): %w", opts.Date, err)
 		}
 		end = start.AddDate(0, 0, 1)
+		if opts.history != nil {
+			start = start.AddDate(0, 0, 1-len(opts.history))
+		}
 		opts.Days = 0
 	} else if opts.Days > 0 {
 		cutoff = opts.Now.Add(-time.Duration(opts.Days) * 24 * time.Hour)
@@ -648,8 +653,18 @@ func runAudit(opts auditOptions) (*Report, error) {
 		}
 		if matched {
 			rep.Sessions++
-			rep.Orchestrator.session(sessName, events)
+			if opts.history != nil {
+				opts.history.addSession(sessName, events)
+			} else {
+				rep.Orchestrator.session(sessName, events)
+			}
 		}
+	}
+	if opts.history != nil {
+		for i := range opts.history {
+			opts.history[i].Orchestrator.totals()
+		}
+		rep = &opts.history[0].Report
 	}
 	rep.TotalCostUSD = rep.MainCostUSD + rep.FooterAdjustmentUSD + rep.BackgroundCostUSD + rep.SubagentCostUSD
 	rep.Orchestrator.totals()
@@ -871,6 +886,7 @@ func main() {
 	date := flag.String("date", "", "Local event date YYYY-MM-DD (overrides --days)")
 	card := flag.Bool("scorecard", false, "Print the Orchestrator Markdown scorecard (default: yesterday, local time)")
 	cardDir := flag.String("scorecard-dir", "", "Save a complete --scorecard privately in this directory instead of printing")
+	notify := flag.Bool("notify", false, "Send a local regression alert once for yesterday's saved scorecard")
 	top := flag.Int("top", 10, "Number of largest tool outputs to list")
 	piRsBin := flag.String("pi-rs-bin", "pi-rs", "pi-rs binary for rewrite-coverage probing (empty to disable)")
 	sessionSub := flag.String("session", "", "Filter session JSONL filename by substring")
@@ -883,6 +899,7 @@ func main() {
 
 	opts := auditOptions{
 		SessionsDir:              *sessionsDir,
+		notify:                   *notify,
 		Session:                  *sessionSub,
 		Date:                     *date,
 		ToolErrors:               *toolErrors,
@@ -891,6 +908,10 @@ func main() {
 		PiRsBin:                  *piRsBin,
 		MinPlanToExecHitPct:      *minPlanToExecHit,
 		MinPlanToExecTransitions: *minPlanToExecTransitions,
+	}
+	if *notify && (!*card || *cardDir == "" || *date != "" || *sessionSub != "") {
+		fmt.Fprintln(os.Stderr, "--notify requires --scorecard --scorecard-dir DIR without --date or --session")
+		os.Exit(2)
 	}
 	if *cardDir != "" && !*card || *card && (*asJSON || *toolErrors || *failOnWarn) {
 		fmt.Fprintln(os.Stderr, "use --scorecard [--scorecard-dir DIR] without --json, --tool-errors or --fail-on-warn")

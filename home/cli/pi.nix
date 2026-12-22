@@ -26,7 +26,8 @@ let
     "--scorecard"
     "--scorecard-dir"
     "${config.xdg.stateHome}/pi-usage-audit/orchestrator"
-  ];
+  ]
+  ++ lib.optional (!isServer && !isCloudAgent) "--notify";
   piWt = pkgs.callPackage ../../pkgs/pi-wt.nix { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
   piElevateExtension = pkgs.runCommand "pi-elevate-extension" { } ''
@@ -939,6 +940,9 @@ in
         Service = {
           Type = "oneshot";
           ExecStart = lib.escapeShellArgs scorecardArgs;
+          Environment =
+            lib.optional (!isServer && !isCloudAgent)
+              "PATH=${lib.makeBinPath [ pkgs.libnotify ]}";
           UMask = "0077";
           NoNewPrivileges = true;
           RestrictAddressFamilies = "AF_UNIX";
