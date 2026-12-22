@@ -353,6 +353,37 @@ func TestOutcomesAndInterruptionDeduplication(t *testing.T) {
 	}
 }
 
+func TestRejectedHandoffReasons(t *testing.T) {
+	dir := t.TempDir()
+	fixture(t, dir, "reasons", `
+{"type":"model_change","provider":"pi","modelId":"orchestrator"}
+{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","content":[{"type":"toolCall","name":"orchestrator_handoff","id":"r1","arguments":{"action":"execute"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"r1","toolName":"orchestrator_handoff","isError":true,"details":{"action":"execute","accepted":false,"error":"Invalid verification check(s): verification[0] (no-op): bash: echo /secret/path"}}}
+{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","content":[{"type":"toolCall","name":"orchestrator_handoff","id":"r2","arguments":{"action":"review"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"r2","toolName":"orchestrator_handoff","isError":true,"content":[{"type":"text","text":"Validation failed for tool \"orchestrator_handoff\":\n  - summary: expected at most 240 characters /secret/path"}]}}
+{"type":"message","message":{"role":"assistant","model":"gemini-4-neon","content":[{"type":"toolCall","name":"orchestrator_handoff","id":"r3","arguments":{"action":"execute"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"r3","toolName":"orchestrator_handoff","isError":true,"details":{"action":"execute","accepted":false,"error":"orchestrator_handoff is only available when pi/orchestrator is selected."}}}`)
+	rep := audit(t, auditOptions{SessionsDir: dir})
+	o := rep.Orchestrator
+	if o.RejectedHandoffs != 3 {
+		t.Fatalf("expected 3 rejected handoffs, got %d", o.RejectedHandoffs)
+	}
+	if o.RejectedReasons["invalid_verification"] != 1 || o.RejectedReasons["schema_validation"] != 1 || o.RejectedReasons["not_selected"] != 1 {
+		t.Fatalf("unexpected rejected reasons: %+v", o.RejectedReasons)
+	}
+	var buf bytes.Buffer
+	renderText(&buf, rep)
+	out := buf.String()
+	for _, want := range []string{"Rejected handoff reasons:", "invalid_verification:1", "not_selected:1", "schema_validation:1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in renderText:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "/secret/path") {
+		t.Fatalf("private path leaked into renderText:\n%s", out)
+	}
+}
+
 func TestCustomPairAndSeparateSpend(t *testing.T) {
 	dir := t.TempDir()
 	fixture(t, dir, "pair", `

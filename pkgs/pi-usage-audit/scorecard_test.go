@@ -24,6 +24,7 @@ func TestScorecardLocalDayPrivacyAndReruns(t *testing.T) {
 {"type":"message","timestamp":"2026-03-08T07:00:00Z","message":{"role":"user","content":"private prompt"}}
 {"type":"message","timestamp":"2026-03-08T07:01:00Z","message":{"role":"assistant","model":"gemini-4-neon","usage":{"cost":{"total":0.2}},"content":[{"type":"toolCall","name":"bash","id":"a","arguments":{"command":"private command"}}]}}
 {"type":"message","timestamp":"2026-03-08T07:02:00Z","message":{"role":"toolResult","toolCallId":"a","toolName":"bash","isError":true,"content":"private output"}}
+{"type":"message","timestamp":"2026-03-08T07:02:30Z","message":{"role":"toolResult","toolCallId":"h1","toolName":"orchestrator_handoff","isError":true,"details":{"action":"execute","accepted":false,"error":"Invalid verification check(s): private path"}}}
 {"type":"custom","timestamp":"2026-03-08T07:03:00Z","customType":"orchestrator.audit.v1","data":{"kind":"routing","recommendation":"isolated","actual":"planner"}}
 {"type":"custom","timestamp":"2026-03-08T07:03:01Z","customType":"orchestrator.audit.v1","data":{"kind":"review","status":"insufficient"}}
 {"type":"custom","timestamp":"2026-03-08T07:03:02Z","customType":"orchestrator.audit.v1","data":{"kind":"verification","status":"blocked","final":true}}
@@ -37,7 +38,7 @@ func TestScorecardLocalDayPrivacyAndReruns(t *testing.T) {
 	if err := scorecard(&preview, opts, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"2026-03-08 | 2026-03-07", "Recorded total (USD) | 0.70 | 2.00", "0123abcd", "Tool errors | 1/1", "Final checks: blocked:1", "insufficient:1", "Shadow disagreements | 1/1", "Next-step: $0.10", "Inspect evidence"} {
+	for _, want := range []string{"2026-03-08 | 2026-03-07", "Recorded total (USD) | 0.70 | 2.00", "0123abcd", "Tool errors | 1/1", "Final checks: blocked:1", "Rejected handoffs: 1/1 (100.0%) (invalid_verification:1).", "insufficient:1", "Shadow disagreements | 1/1", "Next-step: $0.10", "Inspect evidence"} {
 		if !strings.Contains(preview.String(), want) {
 			t.Fatalf("missing %q in %s", want, preview.String())
 		}

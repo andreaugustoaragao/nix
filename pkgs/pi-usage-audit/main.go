@@ -825,6 +825,9 @@ func renderText(w io.Writer, r *Report) {
 			o.PlanToExec.Count, o.PlanToExec.CacheHitPct, o.PlanToExec.CostUSD,
 			o.ExecToPlan.Count, o.ExecToPlan.CacheHitPct, o.ExecToPlan.CostUSD)
 		fmt.Fprintf(w, "  Accepted: execute=%d (skipReview=%d) review=%d replan=%d | rejected=%d (%d outside selection)\n", o.ExecuteHandoffs, o.SkipReviewHandoffs, o.ReviewHandoffs, o.ReplanHandoffs, o.RejectedHandoffs, o.RejectedOutsideSelection)
+		if len(o.RejectedReasons) > 0 {
+			fmt.Fprintf(w, "  Rejected handoff reasons: %s\n", countsText(o.RejectedReasons))
+		}
 		fmt.Fprintf(w, "  Stops=%d interruptions=%d (%d inferred) autoReplan=%d fallbackReview=%d readOnlyBlocks=%d\n", o.DirectStops, o.Interruptions, o.InferredInterruptions, o.AutoReplans, o.FallbackReviews, o.ReadOnlyBlocks)
 		fmt.Fprintf(w, "  Explicit review: %d turns ($%.3f), re-executions=%d, outcomes: %s", o.ReviewTurns, o.ReviewCostUSD, o.ReviewReexecutes, countsText(o.Reviews))
 		if len(o.Reviews) > 0 {

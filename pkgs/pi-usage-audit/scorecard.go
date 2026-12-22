@@ -96,6 +96,10 @@ func renderScorecard(h *scoreHistory, partial bool, alertText string) []byte {
 	b.WriteString(h.trends())
 	p("\n## Signals\n\n")
 	p("- Final checks: %s. Reviews: %s.\n", countsText(o.FinalVerification), countsText(o.Reviews))
+	if o.RejectedHandoffs > 0 {
+		totalHandoffs := o.ExecuteHandoffs + o.ReviewHandoffs + o.ReplanHandoffs + o.RejectedHandoffs
+		p("- Rejected handoffs: %s (%s).\n", fraction(o.RejectedHandoffs, totalHandoffs), countsText(o.RejectedReasons))
+	}
 	p("- Shadow recommendation → actual: %s. Recommendations do not change routing.\n", countsText(o.Routing))
 	p("- Main spend: Planner $%.2f, Executor $%.2f. Briefs $%.2f, Executor entry calls $%.2f and explicit review calls $%.2f are overlapping subsets, not extras.\n", o.PlannerCostUSD, o.ExecutorCostUSD, o.ExecuteBriefCostUSD, o.PlanToExec.CostUSD, o.ReviewCostUSD)
 	if n := o.Background["next-step"]; n != nil {

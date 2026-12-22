@@ -154,6 +154,7 @@ type OrchestratorMetrics struct {
 	ReplanHandoffs           int               `json:"replanHandoffs"`
 	RejectedHandoffs         int               `json:"rejectedHandoffs"`
 	RejectedOutsideSelection int               `json:"rejectedOutsideSelection"`
+	RejectedReasons          map[string]int    `json:"rejectedReasons,omitempty"`
 	DirectStops              int               `json:"directStops"`
 	Interruptions            int               `json:"interruptions"`
 	InferredInterruptions    int               `json:"inferredInterruptions"`
@@ -295,11 +296,58 @@ func legacyOrchestration(events []*event) bool {
 	return evidence
 }
 
+func classifyRejectionReason(text string) string {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	switch {
+	case strings.Contains(lower, "invalid verification check") || strings.Contains(lower, "use exact checks:"):
+		return "invalid_verification"
+	case strings.Contains(lower, "only available when"):
+		return "not_selected"
+	case strings.Contains(lower, "only one") && strings.Contains(lower, "allowed per turn"),
+		strings.Contains(lower, "sole tool call"):
+		return "duplicate_or_sole"
+	case strings.Contains(lower, "/plan mode is active"):
+		return "plan_mode"
+	case strings.Contains(lower, "only valid during executor phase") || strings.Contains(lower, "already in executor phase"):
+		return "wrong_phase"
+	case strings.Contains(lower, "cycle limit reached") || strings.Contains(lower, "budget exhausted"):
+		return "cycle_limit"
+	case strings.Contains(lower, "not review") || strings.Contains(lower, "inspect a changed file"):
+		return "review_required"
+	case strings.Contains(lower, "validation failed for tool"):
+		return "schema_validation"
+	default:
+		return "other"
+	}
+}
+
+func handoffErrorText(detailsErr string, content json.RawMessage) string {
+	if strings.TrimSpace(detailsErr) != "" {
+		return detailsErr
+	}
+	var blocks []contentBlock
+	if err := json.Unmarshal(content, &blocks); err == nil {
+		var parts []string
+		for _, b := range blocks {
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, b.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	var plain string
+	if err := json.Unmarshal(content, &plain); err == nil {
+		return plain
+	}
+	return ""
+}
+
 func (e *event) handoff(msg rawMessage, cm callMeta) {
 	var details struct {
 		Accepted   *bool  `json:"accepted"`
 		Action     string `json:"action"`
 		SkipReview *bool  `json:"skipReview"`
+		Error      string `json:"error"`
 	}
 	_ = json.Unmarshal(msg.Details, &details)
 	e.name = details.Action
@@ -312,6 +360,7 @@ func (e *event) handoff(msg rawMessage, cm callMeta) {
 	}
 	if msg.IsError || details.Accepted != nil && !*details.Accepted {
 		e.kind = "rejected"
+		e.reason = classifyRejectionReason(handoffErrorText(details.Error, msg.Content))
 	} else if details.Accepted != nil {
 		e.kind = "accepted"
 	} else {
@@ -603,8 +652,13 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 			}
 		case "rejected":
 			if e.count && (active || seenSelection) {
+				reason := e.reason
+				if reason == "" {
+					reason = "other"
+				}
 				for _, m := range metrics {
 					m.RejectedHandoffs++
+					inc(&m.RejectedReasons, reason)
 					if !active {
 						m.RejectedOutsideSelection++
 					}
