@@ -30,6 +30,9 @@ local loadedSig = nil
 local loadingPath = nil
 local loadingSig = nil
 local rawTranscript = ""
+local cachedParsedRaw = nil
+local cachedParsedFilter = nil
+local cachedParsed = { lines = {}, total = 0, truncated = false }
 local transcriptSourceLabel = nil
 local transcriptErr = nil
 local scrollRev = 0
@@ -337,7 +340,12 @@ render = function()
         table.insert(children, ui.row({ gap = 6, align = "center" }, recentButtons))
     end
 
-    local parsed = recording.parseTranscriptLines(rawTranscript, filterQuery, MAX_TRANSCRIPT_LINES)
+    if cachedParsedRaw ~= rawTranscript or cachedParsedFilter ~= filterQuery then
+        cachedParsed = recording.parseTranscriptLines(rawTranscript, filterQuery, MAX_TRANSCRIPT_LINES)
+        cachedParsedRaw = rawTranscript
+        cachedParsedFilter = filterQuery
+    end
+    local parsed = cachedParsed
     local transcriptHeaderLeft = {
         ui.label({
             text = "Transcript" .. (targetName and (" · " .. targetName) or "") .. (transcriptSourceLabel and (" (" .. transcriptSourceLabel .. ")") or ""),

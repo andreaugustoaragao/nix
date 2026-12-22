@@ -293,6 +293,20 @@ assert(findText(renderedTree, "Deploy tomorrow"))
 assert(not findText(renderedTree, "Sounds good"))
 onFilterChanged("")
 
+-- Guardrail: repeated 1s update() ticks must not re-parse an unchanged transcript
+local parseCalls = 0
+local origParse = recording.parseTranscriptLines
+recording.parseTranscriptLines = function(...)
+    parseCalls += 1
+    return origParse(...)
+end
+for _ = 1, 5 do
+    nowMs += 1000
+    update()
+end
+recording.parseTranscriptLines = origParse
+assert(parseCalls == 0, "update() must not re-parse unchanged transcript; got " .. tostring(parseCalls) .. " calls")
+
 -- Copy sends raw transcript to clipboard
 onCopyClicked()
 assert(#copied == 1 and copied[1].mime == "text/plain" and string.find(copied[1].text, "Deploy tomorrow", 1, true))

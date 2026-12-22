@@ -75,4 +75,24 @@ assert(filtered.total == 1 and filtered.lines[1].text == "Deploy tomorrow")
 local capped = recording.parseTranscriptLines("a\nb\nc\nd\n", "", 2)
 assert(capped.total == 4 and capped.truncated and #capped.lines == 2 and capped.lines[1].text == "c")
 
+-- Large transcript regression & CPU budget guardrail (5000 lines ~ 3h call)
+local bigParts = {}
+for i = 1, 5000 do
+    table.insert(bigParts, string.format("[%02d:%02d] Me: Line %d with some words to simulate a long call", math.floor(i / 60), i % 60, i))
+end
+local bigRaw = table.concat(bigParts, "\n") .. "\n"
+local t0 = os.clock()
+local bigParsed = recording.parseTranscriptLines(bigRaw, "", 200)
+local unfilteredSec = os.clock() - t0
+assert(bigParsed.total == 5000 and bigParsed.truncated and #bigParsed.lines == 200)
+assert(bigParsed.lines[1].speaker == "Me" and string.find(bigParsed.lines[1].text, "Line 4801", 1, true))
+assert(bigParsed.lines[200].speaker == "Me" and string.find(bigParsed.lines[200].text, "Line 5000", 1, true))
+assert(unfilteredSec < 0.05, string.format("parseTranscriptLines unfiltered took %.4fs (>50ms budget)", unfilteredSec))
+
+local t1 = os.clock()
+local bigFiltered = recording.parseTranscriptLines(bigRaw, "line 499", 200)
+local filteredSec = os.clock() - t1
+assert(bigFiltered.total == 11 and not bigFiltered.truncated)
+assert(filteredSec < 0.05, string.format("parseTranscriptLines filtered took %.4fs (>50ms budget)", filteredSec))
+
 print("Recorder controls passed: timing, start/stop, finalization, recovery, warnings, and blocked states.")

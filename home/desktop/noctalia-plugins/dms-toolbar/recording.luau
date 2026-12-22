@@ -54,40 +54,99 @@ function M.formatShortTimestamp(name, startedAt)
     return name
 end
 
-function M.parseTranscriptLines(raw, filterQuery, maxLines)
-    local all = {}
-    if type(raw) ~= "string" or raw == "" then
-        return { lines = all, total = 0, truncated = false }
+local function trimSpan(s, startPos, endPos)
+    while startPos <= endPos do
+        local b = string.byte(s, startPos)
+        if b ~= 32 and b ~= 9 and b ~= 13 and b ~= 10 then break end
+        startPos += 1
     end
-    local needle = type(filterQuery) == "string" and string.lower(string.match(filterQuery, "^%s*(.-)%s*$") or "") or ""
-    for rawLine in string.gmatch(raw .. "\n", "([^\r\n]*)\r?\n") do
-        local line = string.match(rawLine, "^%s*(.-)%s*$") or ""
-        if line ~= "" then
-            if needle == "" or string.find(string.lower(line), needle, 1, true) then
-                local ts, rest = string.match(line, "^%[([^%]]+)%]%s*(.*)$")
-                local body = rest or line
-                local speaker, text = string.match(body, "^([A-Za-z0-9 _%-]+):%s+(.+)$")
-                if not speaker then text = body end
-                table.insert(all, {
-                    raw = line,
-                    ts = ts,
-                    speaker = speaker,
-                    text = text,
-                })
+    while endPos >= startPos do
+        local b = string.byte(s, endPos)
+        if b ~= 32 and b ~= 9 and b ~= 13 and b ~= 10 then break end
+        endPos -= 1
+    end
+    return startPos, endPos
+end
+
+local function parseLineEntry(line)
+    local ts, rest
+    if string.byte(line, 1) == 91 then
+        ts, rest = string.match(line, "^%[([^%]]+)%]%s*(.*)$")
+    end
+    local body = rest or line
+    local speaker, text
+    local colonPos = string.find(body, ":", 1, true)
+    if colonPos and colonPos > 1 and colonPos < 64 then
+        speaker, text = string.match(body, "^([A-Za-z0-9 _%-]+):%s+(.+)$")
+    end
+    if not speaker then text = body end
+    return {
+        raw = line,
+        ts = ts,
+        speaker = speaker,
+        text = text,
+    }
+end
+
+function M.parseTranscriptLines(raw, filterQuery, maxLines)
+    local lines = {}
+    if type(raw) ~= "string" or raw == "" then
+        return { lines = lines, total = 0, truncated = false }
+    end
+    local needle = ""
+    if type(filterQuery) == "string" and filterQuery ~= "" then
+        local ns, ne = trimSpan(filterQuery, 1, #filterQuery)
+        if ns <= ne then
+            needle = string.lower(string.sub(filterQuery, ns, ne))
+        end
+    end
+    local limit = tonumber(maxLines) or 200
+    if limit < 1 then limit = 1 end
+
+    local ringStart = {}
+    local ringEnd = {}
+    local ringPos = 0
+    local total = 0
+    local rawLen = #raw
+    local pos = 1
+    local hasNeedle = needle ~= ""
+
+    while pos <= rawLen do
+        local nl = string.find(raw, "\n", pos, true)
+        local lineEnd = nl and (nl - 1) or rawLen
+        local s, e = trimSpan(raw, pos, lineEnd)
+        if s <= e then
+            local matched = true
+            if hasNeedle then
+                local sub = string.sub(raw, s, e)
+                matched = string.find(string.lower(sub), needle, 1, true) ~= nil
+            end
+            if matched then
+                total += 1
+                ringPos = (ringPos % limit) + 1
+                ringStart[ringPos] = s
+                ringEnd[ringPos] = e
             end
         end
+        if not nl then break end
+        pos = nl + 1
     end
-    local total = #all
-    local limit = tonumber(maxLines) or 200
-    local truncated = total > limit
-    if truncated then
-        local sliced = {}
-        for i = total - limit + 1, total do
-            table.insert(sliced, all[i])
+
+    local count = math.min(total, limit)
+    if count > 0 then
+        local firstSlot = total > limit and ((ringPos % limit) + 1) or 1
+        for i = 0, count - 1 do
+            local slot = ((firstSlot - 1 + i) % limit) + 1
+            local line = string.sub(raw, ringStart[slot], ringEnd[slot])
+            table.insert(lines, parseLineEntry(line))
         end
-        all = sliced
     end
-    return { lines = all, total = total, truncated = truncated }
+
+    return {
+        lines = lines,
+        total = total,
+        truncated = total > limit,
+    }
 end
 
 function M.view(state, now)
