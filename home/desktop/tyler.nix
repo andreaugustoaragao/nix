@@ -393,10 +393,7 @@ in
 
   config = lib.mkIf useTyler (
     let
-      tylerPkg = import ../../pkgs/tyler-automation.nix {
-        inherit inputs;
-        inherit (pkgs.stdenv.hostPlatform) system;
-      };
+      tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
       tylerUserscripts = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.userscripts;
       tomlFormat = pkgs.formats.toml { };
       cleanAgentProviders = lib.mapAttrs (

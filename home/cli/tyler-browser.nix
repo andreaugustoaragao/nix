@@ -17,10 +17,7 @@
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   enablePairing = isLinux && useTyler;
-  tylerPkg = import ../../pkgs/tyler-automation.nix {
-    inherit inputs;
-    inherit (pkgs.stdenv.hostPlatform) system;
-  };
+  tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
 
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
   # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450

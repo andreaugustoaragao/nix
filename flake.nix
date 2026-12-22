@@ -2048,7 +2048,7 @@
             pkgs.runCommand "check-tyler-desktop-login"
               {
                 nativeBuildInputs = [
-                  (import ./pkgs/tyler-automation.nix { inherit inputs system; })
+                  inputs.tyler.packages.${system}.tyler
                   pkgs.dbus
                   pkgs.go
                 ];
