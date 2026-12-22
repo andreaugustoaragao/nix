@@ -1,5 +1,6 @@
 import type { Context, Message, Model, ThinkingLevel } from "@earendil-works/pi-ai";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { existsSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 
 export const OUTLINE_ENTRY_KEY = "outline:v1";
@@ -208,7 +209,12 @@ const FILE_MUTATING_TOOLS = new Set(["edit", "write", "ast_edit"]);
 const IMAGE_PATH_RE = /(?:^|[\s"'`(])((?:\/|\.{1,2}\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp|gif|svg|avif))(?=[\s"'`),:;!?]|$)/gi;
 const MAX_TURN_IMAGES = 4;
 
-function extractImagePaths(text: string, cwd: string, target: string[]): void {
+function extractImagePaths(
+	text: string,
+	cwd: string,
+	target: string[],
+	checkExists: (path: string) => boolean = existsSync,
+): void {
 	if (!text || target.length >= MAX_TURN_IMAGES) return;
 	IMAGE_PATH_RE.lastIndex = 0;
 	let match: RegExpExecArray | null;
@@ -216,6 +222,7 @@ function extractImagePaths(text: string, cwd: string, target: string[]): void {
 		const raw = match[1]?.trim();
 		if (!raw) continue;
 		const resolved = raw.startsWith("/") ? raw : resolve(cwd, raw);
+		if (!checkExists(resolved)) continue;
 		if (!target.includes(resolved)) {
 			target.push(resolved);
 			if (target.length >= MAX_TURN_IMAGES) return;
@@ -286,7 +293,11 @@ function summarizeToolArgs(name: string, rawArgs: unknown, cwd: string): string 
 	return undefined;
 }
 
-export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTurn[] {
+export function extractTurns(
+	branch: readonly unknown[],
+	cwd: string,
+	checkExists: (path: string) => boolean = existsSync,
+): OutlineTurn[] {
 	const turns: OutlineTurn[] = [];
 	let current: OutlineTurn | undefined;
 
@@ -329,7 +340,7 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 				costUsd: 0,
 				hasError: false,
 			};
-			extractImagePaths(prompt, cwd, current.images);
+			extractImagePaths(prompt, cwd, current.images, checkExists);
 			turns.push(current);
 			continue;
 		}
@@ -345,7 +356,7 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 
 		if (role === "toolResult") {
 			const toolText = extractMessageText(msg.content);
-			if (toolText) extractImagePaths(toolText, cwd, current.images);
+			if (toolText) extractImagePaths(toolText, cwd, current.images, checkExists);
 		}
 
 		if (role === "toolResult" && msg.usage) {
@@ -370,7 +381,7 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 				current.assistantText = current.assistantText
 					? `${current.assistantText}\n\n${text}`
 					: text;
-				extractImagePaths(text, cwd, current.images);
+				extractImagePaths(text, cwd, current.images, checkExists);
 			}
 			if (Array.isArray(msg.content)) {
 				for (const item of msg.content) {

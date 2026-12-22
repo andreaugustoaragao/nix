@@ -29,6 +29,7 @@ export interface HerdrOutlinePayload {
 	v: 1;
 	count: number;
 	timing?: string;
+	dataFile?: string;
 	turns: HerdrOutlineTurn[];
 	updatedAt: number;
 }
@@ -53,6 +54,7 @@ export function buildHerdrOutlinePayload(
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt = Date.now(),
 	allEntries?: readonly unknown[],
+	dataFile?: string,
 ): HerdrOutlinePayload {
 	const recent = items.slice(-MAX_HERDR_TURNS);
 	const turns: HerdrOutlineTurn[] = recent.map(({ turn, summary }) => {
@@ -88,6 +90,7 @@ export function buildHerdrOutlinePayload(
 		v: 1,
 		count: items.length,
 		...(timing ? { timing } : {}),
+		...(dataFile ? { dataFile } : {}),
 		turns,
 		updatedAt,
 	};
@@ -97,7 +100,7 @@ export function buildHerdrOutlinePayload(
 		Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_HERDR_JSON_BYTES
 	) {
 		turns.shift();
-		payload = { v: 1, count: items.length, ...(timing ? { timing } : {}), turns, updatedAt };
+		payload = { v: 1, count: items.length, ...(timing ? { timing } : {}), ...(dataFile ? { dataFile } : {}), turns, updatedAt };
 	}
 
 	return payload;
@@ -644,6 +647,25 @@ export function writeOutlineHtml(sessionId: string, html: string): string {
 	const dir = join(filePath, "..");
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(filePath, html, "utf8");
+	return filePath;
+}
+
+export function getOutlineJsonPath(sessionId: string): string {
+	const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "session";
+	const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+	return join(stateHome, "pi-outline", `${safeId}.json`);
+}
+
+export function writeOutlineJson(
+	sessionId: string,
+	items: readonly ResolvedOutlineTurn[],
+	updatedAt: number,
+	allEntries?: readonly unknown[],
+): string {
+	const filePath = getOutlineJsonPath(sessionId);
+	mkdirSync(join(filePath, ".."), { recursive: true });
+	const payload = toCardPayload(items, updatedAt, allEntries);
+	writeFileSync(filePath, JSON.stringify({ v: 1, sessionId, updatedAt, ...payload }), "utf8");
 	return filePath;
 }
 

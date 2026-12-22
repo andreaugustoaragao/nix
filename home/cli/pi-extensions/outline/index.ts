@@ -20,6 +20,7 @@ import {
 	openHostCard,
 	renderOutlineHtml,
 	writeOutlineHtml,
+	writeOutlineJson,
 } from "./host.ts";
 import {
 	OUTLINE_ENTRY_KEY,
@@ -89,7 +90,13 @@ export default function (pi: ExtensionAPI) {
 		if (host === "herdr" && process.env.PI_OUTLINE_HERDR !== "0") {
 			const termId = process.env.HC_TERMINAL_ID?.trim();
 			if (termId) {
-				const payload = buildHerdrOutlinePayload(resolved, Date.now(), allEntries);
+				let dataFile: string | undefined;
+				try {
+					dataFile = writeOutlineJson(ctx.sessionManager.getSessionId(), resolved, Date.now(), allEntries);
+				} catch {
+					// Best-effort detail snapshot.
+				}
+				const payload = buildHerdrOutlinePayload(resolved, Date.now(), allEntries, dataFile);
 				const json = JSON.stringify(payload);
 				const key = `${termId}|${json}`;
 				if (key !== lastHerdrKey) {

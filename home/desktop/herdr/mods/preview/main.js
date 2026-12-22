@@ -92,11 +92,7 @@ export default class Preview extends View {
         const data = JSON.parse(result.stdout);
         const previous = this.replies[this.reply]?.id;
         this.replies = data.messages;
-        if (typeof this.pendingReplyIndex === "number" && this.replies.length > 0) {
-          this.reply = Math.max(0, Math.min(this.replies.length - 1, this.pendingReplyIndex));
-          this.follow = this.reply === this.replies.length - 1;
-          this.pendingReplyIndex = null;
-        } else if (this.follow) this.reply = this.replies.length - 1;
+        if (this.follow) this.reply = this.replies.length - 1;
         else {
           const index = this.replies.findIndex(reply => reply.id === previous);
           this.reply = index < 0 ? 0 : index;
@@ -189,21 +185,6 @@ export default class Preview extends View {
       cx.timer.after(0, cx => {
         if (this.openRequest !== request.id) return;
         this.openFile(request.file, request.on, cx, request.cwd);
-      });
-    }
-    const selectReq = shared("herdr-preview.selectReply");
-    if (selectReq && selectReq.id !== this.selectReplyRequest) {
-      this.selectReplyRequest = selectReq.id;
-      cx.timer.after(0, cx => {
-        if (this.selectReplyRequest !== selectReq.id) return;
-        this.source = "agent";
-        this.pendingReplyIndex = Number(selectReq.turnIndex ?? 0);
-        if (this.replies.length > 0 && (!selectReq.address || selectReq.address === this.agent?.address)) {
-          this.selectReply(this.pendingReplyIndex, cx);
-          this.pendingReplyIndex = null;
-        } else {
-          this.refreshAgent(cx, true);
-        }
       });
     }
   }

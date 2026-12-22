@@ -1,7 +1,7 @@
-import { View, div } from "gpui-kit";
+import { View, div, image } from "gpui-kit";
 import * as gpuiBase from "gpui-base";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, panes, focused, run, setShared, theme } from "herdr";
+import { agents, terminals, panes, focused, readTextFile, theme } from "herdr";
 
 function resolveFocusedAddress() {
   const focus = focused();
@@ -41,6 +41,10 @@ function parseOutline(term) {
   }
 }
 
+function basename(path) {
+  return String(path ?? "").split(/[\\/]/).pop() || String(path ?? "");
+}
+
 export default class PersonalOutline extends View {
   init(_props, cx) {
     this.scroll = gpuiBase.ScrollHandle?.new?.() ?? null;
@@ -48,10 +52,213 @@ export default class PersonalOutline extends View {
     this.compact = false;
     this.lastAddress = null;
     this.lastKey = "";
+    this.selectedTurnId = null;
+    this.selectedImage = null;
+    this.fullData = null;
+    this.fullDataKey = "";
+    this.fullDataBusy = false;
     this.handle = cx.focus_handle();
     cx.timer.every(1500, (cx) => {
       cx.notify();
     });
+  }
+
+  ensureFullData(piOutline, cx) {
+    const file = piOutline?.dataFile;
+    if (!file || this.fullDataBusy) return;
+    const key = `${file}|${piOutline.updatedAt ?? ""}`;
+    if (key === this.fullDataKey) return;
+    this.fullDataBusy = true;
+    this.fullDataKey = key;
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(file);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.turns)) this.fullData = parsed;
+        }
+      } catch {
+        // Ignore missing/unreadable snapshot; card bullets still work.
+      } finally {
+        this.fullDataBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  renderImageView(t, button) {
+    const imgPath = this.selectedImage;
+    const name = basename(imgPath);
+    return v_flex()
+      .id("personal-outline-image")
+      .size_full()
+      .min_w(0)
+      .min_h(0)
+      .bg(t.surface)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .flex_none()
+          .px(12)
+          .py(9)
+          .gap(8)
+          .items_center()
+          .border_b(1)
+          .border_color(t.border)
+          .child(button("img-back", "← Back", (_e, cx) => {
+            this.selectedImage = null;
+            cx.notify();
+          }))
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().tooltip(imgPath).child(name)),
+      )
+      .child(
+        v_flex()
+          .id("personal-outline-image-body")
+          .flex_1()
+          .min_w(0)
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .p(12)
+          .gap(8)
+          .items_center()
+          .child(image(imgPath).w_full())
+          .child(div().text_size(10).text_color(t.dim).child(imgPath)),
+      );
+  }
+
+  renderDetailView(t, button, summaryTurn, fullTurn) {
+    const turn = fullTurn ?? summaryTurn;
+    const imgs = Array.isArray(turn?.imgs) ? turn.imgs : [];
+    const files = Array.isArray(fullTurn?.files) ? fullTurn.files : [];
+    const bullets = Array.isArray(turn?.bullets) ? turn.bullets : [];
+    const usageLabel = [turn?.tok, turn?.cache, turn?.cost].filter(Boolean).join(" · ");
+
+    return v_flex()
+      .id("personal-outline-detail")
+      .size_full()
+      .min_w(0)
+      .min_h(0)
+      .bg(t.surface)
+      .text_color(t.foreground)
+      .child(
+        h_flex()
+          .flex_none()
+          .px(12)
+          .py(9)
+          .gap(8)
+          .items_center()
+          .border_b(1)
+          .border_color(t.border)
+          .child(button("detail-back", "← Outline", (_e, cx) => {
+            this.selectedTurnId = null;
+            cx.notify();
+          }))
+          .child(
+            div()
+              .flex_none()
+              .px(5)
+              .h(16)
+              .flex()
+              .items_center()
+              .rounded(4)
+              .bg(t.accent)
+              .text_size(10)
+              .font_semibold()
+              .text_color(t.surface)
+              .child(String(turn?.i ?? "")),
+          )
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().child(turn?.topic || "Turn")),
+      )
+      .child(
+        v_flex()
+          .id("personal-outline-detail-body")
+          .flex_1()
+          .min_w(0)
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .px(12)
+          .py(10)
+          .gap(10)
+          .when(Boolean(turn?.dur || usageLabel || turn?.time), (el) =>
+            el.child(
+              h_flex()
+                .gap(6)
+                .flex_wrap()
+                .when(Boolean(turn?.dur), (r) => r.child(div().px(5).py(2).rounded(4).bg(t.raised).text_size(10).text_color(t.accent).child(turn.dur)))
+                .when(Boolean(usageLabel), (r) => r.child(div().px(5).py(2).rounded(4).bg(t.raised).text_size(10).text_color(t.done ?? t.muted).child(usageLabel)))
+                .when(Boolean(turn?.time), (r) => r.child(div().px(5).py(2).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(turn.time))),
+            ),
+          )
+          .when(bullets.length > 0, (el) =>
+            el.child(
+              v_flex()
+                .gap(3)
+                .child(div().text_size(10).font_semibold().text_color(t.accent).child("SUMMARY"))
+                .children(bullets.map((b) => div().text_size(11.5).text_color(t.muted).child(`• ${b}`))),
+            ),
+          )
+          .when(Boolean(fullTurn?.prompt), (el) =>
+            el.child(
+              v_flex()
+                .gap(4)
+                .child(div().text_size(10).font_semibold().text_color(t.accent).child("PROMPT"))
+                .child(div().p(8).rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground).child(fullTurn.prompt)),
+            ),
+          )
+          .when(imgs.length > 0, (el) =>
+            el.child(
+              v_flex()
+                .gap(4)
+                .child(div().text_size(10).font_semibold().text_color(t.accent).child("IMAGES"))
+                .child(
+                  h_flex()
+                    .gap(5)
+                    .flex_wrap()
+                    .children(
+                      imgs.map((imgPath, imgIdx) =>
+                        div()
+                          .id(`detail-img-${imgIdx}`)
+                          .px(6)
+                          .py(3)
+                          .rounded(4)
+                          .bg(t.raised)
+                          .border_1()
+                          .border_color(t.border)
+                          .text_size(10.5)
+                          .text_color(t.foreground)
+                          .cursor_pointer()
+                          .hover((s) => s.border_color(t.accent).text_color(t.accent))
+                          .tooltip(imgPath)
+                          .on_click((_e, cx) => {
+                            this.selectedImage = imgPath;
+                            cx.notify();
+                          })
+                          .child(`🖼 ${basename(imgPath)}`),
+                      ),
+                    ),
+                ),
+            ),
+          )
+          .when(files.length > 0, (el) =>
+            el.child(
+              v_flex()
+                .gap(3)
+                .child(div().text_size(10).font_semibold().text_color(t.accent).child("FILES"))
+                .children(files.map((f) => div().text_size(10.5).text_color(t.muted).child(f))),
+            ),
+          )
+          .when(Boolean(fullTurn?.response), (el) =>
+            el.child(
+              v_flex()
+                .gap(4)
+                .child(div().text_size(10).font_semibold().text_color(t.accent).child("RESPONSE"))
+                .child(div().p(8).rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground).child(fullTurn.response)),
+            ),
+          )
+          .when(!fullTurn?.prompt && !fullTurn?.response, (el) =>
+            el.child(div().text_size(11).text_color(t.dim).child("Full turn transcript not loaded yet — send a prompt or /outline refresh.")),
+          ),
+      );
   }
 
   render(cx) {
@@ -67,12 +274,14 @@ export default class PersonalOutline extends View {
       this.lastAddress = address;
       this.follow = true;
       this.lastKey = "";
+      this.selectedTurnId = null;
+      this.selectedImage = null;
+      this.fullData = null;
+      this.fullDataKey = "";
     }
 
-    const nextKey = `${address ?? ""}|${count}|${turns[turns.length - 1]?.id ?? ""}`;
-    if (this.scroll && turns.length > 0 && this.follow && nextKey !== this.lastKey) {
-      this.lastKey = nextKey;
-      this.scroll.scroll_to_item(turns.length - 1);
+    if (this.selectedTurnId) {
+      this.ensureFullData(piOutline, cx);
     }
 
     const button = (id, label, onClick, active = false) =>
@@ -91,6 +300,24 @@ export default class PersonalOutline extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(onClick)
         .child(label);
+
+    if (this.selectedImage) {
+      return this.renderImageView(t, button);
+    }
+
+    if (this.selectedTurnId) {
+      const summaryTurn = turns.find((item) => item.id === this.selectedTurnId) ?? null;
+      const fullTurn = Array.isArray(this.fullData?.turns)
+        ? this.fullData.turns.find((item) => item.id === this.selectedTurnId) ?? null
+        : null;
+      return this.renderDetailView(t, button, summaryTurn, fullTurn);
+    }
+
+    const nextKey = `${address ?? ""}|${count}|${turns[turns.length - 1]?.id ?? ""}`;
+    if (this.scroll && turns.length > 0 && this.follow && nextKey !== this.lastKey) {
+      this.lastKey = nextKey;
+      this.scroll.scroll_to_item(turns.length - 1);
+    }
 
     return v_flex()
       .id("personal-outline")
@@ -209,14 +436,10 @@ export default class PersonalOutline extends View {
                         .border_color(turn.err ? (t.blocked ?? t.border) : t.border)
                         .cursor_pointer()
                         .hover((s) => s.bg(t.hover))
-                        .on_click(() => {
-                          setShared("herdr-preview.selectReply", {
-                            id: String(Date.now()) + Math.random(),
-                            address,
-                            turnIndex: Math.max(0, Number(turn.i ?? idx + 1) - 1),
-                          });
-                          run("layout.select", { stack: "panel-body", child: "preview" });
-                          run("layout.show", { id: "panel" });
+                        .on_click((_e, cx) => {
+                          this.selectedTurnId = turn.id;
+                          this.ensureFullData(piOutline, cx);
+                          cx.notify();
                         })
                         .child(
                           h_flex()
@@ -352,9 +575,8 @@ export default class PersonalOutline extends View {
                               .gap(4)
                               .flex_wrap()
                               .children(
-                                turn.imgs.map((imgPath, imgIdx) => {
-                                  const name = String(imgPath).split(/[\\/]/).pop() || imgPath;
-                                  return div()
+                                turn.imgs.map((imgPath, imgIdx) =>
+                                  div()
                                     .id(`personal-outline-img-${idx}-${imgIdx}`)
                                     .flex_none()
                                     .px(6)
@@ -370,17 +592,11 @@ export default class PersonalOutline extends View {
                                     .tooltip(imgPath)
                                     .on_click((_e, cx) => {
                                       cx.stop_propagation();
-                                      setShared("herdr-preview.open", {
-                                        file: imgPath,
-                                        on: null,
-                                        cwd: term?.cwd ?? "",
-                                        id: String(Date.now()) + Math.random(),
-                                      });
-                                      run("layout.select", { stack: "panel-body", child: "preview" });
-                                      run("layout.show", { id: "panel" });
+                                      this.selectedImage = imgPath;
+                                      cx.notify();
                                     })
-                                    .child(`🖼 ${name}`);
-                                }),
+                                    .child(`🖼 ${basename(imgPath)}`),
+                                ),
                               ),
                           ),
                         ),

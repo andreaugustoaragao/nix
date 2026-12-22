@@ -352,12 +352,13 @@ test("sumSessionUsage matches usage-footer accounting across usage, toolResult, 
 	assert.ok(Math.abs(totals.totalCostUsd - 0.4) < 1e-9);
 });
 
-test("extractTurns collects image paths and emits imgs in Herdr payload and HTML", () => {
+test("extractTurns collects existing image paths and ignores nonexistent ones", () => {
 	const imgBranch = [
-		{ type: "message", id: "u1", message: { role: "user", content: "Check /tmp/shot.png please" } },
+		{ type: "message", id: "u1", message: { role: "user", content: "Check /tmp/shot.png and /tmp/missing.png" } },
 		{ type: "message", id: "a1", message: { role: "assistant", content: "Generated ./out/diagram.svg" } },
 	];
-	const turns = extractTurns(imgBranch, "/repo");
+	const fakeExists = (p: string) => p !== "/tmp/missing.png";
+	const turns = extractTurns(imgBranch, "/repo", fakeExists);
 	assert.deepEqual(turns[0]!.images, ["/tmp/shot.png", "/repo/out/diagram.svg"]);
 	const items = resolveOutlineTurns(turns, {});
 	const payload = buildHerdrOutlinePayload(items, 123);
@@ -365,4 +366,5 @@ test("extractTurns collects image paths and emits imgs in Herdr payload and HTML
 	const html = renderOutlineHtml(items, { sessionId: "s-img", cwd: "/repo", updatedAt: 123 });
 	assert.ok(html.includes("shot.png"));
 	assert.ok(html.includes("diagram.svg"));
+	assert.ok(!html.includes("missing.png"));
 });
