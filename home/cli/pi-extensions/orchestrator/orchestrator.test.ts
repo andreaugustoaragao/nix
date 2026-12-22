@@ -1107,6 +1107,50 @@ test("evidence preserves passed checks across safe nix-apply closure builds and 
 	}
 });
 
+test("evidence: failed deployment recovers via alternate elevate without clearing checks, but blocked deployment stays blocked", () => {
+	const e = new Evidence("/repo");
+	e.add({ action: "execute", summary: "Verify", steps: ["build"], verification: ["bash: go test ./..."] });
+	e.observe("bash", { command: "go test ./..." }, true, true, false, "");
+
+	// Failed activation sets deployStatus = failed.
+	const first = { argv: ["nixos-rebuild", "switch"] };
+	assert.equal(e.guard("elevate", first), undefined);
+	e.observe("elevate", first, false, true, false, "root ssh alias missing");
+	assert.equal(e.status, "failed");
+	assert.equal(e.gaps, "deployment failed");
+
+	// Alternate privileged recovery (not matching activation() regex) clears deployStatus without invalidating checks.
+	e.observe("elevate", { argv: ["bash", "-lc", "custom-activate /nix/store/abc"] }, true, true, false, "ok");
+	assert.equal(e.status, "passed");
+	assert.equal(e.gaps, "");
+
+	// switch-to-configuration switch is also guarded as an activation command.
+	const e2 = new Evidence("/repo");
+	e2.add({ action: "execute", summary: "Verify", steps: ["build"], verification: ["bash: go test ./..."] });
+	const stc = { argv: ["bash", "-lc", "/nix/store/abc/bin/switch-to-configuration switch"] };
+	assert.match(e2.guard("elevate", stc)!, /blocked deployment/);
+	// An arbitrary elevate must NOT clear a blocked deployment while pre-deploy checks are still missing.
+	e2.observe("elevate", { argv: ["bash", "-lc", "custom-activate /nix/store/abc"] }, true, true, false, "ok");
+	assert.equal(e2.status, "blocked");
+});
+
+test("direct Planner deployment failure preserves explanation and skips unreachable read-only review loop", async (t) => {
+	const f = await fixture(t);
+	await f.prompt(
+		"Deploy",
+		tool("bash", { command: "nixos-rebuild switch --flake .#missing && false" }),
+		reply("Activation failed because the target flake output does not exist."),
+	);
+	assert.equal(f.requests.length, 2);
+	assert.equal(f.requests.at(-1)?.status, "Planner (neon)");
+	const last = f.session.messages.at(-1)!;
+	assert.ok(last.role === "assistant");
+	const text = JSON.stringify(last.content);
+	assert.match(text, /Orchestrator: not verified — deployment failed\./);
+	assert.match(text, /Activation failed because the target flake output does not exist\./);
+	assert.ok(f.audits().some((e) => e.kind === "verification" && e.final && e.status === "failed"));
+});
+
 test("session_shutdown unregisters the orchestrator virtual model", async (t) => {
 	const f = await fixture(t);
 	assert.ok(f.models.getModel("pi", "orchestrator"));

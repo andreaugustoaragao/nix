@@ -525,7 +525,14 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		const limitNote = limitReached
 			? ` Cycle limit reached (reviews ${run.reviews}/${MAX_REVIEWS}, repairs ${run.repairs}/${MAX_REPAIRS}, handoffs ${run.handoffs}/${MAX_HANDOFFS}); send a follow-up prompt to continue fixing the remaining issues.`
 			: "";
-		return { message: { ...msg, content: [{ type: "text" as const, text: `Orchestrator: not verified — ${reason}.${limitNote}` }] } };
+		const banner = `Orchestrator: not verified — ${reason}.${limitNote}`;
+		const firstText = msg.content.findIndex(b => b.type === "text");
+		const content = firstText >= 0
+			? msg.content.map((b, i) => i === firstText && b.type === "text"
+				? { ...b, text: b.text.trim() ? `${banner}\n\n${b.text}` : banner }
+				: b)
+			: [...msg.content, { type: "text" as const, text: banner }];
+		return { message: { ...msg, content } };
 	});
 
 	const fallbackTransition = (
@@ -622,8 +629,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (!run.handoffs && !run.reviews) pi.appendEntry(AUDIT, shadow(run.contextTokens, recentHit(ctx), undefined, run.directEdits));
 		if (!e) return;
 		const reviewing = run.phase === "review";
-		const retry = reviewing && !e.reviewed && !run.reviewRetried;
-		const fallback = !reviewing && (run.needsReview || e.status !== "passed");
+		const retry = reviewing && !e.reviewed && !run.reviewRetried && e.reviewable;
+		const fallback = !reviewing && (run.needsReview || (e.status !== "passed" && e.reviewable));
 		const again = (retry || fallback) && run.reviews < MAX_REVIEWS;
 		if (run.repairPending !== undefined && (e.status === "passed" || !again)) {
 			pi.appendEntry(AUDIT, { kind: "review", status: "substantive", repair: run.repairPending && e.status === "passed" });

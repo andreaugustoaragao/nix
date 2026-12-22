@@ -176,7 +176,7 @@ function extensionBuild(command: string): boolean {
 }
 
 function activation(command: string): boolean {
-	return /\b(?:nixos-rebuild|darwin-rebuild)\s+switch\b|\bdarwin-nix-rebuild\s+start\b|\bhome-manager\s+switch\b|\bsystemctl\s+(?:restart|reload|start|enable|daemon-reload)\b|\bservice\s+[\w.-]+\s+(?:restart|reload|start)\b|\bdocker\s+compose\s+up\b|\bhelm\s+upgrade\b|\bkubectl\s+apply\b/.test(command);
+	return /\b(?:nixos-rebuild|darwin-rebuild|switch-to-configuration)\s+switch\b|\bdarwin-nix-rebuild\s+start\b|\bhome-manager\s+switch\b|\bsystemctl\s+(?:restart|reload|start|enable|daemon-reload)\b|\bservice\s+[\w.-]+\s+(?:restart|reload|start)\b|\bdocker\s+compose\s+up\b|\bhelm\s+upgrade\b|\bkubectl\s+apply\b/.test(command);
 }
 
 function replacement(command: string): boolean {
@@ -223,6 +223,17 @@ export class Evidence {
 		return "passed";
 	}
 
+	private get preDeployReady(): boolean {
+		if (this.checks.some(c => c.status !== "passed")) return false;
+		if (this.extensionCheck && this.extensionStatus !== "passed") return false;
+		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) return false;
+		return true;
+	}
+
+	get reviewable(): boolean {
+		return this.changed.size > 0 || this.checks.length > 0 || this.extensionCheck;
+	}
+
 	get gaps(): string {
 		const pending = this.checks.flatMap((c, i) => c.status === "passed" ? [] : [`#${i + 1} ${c.status}`]);
 		if (this.extensionCheck && this.extensionStatus !== "passed") pending.push(`pi-extensions TypeScript build ${this.extensionStatus}`);
@@ -259,11 +270,13 @@ export class Evidence {
 			(c.kind === "bash" || c.kind === "runtime") && single && sameCommand(cmd, c.target));
 		const sourceEdit = ["edit", "write", "ast_edit"].includes(name) || (name === "lsp" && mutating);
 		const deploy = deployment(name, args);
+		const privilegedRecovery = !deploy && name === "elevate" && this.deployStatus === "failed" && ok && this.preDeployReady;
 		if (deploy) this.deployStatus = ok ? "passed" : "failed";
+		else if (privilegedRecovery) this.deployStatus = "passed";
 		const validation = name === "bash" && nonInvalidatingBash(cmd);
 		// Unknown mutators may have changed the tree even on partial failure. A bound
 		// test command is a check, not an edit; don't clear its sibling checks.
-		if (mutating && !deploy && !validation && !matched.length && (!sourceEdit || ok)) {
+		if (mutating && !deploy && !privilegedRecovery && !validation && !matched.length && (!sourceEdit || ok)) {
 			this.revision++;
 			this.reviewed = false;
 			this.extensionStatus = "missing";
