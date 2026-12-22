@@ -301,6 +301,29 @@ test("lsp formatAutoDiagnostics reports errors only and ignores warnings/hints",
 	assert.ok(mixed);
 	assert.match(mixed, /1 error\(s\) in ext\.ts/);
 	assert.match(mixed, /';' expected/);
+
+	// TS2503 (Cannot find namespace 'NodeJS') is suppressed when node_modules is missing.
+	const missingNamespaceOnly = lspExt.formatAutoDiagnostics(
+		[{ range: { start: { line: 10, character: 0 }, end: { line: 10, character: 6 } }, severity: 1, code: 2503, message: "Cannot find namespace 'NodeJS'." }],
+		"ext.ts",
+		{ missingNodeModules: true },
+	);
+	assert.equal(missingNamespaceOnly, undefined);
+
+	// Baseline diffing reports only newly introduced errors (multiset subtraction).
+	const prev = [
+		{ range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, severity: 1, code: 2322, message: "Type A" },
+	];
+	assert.equal(lspExt.formatAutoDiagnostics(prev, "a.ts", { previousDiags: prev }), undefined);
+
+	const after = [
+		{ range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, severity: 1, code: 2322, message: "Type A" },
+		{ range: { start: { line: 2, character: 0 }, end: { line: 2, character: 1 } }, severity: 1, code: 2322, message: "Type A" },
+	];
+	const diffed = lspExt.formatAutoDiagnostics(after, "a.ts", { previousDiags: prev });
+	assert.ok(diffed);
+	assert.match(diffed, /1 new error\(s\) in a\.ts \(\+1 pre-existing\)/);
+	assert.match(diffed, /Type A/);
 });
 
 test("session_search finds and ranks past Pi session JSONL transcripts", async () => {

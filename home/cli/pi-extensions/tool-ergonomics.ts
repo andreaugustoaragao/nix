@@ -18,7 +18,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -277,24 +277,50 @@ export function formatEditMismatchContext(
 	const lines = content.split("\n");
 	const occurrencesMatch = /Found (\d+) occurrences/.exec(errorText);
 
-	// On non-unique matches, list up to 5 exact line numbers so the model can disambiguate in one retry.
+	// On non-unique matches, list up to 5 exact (or fuzzy-normalized fallback) line numbers so the model can disambiguate in one retry.
 	if (occurrencesMatch) {
+		const normalizeLoose = (s: string) =>
+			s
+				.normalize("NFKC")
+				.trimEnd()
+				.replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+				.replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+				.replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, "-")
+				.replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ");
 		const normalizedOld = oldText.trimEnd();
+		const looseOld = oldLines.map(normalizeLoose).join("\n");
 		const exactHits: number[] = [];
+		const looseHits: number[] = [];
 		const startNeedle = oldLines[0] ?? "";
+		const looseStart = normalizeLoose(startNeedle);
 		if (startNeedle) {
 			for (let i = 0; i + oldLines.length <= lines.length; i++) {
-				if (lines[i] !== startNeedle) continue;
-				const slice = lines.slice(i, i + oldLines.length).join("\n");
-				if (slice === oldText || slice.trimEnd() === normalizedOld) {
-					exactHits.push(i + 1);
+				if (lines[i] === startNeedle) {
+					const slice = lines.slice(i, i + oldLines.length).join("\n");
+					if (slice === oldText || slice.trimEnd() === normalizedOld) {
+						exactHits.push(i + 1);
+						continue;
+					}
+				}
+				if (normalizeLoose(lines[i]!) === looseStart) {
+					const looseSlice = lines
+						.slice(i, i + oldLines.length)
+						.map(normalizeLoose)
+						.join("\n");
+					if (looseSlice === looseOld) {
+						looseHits.push(i + 1);
+					}
 				}
 			}
 		}
-		if (exactHits.length > 0) {
-			const listed = exactHits.slice(0, 5).map((n) => `line ${n}`).join(", ");
-			const more = exactHits.length > 5 ? ` (and ${exactHits.length - 5} more)` : "";
-			const excerpts = exactHits.slice(0, 2).map((lineNo) => {
+		const hits = exactHits.length > 0 ? exactHits : looseHits;
+		if (hits.length > 0) {
+			const listed = hits
+				.slice(0, 5)
+				.map((n) => `line ${n}`)
+				.join(", ");
+			const more = hits.length > 5 ? ` (and ${hits.length - 5} more)` : "";
+			const excerpts = hits.slice(0, 2).map((lineNo) => {
 				const start = Math.max(0, lineNo - 3);
 				const end = Math.min(lines.length, lineNo + Math.min(oldLines.length, 6) + 2);
 				return lines
@@ -306,32 +332,49 @@ export function formatEditMismatchContext(
 		}
 	}
 
-	// Pick the most distinctive non-empty line in oldText (fewest hits in file, tie-break by longest trimmed length).
-	let bestOldIdx = -1;
-	let bestHits: number[] = [];
-	let bestLen = -1;
+	// Best-window multi-line voting alignment (resilient to long blocks and inserted/deleted lines).
+	const trimmedFile = lines.map((l) => l.trim());
+	const freq = new Map<string, number[]>();
+	for (let i = 0; i < trimmedFile.length; i++) {
+		const key = trimmedFile[i]!;
+		if (key.length === 0) continue;
+		const arr = freq.get(key);
+		if (arr) arr.push(i);
+		else freq.set(key, [i]);
+	}
+
+	const votes = new Map<number, number>();
+	let matchedAny = false;
 	for (let oi = 0; oi < oldLines.length; oi++) {
-		const trimmed = oldLines[oi]!.trim();
-		if (trimmed.length === 0) continue;
-		const hits: number[] = [];
-		for (let i = 0; i < lines.length; i++) {
-			if (lines[i]!.includes(trimmed)) hits.push(i);
-		}
-		if (hits.length === 0) continue;
-		if (
-			bestOldIdx === -1 ||
-			hits.length < bestHits.length ||
-			(hits.length === bestHits.length && trimmed.length > bestLen)
-		) {
-			bestOldIdx = oi;
-			bestHits = hits;
-			bestLen = trimmed.length;
+		const key = oldLines[oi]!.trim();
+		if (key.length === 0) continue;
+		const hits = freq.get(key);
+		if (!hits || hits.length === 0) continue;
+		matchedAny = true;
+		if (hits.length > 25) continue;
+		const weight = 1 / Math.sqrt(hits.length) + Math.min(key.length, 40) / 80;
+		for (const fi of hits) {
+			const start = fi - oi;
+			votes.set(start, (votes.get(start) ?? 0) + weight);
 		}
 	}
-	if (bestOldIdx === -1 || bestHits.length === 0) return undefined;
+	if (!matchedAny) return undefined;
 
-	const excerpts = bestHits.slice(0, 2).map((anchorFileIdx) => {
-		const alignBase = anchorFileIdx - bestOldIdx;
+	let bestStarts: number[];
+	if (votes.size === 0) {
+		const firstNonBlank = oldLines.find((l) => l.trim().length > 0)?.trim();
+		const hits = firstNonBlank ? (freq.get(firstNonBlank) ?? []) : [];
+		if (hits.length === 0) return undefined;
+		bestStarts = hits.slice(0, 1);
+	} else {
+		bestStarts = [...votes.entries()]
+			.sort((a, b) => b[1] - a[1])
+			.slice(0, 2)
+			.map(([start]) => start);
+	}
+
+	const excerpts = bestStarts.map((rawStart) => {
+		const alignBase = Math.max(0, Math.min(lines.length - 1, rawStart));
 		let divOldIdx = -1;
 		let divFileIdx = -1;
 		for (let oi = 0; oi < oldLines.length; oi++) {
@@ -342,8 +385,8 @@ export function formatEditMismatchContext(
 				break;
 			}
 		}
-		const centerIdx = divFileIdx >= 0 && divFileIdx < lines.length ? divFileIdx : anchorFileIdx;
-		const start = Math.max(0, Math.min(anchorFileIdx - 2, centerIdx - 12));
+		const centerIdx = divFileIdx >= 0 && divFileIdx < lines.length ? divFileIdx : alignBase;
+		const start = Math.max(0, Math.min(alignBase - 2, centerIdx - 12));
 		const end = Math.min(lines.length, Math.max(start + 25, centerIdx + 13));
 		const slice = lines
 			.slice(start, end)
@@ -361,6 +404,7 @@ export function formatEditMismatchContext(
 export function handleToolResult(
 	event: ToolResultEvent,
 	config: ToolErgonomicsConfig,
+	cwd?: string,
 ): ToolResultEventResult | undefined {
 	// Leave nested tool calls (e.g. codemode scripts) untouched; they read
 	// structuredContent directly and do their own filtering.
@@ -371,6 +415,14 @@ export function handleToolResult(
 			const first = event.content[0];
 			const filePath = typeof event.input.path === "string" ? event.input.path : "";
 			if (!first || first.type !== "text" || !filePath) return undefined;
+			// Skip if smart-edit already embedded mismatch, duplicate-match, or refreshed hashline context.
+			if (
+				first.text.includes("Nearby context in ") ||
+				first.text.includes("Matches at ") ||
+				first.text.includes("Updated lines in ")
+			) {
+				return undefined;
+			}
 			const edits = Array.isArray(event.input.edits) ? (event.input.edits as Array<{ oldText?: unknown }>) : [];
 			const idxMatch = /edits\[(\d+)\]/.exec(first.text);
 			const editIdx = idxMatch ? Number(idxMatch[1]) : 0;
@@ -378,7 +430,8 @@ export function handleToolResult(
 			const needle = typeof rawNeedle === "string" ? rawNeedle : "";
 			if (!needle) return undefined;
 			try {
-				const ctx = formatEditMismatchContext(filePath, readFileSync(filePath, "utf8"), needle, first.text);
+				const resolvedPath = resolve(cwd ?? process.cwd(), filePath);
+				const ctx = formatEditMismatchContext(filePath, readFileSync(resolvedPath, "utf8"), needle, first.text);
 				if (ctx) {
 					return withPreservedStructuredContent(event, {
 						content: [
@@ -728,27 +781,6 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 
 	pi.on("tool_call", (event, ctx) => {
 		const cwd = ctx?.cwd ?? process.cwd();
-		if (isToolCallEventType("edit", event)) {
-			const edits = event.input.edits;
-			const targetPath = event.input.path;
-			if (!targetPath || !Array.isArray(edits) || edits.length === 0) return;
-			const absPath = resolve(cwd, targetPath);
-			if (!existsSync(absPath)) return;
-			let content: string;
-			try {
-				content = readFileSync(absPath, "utf8");
-			} catch {
-				return;
-			}
-			for (const edit of edits) {
-				const realigned = realignEditIndentation(content, edit.oldText, edit.newText);
-				if (realigned) {
-					edit.oldText = realigned.oldText;
-					edit.newText = realigned.newText;
-				}
-			}
-			return;
-		}
 		if (!isToolCallEventType("bash", event)) return;
 		if (config.defaultBashTimeoutS > 0 && event.input.timeout === undefined) {
 			event.input.timeout = config.defaultBashTimeoutS;
@@ -781,5 +813,5 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("tool_result", (event) => handleToolResult(event, config));
+	pi.on("tool_result", (event, ctx) => handleToolResult(event, config, ctx?.cwd));
 }

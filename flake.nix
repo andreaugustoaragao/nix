@@ -1223,7 +1223,7 @@
                   assert.deepEqual(result.errors, []);
                   assert.equal(result.extensions.length, names.length);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["ask_user", "ast_edit", "ast_grep", "code_search", "code_summary", "context7", "lsp", "nixos", "session_search"]);
+                  assert.deepEqual(tools, ["ask_user", "ast_edit", "ast_grep", "code_search", "code_summary", "context7", "edit", "lsp", "nixos", "session_search"]);
                   // Verify co-located directory extensions resolve ../lib/* via symlinks with zero spawns.
                   const entries = await readdir(bundle, { withFileTypes: true });
                   const dirExts = [];
@@ -1247,11 +1247,13 @@
                   console.log(JSON.stringify({ check: "A3b", bundle, loaded: names, registered: tools, spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/hashline.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/osc.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/worktree.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/pi-rs-tools.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tool-ergonomics.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/smart-edit.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts

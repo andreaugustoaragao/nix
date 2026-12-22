@@ -567,6 +567,7 @@ let
     "context7.ts" = context7Extension;
     "inline-images.ts" = ./pi-extensions/inline-images.ts;
     "inline-skills.ts" = ./pi-extensions/inline-skills.ts;
+    "lib/hashline.ts" = ./pi-extensions/lib/hashline.ts;
     "lib/lifecycle.ts" = ./pi-extensions/lib/lifecycle.ts;
     "lib/osc.ts" = ./pi-extensions/lib/osc.ts;
     "lib/tool-frame.ts" = ./pi-extensions/lib/tool-frame.ts;
@@ -578,6 +579,7 @@ let
     "plan-mode.ts" = ./pi-extensions/plan-mode.ts;
     "safety-net.ts" = ./pi-extensions/safety-net.ts;
     "session-search.ts" = ./pi-extensions/session-search.ts;
+    "smart-edit.ts" = ./pi-extensions/smart-edit.ts;
     "throughput.ts" = ./pi-extensions/throughput.ts;
     "tool-ergonomics.ts" = ./pi-extensions/tool-ergonomics.ts;
     "worktree-context.ts" = ./pi-extensions/worktree-context.ts;

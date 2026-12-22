@@ -494,6 +494,11 @@ export class LspClient {
     this.diagnostics.delete(uri);
   }
 
+  /** True when `uri` is already tracked as open in this LSP client. */
+  hasOpenDoc(uri: string): boolean {
+    return this.openDocs.has(uri);
+  }
+
   /** True when the server has explicitly published diagnostics for `uri`. */
   hasDiagnosticsFor(uri: string): boolean {
     const document = this.openDocs.get(uri);
@@ -1455,31 +1460,63 @@ const AUTO_DIAGNOSTICS_TIMEOUT_MS = 1800;
 const AUTO_DIAGNOSTICS_MAX_ERRORS = 10;
 // TypeScript error codes triggered solely by an absent local `node_modules/`
 // (e.g., Nix-checked extension trees whose types live in the Nix store).
-const TS_MISSING_DEPS_ROOT_CODES = new Set([2307, 2580, 2591]);
-const TS_MISSING_DEPS_CASCADE_CODES = new Set([2307, 2580, 2591, 7006]);
+const TS_MISSING_DEPS_ROOT_CODES = new Set([2307, 2503, 2580, 2591]);
+const TS_MISSING_DEPS_CASCADE_CODES = new Set([2307, 2503, 2580, 2591, 7006]);
 
-/**
- * Format LSP error diagnostics appended automatically after `edit`/`write`.
- * Filters to errors only (`severity === 1` or omitted) to avoid warning noise,
- * and drops missing-`node_modules` cascade errors when the project root has no
- * local `node_modules/` directory.
- */
-export function formatAutoDiagnostics(
+function filterAutoDiagnosticErrors(
   diags: readonly LspDiagnostic[],
-  relpath: string,
-  options?: { missingNodeModules?: boolean },
-): string | undefined {
+  missingNodeModules?: boolean,
+): LspDiagnostic[] {
   let errors = diags.filter(d => d.severity === undefined || d.severity === 1);
-  if (options?.missingNodeModules) {
+  if (missingNodeModules) {
     const hasMissingDepsRoot = errors.some(d => typeof d.code === "number" && TS_MISSING_DEPS_ROOT_CODES.has(d.code));
     if (hasMissingDepsRoot) {
       errors = errors.filter(d => typeof d.code !== "number" || !TS_MISSING_DEPS_CASCADE_CODES.has(d.code));
     }
   }
-  if (errors.length === 0) return undefined;
-  const shown = errors.slice(0, AUTO_DIAGNOSTICS_MAX_ERRORS).map(d => fmtDiagnostic(d, relpath));
-  const extra = errors.length > shown.length ? `\n… and ${errors.length - shown.length} more error(s)` : "";
-  return `\n[LSP auto-diagnostics — ${errors.length} error(s) in ${relpath}]\n${shown.join("\n")}${extra}`;
+  return errors;
+}
+
+/**
+ * Format LSP error diagnostics appended automatically after `edit`/`write`.
+ * Filters to errors only (`severity === 1` or omitted) to avoid warning noise,
+ * drops missing-`node_modules` cascade errors when the project root has no
+ * local `node_modules/` directory, and when `previousDiags` is provided,
+ * reports only newly introduced errors via multiset subtraction.
+ */
+export function formatAutoDiagnostics(
+  diags: readonly LspDiagnostic[],
+  relpath: string,
+  options?: { missingNodeModules?: boolean; previousDiags?: readonly LspDiagnostic[] },
+): string | undefined {
+  const currentErrors = filterAutoDiagnosticErrors(diags, options?.missingNodeModules);
+  if (options?.previousDiags !== undefined) {
+    const prevCounts = new Map<string, number>();
+    for (const d of filterAutoDiagnosticErrors(options.previousDiags, options.missingNodeModules)) {
+      const key = `${d.code ?? ""}:${d.message}`;
+      prevCounts.set(key, (prevCounts.get(key) ?? 0) + 1);
+    }
+    const newErrors: LspDiagnostic[] = [];
+    for (const d of currentErrors) {
+      const key = `${d.code ?? ""}:${d.message}`;
+      const count = prevCounts.get(key) ?? 0;
+      if (count > 0) {
+        prevCounts.set(key, count - 1);
+      } else {
+        newErrors.push(d);
+      }
+    }
+    if (newErrors.length === 0) return undefined;
+    const preExisting = currentErrors.length - newErrors.length;
+    const shown = newErrors.slice(0, AUTO_DIAGNOSTICS_MAX_ERRORS).map(d => fmtDiagnostic(d, relpath));
+    const extra = newErrors.length > shown.length ? `\n… and ${newErrors.length - shown.length} more error(s)` : "";
+    const preNote = preExisting > 0 ? ` (+${preExisting} pre-existing)` : "";
+    return `\n[LSP auto-diagnostics — ${newErrors.length} new error(s) in ${relpath}${preNote}]\n${shown.join("\n")}${extra}`;
+  }
+  if (currentErrors.length === 0) return undefined;
+  const shown = currentErrors.slice(0, AUTO_DIAGNOSTICS_MAX_ERRORS).map(d => fmtDiagnostic(d, relpath));
+  const extra = currentErrors.length > shown.length ? `\n… and ${currentErrors.length - shown.length} more error(s)` : "";
+  return `\n[LSP auto-diagnostics — ${currentErrors.length} error(s) in ${relpath}]\n${shown.join("\n")}${extra}`;
 }
 
 // ─── Extension entry point ─────────────────────────────────────────────────
@@ -2389,6 +2426,7 @@ export default function (pi: ExtensionAPI) {
   // model sees type/syntax breakage immediately without spending a check turn.
   pi.on("tool_result", async (event, ctx) => {
     if (process.env.PI_LSP_AUTO_DIAGNOSTICS === "0") return;
+    if (event.parentToolCallId) return;
     if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
     const rawPath = isRecord(event.input) && typeof event.input.path === "string" ? event.input.path : "";
     if (!rawPath) return;
@@ -2409,6 +2447,7 @@ export default function (pi: ExtensionAPI) {
         timeout,
       );
       const uri = fileToUri(filepath);
+      const previousDiags = client.hasOpenDoc(uri) ? [...client.getDiagnostics(uri)] : undefined;
       const waiterController = new AbortController();
       const waiter = client.waitForNextDiagnostics(
         uri,
@@ -2433,10 +2472,13 @@ export default function (pi: ExtensionAPI) {
       const block = formatAutoDiagnostics(
         client.getDiagnostics(uri),
         formatRelativePath(filepath, ctx.cwd),
-        { missingNodeModules },
+        { missingNodeModules, previousDiags },
       );
       if (!block) return;
-      return { content: [...event.content, { type: "text", text: block }] };
+      return {
+        content: [...event.content, { type: "text", text: block }],
+        ...(event.structuredContent !== undefined ? { structuredContent: event.structuredContent } : {}),
+      };
     } catch {
       // Never break or slow down an edit/write if the language server is cold or busy.
       return;

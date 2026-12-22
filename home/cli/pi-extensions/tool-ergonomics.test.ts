@@ -496,3 +496,55 @@ test("checkGitBashGuardrails blocks pre-staged sweeps and remote-ahead pushes", 
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("handleToolResult resolves relative edit error paths against ctx.cwd and skips duplicate context", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tool-ergo-cwd-"));
+	try {
+		const target = join(dir, "sample.ts");
+		writeFileSync(target, "const a = 1;\nconst b = 2;\nconst c = ACTUAL;\n", "utf8");
+		const cfg = resolveConfig({});
+
+		// Relative path resolved via ctx.cwd
+		const errEvent: ToolResultEvent = {
+			type: "tool_result",
+			toolName: "edit",
+			toolCallId: "tc-cwd-1",
+			input: { path: "sample.ts", edits: [{ oldText: "const b = 2;\nconst c = EXPECTED;", newText: "x" }] },
+			content: [{ type: "text", text: "Could not find the exact text in sample.ts." }],
+			details: undefined,
+			isError: true,
+		};
+		const enriched = handleToolResult(errEvent, cfg, dir);
+		assert.ok(enriched?.content);
+		assert.equal(enriched.content[0]?.type, "text");
+		assert.match(enriched.content[0].text, /Nearby context in sample\.ts:/);
+		assert.match(enriched.content[0].text, /First mismatch at line 3:/);
+
+		// Already enriched by smart-edit -> skip duplicate append
+		const alreadyEnriched: ToolResultEvent = {
+			...errEvent,
+			content: [{ type: "text", text: "Could not find edits[0]\nNearby context in sample.ts:\n   1| const a = 1;" }],
+		};
+		assert.equal(handleToolResult(alreadyEnriched, cfg, dir), undefined);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("formatEditMismatchContext handles long blocks and fuzzy duplicate occurrences", () => {
+	const fileLines = Array.from({ length: 70 }, (_, i) => `  const item_${i + 1} = ${i + 1};`);
+	fileLines[50] = "  const item_51 = ACTUAL;";
+	const oldLines = fileLines.slice(10, 65);
+	oldLines[40] = "  const item_51 = EXPECTED;";
+	const ctx = formatEditMismatchContext("long.ts", fileLines.join("\n"), oldLines.join("\n"));
+	assert.ok(ctx);
+	assert.match(ctx, /First mismatch at line 51:/);
+	assert.match(ctx, /- expected:   const item_51 = EXPECTED;/);
+	assert.match(ctx, /\+ actual:     const item_51 = ACTUAL;/);
+
+	// Fuzzy duplicate match (smart quotes in file vs ASCII in oldText)
+	const dupFuzzy = ["const a = \u201Chi\u201D;", "other();", "const a = \u201Chi\u201D;"].join("\n");
+	const dupCtx = formatEditMismatchContext("fuzzy.ts", dupFuzzy, 'const a = "hi";', "Found 2 occurrences");
+	assert.ok(dupCtx);
+	assert.match(dupCtx, /Matches at line 1, line 3 in fuzzy\.ts:/);
+});
