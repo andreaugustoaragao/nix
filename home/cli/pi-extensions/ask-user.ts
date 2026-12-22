@@ -72,6 +72,7 @@ interface QuestionState {
 	selectedIndices: Set<number>;
 	customText: string;
 	editingCustom: boolean;
+	scrollOffset: number;
 }
 
 export class AskUserOverlay implements Component, Focusable {
@@ -101,6 +102,7 @@ export class AskUserOverlay implements Component, Focusable {
 				selectedIndices: new Set<number>(),
 				customText: "",
 				editingCustom: false,
+				scrollOffset: 0,
 			};
 		});
 	}
@@ -184,10 +186,25 @@ export class AskUserOverlay implements Component, Focusable {
 				this.tui.requestRender();
 				return;
 			}
-			const printable = decodePrintableKey(data);
-			if (printable && st.customText.length < 240) {
-				st.customText += printable;
+			if (matchesKey(data, "ctrl+u")) {
+				st.customText = "";
 				this.tui.requestRender();
+				return;
+			}
+			if (matchesKey(data, "ctrl+w")) {
+				st.customText = st.customText.replace(/\S+\s*$/, "");
+				this.tui.requestRender();
+				return;
+			}
+			const decoded = decodePrintableKey(data) ?? (!data.startsWith("\x1b") ? data : undefined);
+			if (decoded) {
+				const clean = [...decoded.replace(/[\r\n\x00]/g, "")]
+					.filter((ch) => (ch.codePointAt(0) ?? 0) >= 0x20)
+					.join("");
+				if (clean && st.customText.length < 240) {
+					st.customText = (st.customText + clean).slice(0, 240);
+					this.tui.requestRender();
+				}
 			}
 			return;
 		}
@@ -297,61 +314,153 @@ export class AskUserOverlay implements Component, Focusable {
 			return `${border(`${left}─ `)}${clean}${border(` ${"─".repeat(tail)}${right}`)}`;
 		};
 
+		const pushWrappedRow = (target: string[], prefix: string, content: string, indent: string) => {
+			const contentW = Math.max(12, innerW - visibleWidth(prefix));
+			const wrapped = wrapTextWithAnsi(content, contentW);
+			if (wrapped.length === 0) {
+				target.push(padRow(prefix));
+				return;
+			}
+			target.push(padRow(`${prefix}${wrapped[0]}`));
+			for (let i = 1; i < wrapped.length; i++) {
+				target.push(padRow(`${indent}${wrapped[i]}`));
+			}
+		};
+
 		const headerTitle =
 			theme.bold(theme.fg("toolTitle", "Question")) +
 			(this.questions.length > 1 ? theme.fg("muted", ` ${this.activeTab + 1}/${this.questions.length}`) : "") +
 			(q.multi ? theme.fg("muted", " · multi-select") : "");
 
-		const lines: string[] = [rule("╭", "╮", headerTitle)];
+		const headerLines: string[] = [rule("╭", "╮", headerTitle)];
 
 		if (this.questions.length > 1) {
-			const tabs = this.questions
-				.map((item, idx) => {
-					const answered =
-						this.states[idx]!.selectedIndices.size > 0 || this.states[idx]!.customText.trim().length > 0;
-					const mark = answered ? "✓" : "○";
-					const label = `${mark} ${item.id}`;
-					return idx === this.activeTab ? theme.bold(theme.fg("accent", `[${label}]`)) : theme.fg("muted", ` ${label} `);
-				})
-				.join(" ");
-			lines.push(padRow(tabs));
-			lines.push(padRow(""));
+			const chips = this.questions.map((item, idx) => {
+				const answered =
+					this.states[idx]!.selectedIndices.size > 0 || this.states[idx]!.customText.trim().length > 0;
+				const mark = answered ? "✓" : "○";
+				const label = `${mark} ${item.id}`;
+				return idx === this.activeTab ? theme.bold(theme.fg("accent", `[${label}]`)) : theme.fg("muted", ` ${label} `);
+			});
+			let current = "";
+			for (const chip of chips) {
+				const candidate = current ? `${current} ${chip}` : chip;
+				if (current && visibleWidth(candidate) > innerW) {
+					headerLines.push(padRow(current));
+					current = chip;
+				} else {
+					current = candidate;
+				}
+			}
+			if (current) headerLines.push(padRow(current));
+			headerLines.push(padRow(""));
 		}
 
 		for (const qLine of wrapTextWithAnsi(theme.bold(q.question), innerW)) {
-			lines.push(padRow(qLine));
+			headerLines.push(padRow(qLine));
 		}
-		lines.push(padRow(""));
+		headerLines.push(padRow(""));
+
+		const optionLines: string[] = [];
+		const rowRanges: Array<{ start: number; end: number }> = [];
+		const hasDescriptions = q.options.some((o) => Boolean(o.description));
 
 		q.options.forEach((opt, idx) => {
+			const start = optionLines.length;
 			const focused = st.cursor === idx;
 			const picked = st.selectedIndices.has(idx);
 			const pointer = focused ? theme.fg("accent", "❯") : " ";
-			const box = q.multi ? (picked ? theme.fg("accent", "[x]") : theme.fg("muted", "[ ]")) : picked ? theme.fg("accent", "●") : theme.fg("muted", "○");
+			const box = q.multi
+				? picked
+					? theme.fg("accent", "[x]")
+					: theme.fg("muted", "[ ]")
+				: picked
+					? theme.fg("accent", "●")
+					: theme.fg("muted", "○");
 			const num = theme.fg("dim", `${idx + 1}.`);
+			const prefix = `${pointer} ${box} ${num} `;
+			const indent = " ".repeat(visibleWidth(prefix));
 			const label = focused ? theme.bold(opt.label) : opt.label;
 			const badge = opt.recommended ? theme.fg("warning", " (recommended)") : "";
-			lines.push(padRow(`${pointer} ${box} ${num} ${label}${badge}`));
+
+			pushWrappedRow(optionLines, prefix, `${label}${badge}`, indent);
 			if (opt.description) {
-				lines.push(padRow(`      ${theme.fg("muted", opt.description)}`));
+				const descW = Math.max(12, innerW - indent.length);
+				for (const dLine of wrapTextWithAnsi(theme.fg("muted", opt.description), descW)) {
+					optionLines.push(padRow(`${indent}${dLine}`));
+				}
+			}
+			rowRanges.push({ start, end: optionLines.length });
+
+			if (hasDescriptions && (idx < q.options.length - 1 || customIdx >= 0)) {
+				optionLines.push(padRow(""));
 			}
 		});
 
 		if (customIdx >= 0) {
+			const start = optionLines.length;
 			const focused = st.cursor === customIdx;
 			const pointer = focused ? theme.fg("accent", "❯") : " ";
 			const num = theme.fg("dim", `${customIdx + 1}.`);
+			const customBox = q.multi
+				? st.editingCustom
+					? theme.fg("accent", "[✎]")
+					: st.customText.trim()
+						? theme.fg("accent", "[x]")
+						: theme.fg("muted", "[ ]")
+				: st.editingCustom
+					? theme.fg("accent", "✎")
+					: st.customText.trim()
+						? theme.fg("accent", "●")
+						: theme.fg("muted", "○");
+			const prefix = `${pointer} ${customBox} ${num} `;
+			const indent = " ".repeat(visibleWidth(prefix));
 			if (st.editingCustom) {
 				const cursorMark = this.focused ? CURSOR_MARKER : "";
-				lines.push(padRow(`${pointer} ${theme.fg("accent", "✎")} ${num} ${st.customText}${cursorMark}\x1b[7m \x1b[0m`));
+				pushWrappedRow(optionLines, prefix, `${st.customText}${cursorMark}\x1b[7m \x1b[0m`, indent);
 			} else if (st.customText.trim()) {
-				lines.push(padRow(`${pointer} ${theme.fg("accent", "●")} ${num} Other: ${st.customText.trim()}`));
+				pushWrappedRow(optionLines, prefix, `Other: ${st.customText.trim()}`, indent);
 			} else {
-				lines.push(padRow(`${pointer} ${theme.fg("muted", "○")} ${num} ${theme.fg("muted", "Other (type custom answer)…")}`));
+				pushWrappedRow(optionLines, prefix, theme.fg("muted", "Other (type custom answer)…"), indent);
 			}
+			rowRanges.push({ start, end: optionLines.length });
 		}
 
-		lines.push(padRow(""));
+		const termRows = this.tui.terminal?.rows;
+		const maxTotalLines =
+			typeof termRows === "number" && termRows > 0
+				? Math.max(10, Math.floor(termRows * 0.8))
+				: Number.POSITIVE_INFINITY;
+		const rawBudget = maxTotalLines - headerLines.length - 2;
+
+		let visibleOptions = optionLines;
+		let canScrollUp = false;
+		let canScrollDown = false;
+		if (optionLines.length > rawBudget) {
+			const viewportH = Math.max(3, rawBudget);
+			const maxOffset = Math.max(0, optionLines.length - viewportH);
+			const focusedRange = rowRanges[st.cursor];
+			if (focusedRange) {
+				if (focusedRange.start < st.scrollOffset) {
+					st.scrollOffset = focusedRange.start;
+				} else if (focusedRange.end > st.scrollOffset + viewportH) {
+					const blockHeight = focusedRange.end - focusedRange.start;
+					st.scrollOffset = blockHeight >= viewportH ? focusedRange.start : focusedRange.end - viewportH;
+				}
+			}
+			st.scrollOffset = Math.max(0, Math.min(maxOffset, st.scrollOffset));
+			visibleOptions = optionLines.slice(st.scrollOffset, st.scrollOffset + viewportH);
+			canScrollUp = st.scrollOffset > 0;
+			canScrollDown = st.scrollOffset + viewportH < optionLines.length;
+		} else {
+			st.scrollOffset = 0;
+		}
+
+		const scrollHints: string[] = [];
+		if (canScrollUp) scrollHints.push("▲ more above");
+		if (canScrollDown) scrollHints.push("▼ more below");
+		const spacerLine = scrollHints.length > 0 ? padRow(theme.fg("muted", scrollHints.join(" · "))) : padRow("");
+
 		const footer = st.editingCustom
 			? "Enter confirm · Esc back"
 			: [
@@ -363,8 +472,7 @@ export class AskUserOverlay implements Component, Focusable {
 				]
 					.filter(Boolean)
 					.join(" · ");
-		lines.push(rule("╰", "╯", theme.fg("muted", footer)));
-		return lines;
+		return [...headerLines, ...visibleOptions, spacerLine, rule("╰", "╯", theme.fg("muted", footer))];
 	}
 }
 
@@ -404,6 +512,7 @@ export default function (pi: ExtensionAPI) {
 					overlay: true,
 					overlayOptions: {
 						width: "78%",
+						minWidth: 50,
 						maxHeight: "80%",
 						anchor: "center",
 					},

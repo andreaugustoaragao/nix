@@ -81,6 +81,96 @@ test("ask_user overlay handles single-select, multi-select, custom answer, and c
 	assert.deepEqual(cancelled, { cancelled: true });
 });
 
+test("ask_user overlay wraps long option labels, descriptions, custom text, and tabs without truncation", () => {
+	const overlay = new askUser.AskUserOverlay(
+		fakeTui as never,
+		plainTheme as never,
+		[
+			{
+				id: "boundary",
+				question: "Which boundary should apply when an agent needs to click and read pages after sign-in?",
+				options: [
+					{
+						label: "Per-agent, per-site access with explicit approval boundaries",
+						description:
+							"Keep Pi and OMP's sessions and grants separate. Add a distinct permission for page control in Tyler itself. Never leak credentials across agents.",
+						recommended: true,
+					},
+					{
+						label: "Shared work and personal automation profiles",
+						description:
+							"Use standard desktop tasks for separately authorized browsing. Agents within one profile share site sessions. Keep everyday windows untouched.",
+					},
+				],
+			},
+			{ id: "second-question", question: "Follow-up", options: [{ label: "Yes" }, { label: "No" }] },
+			{ id: "third-question", question: "Extra", options: [{ label: "One" }, { label: "Two" }] },
+		],
+		() => {},
+	);
+
+	const normalize = (lines: string[]) =>
+		lines
+			.map((l) => l.replace(/^│|│$/g, "").trim())
+			.join(" ")
+			.replace(/\s+/g, " ");
+
+	const rendered = overlay.render(64);
+	const flat = normalize(rendered);
+
+	// Full description endings and badge must appear without ellipsis truncation.
+	assert.ok(flat.includes("Never leak credentials across agents."));
+	assert.ok(flat.includes("Keep everyday windows untouched."));
+	assert.ok(flat.includes("(recommended)"));
+	assert.ok(!rendered.some((l) => l.includes("Never le…") || l.includes("Keep e…")));
+	// Multi-question tabs wrap cleanly without dropping the third tab.
+	assert.ok(flat.includes("third-question"));
+
+	// Long custom answer wraps while editing and supports ctrl+w / paste.
+	overlay.handleInput("3");
+	overlay.handleInput("Use a dedicated ephemeral profile with zero shared cookies across runs");
+	const editingLines = overlay.render(54);
+	const editingFlat = normalize(editingLines);
+	assert.ok(editingFlat.includes("zero shared cookies across runs"));
+	overlay.handleInput("\x17"); // ctrl+w removes last word ("runs")
+	const afterCtrlW = normalize(overlay.render(54));
+	assert.ok(!afterCtrlW.includes("across runs"));
+	assert.ok(afterCtrlW.includes("across"));
+});
+
+test("ask_user overlay scrolls options within terminal maxHeight budget", () => {
+	const shortTui = { requestRender() {}, terminal: { rows: 20, columns: 64 } };
+	const overlay = new askUser.AskUserOverlay(
+		shortTui as never,
+		plainTheme as never,
+		[
+			{
+				id: "many",
+				question: "Pick one option",
+				options: Array.from({ length: 6 }, (_, i) => ({
+					label: `Option ${i + 1}`,
+					description: `Detailed rationale for option ${i + 1} that wraps onto a second line cleanly.`,
+				})),
+			},
+		],
+		() => {},
+	);
+
+	const maxBudget = Math.floor(20 * 0.8); // 16 lines
+	const topView = overlay.render(56);
+	assert.ok(topView.length <= maxBudget, `expected <= ${maxBudget} lines, got ${topView.length}`);
+	assert.ok(topView.some((l) => l.includes("▼ more below")));
+	assert.ok(topView.at(-1)?.includes("╰"));
+
+	// Move cursor down to the last option (Option 6) and verify viewport scrolls to show it.
+	for (let i = 0; i < 5; i++) overlay.handleInput("j");
+	const bottomView = overlay.render(56);
+	assert.ok(bottomView.length <= maxBudget, `expected <= ${maxBudget} lines, got ${bottomView.length}`);
+	assert.ok(bottomView.some((l) => l.includes("Option 6")));
+	assert.ok(bottomView.some((l) => l.includes("▲ more above")));
+	assert.ok(bottomView.at(-1)?.includes("╰"));
+});
+
 test("btw builds bounded session context and streams/aborts cleanly in overlay", () => {
 	const turns = btw.extractRecentTurns([
 		{ type: "message", message: { role: "user", content: "Explain Nix flakes" } },
