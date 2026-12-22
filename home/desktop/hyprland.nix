@@ -680,6 +680,10 @@ in
         };
 
         misc = {
+          # Allow a restarted lockscreen client (e.g. noctalia restarted by Home
+          # Manager while locked) to re-acquire the session lock instead of
+          # leaving Hyprland stuck on the dead-lock fallback screen.
+          allow_session_lock_restore = true;
           # Let Home Manager own reloads via xdg.configFile."hypr/hyprland.lua".onChange
           # after linkGeneration finishes; Hyprland's inotify autoreload has been
           # observed failing with ENOENT during symlink updates.
@@ -1423,6 +1427,15 @@ in
       done
     )
   '';
+
+  assertions = [
+    {
+      assertion =
+        !(lockScreen && useNoctalia)
+        || (config.wayland.windowManager.hyprland.settings.config.misc.allow_session_lock_restore or false);
+      message = "home/desktop/hyprland.nix: misc.allow_session_lock_restore must be true when lockScreen && useNoctalia are enabled so a restarted noctalia service can re-acquire the Wayland session lock.";
+    }
+  ];
 
   home.packages = [
     (lib.hiPrio hyprctlWrapper)

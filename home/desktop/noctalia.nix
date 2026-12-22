@@ -28,6 +28,21 @@ let
       exec record-call "$@"
     '';
   };
+  # If noctalia.service restarts while logind reports the session is already
+  # locked (e.g. during a Home Manager switch), re-acquire the Wayland session
+  # lock immediately instead of waiting for the idle lock timer.
+  restoreLock = pkgs.writeShellApplication {
+    name = "noctalia-restore-lock";
+    runtimeInputs = [
+      package
+      pkgs.systemd
+    ];
+    text = ''
+      if [ "$(loginctl show-session auto -p LockedHint --value 2>/dev/null || true)" = "yes" ]; then
+        noctalia msg session lock || true
+      fi
+    '';
+  };
   settings = import ./noctalia-settings.nix {
     inherit
       lib
@@ -110,6 +125,9 @@ in
             ]
           }:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
         ];
+      }
+      // lib.optionalAttrs lockScreen {
+        ExecStartPost = "-${lib.getExe restoreLock}";
       };
       Install.WantedBy = [ config.wayland.systemd.target ];
     };
