@@ -176,6 +176,10 @@ esac
 		assert.doesNotMatch(JSON.stringify(res), /private-alias|saved-id|synthetic/);
 	};
 	for (const step of ["login", "password_step", "totp"]) await check(step, "ready");
+	const readyWithSteps = await prepareLogin({ origin, step: "login" }, undefined, opts);
+	assert.deepEqual(readyWithSteps.details.available_steps, ["login", "password_step", "totp"]);
+	assert.match(readyWithSteps.text, /available_steps: login, password_step, totp/);
+	assert.doesNotMatch(JSON.stringify(readyWithSteps), /private-alias|saved-id|synthetic/);
 	await check("passkey", "missing_factor");
 	await check("constructor", "invalid_request");
 	for (const bad of ["http://login.example.test", `${origin}/path`, `${origin}?q=x`, "https://x@login.example.test"]) {
@@ -661,5 +665,100 @@ esac
 	});
 	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
 		preview: "tok-123", selected: [{ row: 0 }],
+	});
+});
+
+test("prepareLogin offers inline Create when vault does not exist and proceeds directly to login setup", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-prepare-create-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const createLog = join(dir, "create.json");
+	const createdFlag = join(dir, "created");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status')
+    if [ -f "${createdFlag}" ]; then
+      echo "$AFTER_STATE"
+    else
+      echo "$BEFORE_STATE"
+    fi ;;
+  *' call create')
+    cat > "${createLog}"
+    touch "${createdFlag}"
+    echo '{"ok":true,"mode":"unattended"}' ;;
+  *' list')
+    echo '{"items":[],"desktop_preferences":{}}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const profile = "automation-personal";
+	const origin = "https://shop.example.test";
+	const env = {
+		...process.env,
+		BEFORE_STATE: JSON.stringify({ profile, exists: false, locked: true, screen_locked: false }),
+		AFTER_STATE: JSON.stringify({ profile, exists: true, locked: false, screen_locked: false }),
+	};
+	const opts = { profile, vaultCtlBin: ctl, env } as const;
+
+	// Mismatched passwords refuse creation and return error
+	const mismatch = await prepareLogin(
+		{ origin, step: "login" },
+		async () => ({ password: "secret-a", confirm: "secret-b" }),
+		opts,
+		async (spec) => (spec.title === "Create Agent Vault" ? "unattended" : "create"),
+	);
+	assert.equal(mismatch.ok, false);
+	assert.equal(mismatch.details.status, "error");
+	assert.throws(() => readFileSync(createLog), /ENOENT/);
+
+	// Screen locked restricts creation modes to unattended (+ cancel)
+	env.BEFORE_STATE = JSON.stringify({ profile, exists: false, locked: true, screen_locked: true });
+	const lockedCancel = await prepareLogin(
+		{ origin, step: "login" },
+		async () => assert.fail("unexpected form"),
+		opts,
+		async (spec) => {
+			if (spec.title === "Create Agent Vault") {
+				assert.deepEqual(spec.options.map((o) => o.value), ["cancel", "unattended"]);
+				return "cancel";
+			}
+			assert.ok(spec.options.some((o) => o.value === "create"));
+			return "create";
+		},
+	);
+	assert.equal(lockedCancel.details.status, "cancelled");
+
+	// Confirmed password creates vault and immediately continues into missing-login setup (handoff)
+	env.BEFORE_STATE = JSON.stringify({ profile, exists: false, locked: true, screen_locked: false });
+	let stepCount = 0;
+	const createdThenHandoff = await prepareLogin(
+		{ origin, step: "login" },
+		async (spec) => {
+			assert.deepEqual(spec.fields.map((f) => f.name), ["password", "confirm"]);
+			return { password: "master-password-123", confirm: "master-password-123" };
+		},
+		opts,
+		async (spec) => {
+			stepCount += 1;
+			if (stepCount === 1) {
+				assert.ok(spec.options.some((o) => o.value === "create"));
+				return "create";
+			}
+			if (stepCount === 2) {
+				assert.equal(spec.title, "Create Agent Vault");
+				assert.deepEqual(spec.options.map((o) => o.value), ["cancel", "manual", "unattended", "desktop"]);
+				return "unattended";
+			}
+			// Third prompt is the post-create missing-login menu (has import + manual, no create)
+			assert.ok(!spec.options.some((o) => o.value === "create"));
+			assert.ok(spec.options.some((o) => o.value === "import"));
+			assert.ok(spec.options.some((o) => o.value === "manual"));
+			return "handoff";
+		},
+	);
+	assert.equal(createdThenHandoff.details.status, "handoff_required");
+	assert.deepEqual(JSON.parse(readFileSync(createLog, "utf8")), {
+		mode: "unattended",
+		password: "master-password-123",
 	});
 });

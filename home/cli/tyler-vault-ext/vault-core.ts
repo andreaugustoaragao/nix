@@ -321,8 +321,8 @@ async function checkLogin(
 	const { profile } = opts;
 	let { origin } = defaults;
 	const { step = "login" } = defaults;
-	const outcome = (status: string, text: string, ok = false): VaultOutcome => ({
-		ok, text: `${profile}: ${text}`, details: { status, profile },
+	const outcome = (status: string, text: string, ok = false, extra?: Record<string, unknown>): VaultOutcome => ({
+		ok, text: `${profile}: ${text}`, details: { status, profile, ...(extra ?? {}) },
 	});
 	if (manage && !select) return outcome("unavailable", "Account selection requires a TUI.");
 	if (manage && origin === undefined && form) {
@@ -344,11 +344,13 @@ async function checkLogin(
 	const setup = async (
 		missing: "setup_required" | "missing" | "missing_factor",
 		editableTotpTarget?: { id: string; alias: string; origins: string[]; fields: string[] },
+		screenLocked = false,
 	): Promise<VaultOutcome | null> => {
 		const reason = missing === "setup_required" ? "No Agent Vault exists."
 			: missing === "missing_factor" ? "The saved login lacks the requested factor." : "No saved login matches.";
 		if (manage || recheck || !select) return outcome(missing, `${reason} Owner setup required. Do not submit credentials.`);
 		if (opts.signal?.aborted) return cancelled();
+		const canCreate = missing === "setup_required" && Boolean(form);
 		const manual = missing === "missing" && form && (step === "login" || step === "password_step");
 		const addTotp = missing === "missing_factor" && step === "totp" && form && Boolean(editableTotpTarget);
 		const canImport = (missing === "missing" || missing === "missing_factor") && Boolean(form)
@@ -358,6 +360,7 @@ async function checkLogin(
 			prompt: `${site} · ${step}\n${reason} Saved logins are shared by standard agents in this profile.`,
 			options: [
 				{ value: "cancel", label: "Cancel" },
+				...(canCreate ? [{ value: "create", label: "Create Agent Vault now" }] : []),
 				{ value: "setup", label: "Set up access privately in Tyler" },
 				...(canImport ? [{ value: "import", label: "Import from everyday Vault (masked password)" }] : []),
 				...(manual ? [{ value: "manual", label: "Enter login in this masked form" }] : []),
@@ -366,6 +369,45 @@ async function checkLogin(
 			],
 		});
 		if (opts.signal?.aborted) return cancelled();
+		if (choice === "create" && canCreate && form) {
+			const mode = await select({
+				title: "Create Agent Vault",
+				prompt: screenLocked
+					? "Screen is locked: only unattended mode can be created remotely."
+					: "Select unlock mode for this Agent Vault:",
+				options: screenLocked
+					? [
+						{ value: "cancel", label: "Cancel" },
+						{ value: "unattended", label: "Unattended (master password, works while screen locked)" },
+					]
+					: [
+						{ value: "cancel", label: "Cancel" },
+						{ value: "manual", label: "Manual (master password)" },
+						{ value: "unattended", label: "Unattended (master password, stays unlocked on screen lock)" },
+						{ value: "desktop", label: "Desktop (keychain-backed)" },
+					],
+			});
+			if (!mode || mode === "cancel" || opts.signal?.aborted) return cancelled();
+			const payload: Record<string, unknown> = { mode };
+			if (mode !== "desktop" && mode !== "auto") {
+				const pw = await form({
+					title: "Set Vault Password",
+					description: `Enter and confirm the master password for ${mode} mode.`,
+					fields: [
+						{ name: "password", label: "Master password", required: true, secret: true },
+						{ name: "confirm", label: "Confirm password", required: true, secret: true },
+					],
+				});
+				if (!pw || opts.signal?.aborted) return cancelled();
+				if (!pw.password || pw.password !== pw.confirm) {
+					return outcome("error", "Passwords did not match. Agent Vault was not created.");
+				}
+				payload.password = pw.password;
+			}
+			const created = await runVaultCtlCall("create", payload, opts);
+			if (!created.ok) return outcome("error", "Could not create Agent Vault. Check Tyler before retrying.");
+			return checkLogin({ origin: site, step }, form, opts, select, false, false);
+		}
 		if (choice === "import" && canImport && form) {
 			const imported = await importFromEverydayVault({ origin: site }, { select, form }, opts);
 			if (!imported.ok) return imported;
@@ -443,7 +485,7 @@ async function checkLogin(
 	};
 	const status = await runVaultCtlRead("status", opts);
 	if (!status.ok || status.data?.profile !== profile || typeof status.data.exists !== "boolean") return outcome("unavailable", "Cannot confirm vault profile.");
-	if (status.data.exists === false) return await setup("setup_required") ?? cancelled();
+	if (status.data.exists === false) return await setup("setup_required", undefined, status.data.screen_locked === true) ?? cancelled();
 	if (!manage && !recheck && status.data.screen_locked === true && status.data.unattended_unlocked === true) {
 		return outcome("unattended", "Unattended vault unlocked; metadata unavailable. Only use a previously authorized sign-in.", true);
 	}
@@ -499,7 +541,14 @@ async function checkLogin(
 				: undefined;
 			return await setup("missing_factor", editableTotpTarget) ?? cancelled();
 		}
-		return outcome("ready", `Saved login matches ${origin}. Recheck the same owned tab and origin before requesting ${step}; verify sign-in separately.`, true);
+		const availableSteps = (Object.keys(factors) as Array<keyof typeof factors>)
+			.filter((k) => Array.isArray(fields) && factors[k].every((field) => fields.includes(field)));
+		return outcome(
+			"ready",
+			`Saved login matches ${origin} (available_steps: ${availableSteps.join(", ")}). Recheck the same owned tab and origin before requesting ${step}; verify sign-in separately.`,
+			true,
+			{ available_steps: availableSteps },
+		);
 	}
 	if (atSite.length) return outcome("unavailable", "No eligible saved login. Review this account in Tyler.");
 	const decision = await setup("missing");

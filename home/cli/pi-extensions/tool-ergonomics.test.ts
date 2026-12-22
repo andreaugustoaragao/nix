@@ -260,6 +260,8 @@ test("extension registers default bash timeout and idempotent prompt guideline",
 	assert.equal(guidelines.length, 2);
 	assert.match(guidelines[0]!, /300s timeout/);
 	assert.match(guidelines[1]!, /In codemode scripts/);
+	assert.match(guidelines[1]!, /setTimeout/);
+	assert.match(guidelines[1]!, /isError/);
 	assert.ok(sections.rules?.includes("use code_search instead of bash rg/grep"));
 	assert.ok(!sections.rules?.includes("like ls, rg, find"));
 

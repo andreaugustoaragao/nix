@@ -577,7 +577,7 @@ const DEFAULT_BASH_RG_RULE = "- Use bash for file operations like ls, rg, find";
 const CODE_SEARCH_REPLACEMENT_RULE =
 	"- Use bash for shell commands and ls/find; use code_search instead of bash rg/grep for repository text searches";
 const CODEMODE_GUIDELINE =
-	"In codemode scripts, filter/slice results before returning (avoid returning raw tools.read/tools.bash arrays); never batch tools.edit in Promise.all; do not run parallel nix commands in Promise.all; `tools.read` appends a truncation footer on large files (use `jq` via tools.bash for JSON parsing instead of `JSON.parse(await tools.read(...))`); `process` is unavailable in the sandbox.";
+	"In codemode scripts, filter/slice results before returning (avoid returning raw tools.read/tools.bash arrays); never batch tools.edit in Promise.all; do not run parallel nix commands in Promise.all; `tools.read` appends a truncation footer on large files (use `jq` via tools.bash for JSON parsing instead of `JSON.parse(await tools.read(...))`); `process` and `setTimeout` are unavailable in the sandbox (use Tyler's `wait_for` instead); MCP tool calls resolve with `{ isError: true }` on failure instead of rejecting, so always assert `!res.isError` inside loops/scripts.";
 
 function splitLeadingIndent(line: string): { indent: string; rest: string } {
 	const m = /^([ \t]*)(.*)$/.exec(line);
