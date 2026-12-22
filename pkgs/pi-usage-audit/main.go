@@ -53,6 +53,22 @@ type CodemodeSummary struct {
 	SharePct    float64 `json:"sharePct"`
 }
 
+type EditModelStat struct {
+	Results    int            `json:"results"`
+	Errors     int            `json:"errors"`
+	ErrorPct   float64        `json:"errorPct"`
+	MatchTiers map[string]int `json:"matchTiers,omitempty"`
+}
+
+type EditSummary struct {
+	Results       int                       `json:"results"`
+	Errors        int                       `json:"errors"`
+	ErrorPct      float64                   `json:"errorPct"`
+	ReplacedCount int                       `json:"replacedCount"`
+	MatchTiers    map[string]int            `json:"matchTiers,omitempty"`
+	ByModel       map[string]*EditModelStat `json:"byModel,omitempty"`
+}
+
 type LargeOutput struct {
 	Chars   int64  `json:"chars"`
 	Tool    string `json:"tool"`
@@ -92,6 +108,7 @@ type Report struct {
 	Codemode           CodemodeSummary     `json:"codemode"`
 	EditDiffsInjected  int                 `json:"editDiffsInjected"`
 	EditDiffChars      int64               `json:"editDiffChars"`
+	Edit               EditSummary         `json:"edit"`
 	Orchestrator       OrchestratorSummary `json:"orchestrator"`
 	LatestSystemPrompt map[string]int      `json:"latestSystemPrompt"`
 	LargestOutputs     []LargeOutput       `json:"largestOutputs"`
@@ -573,6 +590,47 @@ func runAudit(opts auditOptions) (*Report, error) {
 							rep.Codemode.Truncations++
 						}
 					case "edit":
+						rep.Edit.Results++
+						if msg.IsError {
+							rep.Edit.Errors++
+						}
+						model := "unknown"
+						if cm.Source != nil && cm.Source.name != "" {
+							model = cm.Source.name
+						}
+						if rep.Edit.ByModel == nil {
+							rep.Edit.ByModel = make(map[string]*EditModelStat)
+						}
+						ms, ok := rep.Edit.ByModel[model]
+						if !ok {
+							ms = &EditModelStat{}
+							rep.Edit.ByModel[model] = ms
+						}
+						ms.Results++
+						if msg.IsError {
+							ms.Errors++
+						} else if len(msg.Details) > 0 {
+							var ed struct {
+								MatchTiers    []string `json:"matchTiers"`
+								ReplacedCount int      `json:"replacedCount"`
+							}
+							if json.Unmarshal(msg.Details, &ed) == nil {
+								rep.Edit.ReplacedCount += ed.ReplacedCount
+								for _, tier := range ed.MatchTiers {
+									if tier == "" {
+										continue
+									}
+									if rep.Edit.MatchTiers == nil {
+										rep.Edit.MatchTiers = make(map[string]int)
+									}
+									rep.Edit.MatchTiers[tier]++
+									if ms.MatchTiers == nil {
+										ms.MatchTiers = make(map[string]int)
+									}
+									ms.MatchTiers[tier]++
+								}
+							}
+						}
 						if idx := strings.Index(text, "Changed lines (- old, + new):"); idx >= 0 {
 							rep.EditDiffsInjected++
 							rep.EditDiffChars += int64(len(text) - idx)
@@ -616,6 +674,14 @@ func runAudit(opts auditOptions) (*Report, error) {
 	}
 	if totalToolChars > 0 {
 		rep.Codemode.SharePct = float64(rep.Codemode.TotalChars) * 100 / float64(totalToolChars)
+	}
+	if rep.Edit.Results > 0 {
+		rep.Edit.ErrorPct = float64(rep.Edit.Errors) * 100 / float64(rep.Edit.Results)
+	}
+	for _, ms := range rep.Edit.ByModel {
+		if ms.Results > 0 {
+			ms.ErrorPct = float64(ms.Errors) * 100 / float64(ms.Results)
+		}
 	}
 
 	for name, a := range toolsMap {
@@ -707,6 +773,31 @@ func renderText(w io.Writer, r *Report) {
 	fmt.Fprintf(w, "Codemode: calls=%d truncated=%d output=%.1f KB (%.1f%% of all tool output)\n",
 		r.Codemode.Calls, r.Codemode.Truncations, float64(r.Codemode.TotalChars)/1024, r.Codemode.SharePct)
 	fmt.Fprintf(w, "Edit diffs injected: %d (%.1f KB)\n", r.EditDiffsInjected, float64(r.EditDiffChars)/1024)
+	if r.Edit.Results > 0 {
+		fmt.Fprintf(w, "Edit: results=%d errors=%d (%.1f%%)", r.Edit.Results, r.Edit.Errors, r.Edit.ErrorPct)
+		if r.Edit.ReplacedCount > 0 {
+			fmt.Fprintf(w, " replaced=%d", r.Edit.ReplacedCount)
+		}
+		if len(r.Edit.MatchTiers) > 0 {
+			fmt.Fprintf(w, " tiers=%s", countsText(r.Edit.MatchTiers))
+		}
+		fmt.Fprintln(w)
+		if len(r.Edit.ByModel) > 0 {
+			models := make([]string, 0, len(r.Edit.ByModel))
+			for m := range r.Edit.ByModel {
+				models = append(models, m)
+			}
+			sort.Strings(models)
+			for _, m := range models {
+				ms := r.Edit.ByModel[m]
+				fmt.Fprintf(w, "  %-32s %4d results %3d errs (%4.1f%%)", m, ms.Results, ms.Errors, ms.ErrorPct)
+				if len(ms.MatchTiers) > 0 {
+					fmt.Fprintf(w, " tiers=%s", countsText(ms.MatchTiers))
+				}
+				fmt.Fprintln(w)
+			}
+		}
+	}
 
 	fmt.Fprintf(w, "Spend: main=$%.2f footer adjustment=$%.2f background=$%.2f subagents=$%.2f\n", r.MainCostUSD, r.FooterAdjustmentUSD, r.BackgroundCostUSD, r.SubagentCostUSD)
 	if r.Orchestrator.SelectedSessions > 0 || len(r.Orchestrator.PerSession) > 0 {

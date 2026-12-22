@@ -489,3 +489,43 @@ func TestSwitchBackDoesNotResumePreviousReviewOrTransition(t *testing.T) {
 		t.Fatalf("switch: %+v", o)
 	}
 }
+
+func TestEditMatchTiersAndPerModelStats(t *testing.T) {
+	dir := t.TempDir()
+	fixture(t, dir, "smart-edit", `
+{"type":"message","message":{"role":"assistant","provider":"litellm","model":"gemini-4-hydrogen","stopReason":"toolUse","content":[{"type":"toolCall","id":"e1","name":"edit","arguments":{"path":"a.ts"}},{"type":"toolCall","id":"e2","name":"edit","arguments":{"path":"b.ts"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"e1","toolName":"edit","isError":false,"details":{"matchTiers":["exact","line-trimmed-indent"],"replacedCount":3},"content":[{"type":"text","text":"Successfully replaced 2 edit(s) (3 occurrences) in a.ts."}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"e2","toolName":"edit","isError":true,"content":[{"type":"text","text":"Could not find edits[0] in b.ts."}]}}
+{"type":"message","message":{"role":"assistant","provider":"litellm","model":"gemini-4-neon","stopReason":"toolUse","content":[{"type":"toolCall","id":"e3","name":"edit","arguments":{"path":"c.ts"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"e3","toolName":"edit","isError":false,"details":{"matchTiers":["hashline"],"replacedCount":1},"content":[{"type":"text","text":"Successfully replaced 1 block(s) in c.ts."}]}}`)
+
+	r := audit(t, auditOptions{SessionsDir: dir})
+	if r.Edit.Results != 3 || r.Edit.Errors != 1 || r.Edit.ReplacedCount != 4 {
+		t.Fatalf("unexpected edit summary: %+v", r.Edit)
+	}
+	if r.Edit.MatchTiers["exact"] != 1 || r.Edit.MatchTiers["line-trimmed-indent"] != 1 || r.Edit.MatchTiers["hashline"] != 1 {
+		t.Fatalf("unexpected matchTiers: %+v", r.Edit.MatchTiers)
+	}
+	h := r.Edit.ByModel["litellm/gemini-4-hydrogen"]
+	if h == nil || h.Results != 2 || h.Errors != 1 || h.ErrorPct != 50.0 || h.MatchTiers["line-trimmed-indent"] != 1 {
+		t.Fatalf("unexpected hydrogen edit stat: %+v", h)
+	}
+	n := r.Edit.ByModel["litellm/gemini-4-neon"]
+	if n == nil || n.Results != 1 || n.Errors != 0 || n.MatchTiers["hashline"] != 1 {
+		t.Fatalf("unexpected neon edit stat: %+v", n)
+	}
+
+	var buf bytes.Buffer
+	renderText(&buf, r)
+	out := buf.String()
+	for _, want := range []string{
+		"Edit: results=3 errors=1 (33.3%) replaced=4",
+		"hashline:1",
+		"line-trimmed-indent:1",
+		"litellm/gemini-4-hydrogen",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in rendered report:\n%s", want, out)
+		}
+	}
+}
