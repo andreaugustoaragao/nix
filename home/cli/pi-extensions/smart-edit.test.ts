@@ -168,41 +168,176 @@ test("strip-line-prefixes tier strips line numbers and hashline anchors", () => 
 	if (colonRes.ok) assert.equal(colonRes.tier, "strip-line-prefixes");
 });
 
-test("block-anchor tier matches minor interior drift uniquely and rejects ambiguity", () => {
-	const lines = [
-		"export function compute(a: number, b: number) {",
-		"  const step1 = a + b;",
-		"  const step2 = step1 * 2;",
-		"  const step3 = step2 - 1;",
-		"  const step4 = step3 + 10;",
-		"  const step5 = step4 / 2;",
-		"  const step6 = Math.floor(step5);",
-		"  return step6;",
-		"}",
-	].join("\n");
+test("adversarial negative safety suite rejects all near-miss / inverted edits (0% false positives)", () => {
+	const cases: Array<{ name: string; file: string; oldText: string; newText: string }> = [
+		{
+			name: "sibling function with 1-char identifier diff",
+			file: [
+				"export function getUserById(id: string) {",
+				"  const row = db.users.get(id);",
+				"  if (!row) return null;",
+				"  return row;",
+				"}",
+				"export function getItemById(id: string) {",
+				"  const row = db.items.get(id);",
+				"  if (!row) return null;",
+				"  return row;",
+				"}",
+			].join("\n"),
+			oldText: [
+				"export function getUserById(id: string) {",
+				"  const row = db.items.get(id);",
+				"  if (!row) return null;",
+				"  return row;",
+				"}",
+			].join("\n"),
+			newText: "// wrong",
+		},
+		{
+			name: "inverted boolean inside 8-line block",
+			file: [
+				"function startWorker(cfg: Config) {",
+				"  const pool = createPool(cfg.size);",
+				"  const queue = createQueue(cfg.limit);",
+				"  const logger = createLogger(cfg.name);",
+				"  if (!cfg.ready) return pool.shutdown();",
+				"  const metrics = attachMetrics(pool);",
+				"  logger.info('started', metrics.id);",
+				"  return { pool, queue, metrics };",
+				"}",
+			].join("\n"),
+			oldText: [
+				"function startWorker(cfg: Config) {",
+				"  const pool = createPool(cfg.size);",
+				"  const queue = createQueue(cfg.limit);",
+				"  const logger = createLogger(cfg.name);",
+				"  if (cfg.ready) return pool.shutdown();",
+				"  const metrics = attachMetrics(pool);",
+				"  logger.info('started', metrics.id);",
+				"  return { pool, queue, metrics };",
+				"}",
+			].join("\n"),
+			newText: "// inverted",
+		},
+		{
+			name: "operator swap (>= vs >)",
+			file: [
+				"function checkQuota(used: number, limit: number) {",
+				"  const normalizedUsed = Math.max(0, used);",
+				"  const normalizedLimit = Math.max(1, limit);",
+				"  const remaining = normalizedLimit - normalizedUsed;",
+				"  if (normalizedUsed >= normalizedLimit) {",
+				"    throw new Error('Quota exceeded');",
+				"  }",
+				"  return remaining;",
+				"}",
+			].join("\n"),
+			oldText: [
+				"function checkQuota(used: number, limit: number) {",
+				"  const normalizedUsed = Math.max(0, used);",
+				"  const normalizedLimit = Math.max(1, limit);",
+				"  const remaining = normalizedLimit - normalizedUsed;",
+				"  if (normalizedUsed > normalizedLimit) {",
+				"    throw new Error('Quota exceeded');",
+				"  }",
+				"  return remaining;",
+				"}",
+			].join("\n"),
+			newText: "// operator",
+		},
+		{
+			name: "numeric constant diff (300 vs 600)",
+			file: [
+				"export const DEFAULT_CONFIG = {",
+				"  host: '127.0.0.1',",
+				"  port: 8080,",
+				"  retries: 3,",
+				"  timeoutSec: 300,",
+				"  maxPayloadBytes: 65536,",
+				"  keepAlive: true,",
+				"};",
+			].join("\n"),
+			oldText: [
+				"export const DEFAULT_CONFIG = {",
+				"  host: '127.0.0.1',",
+				"  port: 8080,",
+				"  retries: 3,",
+				"  timeoutSec: 600,",
+				"  maxPayloadBytes: 65536,",
+				"  keepAlive: true,",
+				"};",
+			].join("\n"),
+			newText: "// constant",
+		},
+		{
+			name: "ambiguous trimmed lines at different indent depths",
+			file: "if (a) {\n  cleanup();\n  return;\n}\nif (b) {\n    cleanup();\n    return;\n}",
+			oldText: "cleanup();\nreturn;",
+			newText: "abort();",
+		},
+		{
+			name: "two nearly identical switch cases",
+			file: [
+				"case 'read': {",
+				"  const p = resolve(cwd, args.path);",
+				"  log('access', p);",
+				"  return runRead(p);",
+				"}",
+				"case 'write': {",
+				"  const p = resolve(cwd, args.path);",
+				"  log('access', p);",
+				"  return runWrite(p);",
+				"}",
+			].join("\n"),
+			oldText: [
+				"case 'read': {",
+				"  const p = resolve(cwd, args.path);",
+				"  log('audit', p);",
+				"  return runWrite(p);",
+				"}",
+			].join("\n"),
+			newText: "// wrong case",
+		},
+		{
+			name: "deleted/missing guard clause",
+			file: [
+				"function transfer(from: Account, to: Account, amt: number) {",
+				"  validateAccount(from);",
+				"  validateAccount(to);",
+				"  if (!from.isAdmin) throw new Error('forbidden');",
+				"  from.balance -= amt;",
+				"  to.balance += amt;",
+				"  recordLedger(from, to, amt);",
+				"  return true;",
+				"}",
+			].join("\n"),
+			oldText: [
+				"function transfer(from: Account, to: Account, amt: number) {",
+				"  validateAccount(from);",
+				"  validateAccount(to);",
+				"  from.balance -= amt;",
+				"  to.balance += amt;",
+				"  recordLedger(from, to, amt);",
+				"  return true;",
+				"}",
+			].join("\n"),
+			newText: "// dropped auth",
+		},
+		{
+			name: "whitespace-only oldText",
+			file: "a\n   \nb\n   \nc\n",
+			oldText: "  ",
+			newText: "x",
+		},
+	];
 
-	// Interior line slightly drifted (`step3 = step2 - 2` vs `- 1`), similarity > 0.85
-	const oldBlock = [
-		"export function compute(a: number, b: number) {",
-		"  const step1 = a + b;",
-		"  const step2 = step1 * 2;",
-		"  const step3 = step2 - 2;",
-		"  const step4 = step3 + 10;",
-		"  const step5 = step4 / 2;",
-		"  const step6 = Math.floor(step5);",
-		"  return step6;",
-		"}",
-	].join("\n");
-
-	const applied = applySmartEdits(lines, [{ oldText: oldBlock, newText: "export function compute() { return 0; }" }], "c.ts");
-	assert.deepEqual(applied.matchTiers, ["block-anchor"]);
-	assert.equal(applied.newContent, "export function compute() { return 0; }");
-
-	// Two matching blocks -> ambiguity guard rejects
-	const duplicated = `${lines}\n\n${lines.replace("compute", "compute").replace("step2 - 1", "step2 - 3")}`;
-	const dupMatch = matchSingleEdit(duplicated, oldBlock, "x");
-	assert.equal(dupMatch.ok, false);
-	if (!dupMatch.ok) assert.equal(dupMatch.reason, "duplicate");
+	for (const c of cases) {
+		assert.throws(
+			() => applySmartEdits(c.file, [{ oldText: c.oldText, newText: c.newText }], "adv.ts"),
+			Error,
+			`expected rejection for adversarial case: ${c.name}`,
+		);
+	}
 });
 
 test("multi-edit reports ALL failures in one call and detects incremental edits", () => {
@@ -534,4 +669,17 @@ test("checkPostEditSyntax validates .json edits with zero spawns", async () => {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("formatBestWindowMismatch falls back to token overlap on single-line typos", () => {
+	const content = [
+		"  packages = [ pkgs.jq ];",
+		"  env = {",
+		'    PI_HUD_FONT_DIR = "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode";',
+		"  };",
+	].join("\n");
+	const ctx = formatBestWindowMismatch("flake.nix", content, '    PI_HUD_FONT_DIR = "${pkgs.inter}/share/fonts/truetype";');
+	assert.ok(ctx);
+	assert.match(ctx, /First mismatch at line 3:/);
+	assert.match(ctx, /PI_HUD_FONT_DIR/);
 });

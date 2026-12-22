@@ -45,7 +45,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 
 ## Deferred & Interactive Tools
 
-- `edit` (`smart-edit.ts`, built-in override) — prefix-invariant file editor supporting both 6-tier resilient `edits[]` (`exact` → `trimmed-unicode` → `line-trimmed-indent` → `escape-unescaped` → `strip-line-prefixes` → `block-anchor`, plus `replaceAll`/`replace_all`) and OMP/`pi-rs`-compatible hashline `lines[]` (`replace`, `insert_after`, `insert_before`, `delete`), with BOM/CRLF preservation, session staleness tracking, `details.matchTiers`, and 0ms post-edit `.json` syntax validation.
+- `edit` (`smart-edit.ts`, built-in override) — prefix-invariant file editor supporting both 5-tier resilient `edits[]` (`exact` → `trimmed-unicode` → `line-trimmed-indent` → `escape-unescaped` → `strip-line-prefixes`, plus `replaceAll`/`replace_all`) and OMP/`pi-rs`-compatible hashline `lines[]` (`replace`, `insert_after`, `insert_before`, `delete`), with BOM/CRLF preservation, session staleness tracking, `details.matchTiers`, and 0ms post-edit `.json` syntax validation.
 - `ask_user` (`ask-user.ts`) — interactive 1–6 question single/multi-select TUI modal with custom `"Other…"` input (excluded from headless subagents and `minimal-ui` folding).
 - `session_search` (`session-search.ts`, deferred) — programmatic search across past Pi session transcripts.
 - `lsp` (`lsp.ts`, deferred) — 14-action LSP tool plus automatic error diagnostics after `edit`/`write`.

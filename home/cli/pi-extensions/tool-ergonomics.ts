@@ -358,10 +358,61 @@ export function formatEditMismatchContext(
 			votes.set(start, (votes.get(start) ?? 0) + weight);
 		}
 	}
-	if (!matchedAny) return undefined;
-
 	let bestStarts: number[];
-	if (votes.size === 0) {
+	if (!matchedAny) {
+		const tokenRe = /[A-Za-z0-9_./-]{3,}/g;
+		const queryTokens = new Map<string, number[]>();
+		for (let oi = 0; oi < oldLines.length; oi++) {
+			const seenOld = new Set(oldLines[oi]!.match(tokenRe) ?? []);
+			for (const tok of seenOld) {
+				const arr = queryTokens.get(tok);
+				if (arr) arr.push(oi);
+				else queryTokens.set(tok, [oi]);
+			}
+		}
+		if (queryTokens.size === 0) return undefined;
+
+		const tokenHits = new Map<string, number[]>();
+		for (let fi = 0; fi < lines.length; fi++) {
+			const toks = lines[fi]!.match(tokenRe);
+			if (!toks) continue;
+			const seen = new Set<string>();
+			for (const tok of toks) {
+				if (!queryTokens.has(tok) || seen.has(tok)) continue;
+				seen.add(tok);
+				const arr = tokenHits.get(tok);
+				if (arr) arr.push(fi);
+				else tokenHits.set(tok, [fi]);
+			}
+		}
+
+		const stats = new Map<number, { score: number; distinct: Set<string>; maxLen: number }>();
+		for (const [tok, fileIndices] of tokenHits) {
+			if (fileIndices.length === 0 || fileIndices.length > 25) continue;
+			const weight = 1 / Math.sqrt(fileIndices.length) + Math.min(tok.length, 32) / 32;
+			for (const fi of fileIndices) {
+				for (const oi of queryTokens.get(tok)!) {
+					const start = fi - oi;
+					let entry = stats.get(start);
+					if (!entry) {
+						entry = { score: 0, distinct: new Set(), maxLen: 0 };
+						stats.set(start, entry);
+					}
+					if (!entry.distinct.has(tok)) {
+						entry.distinct.add(tok);
+						entry.score += weight;
+						if (tok.length > entry.maxLen) entry.maxLen = tok.length;
+					}
+				}
+			}
+		}
+		bestStarts = [...stats.entries()]
+			.filter(([, s]) => s.distinct.size >= 2 || s.maxLen >= 8)
+			.sort((a, b) => b[1].score - a[1].score)
+			.slice(0, 2)
+			.map(([start]) => start);
+		if (bestStarts.length === 0) return undefined;
+	} else if (votes.size === 0) {
 		const firstNonBlank = oldLines.find((l) => l.trim().length > 0)?.trim();
 		const hits = firstNonBlank ? (freq.get(firstNonBlank) ?? []) : [];
 		if (hits.length === 0) return undefined;

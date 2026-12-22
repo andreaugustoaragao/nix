@@ -547,4 +547,19 @@ test("formatEditMismatchContext handles long blocks and fuzzy duplicate occurren
 	const dupCtx = formatEditMismatchContext("fuzzy.ts", dupFuzzy, 'const a = "hi";', "Found 2 occurrences");
 	assert.ok(dupCtx);
 	assert.match(dupCtx, /Matches at line 1, line 3 in fuzzy\.ts:/);
+
+	// Token-overlap fallback when no line matches verbatim.
+	const flakeSample = [
+		"  env = {",
+		'    PI_HUD_FONT_DIR = "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode";',
+		"  };",
+	].join("\n");
+	const tokCtx = formatEditMismatchContext(
+		"flake.nix",
+		flakeSample,
+		'    PI_HUD_FONT_DIR = "${pkgs.inter}/share/fonts/truetype";',
+	);
+	assert.ok(tokCtx);
+	assert.match(tokCtx, /First mismatch at line 2:/);
+	assert.match(tokCtx, /PI_HUD_FONT_DIR/);
 });

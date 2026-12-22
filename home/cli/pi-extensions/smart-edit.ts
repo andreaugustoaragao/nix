@@ -1,6 +1,6 @@
 /**
  * Pi extension: `smart-edit` — overrides the built-in `edit` tool with a
- * deterministic 6-tier matching cascade, per-edit scoped normalization (fixing
+ * deterministic 5-tier matching cascade, per-edit scoped normalization (fixing
  * Pi's batch-wide fuzzy corruption and fuzzy duplicate-count bugs),
  * `replaceAll` / `replace_all`, multi-error reporting across all edits[],
  * sequential/incremental-edit detection, and LCS-aligned mismatch context.
@@ -38,7 +38,6 @@ export type MatchTier =
 	| "line-trimmed-indent"
 	| "escape-unescaped"
 	| "strip-line-prefixes"
-	| "block-anchor"
 	| "hashline";
 
 export type EditMode = "hashline" | "replace";
@@ -437,69 +436,6 @@ function stripDisplayPrefixes(text: string): { stripped: string; didStrip: boole
 }
 
 /**
- * Normalized similarity between two strings in [0, 1].
- * Uses Levenshtein for bounded sizes and line/token fallback for huge blocks.
- */
-function textSimilarity(a: string, b: string): number {
-	if (a === b) return 1;
-	if (a.length === 0 || b.length === 0) return 0;
-	const maxLen = Math.max(a.length, b.length);
-	if (a.length * b.length > 250_000) {
-		const aLines = a.split("\n");
-		const bLines = b.split("\n");
-		const matched = lcsLength(aLines, bLines);
-		return (2 * matched) / (aLines.length + bLines.length);
-	}
-	// Two-row Levenshtein distance
-	let prev = new Uint32Array(b.length + 1);
-	let curr = new Uint32Array(b.length + 1);
-	for (let j = 0; j <= b.length; j++) prev[j] = j;
-	for (let i = 1; i <= a.length; i++) {
-		curr[0] = i;
-		const ca = a.charCodeAt(i - 1);
-		for (let j = 1; j <= b.length; j++) {
-			const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
-			curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
-		}
-		const tmp = prev;
-		prev = curr;
-		curr = tmp;
-	}
-	return 1 - prev[b.length]! / maxLen;
-}
-
-function lcsLength(a: string[], b: string[]): number {
-	const m = a.length;
-	const n = b.length;
-	if (m === 0 || n === 0) return 0;
-	if (m * n > 100_000) {
-		// Bag-of-lines upper-bounded overlap fallback for huge inputs
-		const counts = new Map<string, number>();
-		for (const line of a) counts.set(line, (counts.get(line) ?? 0) + 1);
-		let hits = 0;
-		for (const line of b) {
-			const c = counts.get(line) ?? 0;
-			if (c > 0) {
-				hits++;
-				counts.set(line, c - 1);
-			}
-		}
-		return hits;
-	}
-	let prev = new Uint32Array(n + 1);
-	let curr = new Uint32Array(n + 1);
-	for (let i = 1; i <= m; i++) {
-		for (let j = 1; j <= n; j++) {
-			curr[j] = a[i - 1] === b[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, curr[j - 1]!);
-		}
-		const tmp = prev;
-		prev = curr;
-		curr = tmp;
-	}
-	return prev[n]!;
-}
-
-/**
  * Find the exact non-overlapping substring matches of `needle` in `haystack`.
  */
 function findExactOccurrences(haystack: string, needle: string): number[] {
@@ -707,79 +643,6 @@ function tryLineTrimmedIndentTier(
 	return { ok: true, tier: "line-trimmed-indent", matches };
 }
 
-function tryBlockAnchorTier(content: string, oldText: string, newText: string): TierMatchResult {
-	const hasTrailingNl = oldText.endsWith("\n");
-	const oldLines = hasTrailingNl ? oldText.slice(0, -1).split("\n") : oldText.split("\n");
-	if (oldLines.length < 3) return { ok: false, reason: "not_found" };
-
-	const firstOffset = oldLines.findIndex((l) => l.trim().length > 0);
-	let lastOffset = -1;
-	for (let i = oldLines.length - 1; i >= 0; i--) {
-		if (oldLines[i]!.trim().length > 0) {
-			lastOffset = i;
-			break;
-		}
-	}
-	if (firstOffset === -1 || lastOffset <= firstOffset) return { ok: false, reason: "not_found" };
-
-	const firstAnchor = oldLines[firstOffset]!.trim();
-	const lastAnchor = oldLines[lastOffset]!.trim();
-	const oldInterior = oldLines
-		.slice(firstOffset + 1, lastOffset)
-		.map((l) => l.trim())
-		.join("\n");
-
-	const spans = getLineSpans(content);
-	const fileLines = spans.map((s) => s.text);
-	const trimmedFile = fileLines.map((l) => l.trim());
-	const expectedSpan = lastOffset - firstOffset + 1;
-	const tolerance = Math.max(3, Math.floor(oldLines.length * 0.2));
-	const minSpan = Math.max(2, expectedSpan - tolerance);
-	const maxSpan = expectedSpan + tolerance;
-
-	const candidates: Array<{ start: number; end: number; score: number }> = [];
-	for (let s = 0; s < spans.length; s++) {
-		if (trimmedFile[s] !== firstAnchor) continue;
-		const eMin = s + minSpan - 1;
-		const eMax = Math.min(spans.length - 1, s + maxSpan - 1);
-		for (let e = eMin; e <= eMax; e++) {
-			if (trimmedFile[e] !== lastAnchor) continue;
-			const candInterior = fileLines
-				.slice(s + 1, e)
-				.map((l) => l.trim())
-				.join("\n");
-			const score = textSimilarity(oldInterior, candInterior);
-			if (score >= 0.85) {
-				candidates.push({ start: s, end: e, score });
-			}
-		}
-	}
-
-	if (candidates.length === 0) return { ok: false, reason: "not_found" };
-	if (candidates.length > 1) {
-		return {
-			ok: false,
-			reason: "duplicate",
-			tier: "block-anchor",
-			lineNumbers: candidates.map((c) => c.start + 1),
-		};
-	}
-
-	const hit = candidates[0]!;
-	const blockStart = Math.max(0, hit.start - firstOffset);
-	const blockEnd = Math.min(spans.length - 1, hit.end + (oldLines.length - 1 - lastOffset));
-	const matchIndex = spans[blockStart]!.start;
-	const matchEnd = hasTrailingNl ? spans[blockEnd]!.fullEnd : spans[blockEnd]!.end;
-	const matchedLines = fileLines.slice(blockStart, blockEnd + 1);
-	const adaptedNew = adaptIndentation(matchedLines, oldLines, newText, fileLines);
-
-	return {
-		ok: true,
-		tier: "block-anchor",
-		matches: [{ matchIndex, matchLength: matchEnd - matchIndex, newText: adaptedNew }],
-	};
-}
-
 function tryBaseTiers(content: string, oldText: string, newText: string, replaceAll: boolean): TierMatchResult {
 	const t1 = tryExactTier(content, oldText, newText, replaceAll);
 	if (t1.ok || t1.reason === "duplicate") return t1;
@@ -823,12 +686,66 @@ export function matchSingleEdit(
 		if (t5.reason === "duplicate") return { ...t5, tier: "strip-line-prefixes" };
 	}
 
-	if (!replaceAll) {
-		const t6 = tryBlockAnchorTier(content, oldText, newText);
-		if (t6.ok || t6.reason === "duplicate") return t6;
+	return { ok: false, reason: "not_found" };
+}
+
+const MISMATCH_TOKEN_RE = /[A-Za-z0-9_./-]{3,}/g;
+
+function findTokenOverlapStarts(fileLines: string[], oldLines: string[]): number[] {
+	const oldTokensByLine = oldLines.map((l) => new Set(l.match(MISMATCH_TOKEN_RE) ?? []));
+	const queryTokens = new Map<string, number[]>();
+	for (let oi = 0; oi < oldTokensByLine.length; oi++) {
+		for (const tok of oldTokensByLine[oi]!) {
+			const arr = queryTokens.get(tok);
+			if (arr) arr.push(oi);
+			else queryTokens.set(tok, [oi]);
+		}
+	}
+	if (queryTokens.size === 0) return [];
+
+	const tokenHits = new Map<string, number[]>();
+	for (let fi = 0; fi < fileLines.length; fi++) {
+		const toks = fileLines[fi]!.match(MISMATCH_TOKEN_RE);
+		if (!toks) continue;
+		const seen = new Set<string>();
+		for (const tok of toks) {
+			if (!queryTokens.has(tok) || seen.has(tok)) continue;
+			seen.add(tok);
+			const arr = tokenHits.get(tok);
+			if (arr) arr.push(fi);
+			else tokenHits.set(tok, [fi]);
+		}
 	}
 
-	return { ok: false, reason: "not_found" };
+	const stats = new Map<number, { score: number; distinct: Set<string>; maxLen: number }>();
+	for (const [tok, fileIndices] of tokenHits) {
+		if (fileIndices.length === 0 || fileIndices.length > 25) continue;
+		const idf = 1 / Math.sqrt(fileIndices.length);
+		const lenBonus = Math.min(tok.length, 32) / 32;
+		const weight = idf + lenBonus;
+		const oldIndices = queryTokens.get(tok)!;
+		for (const fi of fileIndices) {
+			for (const oi of oldIndices) {
+				const start = fi - oi;
+				let entry = stats.get(start);
+				if (!entry) {
+					entry = { score: 0, distinct: new Set(), maxLen: 0 };
+					stats.set(start, entry);
+				}
+				if (!entry.distinct.has(tok)) {
+					entry.distinct.add(tok);
+					entry.score += weight;
+					if (tok.length > entry.maxLen) entry.maxLen = tok.length;
+				}
+			}
+		}
+	}
+
+	return [...stats.entries()]
+		.filter(([, s]) => s.distinct.size >= 2 || s.maxLen >= 8)
+		.sort((a, b) => b[1].score - a[1].score)
+		.slice(0, 2)
+		.map(([start]) => start);
 }
 
 /**
@@ -868,11 +785,11 @@ export function formatBestWindowMismatch(filePath: string, content: string, oldT
 		}
 	}
 
-	if (!matchedAny) return undefined;
-
-	// If all lines were too common (>25 hits), fall back to the first matching line.
 	let bestStarts: number[];
-	if (votes.size === 0) {
+	if (!matchedAny) {
+		bestStarts = findTokenOverlapStarts(fileLines, oldLines);
+		if (bestStarts.length === 0) return undefined;
+	} else if (votes.size === 0) {
 		const fallbackLine = oldLines.find((l) => l.trim().length > 0)?.trim();
 		const hits = fallbackLine ? freq.get(fallbackLine) ?? [] : [];
 		if (hits.length === 0) return undefined;
@@ -1048,7 +965,7 @@ export function applySmartEdits(
 		}
 		const ctx = formatBestWindowMismatch(path, normalizedContent, edit.oldText);
 		errors.push(
-			`Could not find ${label} in ${path}. The oldText must match the file content (checked exact, trimmed/unicode, indentation-flexible, escaped, line-prefix-stripped, and block-anchor tiers).${incrementalHint}${ctx ? `\n${ctx}` : ""}`,
+			`Could not find ${label} in ${path}. The oldText must match the file content (checked exact, trimmed/unicode, indentation-flexible, escaped, and line-prefix-stripped tiers).${incrementalHint}${ctx ? `\n${ctx}` : ""}`,
 		);
 	}
 
