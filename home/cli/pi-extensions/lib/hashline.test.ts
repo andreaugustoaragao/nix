@@ -76,6 +76,21 @@ test("applyHashlineEdits handles replace, insert_after, insert_before, and delet
 	);
 	assert.equal(multi.newContent, ["HEADER", "alpha", "gamma", "delta", "FOOTER"].join("\n"));
 	assert.equal(multi.replacedCount, 3);
+
+	// Simultaneous replace + insert_before + insert_after on the exact same anchor.
+	const sameLine = applyHashlineEdits(
+		content,
+		[
+			{ op: "replace", start: a2, content: "BETA_REPLACED" },
+			{ op: "insert_before", start: a2, content: "BEFORE_BETA" },
+			{ op: "insert_after", start: a2, content: "AFTER_BETA" },
+		],
+		"same.txt",
+	);
+	assert.equal(
+		sameLine.newContent,
+		["alpha", "BEFORE_BETA", "BETA_REPLACED", "AFTER_BETA", "gamma", "delta"].join("\n"),
+	);
 });
 
 test("applyHashlineEdits reports all hash mismatches with refreshed lines and relocation hints", () => {

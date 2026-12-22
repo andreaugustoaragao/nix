@@ -464,8 +464,11 @@ export function applyHashlineEdits(
 		throw new Error(errors.join("\n"));
 	}
 
-	// Apply descending by matchIndex so earlier offsets stay valid.
-	const desc = [...planned].sort((a, b) => b.matchIndex - a.matchIndex || b.opIndex - a.opIndex);
+	// Apply descending by matchIndex; at the same matchIndex, apply non-zero-length
+	// replace/delete before zero-length insert_before so the insert lands before the replacement.
+	const desc = [...planned].sort(
+		(a, b) => b.matchIndex - a.matchIndex || b.matchLength - a.matchLength || b.opIndex - a.opIndex,
+	);
 	let newContent = normalizedContent;
 	for (const p of desc) {
 		newContent = newContent.substring(0, p.matchIndex) + p.newText + newContent.substring(p.matchIndex + p.matchLength);
