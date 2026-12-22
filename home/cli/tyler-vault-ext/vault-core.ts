@@ -697,6 +697,11 @@ export async function importFromEverydayVault(
 				username: typeof row?.username === "string" ? row.username : "",
 				origins: Array.isArray(row?.origins) ? row.origins.filter((o): o is string => typeof o === "string") : [],
 				fields: Array.isArray(row?.fields) ? row.fields.filter((f): f is string => typeof f === "string") : [],
+				existing: Array.isArray(row?.existing)
+					? (row.existing as Array<Record<string, unknown>>)
+						.filter((e) => typeof e?.id === "string" && e.id && typeof e?.alias === "string" && e.alias)
+						.map((e) => ({ id: e.id as string, alias: e.alias as string }))
+					: [],
 			}))
 			.filter((r) => !r.unsupported && r.alias && r.origins.length > 0);
 		if (!candidates.length) {
@@ -742,20 +747,44 @@ export async function importFromEverydayVault(
 		const chosen = candidates.find((r) => String(r.index) === chosenStr);
 		if (!chosen || opts.signal?.aborted) return cancelPreview();
 		let overrideAlias: string | undefined;
+		let replaceId: string | undefined;
 		if (chosen.duplicate) {
-			const renamed = await ui.form({
-				title: "Duplicate login — choose distinct alias",
-				description: `An existing login already matches ${chosen.origins.join(", ")}. Enter a new alias distinct from "${chosen.alias}".`,
-				fields: [{ name: "alias", label: "New alias", required: true }],
-			});
-			const nextAlias = renamed?.alias?.trim() ?? "";
-			if (!renamed || !nextAlias || nextAlias.toLowerCase() === chosen.alias.toLowerCase() || opts.signal?.aborted) {
-				return cancelPreview();
+			if (chosen.existing.length > 0) {
+				const dupChoice = await ui.select({
+					title: "Existing login found",
+					prompt: `An existing login in ${profile} already matches ${chosen.origins.join(", ")}. Replace it in place (keeps desktop preference) or save separately?`,
+					options: [
+						...chosen.existing.map((e) => ({
+							value: `replace:${e.id}`,
+							label: `Replace "${e.alias}" in place`,
+						})),
+						{ value: "separate", label: "Import as a separate login (enter new alias)" },
+						{ value: "cancel", label: "Cancel" },
+					],
+				});
+				if (!dupChoice || dupChoice === "cancel" || opts.signal?.aborted) {
+					return cancelPreview();
+				}
+				if (dupChoice.startsWith("replace:")) {
+					replaceId = dupChoice.slice("replace:".length);
+				}
 			}
-			overrideAlias = nextAlias;
+			if (!replaceId) {
+				const renamed = await ui.form({
+					title: "Duplicate login — choose distinct alias",
+					description: `Enter a new alias distinct from "${chosen.alias}" and any existing alias in ${profile}.`,
+					fields: [{ name: "alias", label: "New alias", required: true }],
+				});
+				const nextAlias = renamed?.alias?.trim() ?? "";
+				if (!renamed || !nextAlias || nextAlias.toLowerCase() === chosen.alias.toLowerCase() || opts.signal?.aborted) {
+					return cancelPreview();
+				}
+				overrideAlias = nextAlias;
+			}
 		}
 		const selection: Record<string, unknown> = { row: chosen.index };
-		if (overrideAlias) selection.alias = overrideAlias;
+		if (replaceId) selection.replace = replaceId;
+		else if (overrideAlias) selection.alias = overrideAlias;
 		const auth = reauth === undefined ? {} : { reauth_password: reauth };
 		const committed = await runVaultCtlCall("import_commit", {
 			preview: previewToken,
@@ -765,9 +794,13 @@ export async function importFromEverydayVault(
 		if (!committed.ok || typeof committed.data?.imported !== "number" || committed.data.imported < 1) {
 			return result("error", committed.error ?? "Import commit not confirmed. Check the vault before retrying.");
 		}
-		return result("imported", `Imported ${committed.data.imported} login from ${everydayName} everyday Vault into ${profile}. Website sign-in not tested.`, {
-			imported: committed.data.imported,
-		});
+		return result(
+			"imported",
+			replaceId
+				? `Updated existing login from ${everydayName} everyday Vault in ${profile}. Website sign-in not tested.`
+				: `Imported ${committed.data.imported} login from ${everydayName} everyday Vault into ${profile}. Website sign-in not tested.`,
+			{ imported: committed.data.imported, replaced: Boolean(replaceId) },
+		);
 	}
 }
 

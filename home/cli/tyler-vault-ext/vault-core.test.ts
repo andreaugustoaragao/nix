@@ -569,7 +569,7 @@ esac
 	const status = { profile: "automation-work", exists: true, locked: false, screen_locked: false };
 	const rows = [
 		{ alias: "Work Google", username: "work@example.test", origins: [origin], fields: ["username", "password", "totp", "passkey_rp_id", "passkey_credential_id", "passkey_private_key", "passkey_user_handle"], duplicate: false, ignored: false },
-		{ alias: "Existing Google", username: "existing@example.test", origins: [origin], fields: ["username", "password"], duplicate: true, ignored: false },
+		{ alias: "Existing Google", username: "existing@example.test", origins: [origin], fields: ["username", "password"], duplicate: true, ignored: false, existing: [{ id: "existing-id-1", alias: "avaya-google-web" }] },
 		{ unsupported: true },
 	];
 	const env = {
@@ -609,10 +609,11 @@ esac
 	assert.deepEqual(JSON.parse(readFileSync(cancelLog, "utf8")), { preview: "tok-123" });
 	assert.throws(() => readFileSync(commitLog), /ENOENT/);
 
-	// Sync refresh + duplicate row requires distinct alias and commits without leaking secrets/aliases
+	// Sync refresh + duplicate row offers replace-in-place or separate alias
 	let picks = 0;
 	const imported = await runLoginWorkflow("import", { origin }, {
-		select: async () => {
+		select: async (spec) => {
+			if (spec.title === "Existing login found") return "separate";
 			picks++;
 			return picks === 1 ? "sync" : "1";
 		},
@@ -632,6 +633,18 @@ esac
 	});
 	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
 		preview: "tok-123", selected: [{ row: 1, alias: "Work Google Copy" }],
+	});
+
+	// Replace existing login in place preserves item ID without prompting for a new alias
+	const replaced = await runLoginWorkflow("import", { origin }, {
+		select: async (spec) => (spec.title === "Existing login found" ? "replace:existing-id-1" : "1"),
+		form: async () => ({ password: "everyday-master-secret" }),
+	}, opts);
+	assert.equal(replaced.ok, true);
+	assert.equal(replaced.details.replaced, true);
+	assert.doesNotMatch(JSON.stringify(replaced), /avaya-google-web|existing-id-1/);
+	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
+		preview: "tok-123", selected: [{ row: 1, replace: "existing-id-1" }],
 	});
 
 	// Standalone query/browse flow accepts a keyword or blank filter and works with passwordless backends
