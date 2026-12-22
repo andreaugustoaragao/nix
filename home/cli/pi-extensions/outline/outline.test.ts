@@ -351,3 +351,18 @@ test("sumSessionUsage matches usage-footer accounting across usage, toolResult, 
 	assert.equal(totals.totalTokens, 2750);
 	assert.ok(Math.abs(totals.totalCostUsd - 0.4) < 1e-9);
 });
+
+test("extractTurns collects image paths and emits imgs in Herdr payload and HTML", () => {
+	const imgBranch = [
+		{ type: "message", id: "u1", message: { role: "user", content: "Check /tmp/shot.png please" } },
+		{ type: "message", id: "a1", message: { role: "assistant", content: "Generated ./out/diagram.svg" } },
+	];
+	const turns = extractTurns(imgBranch, "/repo");
+	assert.deepEqual(turns[0]!.images, ["/tmp/shot.png", "/repo/out/diagram.svg"]);
+	const items = resolveOutlineTurns(turns, {});
+	const payload = buildHerdrOutlinePayload(items, 123);
+	assert.deepEqual(payload.turns[0]!.imgs, ["/tmp/shot.png", "/repo/out/diagram.svg"]);
+	const html = renderOutlineHtml(items, { sessionId: "s-img", cwd: "/repo", updatedAt: 123 });
+	assert.ok(html.includes("shot.png"));
+	assert.ok(html.includes("diagram.svg"));
+});

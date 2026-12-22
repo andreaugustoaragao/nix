@@ -25,6 +25,7 @@ export interface OutlineTurn {
 	assistantText: string;
 	tools: TurnToolSummary[];
 	touchedFiles: string[];
+	images: string[];
 	tokens: number;
 	cacheHitPct?: number;
 	costUsd: number;
@@ -204,6 +205,23 @@ const FAST_MODEL_PATTERNS = [
 ];
 
 const FILE_MUTATING_TOOLS = new Set(["edit", "write", "ast_edit"]);
+const IMAGE_PATH_RE = /(?:^|[\s"'`(])((?:\/|\.{1,2}\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp|gif|svg|avif))(?=[\s"'`),:;!?]|$)/gi;
+const MAX_TURN_IMAGES = 4;
+
+function extractImagePaths(text: string, cwd: string, target: string[]): void {
+	if (!text || target.length >= MAX_TURN_IMAGES) return;
+	IMAGE_PATH_RE.lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = IMAGE_PATH_RE.exec(text)) !== null) {
+		const raw = match[1]?.trim();
+		if (!raw) continue;
+		const resolved = raw.startsWith("/") ? raw : resolve(cwd, raw);
+		if (!target.includes(resolved)) {
+			target.push(resolved);
+			if (target.length >= MAX_TURN_IMAGES) return;
+		}
+	}
+}
 
 export function cleanText(text: string): string {
 	return stripTerminalSequences(text)
@@ -306,10 +324,12 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 				assistantText: "",
 				tools: [],
 				touchedFiles: [],
+				images: [],
 				tokens: 0,
 				costUsd: 0,
 				hasError: false,
 			};
+			extractImagePaths(prompt, cwd, current.images);
 			turns.push(current);
 			continue;
 		}
@@ -321,6 +341,11 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 			if (current.timestamp !== undefined && current.endedAt >= current.timestamp) {
 				current.durationMs = current.endedAt - current.timestamp;
 			}
+		}
+
+		if (role === "toolResult") {
+			const toolText = extractMessageText(msg.content);
+			if (toolText) extractImagePaths(toolText, cwd, current.images);
 		}
 
 		if (role === "toolResult" && msg.usage) {
@@ -345,6 +370,7 @@ export function extractTurns(branch: readonly unknown[], cwd: string): OutlineTu
 				current.assistantText = current.assistantText
 					? `${current.assistantText}\n\n${text}`
 					: text;
+				extractImagePaths(text, cwd, current.images);
 			}
 			if (Array.isArray(msg.content)) {
 				for (const item of msg.content) {

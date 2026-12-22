@@ -22,6 +22,7 @@ export interface HerdrOutlineTurn {
 	tok?: string;
 	cache?: string;
 	cost?: string;
+	imgs?: string[];
 }
 
 export interface HerdrOutlinePayload {
@@ -78,6 +79,7 @@ export function buildHerdrOutlinePayload(
 		if (turn.cacheHitPct !== undefined) entry.cache = `${turn.cacheHitPct}%⚡`;
 		const cost = formatCost(turn.costUsd);
 		if (cost) entry.cost = cost;
+		if (turn.images.length > 0) entry.imgs = turn.images.slice(0, 4);
 		return entry;
 	});
 
@@ -147,6 +149,7 @@ interface OutlineCardPayload {
 		tok: string;
 		cache: string;
 		cost: string;
+		imgs: string[];
 	}>;
 }
 
@@ -182,6 +185,7 @@ function toCardPayload(
 			tok: formatTokens(turn.tokens),
 			cache: turn.cacheHitPct !== undefined ? `${turn.cacheHitPct}%⚡` : "",
 			cost: formatCost(turn.costUsd),
+			imgs: turn.images.slice(0, 4),
 		})),
 	};
 }
@@ -232,6 +236,9 @@ export function renderOutlineHtml(
 			const durBar = pct > 0
 				? `<div class="dur-track"><div class="dur-fill${turn.hasError ? " is-error" : ""}" style="width:${pct}%"></div></div>`
 				: "";
+			const imgsHtml = turn.images.length > 0
+				? `<div class="imgs">${turn.images.map((p) => `<span class="img-chip">🖼 ${escapeHtml(p.split("/").pop() || p)}</span>`).join("")}</div>`
+				: "";
 			return `${gapDivider}
 			<article class="card${turn.hasError ? " is-error" : ""}" data-id="${escapeHtml(turn.userEntryId)}" data-search="${searchText}">
 				<div class="card-head">
@@ -241,6 +248,7 @@ export function renderOutlineHtml(
 				</div>
 				${durBar}
 				${bullets ? `<ul class="bullets">${bullets}</ul>` : ""}
+				${imgsHtml}
 				<details class="detail">
 					<summary>View prompt &amp; response</summary>
 					<div class="section-label">Prompt</div>
@@ -401,6 +409,8 @@ export function renderOutlineHtml(
     border-radius: 4px;
     margin: 2px 2px 0 0;
   }
+  .imgs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .img-chip { font-size: 10px; color: var(--fg); background: var(--raised); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; }
   .hidden { display: none; }
   .empty { text-align: center; color: var(--dim); font-size: 12px; padding: 24px 0; }
 </style>
@@ -485,12 +495,14 @@ export function renderOutlineHtml(
       const gapDiv = t.gap ? '<div class="gap-divider"><span>' + esc(t.gap) + ' later</span></div>' : '';
       const durBar = pct > 0 ? '<div class="dur-track"><div class="dur-fill' + (t.err ? ' is-error' : '') + '" style="width:' + pct + '%"></div></div>' : '';
       const bullets = t.bullets.length ? '<ul class="bullets">' + t.bullets.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>' : '';
+      const imgsHtml = (t.imgs && t.imgs.length) ? '<div class="imgs">' + t.imgs.map((p) => '<span class="img-chip">🖼 ' + esc(p.split('/').pop() || p) + '</span>').join('') + '</div>' : '';
       const search = esc((t.topic + ' ' + t.bullets.join(' ') + ' ' + t.prompt + ' ' + t.response).toLowerCase());
       const openAttr = openIds.has(t.id) ? ' open' : '';
       return gapDiv + '<article class="card' + (t.err ? ' is-error' : '') + '" data-id="' + esc(t.id) + '" data-search="' + search + '">' +
         '<div class="card-head"><span class="num">' + t.i + '</span><h2 class="topic">' + esc(t.topic) + '</h2><div class="badges">' + badges.join('') + '</div></div>' +
         durBar +
         bullets +
+        imgsHtml +
         '<details class="detail"' + openAttr + '><summary>View prompt &amp; response</summary>' +
         '<div class="section-label">Prompt</div><pre>' + esc(t.prompt) + '</pre>' +
         (t.response ? '<div class="section-label">Response</div><pre>' + esc(t.response) + '</pre>' : '') +

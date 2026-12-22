@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import * as gpuiBase from "gpui-base";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, panes, focused, theme } from "herdr";
+import { agents, terminals, panes, focused, run, setShared, theme } from "herdr";
 
 function resolveFocusedAddress() {
   const focus = focused();
@@ -207,6 +207,17 @@ export default class PersonalOutline extends View {
                         .bg(t.raised)
                         .border_1()
                         .border_color(turn.err ? (t.blocked ?? t.border) : t.border)
+                        .cursor_pointer()
+                        .hover((s) => s.bg(t.hover))
+                        .on_click(() => {
+                          setShared("herdr-preview.selectReply", {
+                            id: String(Date.now()) + Math.random(),
+                            address,
+                            turnIndex: Math.max(0, Number(turn.i ?? idx + 1) - 1),
+                          });
+                          run("layout.select", { stack: "panel-body", child: "preview" });
+                          run("layout.show", { id: "panel" });
+                        })
                         .child(
                           h_flex()
                             .gap(6)
@@ -333,6 +344,44 @@ export default class PersonalOutline extends View {
                               .gap(2)
                               .pl(4)
                               .children(turn.bullets.map((b) => div().text_size(11).text_color(t.muted).child(`• ${b}`))),
+                          ),
+                        )
+                        .when(Array.isArray(turn.imgs) && turn.imgs.length > 0, (card) =>
+                          card.child(
+                            h_flex()
+                              .gap(4)
+                              .flex_wrap()
+                              .children(
+                                turn.imgs.map((imgPath, imgIdx) => {
+                                  const name = String(imgPath).split(/[\\/]/).pop() || imgPath;
+                                  return div()
+                                    .id(`personal-outline-img-${idx}-${imgIdx}`)
+                                    .flex_none()
+                                    .px(6)
+                                    .py(2)
+                                    .rounded(4)
+                                    .bg(t.surface)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(10)
+                                    .text_color(t.foreground)
+                                    .cursor_pointer()
+                                    .hover((s) => s.border_color(t.accent).text_color(t.accent))
+                                    .tooltip(imgPath)
+                                    .on_click((_e, cx) => {
+                                      cx.stop_propagation();
+                                      setShared("herdr-preview.open", {
+                                        file: imgPath,
+                                        on: null,
+                                        cwd: term?.cwd ?? "",
+                                        id: String(Date.now()) + Math.random(),
+                                      });
+                                      run("layout.select", { stack: "panel-body", child: "preview" });
+                                      run("layout.show", { id: "panel" });
+                                    })
+                                    .child(`🖼 ${name}`);
+                                }),
+                              ),
                           ),
                         ),
                     );
