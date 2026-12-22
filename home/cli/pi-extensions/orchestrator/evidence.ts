@@ -15,18 +15,37 @@ function requirement(label: string, cwd: string): Check {
 	return { kind, target: kind === "read" ? resolve(cwd, target) : target, expected, status: "missing" };
 }
 
-export function validCheck(label: string): boolean {
+export function validateCheck(label: string): string | undefined {
 	const check = requirement(label, "/");
-	if (check.kind === "read") return !/[\r\n]/.test(label) && (label.startsWith("read:") || /^read \S+$/.test(label));
-	if (check.kind === "manual" || !standalone(check.target) || activation(check.target) || replacement(check.target)) return false;
-	if (/\s--(?:help|version|dry-run)\b/.test(check.target)) return false;
-	if (check.kind === "runtime") return Boolean(check.expected?.trim()) && label.split(" => ").length === 2;
-	return /^(?:go (?:test|vet|run)|cargo (?:test|check|clippy)|nix (?:build|flake check|run \.#check --)|(?:node|bun) --test|(?:npm|pnpm|bun|yarn|deno) (?:test|run)|pytest|python3? -m (?:pytest|unittest)|make (?:check|test)|tsc|test|git diff --check|repo-check|\.\/[^\s]+)(?:\s|$)/.test(check.target);
+	if (check.kind === "read") {
+		if (/[\r\n]/.test(label)) return "multiline read check is not allowed";
+		if (label.startsWith("read:") || /^read \S+$/.test(label)) return undefined;
+		return "use 'read: <path>'";
+	}
+	if (check.kind === "manual") return "missing 'bash:', 'read:', or 'runtime:' prefix (no prose)";
+	if (activation(check.target) || replacement(check.target)) return "deployment/activation command is not allowed as a check";
+	if (/\s--(?:help|version|dry-run)\b/.test(check.target)) return "--help/--version/--dry-run is not a valid check";
+	if (/^(?:!|true|echo|printf|exit|:|false)(?:\s|$)/.test(check.target)) return "no-op command is not a valid check";
+	if (!standalone(check.target)) return "must be a single standalone command (no pipes, chains, or unsafe redirects)";
+	if (check.kind === "runtime") {
+		if (!check.expected?.trim() || label.split(" => ").length !== 2) {
+			return "runtime check must use 'runtime: <command> => <exact output line>'";
+		}
+		return undefined;
+	}
+	if (/^git(?:\s+-C\s+\S+)?\s+(?:status\b|diff\b.*\s--(?:stat|shortstat|numstat|name-only|name-status)\b)/.test(check.target)) {
+		return "status/stat-only git command is not a verification check";
+	}
+	return undefined;
+}
+
+export function validCheck(label: string): boolean {
+	return validateCheck(label) === undefined;
 }
 
 function standalone(command: string): boolean {
 	const parts = parseReadOnlyShell(command);
-	return parts?.length === 1 && !/[|;&\n`]/.test(command) && !/^(?:!|true|echo|printf|exit|:|false)(?:\s|$)/.test(command);
+	return parts?.length === 1 && !/^(?:!|true|echo|printf|exit|:|false)(?:\s|$)/.test(command);
 }
 
 // The managed pi-rs tool_call hook wraps commands and shell-quotes arguments.
@@ -38,7 +57,7 @@ function argv(command: string): string[] {
 
 function sameCommand(actual: string, target: string): boolean {
 	if (actual === target) return true;
-	if (!actual.startsWith("pi-rs ") || !standalone(actual)) return false;
+	if (!standalone(actual) || !standalone(target)) return false;
 	const words = argv(actual);
 	const expected = argv(target);
 	return words.length === expected.length && words.every((word, i) => word === expected[i]);
@@ -145,12 +164,19 @@ export function nonInvalidatingBash(command: string): boolean {
 
 function extensionBuild(command: string): boolean {
 	const words = argv(command);
-	return standalone(command) && words[0] === "nix" && words[1] === "build" &&
-		words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word)) && !/--dry-run|--help|--version/.test(command);
+	if (!standalone(command) || /--dry-run|--help|--version/.test(command)) return false;
+	if (words[0] === "nix" && words[1] === "build") {
+		return words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word));
+	}
+	// Non-Nix hosts: accept standalone TypeScript type-check commands.
+	if (words[0] === "tsc" && words.includes("--noEmit")) return true;
+	if (words[0] === "npx" && words[1] === "tsc" && words.includes("--noEmit")) return true;
+	if ((words[0] === "npm" || words[0] === "pnpm" || words[0] === "bun") && words[1] === "run" && words[2] === "typecheck") return true;
+	return false;
 }
 
 function activation(command: string): boolean {
-	return /\b(?:nixos-rebuild|darwin-rebuild)\s+switch\b|\bdarwin-nix-rebuild\s+start\b|\bhome-manager\s+switch\b/.test(command);
+	return /\b(?:nixos-rebuild|darwin-rebuild)\s+switch\b|\bdarwin-nix-rebuild\s+start\b|\bhome-manager\s+switch\b|\bsystemctl\s+(?:restart|reload|start|enable|daemon-reload)\b|\bservice\s+[\w.-]+\s+(?:restart|reload|start)\b|\bdocker\s+compose\s+up\b|\bhelm\s+upgrade\b|\bkubectl\s+apply\b/.test(command);
 }
 
 function replacement(command: string): boolean {

@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, SessionBoundaryDraft, ToolAnnotations } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { AUDIT, deployment, Evidence, nonInvalidatingBash, shadow, validCheck } from "./evidence.ts";
+import { AUDIT, deployment, Evidence, nonInvalidatingBash, shadow, validateCheck } from "./evidence.ts";
 import { branchData, defaults, overrides, PAIR_ENTRY, shortModelLabel, target, type Role } from "./pair.ts";
 import {
 	classifyFailure,
@@ -22,8 +22,9 @@ import {
 
 const PROVIDER = "pi";
 const MODEL = "orchestrator";
-const MAX_REVIEWS = 2; // One initial review + at most one targeted repair + final verdict.
-const MAX_HANDOFFS = 4; // Hard cap on plan/review -> execute transitions per user prompt.
+const MAX_REVIEWS = 4; // Initial review + up to 3 targeted repair cycles + final verdict.
+const MAX_REPAIRS = 3; // Max review -> execute repair passes per user prompt.
+const MAX_HANDOFFS = 6; // Hard cap on plan/review -> execute transitions per user prompt.
 const FAILURE_THRESHOLD = 3;
 
 const PHASE_LABELS: Record<Phase, string> = {
@@ -321,11 +322,23 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				if (run.phase === "execute") {
 					return rejectedHandoff("execute", "Already in Executor phase.");
 				}
-				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || (run.reviews > 0 && run.repairs >= 1)) {
-					return rejectedHandoff("execute", "Orchestrator handoff budget exhausted; summarize results for the user.");
+				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || (run.reviews > 0 && run.repairs >= MAX_REPAIRS)) {
+					return rejectedHandoff(
+						"execute",
+						`Orchestrator cycle limit reached (reviews ${run.reviews}/${MAX_REVIEWS}, repairs ${run.repairs}/${MAX_REPAIRS}, handoffs ${run.handoffs}/${MAX_HANDOFFS}); clearly explain this limit and remaining issues to the operator.`,
+					);
 				}
-				if (!payload.verification.every(validCheck)) {
-					return rejectedHandoff("execute", "Use exact checks: 'bash: go test ./...', 'read: path', or 'runtime: ./isolated-test => FRAME_OK'. No prose, pipelines, chained commands or deployment steps.");
+				const invalidChecks = payload.verification
+					.map((check, i) => {
+						const reason = validateCheck(check);
+						return reason ? `verification[${i}] (${reason}): ${check}` : undefined;
+					})
+					.filter((msg): msg is string => msg !== undefined);
+				if (invalidChecks.length > 0) {
+					return rejectedHandoff(
+						"execute",
+						`Invalid verification check(s): ${invalidChecks.join("; ")}. Use 'bash: <standalone cmd>', 'read: <path>', or 'runtime: <cmd> => <expected line>'.`,
+					);
 				}
 				if (run.phase === "review" && !run.evidence?.reviewed) {
 					return rejectedHandoff("execute", "Inspect a changed file, patch hunks, or independently run a declared check before requesting repair. Status/stat alone is not review.");
@@ -373,7 +386,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			}
 			run.reviews++;
 			run.pendingTransition = { phase: "review", skipReview: false };
-			const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || locked;
+			const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || locked;
 			return {
 				content: [{ type: "text", text: transitionNote("review", { finalReview }) + (run.evidence?.gaps ? ` Outstanding: ${run.evidence.gaps}.` : "") }],
 				details: {
@@ -508,7 +521,11 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		const reason = e.gaps || (run.phase === "review" && !e.reviewed ? "no substantive review evidence" :
 			run.phase !== "review" && run.needsReview ? "Planner review pending" : "");
 		if (!reason) return;
-		return { message: { ...msg, content: [{ type: "text" as const, text: `Orchestrator: not verified — ${reason}.` }] } };
+		const limitReached = run.reviews >= MAX_REVIEWS || run.repairs >= MAX_REPAIRS || run.handoffs >= MAX_HANDOFFS;
+		const limitNote = limitReached
+			? ` Cycle limit reached (reviews ${run.reviews}/${MAX_REVIEWS}, repairs ${run.repairs}/${MAX_REPAIRS}, handoffs ${run.handoffs}/${MAX_HANDOFFS}); send a follow-up prompt to continue fixing the remaining issues.`
+			: "";
+		return { message: { ...msg, content: [{ type: "text" as const, text: `Orchestrator: not verified — ${reason}.${limitNote}` }] } };
 	});
 
 	const fallbackTransition = (
@@ -620,7 +637,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (retry) run.reviewRetried = true;
 		run.reviews++;
 		run.needsReview = false;
-		const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || isPlanMode(ctx);
+		const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || isPlanMode(ctx);
 		return fallbackTransition(
 			run,
 			"review",
@@ -678,6 +695,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (e.model.provider === PROVIDER && e.model.id === MODEL) {
 			if (!ctx.isIdle()) {
 				deferred = true;
+				syncHandoffTool(ctx);
 				if (ctx.hasUI) {
 					ctx.ui.notify("Orchestrator will activate on the next prompt.", "info");
 				}
@@ -690,7 +708,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (run?.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
 		lastEntry = undefined;
 		reset(ctx);
-		if (ctx.isIdle()) syncHandoffTool(ctx);
+		syncHandoffTool(ctx);
 	});
 
 	pi.registerCommand(MODEL, {

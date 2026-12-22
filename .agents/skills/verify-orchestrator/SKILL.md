@@ -17,7 +17,7 @@ Expect `PASS fixed`, `PASS evidence` and all `REPLAYED` lines, exit 0. Each fixe
 
 ## Models and required replays
 
-`Orchestrator.tla` models deferred phase changes and budgets (`MaxHandoffs = 4`, `MaxReviews = 2`). `fixed.cfg` checks `NoMidTurnPhaseFlip`, `BoundedHandoffs` and `BoundedReviews`. `midturn_flip.cfg` replays `8b40989` (phase flip with siblings still running) against `NoMidTurnPhaseFlip`; `budget_overflow.cfg` must violate `BoundedHandoffs`.
+`Orchestrator.tla` models deferred phase changes and budgets (`MaxHandoffs = 6`, `MaxReviews = 4`). `fixed.cfg` checks `NoMidTurnPhaseFlip`, `BoundedHandoffs` and `BoundedReviews`. `midturn_flip.cfg` replays `8b40989` (phase flip with siblings still running) against `NoMidTurnPhaseFlip`; `budget_overflow.cfg` must violate `BoundedHandoffs`.
 
 `EvidenceGate.tla` abstracts `Evidence.observe`, `blocked`, `guard` and the handoff, deployment, routing and verified-answer decisions in `index.ts`. The operational ledger is checked against raw outcomes and their start revisions. `verify` means allowing a verified answer, **not** merely ending a run. `repair` means authorizing a repair handoff, not certifying its result. The runner changes only `Bug` in a temporary copy of `evidence.cfg` for each replay; all invariants stay enabled.
 

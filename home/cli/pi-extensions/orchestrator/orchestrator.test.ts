@@ -222,15 +222,36 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 			return handoffExecute("Repair note.txt", ["write repaired"], ["read note.txt"]); // Review pass 1 requests one targeted repair
 		},
 		writeNote("repaired"),
+		tool("read", { path: "note.txt" }),
 		handoffReview("Repaired"),
-		tool("read", { path: "note.txt" }), // Review pass 2 can inspect read-only...
-		handoffExecute("Too many repairs"), // ...but cannot reopen a 3rd execution pass!
-		reply("Verified repaired note.txt"),
+		tool("read", { path: "note.txt" }), // Review pass 2 can inspect read-only and request a 2nd repair...
+		handoffExecute("Repair pass 2", ["write repaired-2"], ["read note.txt"]),
+		writeNote("repaired-2"),
+		tool("read", { path: "note.txt" }),
+		handoffReview("Repaired 2"),
+		tool("read", { path: "note.txt" }), // Review pass 3 can request a 3rd repair...
+		handoffExecute("Repair pass 3", ["write repaired-3"], ["read note.txt"]),
+		writeNote("repaired-3"),
+		tool("read", { path: "note.txt" }),
+		handoffReview("Repaired 3"),
+		tool("read", { path: "note.txt" }), // Review pass 4 (final) cannot reopen a 4th repair pass!
+		handoffExecute("Too many repairs"),
+		reply("Verified repaired-3 note.txt"),
 	);
 
 	assert.deepEqual(
 		f.requests.map((r) => r.model),
-		[planner, planner, executor, executor, executor, planner, planner, planner, executor, executor, planner, planner, planner],
+		[
+			planner, planner,
+			executor, executor, executor,
+			planner, planner, planner,
+			executor, executor, executor,
+			planner, planner,
+			executor, executor, executor,
+			planner, planner,
+			executor, executor, executor,
+			planner, planner, planner,
+		],
 	);
 	assert.equal(f.requests[5]!.status, "Planner review (neon)");
 
@@ -242,14 +263,63 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 		assert.deepEqual(req.tools, baselineTools);
 	}
 
-	assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "repaired");
+	assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "repaired-3");
 	assert.equal(f.statuses.at(-1), undefined);
 
 	const preserved = (name: string) =>
 		f.sm.getBranch().filter((e) => e.type === "custom" && e.customType === name).length;
-	assert.equal(preserved("other.turn"), 13);
+	assert.equal(preserved("other.turn"), 24);
 	assert.equal(preserved("other.settle"), 1);
 	assert.equal(f.audits().filter(e => e.kind === "review" && e.repair).length, 1);
+	const rejected = f.session.messages.find(m => m.role === "toolResult" && m.toolName === HANDOFF_TOOL && m.isError);
+	assert.ok(rejected);
+	assert.match(JSON.stringify(rejected), /cycle limit reached/i);
+});
+
+test("evidence: non-Nix Linux activation and standalone tsc --noEmit satisfy Pi extension gate", () => {
+	const e = new Evidence("/project");
+	e.observe("write", { path: "home/cli/pi-extensions/test.ts", content: "export {};" }, true, true, false, "");
+	const restart = { command: "systemctl restart my-agent.service" };
+	assert.match(e.guard("bash", restart)!, /TypeScript/);
+	e.observe("bash", { command: "tsc --noEmit" }, true, false, false, "");
+	assert.equal(e.guard("bash", restart), undefined);
+	assert.equal(validCheck("bash: node --test home/cli/pi-extensions/orchestrator/orchestrator.test.ts"), true);
+	assert.equal(validCheck("bash: node --experimental-strip-types --test home/cli/pi-extensions/orchestrator/orchestrator.test.ts"), true);
+	assert.equal(validCheck("bash: nix run .#check -- pi-ext home/cli/pi-extensions/orchestrator/orchestrator.test.ts"), true);
+	assert.equal(validCheck("bash: node --experimental-strip-types --test src/app.test.ts"), true);
+	assert.equal(validCheck("bash: nix develop /home/aragao/projects/personal/tyler -c cargo test -p tyler-vault"), true);
+	assert.equal(validCheck("bash: nix run .#nix-flake-check"), true);
+	assert.equal(validCheck("bash: /abs/path/script --flag"), true);
+	assert.equal(validCheck(`runtime: python3 -c 'import urllib.request; print("PY_HTTPS_" + str(urllib.request.urlopen("https://google.com").status))' => PY_HTTPS_200`), true);
+});
+
+test("evidence: indexed validation errors, 2>&1 argv matching, and ranged review reads", async (t) => {
+	const f = await fixture(t);
+	await f.prompt(
+		"Indexed rejection check",
+		tool(HANDOFF_TOOL, {
+			action: "execute",
+			summary: "Check error detail",
+			steps: ["edit"],
+			verification: ["bash: go test ./...", "bash: echo pass", "just prose"],
+		}),
+		reply("Done"),
+	);
+	const rejected = f.session.messages.find((m) => m.role === "toolResult" && m.toolName === HANDOFF_TOOL && m.isError);
+	assert.ok(rejected);
+	const text = JSON.stringify(rejected);
+	assert.match(text, /verification\[1\]/);
+	assert.match(text, /no-op command/);
+	assert.match(text, /verification\[2\]/);
+	assert.match(text, /missing 'bash:', 'read:', or 'runtime:' prefix/);
+
+	const e = new Evidence("/repo");
+	e.add({ action: "execute", summary: "Verify", steps: ["edit"], verification: ["bash: go test ./..."] });
+	e.observe("write", { path: "app.go" }, true, true, false, "");
+	e.observe("bash", { command: "go test ./... 2>&1" }, true, false, false, "ok");
+	assert.equal(e.status, "passed");
+	e.observe("read", { path: "app.go", offset: 1, limit: 20 }, true, false, true, "package main");
+	assert.equal(e.reviewed, true);
 });
 
 test("sibling tool calls with orchestrator_handoff succeed and defer phase flip to turn_end; duplicate handoff and phase guards reject", async (t) => {
