@@ -471,13 +471,30 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 		// 3. WebAuthn passkey challenge.
 		if strings.Contains(lowerURL, "/challenge/pk") || strings.Contains(lowerText, "complete sign-in using your passkey") || strings.Contains(lowerText, "use your passkey") {
 			if usedVaultStep["passkey"] {
+				// Google's server may still be validating the WebAuthn assertion; wait before declaring stuck.
+				if waitLeftURL(ctx, mcp, tabID, "/challenge/pk", 6*time.Second) {
+					continue
+				}
 				return result{Status: "needs_attention", Profile: cfg.profile, Reason: "passkey_challenge_persisted", Origin: obs.Origin, Steps: step}, 1
 			}
-			usedVaultStep["passkey"] = true
-			if status, reason, ok := runVaultLoginStep(ctx, mcp, tabID, "passkey"); !ok {
-				return result{Status: "needs_attention", Profile: cfg.profile, Reason: firstNonEmpty(reason, status, "passkey_failed"), Origin: obs.Origin, Steps: step}, 1
+			var status, reason, detail string
+			var ok bool
+			for attempt := 0; attempt < 4; attempt++ {
+				status, reason, detail, ok = runVaultLoginStep(ctx, mcp, tabID, "passkey")
+				if ok {
+					break
+				}
+				if strings.Contains(strings.ToLower(reason+" "+detail), "no_pending_webauthn_prompt") || strings.Contains(strings.ToLower(detail), "no pending webauthn") {
+					sleepStep(ctx, 500*time.Millisecond)
+					continue
+				}
+				break
 			}
-			sleepStep(ctx, 500*time.Millisecond)
+			usedVaultStep["passkey"] = true
+			if !ok {
+				return result{Status: "needs_attention", Profile: cfg.profile, Reason: firstNonEmpty(reason, status, "passkey_failed"), Origin: obs.Origin, Steps: step, Detail: detail}, 1
+			}
+			_ = waitLeftURL(ctx, mcp, tabID, "/challenge/pk", 6*time.Second)
 			continue
 		}
 
@@ -527,8 +544,8 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 				return result{Status: "needs_attention", Profile: cfg.profile, Reason: vaultStep + "_persisted", Origin: obs.Origin, Steps: step}, 1
 			}
 			usedVaultStep[vaultStep] = true
-			if status, reason, ok := runVaultLoginStep(ctx, mcp, tabID, vaultStep); !ok {
-				return result{Status: "needs_attention", Profile: cfg.profile, Reason: firstNonEmpty(reason, status, vaultStep+"_failed"), Origin: obs.Origin, Steps: step}, 1
+			if status, reason, detail, ok := runVaultLoginStep(ctx, mcp, tabID, vaultStep); !ok {
+				return result{Status: "needs_attention", Profile: cfg.profile, Reason: firstNonEmpty(reason, status, vaultStep+"_failed"), Origin: obs.Origin, Steps: step, Detail: detail}, 1
 			}
 			sleepStep(ctx, 500*time.Millisecond)
 			continue
@@ -548,23 +565,27 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 	return result{Status: "needs_attention", Profile: cfg.profile, Reason: "max_steps_reached", Steps: cfg.maxSteps}, 1
 }
 
-func runVaultLoginStep(ctx context.Context, mcp mcpCaller, tabID int, step string) (string, string, bool) {
+func runVaultLoginStep(ctx context.Context, mcp mcpCaller, tabID int, step string) (string, string, string, bool) {
 	raw, err := mcp.call(ctx, "request_vault_login", map[string]any{
 		"tab_id": tabID,
 		"step":   step,
 	})
 	if err != nil {
-		return "error", "request_vault_login_failed", false
+		msg := redactOutput(err.Error())
+		if strings.Contains(strings.ToLower(msg), "agent vault locked") {
+			return "locked", "vault_locked", msg, false
+		}
+		return "error", "request_vault_login_failed", msg, false
 	}
 	var resp struct {
 		Status string `json:"status"`
 		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "error", "invalid_vault_response", false
+		return "error", "invalid_vault_response", "", false
 	}
 	ok := resp.Status == "filled_and_submitted" || resp.Status == "passkey_signed" || resp.Status == "filled"
-	return resp.Status, resp.Reason, ok
+	return resp.Status, resp.Reason, "", ok
 }
 
 func isAuthSuccessPage(lowerURL, lowerText string) bool {
@@ -603,16 +624,25 @@ func findHintContains(hints []hint, substr string) (int, bool) {
 }
 
 func pickAccountHint(hints []hint, account string) (int, string) {
-	var active []hint
+	var active, signedOut []hint
+	useAnotherID := 0
 	for _, h := range hints {
 		if !strings.Contains(h.Tag, "role=link") {
 			continue
 		}
 		l := strings.ToLower(h.Label)
+		if strings.Contains(l, "use another account") {
+			useAnotherID = h.ID
+			continue
+		}
 		if !strings.Contains(l, "@") {
 			continue
 		}
-		if strings.Contains(l, "signed out") || strings.Contains(l, "use another") || strings.Contains(l, "remove an account") || strings.Contains(l, "switch account") {
+		if strings.Contains(l, "remove an account") || strings.Contains(l, "switch account") {
+			continue
+		}
+		if strings.Contains(l, "signed out") {
+			signedOut = append(signedOut, h)
 			continue
 		}
 		active = append(active, h)
@@ -624,6 +654,14 @@ func pickAccountHint(hints []hint, account string) (int, string) {
 				return h.ID, ""
 			}
 		}
+		for _, h := range signedOut {
+			if strings.Contains(strings.ToLower(h.Label), needle) {
+				return h.ID, ""
+			}
+		}
+		if useAnotherID > 0 {
+			return useAnotherID, ""
+		}
 		return 0, "requested_account_not_found"
 	}
 	if len(active) == 1 {
@@ -631,6 +669,12 @@ func pickAccountHint(hints []hint, account string) (int, string) {
 	}
 	if len(active) > 1 {
 		return 0, "ambiguous_account_chooser"
+	}
+	if len(signedOut) == 1 {
+		return signedOut[0].ID, ""
+	}
+	if useAnotherID > 0 {
+		return useAnotherID, ""
 	}
 	return 0, "no_signed_in_account"
 }
@@ -672,6 +716,28 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func waitLeftURL(ctx context.Context, mcp mcpCaller, tabID int, needle string, maxWait time.Duration) bool {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		sleepStep(ctx, 400*time.Millisecond)
+		if ctx.Err() != nil {
+			return false
+		}
+		raw, err := mcp.call(ctx, "observe_page", map[string]any{"tab_id": tabID})
+		if err != nil {
+			continue
+		}
+		obs, err := parseObservation(raw)
+		if err != nil {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(obs.URL), needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func sleepStep(ctx context.Context, d time.Duration) {
