@@ -999,7 +999,21 @@ test("evidence preserves passed checks across safe nix-apply closure builds and 
 	].join(" && ");
 	safe.observe("bash", { command: preflight }, true, true, false, "/nix/store/aaaa-nixos-system-prl-dev-vm");
 	safe.observe("bash", { command: "git add home/cli/pi-extensions/orchestrator/evidence.ts && git status --short" }, true, true, false, "");
+	safe.observe("bash", { command: "git restore --staged home/cli/pi-extensions/loop-guard.ts && git -C /repo restore -S home/cli/pi-extensions/loop-guard.test.ts" }, true, true, false, "");
 	assert.equal(safe.guard("elevate", activate), undefined);
+
+	// Staged-only git restore on a pi-extensions path must not trigger extensionCheck on a fresh Evidence.
+	const fresh = new Evidence("/repo");
+	fresh.observe("bash", { command: "git restore --staged home/cli/pi-extensions/loop-guard.ts && git add -N home/cli/pi-extensions/loop-guard.ts" }, true, true, false, "");
+	assert.equal(fresh.status, "passed");
+	assert.equal(fresh.gaps, "");
+
+	// Standalone nix build with an absolute flake path also satisfies extensionCheck.
+	const abs = new Evidence("/home/user");
+	abs.observe("edit", { path: "/repo/home/cli/pi-extensions/orchestrator/evidence.ts" }, true, true, false, "");
+	assert.equal(abs.status, "missing");
+	abs.observe("bash", { command: "nix build --builders '' --no-link /repo#checks.aarch64-linux.pi-extensions" }, true, false, false, "");
+	assert.equal(abs.status, "passed");
 
 	for (const unsafe of [
 		"nix build --out-link home/foo.nix .#foo",
@@ -1008,6 +1022,10 @@ test("evidence preserves passed checks across safe nix-apply closure builds and 
 		"mkdir -p ./home/newdir",
 		"sed -i 's/a/b/' x.ts && nix build --no-link .#checks.aarch64-linux.fast",
 		"nix build --no-link .#checks.aarch64-linux.fast && echo bad > file.ts",
+		"git restore home/cli/pi-extensions/loop-guard.ts",
+		"git restore --staged --worktree home/cli/pi-extensions/loop-guard.ts",
+		"git restore -SW home/cli/pi-extensions/loop-guard.ts",
+		"git -c core.fsmonitor=evil restore --staged home/cli/pi-extensions/loop-guard.ts",
 	]) {
 		const e = setup();
 		e.observe("bash", { command: unsafe }, true, true, false, "");

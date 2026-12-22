@@ -438,7 +438,7 @@ function hasTrustedCommandPath(rawCmd: string): boolean {
 	return TRUSTED_BIN_PREFIXES.some((prefix) => rawCmd.startsWith(prefix));
 }
 
-function resolveGitSub(args: readonly string[]): { sub?: string; rest: string[] } {
+export function resolveGitSub(args: readonly string[]): { sub?: string; rest: string[] } {
 	const valueFlags = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 	let i = 0;
 	while (i < args.length) {

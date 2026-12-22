@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, SessionBoundaryDraft, ToolAnnotations } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
-import { AUDIT, deployment, Evidence, shadow, validCheck } from "./evidence.ts";
+import { AUDIT, deployment, Evidence, nonInvalidatingBash, shadow, validCheck } from "./evidence.ts";
 import { branchData, defaults, overrides, PAIR_ENTRY, shortModelLabel, target, type Role } from "./pair.ts";
 import {
 	classifyFailure,
@@ -455,7 +455,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		const mutating = !readOnly(event.toolName, args, lookupAnnotations(event.toolName));
 		const failure = classifyFailure(event.toolName, args, event.isError, event.structuredContent, event.content);
 		if (run.phase === "plan" && !event.isError && ["write", "edit", "ast_edit"].includes(event.toolName)) run.directEdits++;
-		if (mutating && /home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(String(args.path ?? args.command ?? ""))) {
+		const nonInvalidating = event.toolName === "bash" && nonInvalidatingBash(String(args.command ?? ""));
+		if (mutating && !nonInvalidating && /home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(String(args.path ?? args.command ?? ""))) {
 			run.evidence ??= new Evidence(ctx.cwd);
 		}
 		const output = run.evidence ? event.content.map(b => b.type === "text" ? b.text : "").join("\n") : "";

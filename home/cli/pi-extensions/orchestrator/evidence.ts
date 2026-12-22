@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { isReadOnlySegment, parseReadOnlyShell, type HandoffPayload } from "./protocol.ts";
+import { isReadOnlySegment, parseReadOnlyShell, resolveGitSub, type HandoffPayload } from "./protocol.ts";
 
 export const AUDIT = "orchestrator.audit.v1";
 type Brief = Extract<HandoffPayload, { action: "execute" }>;
@@ -96,19 +96,49 @@ function isSafeNixValidation(words: readonly string[]): boolean {
 	return false;
 }
 
+function isNonInvalidatingGit(args: readonly string[]): boolean {
+	if (
+		args.some(
+			(a) =>
+				a === "-c" ||
+				a.startsWith("-c") ||
+				a === "--exec-path" ||
+				a.startsWith("--exec-path=") ||
+				a === "--output" ||
+				a.startsWith("--output="),
+		)
+	) {
+		return false;
+	}
+	const { sub, rest } = resolveGitSub(args);
+	if (!sub) return false;
+	if (sub === "add" || sub === "commit" || sub === "push") return true;
+	if (sub === "restore") {
+		let staged = false;
+		for (const a of rest) {
+			if (a === "--") break;
+			if (a === "--worktree" || a === "-W" || (/^-[^-]+$/.test(a) && a.includes("W"))) return false;
+			if (a === "--staged" || a === "-S" || (/^-[^-]+$/.test(a) && a.includes("S"))) staged = true;
+		}
+		return staged;
+	}
+	return false;
+}
+
 function isValidationSegment(rawSeg: readonly string[]): boolean {
 	const words = rawSeg[0] === "pi-rs" ? rawSeg.slice(1) : rawSeg;
 	if (words.length === 0) return false;
 	if (words[0] === "nix") return isSafeNixValidation(words);
+	if (words[0] === "git") return isNonInvalidatingGit(words.slice(1));
 	if (words[0] === "mkdir") {
 		const args = words.slice(1);
 		const dirs = args.filter(a => a !== "-p");
 		return dirs.length > 0 && args.every(a => a === "-p" || safeStateDir(a));
 	}
-	return /^(?:go test|cargo test|node --test|git (?:add|commit|push))(?:\s|$)/.test(words.join(" "));
+	return /^(?:go test|cargo test|node --test)(?:\s|$)/.test(words.join(" "));
 }
 
-function nonInvalidatingBash(command: string): boolean {
+export function nonInvalidatingBash(command: string): boolean {
 	const segments = parseReadOnlyShell(command);
 	return Boolean(segments && segments.length > 0 && segments.every(seg => isReadOnlySegment(seg) || isValidationSegment(seg)));
 }
@@ -116,7 +146,7 @@ function nonInvalidatingBash(command: string): boolean {
 function extensionBuild(command: string): boolean {
 	const words = argv(command);
 	return standalone(command) && words[0] === "nix" && words[1] === "build" &&
-		words.some(word => /^\.#checks\.[\w-]+\.pi-extensions$/.test(word)) && !/--dry-run|--help|--version/.test(command);
+		words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word)) && !/--dry-run|--help|--version/.test(command);
 }
 
 function activation(command: string): boolean {
