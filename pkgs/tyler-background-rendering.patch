@@ -1,0 +1,29 @@
+diff --git a/crates/tyler/src/shell/handlers.rs b/crates/tyler/src/shell/handlers.rs
+index 1111111..2222222 100644
+--- a/crates/tyler/src/shell/handlers.rs
++++ b/crates/tyler/src/shell/handlers.rs
+@@ -5001,9 +5001,6 @@ wrap_app! {
+                     Some(&CefString::from("1")),
+                 );
+                 cmd.append_switch(Some(&CefString::from("disable-dev-shm-usage")));
+-                cmd.append_switch(Some(&CefString::from("disable-background-timer-throttling")));
+-                cmd.append_switch(Some(&CefString::from("disable-renderer-backgrounding")));
+-                cmd.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
+                 cmd.append_switch(Some(&CefString::from("process-per-site")));
+                 cmd.append_switch(Some(&CefString::from("disable-extensions")));
+                 cmd.append_switch(Some(&CefString::from("disable-component-update")));
+@@ -5025,6 +5022,14 @@ wrap_app! {
+                     Some(&CefString::from("--max-old-space-size=128")),
+                 );
+             }
++            if self.launch.load_worker
++                || self.launch.background
++                || self.launch.profile.desktop_automation()
++            {
++                cmd.append_switch(Some(&CefString::from("disable-background-timer-throttling")));
++                cmd.append_switch(Some(&CefString::from("disable-renderer-backgrounding")));
++                cmd.append_switch(Some(&CefString::from("disable-backgrounding-occluded-windows")));
++            }
+             if let Some(limit) = self.launch.renderer_process_limit {
+                 let s = limit.to_string();
+                 cmd.append_switch_with_value(

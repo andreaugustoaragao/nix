@@ -44,7 +44,11 @@ export const VAULT_ACTIONS = [
 	"create",
 	"lock",
 	"mode",
+	"prepare_login",
+	"choose_login",
 	"save_item",
+	"update_login",
+	"save_oauth",
 	"delete_item",
 	"enroll_agent",
 	"enroll_builtin",
@@ -97,6 +101,7 @@ export interface VaultResult<T = Record<string, unknown>> {
 	ok: boolean;
 	data?: T;
 	error?: string;
+	unlockRejected?: boolean;
 }
 
 export function resolveVaultCtlBin(override?: string): string {
@@ -168,27 +173,73 @@ export function isValidRegistrationId(id: string): boolean {
 	return PUBLIC_ID_RE.test(id);
 }
 
+// Single-line secret entry must be lossless. Never submit a truncated prefix
+// or join separate clipboard lines into a different credential.
+export function appendVaultText(buffer: string[], text: string | null): string | undefined {
+	const reject = (message: string) => {
+		buffer.fill("");
+		buffer.length = 0;
+		return `${message} Ctrl+U to retry.`;
+	};
+	if (text === null) return reject("Field cleared: exceeds 4096 characters.");
+	for (const ch of text) {
+		const cp = ch.codePointAt(0)!;
+		if (cp < 32 || (cp >= 127 && cp <= 159) || (cp >= 0xd800 && cp <= 0xdfff) || buffer.length >= 4096) {
+			return reject(buffer.length >= 4096 ? "Field cleared: exceeds 4096 characters." : "Field cleared: enter a single line.");
+		}
+		buffer.push(ch);
+	}
+	return undefined;
+}
+
+export const loginPasswordFields = [
+	{ name: "password", label: "Password", secret: true, required: true },
+	{ name: "confirm_password", label: "Confirm password", secret: true, required: true },
+];
+
+export function passwordConfirmed(values: Record<string, string>): boolean {
+	return Boolean(values.password) && values.password === values.confirm_password;
+}
+
 interface DecisionOption {
 	value: string;
 	label: string;
+}
+
+interface DecisionUI {
+	select(spec: { title: string; prompt?: string; options: DecisionOption[]; ready?: AbortSignal }): Promise<string | null>;
+	form(spec: {
+		title: string;
+		description: string;
+		fields: { name: string; label: string; secret?: boolean; required?: boolean; defaultValue?: string }[];
+	}): Promise<Record<string, string> | null>;
+}
+
+type Decision = { id: string; decision: string; item?: string };
+
+function exactOrigin(value: unknown): value is string {
+	if (typeof value !== "string" || !value.startsWith("https://")) return false;
+	try { return new URL(value).origin === value; } catch { return false; }
 }
 
 // The queue is authoritative. The vault-wide item list can include accounts
 // that are suspended or ineligible for this particular request.
 export async function chooseVaultDecision(
 	requests: Record<string, unknown>[],
-	select: (spec: { title: string; prompt?: string; options: DecisionOption[] }) => Promise<string | null>,
-): Promise<{ id: string; decision: string; item?: string } | null> {
+	select: DecisionUI["select"],
+	requestId?: string,
+): Promise<Decision | null> {
 	const pending = requests.filter((r) => r && typeof r.id === "string" && r.id.trim() && !r.decided);
 	if (!pending.length) return null;
 	const options = pending.map((r) => ({
 		value: String(r.id),
 		label: `${r.name ?? r.agent ?? "Agent"} · ${r.operation ?? "request"} · ${r.origin ?? ""}${r.resource ?? ""}`,
 	}));
-	const id = await select({ title: "Pending Requests", options });
+	const id = requestId ?? await select({ title: "Pending Requests", options });
 	const index = pending.findIndex((r) => r.id === id);
-	if (!id || index < 0) return null;
-	const choices = pending[index]!.choices;
+	if (!id || index < 0 || pending.filter((r) => r.id === id).length !== 1) return null;
+	const request = pending[index]!;
+	const { choices } = request;
 	const accounts: DecisionOption[] = [];
 	if (Array.isArray(choices)) {
 		for (const choice of choices) {
@@ -204,16 +255,450 @@ export async function chooseVaultDecision(
 		{ value: "task", label: "Allow for this task" },
 		{ value: "always", label: "Always allow" },
 	] : [];
+	if (request.operation === "login" && request.can_add_login === true && request.reason === "missing"
+		&& Array.isArray(choices) && choices.length === 0 && exactOrigin(request.origin) && !request.takeover) {
+		permissions.push({ value: "add_login", label: "Add a password login and allow once…" });
+		if (!(request.description as { operations?: unknown } | undefined)?.operations) {
+			permissions.push({ value: "add_oauth", label: "Add an OAuth sign-in…" });
+		}
+	}
 	const decision = await select({
 		title: "Request Decision",
 		prompt: `${context}\n${account ? `Account: ${account.label}` : accounts.length ? "Choose an account after allowing." : "No eligible account. Esc to cancel."}`,
-		options: [...permissions, { value: "deny", label: "Deny" }],
+		options: [{ value: "deny", label: "Deny" }, ...permissions],
 	});
 	if (decision === "deny") return { id, decision };
 	if (!decision || !permissions.some((p) => p.value === decision)) return null;
+	if (decision === "add_login" || decision === "add_oauth") return { id, decision };
 	const item = account?.value ?? await select({ title: "Select Account", prompt: context, options: accounts });
 	if (!item || !accounts.some((a) => a.value === item)) return null;
 	return { id, decision, item };
+}
+
+export interface VaultOutcome {
+	ok: boolean;
+	text: string;
+	details: Record<string, unknown>;
+}
+
+const factors = {
+	login: ["username"],
+	password_step: ["password"],
+	totp: ["totp"],
+	passkey: ["passkey_rp_id", "passkey_credential_id", "passkey_private_key", "passkey_user_handle"],
+};
+
+// Standard desktop tasks match login items at the live document origin, not
+// standalone TOTP or passkey items. Keep the inventory local to the extension.
+export async function prepareLogin(
+	defaults: Record<string, unknown>,
+	form: DecisionUI["form"] | undefined,
+	opts: VaultRunnerOptions,
+	select?: DecisionUI["select"],
+	manage = false,
+): Promise<VaultOutcome> {
+	try {
+		return await checkLogin(defaults, form, opts, select, manage, false);
+	} catch {
+		const aborted = opts.signal?.aborted;
+		return {
+			ok: false, text: aborted ? "Setup cancelled. Stop this sign-in." : "Agent Vault unavailable. No sign-in confirmed.",
+			details: { profile: opts.profile, status: aborted ? "cancelled" : "unavailable" },
+		};
+	}
+}
+
+// A recheck may resolve an ambiguity, but must never reopen setup or ask for
+// secrets again. This flag is private, never derived from tool arguments.
+async function checkLogin(
+	defaults: Record<string, unknown>,
+	form: DecisionUI["form"] | undefined,
+	opts: VaultRunnerOptions,
+	select: DecisionUI["select"] | undefined,
+	manage: boolean,
+	recheck: boolean,
+): Promise<VaultOutcome> {
+	const { profile } = opts;
+	let { origin } = defaults;
+	const { step = "login" } = defaults;
+	const outcome = (status: string, text: string, ok = false): VaultOutcome => ({
+		ok, text: `${profile}: ${text}`, details: { status, profile },
+	});
+	if (manage && !select) return outcome("unavailable", "Account selection requires a TUI.");
+	if (manage && origin === undefined && form) {
+		const site = await form({
+			title: "Shared desktop account",
+			description: "Choose or clear the saved login for one exact sign-in origin.",
+			fields: [{ name: "origin", label: "HTTPS origin", required: true }],
+		});
+		if (!site || opts.signal?.aborted) return outcome("cancelled", "Selection cancelled.");
+		origin = site.origin.trim();
+	}
+	if (!exactOrigin(origin) || typeof step !== "string" || !Object.hasOwn(factors, step)
+		|| Object.keys(defaults).some((k) => k !== "origin" && k !== "step")) {
+		return outcome("invalid_request", "Use defaults.origin (exact HTTPS origin) and optional step: login, password_step, totp or passkey.");
+	}
+	const site = origin;
+	const cancelled = () => outcome("cancelled", "Setup cancelled. Stop this sign-in.");
+	const verify = () => checkLogin({ origin: site, step }, undefined, opts, select, false, true);
+	const setup = async (
+		missing: "setup_required" | "missing" | "missing_factor",
+		editableTotpTarget?: { id: string; alias: string; origins: string[]; fields: string[] },
+	): Promise<VaultOutcome | null> => {
+		const reason = missing === "setup_required" ? "No Agent Vault exists."
+			: missing === "missing_factor" ? "The saved login lacks the requested factor." : "No saved login matches.";
+		if (manage || recheck || !select) return outcome(missing, `${reason} Owner setup required. Do not submit credentials.`);
+		if (opts.signal?.aborted) return cancelled();
+		const manual = missing === "missing" && form && (step === "login" || step === "password_step");
+		const addTotp = missing === "missing_factor" && step === "totp" && form && Boolean(editableTotpTarget);
+		const choice = await select({
+			title: "Authentication required",
+			prompt: `${site} · ${step}\n${reason} Saved logins are shared by standard agents in this profile.`,
+			options: [
+				{ value: "cancel", label: "Cancel" },
+				{ value: "setup", label: "Set up access privately in Tyler" },
+				...(manual ? [{ value: "manual", label: "Enter login in this masked form" }] : []),
+				...(addTotp ? [{ value: "add_totp", label: "Enter TOTP seed in this masked form" }] : []),
+				{ value: "handoff", label: "Sign in myself on the task page" },
+			],
+		});
+		if (opts.signal?.aborted) return cancelled();
+		if (choice === "manual" && manual) return null;
+		if (choice === "add_totp" && addTotp && editableTotpTarget && form) {
+			const values = await form({
+				title: "Add authenticator (TOTP) seed",
+				description: `${editableTotpTarget.alias} · ${editableTotpTarget.origins.join(", ")}\nEnter the Base32 TOTP secret or otpauth:// URI. Existing username, password, and mode stay unchanged.`,
+				fields: [{ name: "totp", label: "TOTP seed", required: true, secret: true }],
+			});
+			const totp = values?.totp?.trim() ?? "";
+			if (!values || !totp || opts.signal?.aborted) return cancelled();
+			const recheckInv = await runVaultCtlRead("list", opts);
+			const current = Array.isArray(recheckInv.data?.items)
+				? recheckInv.data.items.find((i) => i?.id === editableTotpTarget.id && i?.kind === "login" && !i.owner)
+				: undefined;
+			if (!current || current.alias !== editableTotpTarget.alias
+				|| JSON.stringify(current.origins) !== JSON.stringify(editableTotpTarget.origins)
+				|| JSON.stringify(current.fields) !== JSON.stringify(editableTotpTarget.fields)) {
+				return outcome("stale", "Login metadata changed. Nothing saved.");
+			}
+			const saved = await runVaultCtlCall("save", {
+				id: editableTotpTarget.id,
+				alias: editableTotpTarget.alias,
+				kind: "login",
+				origins: editableTotpTarget.origins,
+				fields: { totp },
+			}, opts);
+			if (!saved.ok || saved.data?.id !== editableTotpTarget.id) {
+				return outcome("error", "Save not confirmed. Check the vault before retrying.");
+			}
+			const checked = await verify();
+			return checked.details.status === "ready" ? outcome("saved", `TOTP seed saved. ${checked.text}`, true) : checked;
+		}
+		if (choice === "handoff") return outcome("handoff_required", "Owner requested desktop_task handoff on the same owned tab. Wait for Resume, then verify the page. Do not fill credentials.");
+		if (choice !== "setup") return cancelled();
+		const opened = await runVaultCtlCall("open_setup", {}, opts);
+		if (!opened.ok || opened.data?.status !== "opened" || opened.data.profile !== profile) {
+			return outcome("setup_unavailable", "Could not open private Agent Vault controls. No sign-in attempted.");
+		}
+		if (opts.signal?.aborted) return cancelled();
+		// Poll only non-secret metadata. The watcher cannot open another prompt,
+		// submit a login or choose an account. Always check again after dismissal.
+		const ready = new AbortController();
+		const stop = new AbortController();
+		const signal = opts.signal ? AbortSignal.any([opts.signal, stop.signal]) : stop.signal;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = Date.now() + 5 * 60_000;
+		const watch = async () => {
+			if (signal.aborted) return;
+			const check = await checkLogin({ origin: site, step }, undefined, { ...opts, signal, autoSpawn: false }, undefined, false, true)
+				.catch(() => undefined);
+			if (signal.aborted) return;
+			if (check?.details.status === "ready" || check?.details.status === "ambiguous" || Date.now() >= deadline) ready.abort();
+			else timer = setTimeout(watch, 2000);
+		};
+		timer = setTimeout(watch, 2000);
+		let next: string | null;
+		try {
+			next = await select({
+				title: "Private Agent Vault setup", ready: ready.signal,
+				prompt: `Finish setup for ${site} in Tyler. The ${step} check continues automatically when ready. Esc cancels.`,
+				options: [{ value: "check", label: "Check now" }, { value: "cancel", label: "Cancel sign-in" }],
+			});
+		} finally {
+			stop.abort();
+			clearTimeout(timer);
+		}
+		if (next !== "check" || opts.signal?.aborted) return cancelled();
+		if (Date.now() >= deadline) return outcome("setup_timeout", "Setup check expired. Stop this sign-in.");
+		return verify();
+	};
+	const status = await runVaultCtlRead("status", opts);
+	if (!status.ok || status.data?.profile !== profile || typeof status.data.exists !== "boolean") return outcome("unavailable", "Cannot confirm vault profile.");
+	if (status.data.exists === false) return await setup("setup_required") ?? cancelled();
+	if (!manage && !recheck && status.data.screen_locked === true && status.data.unattended_unlocked === true) {
+		return outcome("unattended", "Unattended vault unlocked; metadata unavailable. Only use a previously authorized sign-in.", true);
+	}
+	if (status.data.locked !== false || status.data.screen_locked !== false) return outcome("locked", "Unlock this Agent Vault in the TUI first.");
+	const inventory = await runVaultCtlRead("list", opts);
+	const items = inventory.data?.items;
+	if (!inventory.ok || !Array.isArray(items)) return outcome("unavailable", "Could not check saved logins.");
+	const atSite = items.filter((i) => i?.kind === "login" && Array.isArray(i.origins) && i.origins.includes(origin));
+	const matches = atSite.filter((i) => recheck ? i.desktop_eligible === true : i.desktop_eligible !== false);
+	const preferences = inventory.data?.desktop_preferences;
+	const supported = preferences && typeof preferences === "object" && !Array.isArray(preferences);
+	const preferred = supported ? (preferences as Record<string, unknown>)[origin] : undefined;
+	let login = preferred !== undefined ? matches.find((i) => i.id === preferred) : matches.length === 1 ? matches[0] : undefined;
+	// Shared vault links are resolved by Tyler only after an explicit choice.
+	const needsChoice = preferred === undefined && (atSite.length > 1 || login?.owner !== undefined);
+	const supportsStep = (fields: unknown): boolean => Array.isArray(fields)
+		&& factors[step as keyof typeof factors].every((field) => fields.includes(field));
+	if (manage || needsChoice || (!login && preferred !== undefined)) {
+		if (!supported || !select) {
+			if (preferred !== undefined) return outcome("stale", "Saved preference unavailable. Have the owner review it in the TUI.");
+			return outcome("ambiguous", "Owner selection requires an interactive TUI and a compatible Tyler build.");
+		}
+		const choices = matches.filter((i) => i.desktop_eligible === true && typeof i.alias === "string" && typeof i.id === "string" && i.id);
+		if (preferred !== undefined && !login && !manage) return outcome("stale", "Saved login unavailable. Review it with choose_login.");
+		if (!choices.length && preferred === undefined) return outcome("missing", "No eligible desktop logins.");
+		const selected = await select({
+			title: "Remember shared desktop account",
+			prompt: `${origin}\nApplies to future sign-ins by ALL standard agents in this profile. Does not switch signed-in sessions.`,
+			options: [
+				{ value: "cancel", label: "Cancel" },
+				...choices.map((i) => ({ value: i.id, label: `${i.id === preferred ? "(current) " : ""}${i.alias}` })),
+				...(manage && preferred !== undefined ? [{ value: "clear", label: "Clear preference; use normal matching" }] : []),
+			],
+		});
+		const clear = manage && preferred !== undefined && selected === "clear";
+		login = choices.find((i) => i.id === selected);
+		if (!selected || selected === "cancel" || (!clear && !login) || opts.signal?.aborted) return outcome("cancelled", "Selection cancelled.");
+		if (!manage && !supportsStep(login?.fields)) {
+			return outcome("missing_factor", "Selected login lacks this factor. Preference unchanged.");
+		}
+		const result = await runVaultCtlCall("desktop_preference", { origin, item: clear ? null : selected }, opts);
+		if (!result.ok) return outcome("error", "Could not confirm the preference. Do not try another account.");
+		if (manage) return outcome("updated", `Desktop preference ${clear ? "cleared" : "saved"}. Existing sessions are unchanged.`, true);
+	}
+	if (login) {
+		const fields = login.fields;
+		if (!supportsStep(fields)) {
+			const editableTotpTarget = step === "totp" && !login.owner && login.desktop_eligible === true
+				&& typeof login.id === "string" && login.id && typeof login.alias === "string" && login.alias
+				&& Array.isArray(login.origins) && login.origins.length > 0 && login.origins.every(exactOrigin)
+				&& Array.isArray(fields) && fields.every((f): f is string => typeof f === "string")
+				? { id: login.id, alias: login.alias, origins: login.origins as string[], fields }
+				: undefined;
+			return await setup("missing_factor", editableTotpTarget) ?? cancelled();
+		}
+		return outcome("ready", `Saved login matches ${origin}. Recheck the same owned tab and origin before requesting ${step}; verify sign-in separately.`, true);
+	}
+	if (atSite.length) return outcome("unavailable", "No eligible saved login. Review this account in Tyler.");
+	const decision = await setup("missing");
+	if (decision || !form) return decision ?? cancelled();
+	const values = await form({
+		title: "Save shared automation login",
+		description: `Only for ${origin}. All standard desktop agents in this profile can use this login. Enter saves; Esc cancels.`,
+		fields: [
+			{ name: "alias", label: "Alias", defaultValue: new URL(origin).host, required: true },
+			{ name: "username", label: "Username", required: true },
+			...loginPasswordFields,
+			{ name: "totp", label: "TOTP seed (optional)", secret: true },
+		],
+	});
+	if (!values || opts.signal?.aborted) return outcome("cancelled", "Setup cancelled.");
+	if (!passwordConfirmed(values)) return outcome("mismatch", "Passwords did not match. Nothing saved.");
+	const fields: Record<string, string> = { username: values.username, password: values.password, mode: "web_app" };
+	if (values.totp) fields.totp = values.totp;
+	const result = await runVaultCtlCall("save", { kind: "login", alias: values.alias, origins: [origin], fields }, opts);
+	if (!result.ok || typeof result.data?.id !== "string" || !result.data.id) return outcome("error", "Save not confirmed. Check the vault before retrying.");
+	const checked = await verify();
+	return checked.details.status === "ready" ? outcome("saved", `Login saved. ${checked.text}`, true) : checked;
+}
+
+// The owner picks a local item. Neither the model nor the website may select
+// it, expand its origin list, change its mode, or supply replacement fields.
+async function updateLogin(ui: DecisionUI, opts: VaultRunnerOptions, reauth?: string): Promise<VaultOutcome> {
+	const { profile } = opts;
+	const result = (status: string, text: string): VaultOutcome => ({ ok: status === "updated", text, details: { status, profile } });
+	const cancel = () => result("cancelled", "Cancelled. No saved login changed.");
+	const auth = reauth === undefined ? {} : { reauth_password: reauth };
+	const list = async () => {
+		const res = reauth === undefined ? await runVaultCtlRead("list", opts) : await runVaultCtlCall("list", auth, opts);
+		if (!res.ok || !Array.isArray(res.data?.items)) return null;
+		return res.data.items.filter((i) => i?.kind === "login" && i.desktop_eligible === true && !i.owner
+			&& typeof i.id === "string" && i.id && typeof i.alias === "string" && i.alias
+			&& Array.isArray(i.fields) && (i.fields.includes("password") || i.fields.includes("username"))
+			&& Array.isArray(i.origins) && i.origins.length && i.origins.every(exactOrigin));
+	};
+	const items = await list();
+	if (!items) return result("error", "Unable to read login metadata.");
+	if (!items.length) return result("empty", "No editable local logins. Review shared or suspended items in Tyler.");
+	const id = await ui.select({
+		title: "Update saved login",
+		prompt: "Only changes the local vault copy, not credentials on the website.",
+		options: [{ value: "", label: "Cancel" }, ...items.map((i) => ({ value: i.id, label: `${i.alias} · ${i.origins.join(", ")}` }))],
+	});
+	const item = items.find((i) => i.id === id);
+	if (!item || opts.signal?.aborted) return cancel();
+	const hasPassword = Array.isArray(item.fields) && item.fields.includes("password");
+	const hasTotp = Array.isArray(item.fields) && item.fields.includes("totp");
+	const targetField = await ui.select({
+		title: "Choose login field to update",
+		prompt: `${item.alias} · ${item.origins.join(", ")}`,
+		options: [
+			{ value: "cancel", label: "Cancel" },
+			...(hasPassword ? [{ value: "password", label: "Replace saved password" }] : []),
+			{ value: "totp", label: hasTotp ? "Replace authenticator (TOTP) seed" : "Add authenticator (TOTP) seed" },
+		],
+	});
+	if ((targetField !== "password" && targetField !== "totp") || opts.signal?.aborted) return cancel();
+	if (targetField === "totp") {
+		const values = await ui.form({
+			title: hasTotp ? "Replace authenticator (TOTP) seed" : "Add authenticator (TOTP) seed",
+			description: `${item.alias} · ${item.origins.join(", ")}\nEnter the Base32 TOTP secret or otpauth:// URI. Existing username, password, and mode stay unchanged.`,
+			fields: [{ name: "totp", label: "TOTP seed", required: true, secret: true }],
+		});
+		const totp = values?.totp?.trim() ?? "";
+		if (!values || !totp || opts.signal?.aborted) return cancel();
+		const approval = await ui.select({
+			title: hasTotp ? "Replace saved TOTP seed?" : "Save authenticator (TOTP) seed?",
+			prompt: `${item.alias} · ${item.origins.join(", ")}\nOnly updates the local vault copy. No website login will run.`,
+			options: [{ value: "cancel", label: "Cancel" }, { value: "replace", label: hasTotp ? "Replace TOTP seed" : "Save TOTP seed" }],
+		});
+		if (approval !== "replace" || opts.signal?.aborted) return cancel();
+		const current = (await list())?.find((i) => i.id === id);
+		if (!current || current.alias !== item.alias || JSON.stringify(current.origins) !== JSON.stringify(item.origins)
+			|| JSON.stringify(current.fields) !== JSON.stringify(item.fields)) return result("stale", "Login metadata changed. Nothing saved.");
+		const saved = await runVaultCtlCall("save", {
+			id, alias: item.alias, kind: "login", origins: item.origins, fields: { totp }, ...auth,
+		}, opts);
+		return saved.ok && saved.data?.id === id
+			? result("updated", `Saved TOTP seed updated in ${profile}. Website sign-in not tested.`)
+			: result("error", "Update not confirmed. Check the vault before retrying.");
+	}
+	const values = await ui.form({
+		title: "Correct saved password",
+		description: `${item.alias} · ${item.origins.join(", ")}\nEnter the current website password twice. Other factors and sign-in mode stay unchanged.`,
+		fields: loginPasswordFields,
+	});
+	if (!values || opts.signal?.aborted) return cancel();
+	if (!passwordConfirmed(values)) return result("mismatch", "Passwords did not match. Nothing saved.");
+	const approval = await ui.select({
+		title: "Replace saved password?",
+		prompt: `${item.alias} · ${item.origins.join(", ")}\nThis may end registered sign-ins. No website login will run.`,
+		options: [{ value: "cancel", label: "Cancel" }, { value: "replace", label: "Replace vault copy" }],
+	});
+	if (approval !== "replace" || opts.signal?.aborted) return cancel();
+	const current = (await list())?.find((i) => i.id === id);
+	if (!current || current.alias !== item.alias || JSON.stringify(current.origins) !== JSON.stringify(item.origins)
+		|| JSON.stringify(current.fields) !== JSON.stringify(item.fields)) return result("stale", "Login metadata changed. Nothing saved.");
+	const saved = await runVaultCtlCall("save", {
+		id, alias: item.alias, kind: "login", origins: item.origins, fields: { password: values.password }, ...auth,
+	}, opts);
+	return saved.ok && saved.data?.id === id
+		? result("updated", `Saved password updated in ${profile}. Website sign-in not tested.`)
+		: result("error", "Update not confirmed. Check the vault before retrying.");
+}
+
+// Never return the form or CLI diagnostics to either harness. A pending save
+// and its authorization are a single Tyler transaction, not save + decide.
+export async function runLoginWorkflow(
+	action: "save_oauth" | "decide_request" | "update_login",
+	defaults: Record<string, unknown>,
+	ui: DecisionUI,
+	opts: VaultRunnerOptions,
+	reauth?: string,
+): Promise<VaultOutcome> {
+	const { profile } = opts;
+	const stop = (status: string, text: string): VaultOutcome => ({ ok: false, text, details: { profile, status } });
+	if (action === "update_login") {
+		if (Object.keys(defaults).length) return stop("invalid_request", "The owner selects the login privately. Do not supply defaults.");
+		return updateLogin(ui, opts, reauth);
+	}
+	const cancelled = () => stop("cancelled", "Cancelled. No decision submitted.");
+	const auth = reauth === undefined ? {} : { reauth_password: reauth };
+	let target: { id: string; origin: string; context: string; oauth: boolean } | undefined;
+	if (action === "decide_request") {
+		const id = defaults.request_id;
+		if (Object.keys(defaults).some((key) => key !== "request_id") || (id !== undefined && (typeof id !== "string" || !id.trim()))) {
+			return stop("invalid_request", "Only a non-empty request_id may be supplied for a decision.");
+		}
+		const result = reauth === undefined ? await runVaultCtlRead("requests", opts) : await runVaultCtlCall("requests", auth, opts);
+		const queue = result.data?.requests;
+		if (!result.ok || !Array.isArray(queue)) return stop("error", "Could not read pending requests.");
+		const pending = queue.filter((r) => r && !r.decided);
+		if (typeof id === "string" && pending.filter((r) => r.id === id).length !== 1) {
+			return stop("stale", "That request is no longer pending. Check the original request status.");
+		}
+		if (!pending.length) return { ok: true, text: `No pending Agent Vault requests in ${profile}.`, details: { status: "empty", profile } };
+		const selected = await chooseVaultDecision(pending, ui.select, id);
+		if (!selected || opts.signal?.aborted) return cancelled();
+		const { decision } = selected;
+		if (decision !== "add_login" && decision !== "add_oauth") {
+			const result = await runVaultCtlCall("decide", { ...selected, ...auth }, opts);
+			if (!result.ok) return stop("error", "Decision not confirmed. Check the original request status.");
+			return { ok: true, text: `Recorded decision "${decision}" for ${profile}.`, details: { status: "decided", profile, decision } };
+		}
+		const request = pending.find((r) => r.id === selected.id);
+		target = {
+			id: selected.id, origin: request.origin, oauth: decision === "add_oauth",
+			context: `${request.name ?? request.agent} · login · ${request.origin}${request.resource ?? ""}`,
+		};
+	}
+	const oauth = target?.oauth ?? true;
+	const form = await ui.form({
+		title: oauth ? "Save OAuth sign-in" : "Save password login",
+		description: target?.context ?? "Use the application origin, not a provider authorization URL. Sign in only in Tyler.",
+		fields: [
+			{ name: "alias", label: "Alias", required: true },
+			...(target ? [] : [{ name: "origin", label: "Application HTTPS origin", required: true }]),
+			{ name: "username", label: oauth ? "Expected account email or ID" : "Username", required: true },
+			...(oauth ? [
+				{ name: "providers", label: "Provider HTTPS origins (comma-separated)" },
+				{ name: "identity_path", label: "Account path", defaultValue: "/api/users/me", required: true },
+				{ name: "identity_field", label: "Account field", defaultValue: "email", required: true },
+			] : [
+				...loginPasswordFields,
+				{ name: "totp", label: "TOTP seed (optional)", secret: true },
+			]),
+		],
+	});
+	if (!form || opts.signal?.aborted) return cancelled();
+	const providers = oauth && form.providers?.trim() ? form.providers.split(",").map((s) => s.trim()) : [];
+	const origins = [target?.origin ?? form.origin?.trim(), ...providers];
+	if (!origins.every(exactOrigin) || new Set(origins).size !== origins.length) {
+		return stop("invalid_origin", "Use distinct HTTPS origins without paths, queries, or trailing slashes.");
+	}
+	const fields: Record<string, string> = { username: form.username.trim() };
+	if (oauth) {
+		fields.identity_path = form.identity_path.trim();
+		fields.identity_field = form.identity_field.trim();
+	} else {
+		if (!passwordConfirmed(form)) return stop("mismatch", "Passwords did not match. Nothing saved.");
+		fields.password = form.password;
+		if (form.totp) fields.totp = form.totp;
+	}
+	const payload: Record<string, unknown> = { kind: oauth ? "oauth" : "login", alias: form.alias.trim(), origins, fields, ...auth };
+	let decision: string | null = null;
+	if (target) {
+		decision = await ui.select({
+			title: "Confirm save and permission",
+			prompt: `${target.context}\nAccount: ${payload.alias}${providers.length ? `\nProviders: ${providers.join(", ")}` : ""}`,
+			options: [
+				{ value: "cancel", label: "Cancel" },
+				{ value: "once", label: "Save and allow once" },
+				...(oauth ? [{ value: "always", label: "Save and always allow this agent until revoked" }] : []),
+			],
+		});
+		if (decision !== "once" && !(oauth && decision === "always")) return cancelled();
+		payload[decision === "once" ? "allow_once" : "allow_always"] = target.id;
+	}
+	if (opts.signal?.aborted) return cancelled();
+	const saved = await runVaultCtlCall("save", payload, opts);
+	if (!saved.ok || typeof saved.data?.id !== "string" || !saved.data.id) return stop("error", "Save not confirmed. Check vault state before retrying.");
+	return target
+		? { ok: true, text: `Saved and allowed (${decision}). Poll the original request; sign-in is not yet verified.`, details: { status: "decided", profile, decision } }
+		: { ok: true, text: `Saved OAuth sign-in in ${profile}. No permission granted.`, details: { status: "saved", profile } };
 }
 
 interface ExecResult {
@@ -233,6 +718,10 @@ function execCommand(
 	} = {},
 ): Promise<ExecResult> {
 	return new Promise((resolvePromise, rejectPromise) => {
+		if (opts.signal?.aborted) {
+			rejectPromise(new Error(`Command ${bin} aborted`));
+			return;
+		}
 		const child = spawn(bin, args, {
 			stdio: ["pipe", "pipe", "pipe"],
 			env: opts.env ?? process.env,
@@ -272,6 +761,14 @@ function execCommand(
 		child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
 		child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
 
+		child.stdin.on("error", () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", onAbort);
+			child.kill("SIGTERM");
+			rejectPromise(new Error("Vault command input failed."));
+		});
 		child.on("error", (err) => {
 			if (settled) return;
 			settled = true;
@@ -356,10 +853,63 @@ export async function runVaultCtlCall<T = Record<string, unknown>>(
 			signal: opts.signal,
 			timeoutMs: opts.timeoutMs,
 		});
+		if (res.code !== 0) {
+			// Do not relay CLI diagnostics from a secret-bearing call. Only the
+			// pinned CLI's authentication error should open another prompt.
+			if (op === "unlock" && res.code === 1 && res.stderr.trim() === "tyler-vault-ctl: Unlock failed or vault data is damaged") {
+				return { ok: false, unlockRejected: true, error: "Unlock failed. Check your master password. The vault data may also be damaged." };
+			}
+			return { ok: false, error: `Vault operation ${op} failed.` };
+		}
 		return parseJsonResult<T>(res, `tyler-vault-ctl call ${op}`);
 	} finally {
 		payloadBuf.fill(0);
 	}
+}
+
+export async function unlockVault(
+	opts: VaultRunnerOptions,
+	reason: string,
+	prompt: (spec: { title: string; profile: VaultProfile; label: string; reason: string }) => Promise<Buffer | null>,
+): Promise<VaultOutcome> {
+	const { profile, signal } = opts;
+	const fail = (text: string, status = "error"): VaultOutcome => ({ ok: false, text, details: { status, profile } });
+	const cancelled = () => fail("Unlock cancelled.", "cancelled");
+	const limit = 3;
+	let message = reason;
+	for (let attempt = 1; attempt <= limit; attempt++) {
+		if (signal?.aborted) return cancelled();
+		const secret = await prompt({
+			title: attempt === 1 ? "Unlock Agent Vault" : `Unlock failed · attempt ${attempt}/${limit}`,
+			profile, label: "Master password", reason: message,
+		});
+		if (!secret) return cancelled();
+		try {
+			if (signal?.aborted) return cancelled();
+			const call = runVaultCtlCall("unlock", { password: secret.toString("utf8") }, opts);
+			secret.fill(0);
+			const res = await call;
+			if (signal?.aborted) return cancelled();
+			if (res.unlockRejected) {
+				message = `${res.error} Try again or press Esc to cancel.`;
+				if (attempt === limit) return fail(`${res.error} Stopped after ${limit} attempts.`, "unlock_failed");
+				continue;
+			}
+			if (!res.ok) return fail(`Could not unlock ${profile}. Check Tyler and the vault status before retrying.`);
+			const status = await runVaultCtlRead("status", opts);
+			const state = status.data;
+			if (!status.ok || state?.profile !== profile || state.exists !== true
+				|| !(state.locked === false || (state.mode === "unattended" && state.unattended_unlocked === true))) {
+				return fail(`Could not verify that ${profile} is unlocked. Check the vault status.`);
+			}
+			return { ok: true, text: formatVaultSummary(state, profile), details: { status: "unlocked", profile } };
+		} catch {
+			return signal?.aborted ? cancelled() : fail(`Unlock could not be confirmed for ${profile}. Check Tyler and the vault status.`);
+		} finally {
+			secret.fill(0);
+		}
+	}
+	return fail("Unlock failed.");
 }
 
 export async function runVaultCtlPrompt<T = Record<string, unknown>>(

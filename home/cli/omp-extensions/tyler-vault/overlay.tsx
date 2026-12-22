@@ -94,11 +94,12 @@ export function createVaultConfirmOverlayView(
 }
 
 export function createVaultSelectOverlayView(
-	spec: { title: string; profile: string; prompt?: string; options: VaultSelectOption[] },
+	spec: { title: string; profile: string; prompt?: string; options: VaultSelectOption[]; ready?: AbortSignal },
 	done: (value: string | null) => void,
 ) {
 	const selected = signal(0);
-	const ctrl = createSelectController(spec.options, (i) => selected.set(i), done);
+	const ctrl = createSelectController(spec.options, (i) => selected.set(i), done, spec.ready);
+	onCleanup(ctrl.dispose);
 	return (
 		<col onKey={ctrl.handleKey}>
 			<card tone="accent" head={[{ t: spec.title.toUpperCase(), s: "accent strong" }, { t: ` · ${spec.profile}`, s: "dim" }]}>

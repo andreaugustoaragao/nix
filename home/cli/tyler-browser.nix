@@ -17,7 +17,10 @@
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   enablePairing = isLinux && useTyler;
-  tylerPkg = if isLinux then inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler else null;
+  tylerPkg = import ../../pkgs/tyler-automation.nix {
+    inherit inputs;
+    inherit (pkgs.stdenv.hostPlatform) system;
+  };
 
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
   # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450
@@ -153,7 +156,7 @@ let
         chmod -R u+w "$out"
         cp ${./tyler-vault-ext/vault-core.ts} "$out/vault-core.ts"
         chmod u+w "$out/vault-core.ts"
-        substituteInPlace "$out/index.ts" \
+        substituteInPlace "$out/index.ts" "$out/overlay.ts" \
           --replace-fail "../../tyler-vault-ext/vault-core.ts" "./vault-core.ts"
         substituteInPlace "$out/vault-core.ts" \
           --replace-fail "__TYLER_VAULT_CTL_BIN__" "${tylerPkg}/bin/tyler-vault-ctl"
@@ -168,7 +171,7 @@ let
         chmod -R u+w "$out"
         cp ${./tyler-vault-ext/vault-core.ts} "$out/vault-core.ts"
         chmod u+w "$out/vault-core.ts"
-        substituteInPlace "$out/index.ts" \
+        substituteInPlace "$out/index.ts" "$out/controller.ts" \
           --replace-fail "../../tyler-vault-ext/vault-core.ts" "./vault-core.ts"
         substituteInPlace "$out/vault-core.ts" \
           --replace-fail "__TYLER_VAULT_CTL_BIN__" "${tylerPkg}/bin/tyler-vault-ctl"

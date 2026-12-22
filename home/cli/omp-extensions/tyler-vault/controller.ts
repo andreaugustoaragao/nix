@@ -4,6 +4,8 @@
  * verifies masking, zeroization, validation, and key handling directly.
  */
 
+import { appendVaultText } from "../../tyler-vault-ext/vault-core.ts";
+
 export interface SimpleKeyEvent {
 	id: string;
 	kind?: string;
@@ -20,12 +22,14 @@ export function createMaskedController(
 	done: (secret: Buffer | null) => void,
 ) {
 	const chars: string[] = [];
+	let invalidInput = false;
 	let errorMsg: string | undefined;
 	let settled = false;
 
 	const clearSecret = () => {
 		chars.fill("");
 		chars.length = 0;
+		invalidInput = false;
 		onChange(0, errorMsg);
 	};
 
@@ -37,13 +41,9 @@ export function createMaskedController(
 	};
 
 	const appendText = (text: string) => {
-		const cleaned = text.replace(/[\r\n\x00]/g, "");
-		for (const ch of cleaned) {
-			const cp = ch.codePointAt(0) ?? 0;
-			if (cp < 0x20 || cp === 0x7f) continue;
-			if (chars.length < 4096) chars.push(ch);
-		}
-		errorMsg = undefined;
+		if (invalidInput) return;
+		errorMsg = appendVaultText(chars, text);
+		invalidInput = Boolean(errorMsg);
 		onChange(chars.length, errorMsg);
 	};
 
@@ -63,6 +63,7 @@ export function createMaskedController(
 				return true;
 			}
 			if (key.id === "enter" || key.id === "return") {
+				if (invalidInput) return true;
 				if (chars.length === 0) {
 					errorMsg = `Enter ${label.toLowerCase()}, or press Esc to cancel.`;
 					onChange(0, errorMsg);
@@ -109,10 +110,12 @@ export function createFormController(
 ) {
 	const buffers = fields.map((f) => (f.defaultValue ? [...f.defaultValue] : []));
 	let activeIdx = 0;
+	const invalid = new Map<number, string>();
 	let errorMsg: string | undefined;
 	let settled = false;
 
 	const clearAll = () => {
+		invalid.clear();
 		for (const buf of buffers) {
 			buf.fill("");
 			buf.length = 0;
@@ -129,12 +132,8 @@ export function createFormController(
 	const appendText = (text: string) => {
 		const buf = buffers[activeIdx];
 		if (!buf) return;
-		for (const ch of text.replace(/[\r\n\x00]/g, "")) {
-			const cp = ch.codePointAt(0) ?? 0;
-			if (cp < 0x20 || cp === 0x7f) continue;
-			if (buf.length < 4096) buf.push(ch);
-		}
-		errorMsg = undefined;
+		errorMsg = invalid.get(activeIdx) ?? appendVaultText(buf, text);
+		if (errorMsg) invalid.set(activeIdx, errorMsg);
 		onChange();
 	};
 
@@ -144,7 +143,7 @@ export function createFormController(
 		displayValue: (i: number) => {
 			const f = fields[i];
 			const buf = buffers[i] ?? [];
-			return f?.secret ? "•".repeat(Math.min(buf.length, 32)) : buf.join("");
+			return f?.secret && buf.length ? `(${buf.length}) ${"•".repeat(Math.min(buf.length, 24))}` : buf.join("");
 		},
 		clearAll,
 		handlePaste(paste: SimplePasteEvent): boolean {
@@ -171,9 +170,9 @@ export function createFormController(
 			if (key.id === "enter" || key.id === "return") {
 				for (let i = 0; i < fields.length; i++) {
 					const f = fields[i]!;
-					if (f.required && buffers[i]!.length === 0) {
+					if (invalid.has(i) || (f.required && buffers[i]!.length === 0)) {
 						activeIdx = i;
-						errorMsg = `${f.label} is required.`;
+						errorMsg = invalid.get(i) ?? `${f.label} is required.`;
 						onChange();
 						return true;
 					}
@@ -181,6 +180,15 @@ export function createFormController(
 				const out: Record<string, string> = {};
 				for (let i = 0; i < fields.length; i++) {
 					out[fields[i]!.name] = buffers[i]!.join("");
+				}
+				const confirm = fields.findIndex((f) => f.name === "confirm_password");
+				if (confirm >= 0 && out.password !== out.confirm_password) {
+					activeIdx = confirm;
+					buffers[confirm]!.fill("");
+					buffers[confirm]!.length = 0;
+					errorMsg = "Passwords differ. Confirm again or Shift+Tab to edit.";
+					onChange();
+					return true;
 				}
 				finish(out);
 				return true;
@@ -197,6 +205,7 @@ export function createFormController(
 				return true;
 			}
 			if (key.id === "ctrl+u") {
+				invalid.delete(activeIdx);
 				buf.fill("");
 				buf.length = 0;
 				errorMsg = undefined;
@@ -215,15 +224,24 @@ export function createSelectController<T extends { value: string }>(
 	options: T[],
 	onChange: (idx: number) => void,
 	done: (value: string | null) => void,
+	ready?: AbortSignal,
 ) {
 	let idx = 0;
 	let settled = false;
+	const dispose = () => {
+		settled = true;
+		ready?.removeEventListener("abort", onReady);
+	};
 	const finish = (value: string | null) => {
 		if (settled) return;
-		settled = true;
+		dispose();
 		done(value);
 	};
+	const onReady = () => finish("check");
+	ready?.addEventListener("abort", onReady, { once: true });
+	if (ready?.aborted) queueMicrotask(onReady);
 	return {
+		dispose,
 		index: () => idx,
 		handleKey(key: SimpleKeyEvent): boolean {
 			if (settled || key.kind === "release") return true;

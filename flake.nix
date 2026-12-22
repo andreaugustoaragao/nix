@@ -2044,6 +2044,22 @@
                 grep -Fq "window.__tylerGChatPreviewHooked = \"$version\";" ${configuredScript}
                 touch "$out"
               '';
+          tyler-desktop-login =
+            pkgs.runCommand "check-tyler-desktop-login"
+              {
+                nativeBuildInputs = [
+                  (import ./pkgs/tyler-automation.nix { inherit inputs system; })
+                  pkgs.dbus
+                  pkgs.go
+                ];
+                # CEF needs fonts even on the isolated, headless loopback fixture.
+                FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+              }
+              ''
+                export HOME="$TMPDIR" GOCACHE="$TMPDIR/go-cache" GOPROXY=off CGO_ENABLED=0
+                go test -count=1 -v ${./home/cli/tyler-vault-ext/desktop_test.go}
+                touch "$out"
+              '';
           tyler-config =
             let
               hostHome =

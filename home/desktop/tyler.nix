@@ -393,7 +393,10 @@ in
 
   config = lib.mkIf useTyler (
     let
-      tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
+      tylerPkg = import ../../pkgs/tyler-automation.nix {
+        inherit inputs;
+        inherit (pkgs.stdenv.hostPlatform) system;
+      };
       tylerUserscripts = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.userscripts;
       tomlFormat = pkgs.formats.toml { };
       cleanAgentProviders = lib.mapAttrs (
@@ -483,6 +486,12 @@ in
         };
 
         profiles = lib.genAttrs [ "automation-work" "automation-personal" ] (_: {
+          # Clear the inherited Bitwarden configuration. A missing or locked
+          # Agent Vault item must not open the everyday Vault for promotion.
+          vault = {
+            server_url = "";
+            email = "";
+          };
           agent = {
             mcp_enabled = true;
             trust_level = "autonomous";

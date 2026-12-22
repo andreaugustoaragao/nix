@@ -8,13 +8,71 @@ import {
 	chooseVaultDecision,
 	formatVaultSummary,
 	isSecretKey,
+	prepareLogin,
+	runLoginWorkflow,
 	redactSecrets,
 	resolveProfile,
 	runVaultCtlCall,
 	runVaultCtlPrompt,
 	runVaultCtlRead,
 	runVaultPair,
+	unlockVault,
 } from "./vault-core.ts";
+
+test("unlock reprompts only after authentication failure, wipes each entry and verifies the profile", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-unlock-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATE" ;;
+  *' call unlock')
+    input=$(cat)
+    case "$input" in
+      *synthetic-correct*) echo '{}' ;;
+      *synthetic-other*) echo 'synthetic-other' >&2; exit 1 ;;
+      *) echo 'tyler-vault-ctl: Unlock failed or vault data is damaged' >&2; exit 1 ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+	const profile = "automation-work";
+	const state = { profile, exists: true, locked: false, mode: "manual" };
+	const env = { ...process.env, STATE: JSON.stringify(state) };
+	const run = async (...entries: (string | null)[]) => {
+		const buffers: Buffer[] = [];
+		let count = 0;
+		const result = await unlockVault({ profile, vaultCtlBin: ctl, env }, "Test unlock", async (spec) => {
+			assert.equal(spec.profile, profile);
+			assert.ok(entries.length, "unexpected extra prompt");
+			assert.doesNotMatch(JSON.stringify(spec), /synthetic-/);
+			if (++count > 1) {
+				assert.match(spec.title, new RegExp(`Unlock failed .*${count}/3`));
+				assert.match(spec.reason, /master password.*Esc/);
+				assert.ok(buffers.every((b) => b.every((v) => v === 0)));
+			}
+			const value = entries.shift();
+			if (!value) return null;
+			const buf = Buffer.from(`synthetic-${value}`);
+			buffers.push(buf);
+			return buf;
+		});
+		assert.equal(entries.length, 0);
+		assert.ok(buffers.every((b) => b.every((v) => v === 0)));
+		assert.doesNotMatch(JSON.stringify(result), /synthetic-/);
+		return result.details.status;
+	};
+	assert.equal(await run("mistype", "correct"), "unlocked");
+	assert.equal(await run("mistype", null), "cancelled");
+	assert.equal(await run("mistype", "mistype", "mistype"), "unlock_failed");
+	assert.equal(await run("other"), "error");
+	env.STATE = JSON.stringify({ ...state, locked: true });
+	assert.equal(await run("correct"), "error");
+	env.STATE = JSON.stringify({ ...state, profile: "automation-personal" });
+	assert.equal(await run("correct"), "error");
+	env.STATE = JSON.stringify({ ...state, locked: true, screen_locked: true, mode: "unattended", unattended_unlocked: true });
+	assert.equal(await run("correct"), "unlocked");
+});
 
 test("resolveProfile maps explicit aliases and infers from project directories", () => {
 	const home = process.env.HOME || "/home/test";
@@ -90,6 +148,330 @@ test("decision allows only offered accounts, preserves deny and cancellation, an
 	for (const bad of [undefined, [], [null, { id: "a", alias: "alpha" }]]) {
 		assert.equal(await choose(bad, "req", "once"), null);
 		assert.deepEqual(await choose(bad, "req", "deny"), { id: "req", decision: "deny" });
+	}
+});
+
+test("shared login checks use exact origins, typed factors and no account disclosure", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-prepare-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATUS" ;;
+  *' list') echo "$ITEMS" ;;
+  *' call save') cat > "${dir}/save"; echo '{"id":"saved-id"}' ;;
+  *' call desktop_preference') cat > "${dir}/preference"; echo '{}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const profile = "automation-work";
+	const origin = "https://login.example.test";
+	const item = { alias: "private-alias", kind: "login", fields: ["username", "password", "totp"], origins: [origin] };
+	const status = { profile, exists: true, locked: false, screen_locked: false };
+	const env = { ...process.env, STATUS: JSON.stringify(status), ITEMS: JSON.stringify({ items: [item] }) };
+	const opts = { profile, vaultCtlBin: ctl, env } as const;
+	const check = async (step: string, expected: string) => {
+		const res = await prepareLogin({ origin, step }, undefined, opts);
+		assert.equal(res.details.status, expected);
+		assert.doesNotMatch(JSON.stringify(res), /private-alias|saved-id|synthetic/);
+	};
+	for (const step of ["login", "password_step", "totp"]) await check(step, "ready");
+	await check("passkey", "missing_factor");
+	await check("constructor", "invalid_request");
+	for (const bad of ["http://login.example.test", `${origin}/path`, `${origin}?q=x`, "https://x@login.example.test"]) {
+		assert.equal((await prepareLogin({ origin: bad }, undefined, opts)).details.status, "invalid_request");
+	}
+	env.ITEMS = JSON.stringify({ items: [item, item] });
+	await check("login", "ambiguous");
+	const candidates = [
+		{ ...item, id: "one", desktop_eligible: true },
+		{ ...item, id: "two", alias: "other-account", desktop_eligible: true, fields: ["username", "password"] },
+		{ ...item, id: "unavailable", desktop_eligible: false },
+	];
+	env.ITEMS = JSON.stringify({ items: candidates, desktop_preferences: {} });
+	const pick = (choice: string | null) => prepareLogin({ origin }, undefined, opts, async (spec) => {
+		assert.ok(spec.prompt?.includes(origin));
+		assert.deepEqual(spec.options.map((option) => option.value), ["cancel", "one", "two"]);
+		return choice;
+	});
+	assert.equal((await pick(null)).details.status, "cancelled");
+	assert.equal((await pick("unavailable")).ok, false);
+	assert.equal((await prepareLogin({ origin, step: "totp" }, undefined, opts, async () => "two")).details.status, "missing_factor");
+	assert.equal((await prepareLogin({ origin, item: "one" }, undefined, opts)).ok, false);
+	assert.throws(() => readFileSync(join(dir, "preference")), /ENOENT/);
+	const selected = await pick("one");
+	assert.equal(selected.details.status, "ready");
+	assert.doesNotMatch(JSON.stringify(selected), /private-alias|other-account|"one"/);
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "preference"), "utf8")), { origin, item: "one" });
+	env.ITEMS = JSON.stringify({ items: candidates, desktop_preferences: { [origin]: "two" } });
+	await check("login", "ready");
+	await check("totp", "missing_factor");
+	env.ITEMS = JSON.stringify({ items: [candidates[0]], desktop_preferences: { [origin]: "gone" } });
+	await check("login", "stale");
+	const clear = await prepareLogin({}, async () => ({ origin }), opts, async (spec) => {
+		assert.equal(spec.options.at(-1)?.value, "clear");
+		return "clear";
+	}, true);
+	assert.equal(clear.details.status, "updated");
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "preference"), "utf8")), { origin, item: null });
+	env.ITEMS = JSON.stringify({ items: [{ ...candidates[0], owner: "automation-personal" }], desktop_preferences: {} });
+	await check("login", "ambiguous");
+	assert.equal((await prepareLogin({ origin }, undefined, opts, async () => "one", true)).details.status, "updated");
+	assert.deepEqual(JSON.parse(readFileSync(join(dir, "preference"), "utf8")), { origin, item: "one" });
+	env.ITEMS = JSON.stringify({ items: [candidates[2]], desktop_preferences: {} });
+	await check("login", "unavailable");
+	env.ITEMS = JSON.stringify({ items: [item, { ...item, kind: "passkey" }] });
+	await check("passkey", "missing_factor");
+	env.ITEMS = JSON.stringify({ items: [{ ...item, fields: ["passkey_rp_id", "passkey_credential_id", "passkey_private_key", "passkey_user_handle"] }] });
+	await check("passkey", "ready");
+	env.STATUS = JSON.stringify({ ...status, locked: true });
+	await check("login", "locked");
+	env.STATUS = JSON.stringify({ ...status, profile: "automation-personal" });
+	await check("login", "unavailable");
+	env.STATUS = JSON.stringify(status);
+	env.ITEMS = JSON.stringify({ items: [{ ...item, origins: [origin + ".invalid"] }] });
+	await check("login", "missing");
+	assert.equal((await prepareLogin({ origin }, async () => null, opts, async () => "manual")).details.status, "cancelled");
+	assert.throws(() => readFileSync(join(dir, "save")), /ENOENT/);
+	const res = await prepareLogin({ origin }, async (spec) => {
+		assert.ok(spec.description.includes(origin));
+		assert.deepEqual(spec.fields.filter((f) => f.secret).map((f) => f.name), ["password", "confirm_password", "totp"]);
+		env.ITEMS = JSON.stringify({ items: [{ ...item, id: "saved-id", desktop_eligible: true }] });
+		return { alias: "private-alias", username: "synthetic", password: "synthetic-password", confirm_password: "synthetic-password", totp: "synthetic-seed", origin: "https://other.example" };
+	}, opts, async () => "manual");
+	assert.equal(res.details.status, "saved");
+	assert.doesNotMatch(JSON.stringify(res), /private-alias|saved-id|synthetic/);
+	const payload = JSON.parse(readFileSync(join(dir, "save"), "utf8"));
+	assert.deepEqual(payload.origins, [origin]);
+	assert.equal(payload.fields.mode, "web_app");
+	assert.equal(payload.fields.totp, "synthetic-seed");
+});
+
+test("owner setup opens only the current Agent Vault and checks the requested origin and factor before continuing", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-setup-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "opened");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATE" ;;
+  *' list') echo "$ITEMS" ;;
+  '--profile automation-personal --auto-spawn call open_setup') cat >> "${log}"; echo "$OPEN" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const profile = "automation-personal";
+	const origin = "https://site.example.test";
+	const status = { profile, exists: true, locked: false, screen_locked: false };
+	const env = { ...process.env, STATE: JSON.stringify(status), ITEMS: '{"items":[]}', OPEN: JSON.stringify({ profile, status: "opened" }) };
+	const opts = { profile, vaultCtlBin: ctl, env } as const;
+	const item = { kind: "login", alias: "private-alias", desktop_eligible: true, fields: ["username", "password"], origins: [origin] };
+	const run = async (choice: string | null, after?: () => void, step = "login") => {
+		let prompts = 0;
+		const result = await prepareLogin({ origin, step }, async () => assert.fail("unexpected manual form"), opts, async (spec) => {
+			assert.ok(spec.prompt?.includes(origin));
+			assert.ok(++prompts <= 2, "setup must not loop");
+			if (prompts === 1) {
+				assert.equal(spec.options.some((o) => o.value === "manual"), step === "login");
+				return choice;
+			}
+			after?.();
+			return after ? "check" : null;
+		});
+		assert.doesNotMatch(JSON.stringify(result), /private-alias/);
+		return result;
+	};
+	assert.equal((await run(null)).details.status, "cancelled");
+	assert.equal((await run("handoff")).details.status, "handoff_required");
+	assert.equal((await run("manual", undefined, "passkey")).ok, false);
+	assert.throws(() => readFileSync(log), /ENOENT/);
+	assert.equal((await run("setup")).details.status, "cancelled");
+	assert.equal(readFileSync(log, "utf8"), "{}");
+	const automatic = await prepareLogin({ origin }, undefined, opts, async (spec) => {
+		if (!spec.ready) return "setup";
+		env.ITEMS = JSON.stringify({ items: [item] });
+		return new Promise<string>((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error("metadata watch did not complete")), 8000);
+			spec.ready!.addEventListener("abort", () => { clearTimeout(timer); resolve("check"); }, { once: true });
+		});
+	});
+	assert.equal(automatic.details.status, "ready");
+	assert.doesNotMatch(JSON.stringify(automatic), /private-alias/);
+	env.ITEMS = '{"items":[]}';
+	assert.equal((await run("setup", () => { env.ITEMS = JSON.stringify({ items: [{ ...item, origins: [origin + ".other"] }] }); })).ok, false);
+	assert.equal((await run("setup", () => { env.ITEMS = JSON.stringify({ items: [item] }); }, "totp")).details.status, "missing_factor");
+	assert.equal((await run("setup", () => { env.ITEMS = JSON.stringify({ items: [{ ...item, fields: [...item.fields, "totp"] }] }); }, "totp")).details.status, "ready");
+	env.ITEMS = '{"items":[]}';
+	assert.equal((await run("setup", () => { env.STATE = JSON.stringify({ ...status, locked: true }); })).details.status, "locked");
+	env.STATE = JSON.stringify(status);
+	env.OPEN = JSON.stringify({ profile: "automation-work", status: "opened" });
+	assert.equal((await run("setup")).details.status, "setup_unavailable");
+});
+
+test("correcting a saved password requires owner selection and confirmation and writes only the password", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-correction-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "save");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' list') echo "$ITEMS" ;;
+  *' call save') cat > "${log}"; echo '{"id":"chosen"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const item = { id: "chosen", kind: "login", alias: "private", desktop_eligible: true,
+		origins: ["https://login.example.test"], fields: ["username", "password", "mode", "totp"] };
+	const env = { ...process.env, ITEMS: JSON.stringify({ items: [item, { ...item, id: "blocked", desktop_eligible: false }] }) };
+	const opts = { profile: "automation-work", vaultCtlBin: ctl, env } as const;
+	const password = "  XYZ$&+'🦋!  ";
+	const run = (confirm: string, approval: string, defaults = {}) => runLoginWorkflow("update_login", defaults, {
+		select: async (spec) => {
+			assert.ok(spec.options.every((o) => o.value !== "blocked"));
+			if (spec.title === "Update saved login") return "chosen";
+			if (spec.title === "Choose login field to update") return "password";
+			return approval;
+		},
+		form: async (spec) => {
+			assert.ok(spec.fields.every((f) => f.required && f.secret && !f.defaultValue));
+			return { password, confirm_password: confirm };
+		},
+	}, opts);
+	assert.equal((await run(password, "replace", { id: "chosen" })).details.status, "invalid_request");
+	assert.equal((await run(password.trim(), "replace")).details.status, "mismatch");
+	assert.equal((await run(password, "cancel")).details.status, "cancelled");
+	assert.throws(() => readFileSync(log), /ENOENT/);
+	const res = await run(password, "replace");
+	assert.equal(res.details.status, "updated");
+	assert.doesNotMatch(JSON.stringify(res), /private|XYZ|chosen/);
+	assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
+		kind: "login", id: item.id, alias: item.alias, origins: item.origins, fields: { password },
+	});
+	const totpSeed = "JBSWY3DPEHPK3PXP";
+	const totpRes = await runLoginWorkflow("update_login", {}, {
+		select: async (spec) => {
+			if (spec.title === "Update saved login") return "chosen";
+			if (spec.title === "Choose login field to update") return "totp";
+			return "replace";
+		},
+		form: async (spec) => {
+			assert.deepEqual(spec.fields.map((f) => [f.name, f.required, f.secret]), [["totp", true, true]]);
+			return { totp: `  ${totpSeed}  ` };
+		},
+	}, opts);
+	assert.equal(totpRes.details.status, "updated");
+	assert.doesNotMatch(JSON.stringify(totpRes), /JBSWY3DPEHPK3PXP|private|chosen/);
+	assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
+		kind: "login", id: item.id, alias: item.alias, origins: item.origins, fields: { totp: totpSeed },
+	});
+});
+
+test("prepare_login missing TOTP factor offers masked TOTP entry only for a local matched login", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-missing-totp-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "save");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATE" ;;
+  *' list') echo "$ITEMS" ;;
+  *' call save') cat > "${log}"; echo '{"id":"local-1"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const origin = "https://accounts.example.test";
+	const status = { profile: "automation-work", exists: true, locked: false, screen_locked: false };
+	const baseItem = { id: "local-1", kind: "login", alias: "work-login", desktop_eligible: true,
+		origins: [origin], fields: ["username", "password", "mode"] };
+	const env = { ...process.env, STATE: JSON.stringify(status), ITEMS: JSON.stringify({ items: [baseItem], desktop_preferences: {} }) };
+	const opts = { profile: "automation-work", vaultCtlBin: ctl, env } as const;
+	const totpSeed = "JBSWY3DPEHPK3PXP";
+	const saved = await prepareLogin({ origin, step: "totp" }, async (spec) => {
+		assert.deepEqual(spec.fields.map((f) => [f.name, f.required, f.secret]), [["totp", true, true]]);
+		env.ITEMS = JSON.stringify({ items: [{ ...baseItem, fields: [...baseItem.fields, "totp"] }], desktop_preferences: {} });
+		return { totp: totpSeed };
+	}, opts, async (spec) => {
+		assert.ok(spec.options.some((o) => o.value === "add_totp"));
+		return "add_totp";
+	});
+	assert.equal(saved.details.status, "stale");
+	assert.throws(() => readFileSync(log), /ENOENT/);
+	env.ITEMS = JSON.stringify({ items: [baseItem], desktop_preferences: {} });
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATE" ;;
+  *' list') if [ -f "${log}" ]; then echo "$ITEMS_AFTER"; else echo "$ITEMS"; fi ;;
+  *' call save') cat > "${log}"; echo '{"id":"local-1"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const env2 = {
+		...env,
+		ITEMS_AFTER: JSON.stringify({ items: [{ ...baseItem, fields: [...baseItem.fields, "totp"] }], desktop_preferences: {} }),
+	};
+	const okRes = await prepareLogin({ origin, step: "totp" }, async () => ({ totp: ` ${totpSeed} ` }), { ...opts, env: env2 }, async (spec) => {
+		assert.ok(spec.options.some((o) => o.value === "add_totp"));
+		return "add_totp";
+	});
+	assert.equal(okRes.details.status, "saved");
+	assert.equal(okRes.ok, true);
+	assert.doesNotMatch(JSON.stringify(okRes), /JBSWY3DPEHPK3PXP|work-login|local-1/);
+	assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
+		id: "local-1", alias: "work-login", kind: "login", origins: [origin], fields: { totp: totpSeed },
+	});
+	// Shared items (with owner set) must not offer masked TOTP mutation.
+	rmSync(log, { force: true });
+	const sharedEnv = {
+		...process.env,
+		STATE: JSON.stringify(status),
+		ITEMS: JSON.stringify({ items: [{ ...baseItem, owner: "automation-personal" }], desktop_preferences: { [origin]: "local-1" } }),
+	};
+	const sharedRes = await prepareLogin({ origin, step: "totp" }, async () => assert.fail("unexpected form"), { ...opts, env: sharedEnv }, async (spec) => {
+		assert.ok(spec.options.every((o) => o.value !== "add_totp"));
+		return "cancel";
+	});
+	assert.equal(sharedRes.details.status, "cancelled");
+});
+
+test("targeted missing-account setup binds a single save to the pending request, not agent defaults", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-queue-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "log");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' requests') echo "$QUEUE" ;;
+  *' call save') cat >> "${log}"; echo '{"id":"saved-id"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const origin = "https://app.example.test";
+	const request = { id: "target", operation: "login", name: "test", origin, reason: "missing", can_add_login: true, choices: [] };
+	const env = { ...process.env, QUEUE: JSON.stringify({ requests: [{ ...request, id: "other" }, request] }) };
+	const opts = { profile: "automation-personal", vaultCtlBin: ctl, env } as const;
+	const run = async (defaults: Record<string, unknown>, ...answers: string[]) => runLoginWorkflow("decide_request", defaults, {
+		select: async (spec) => {
+			assert.ok(spec.prompt?.includes(origin));
+			assert.notEqual(spec.title, "Pending Requests");
+			return answers.shift() ?? null;
+		},
+		form: async () => ({ alias: "private", username: "synthetic", password: "private", confirm_password: "private", providers: "https://idp.example.test", identity_path: "/me", identity_field: "email" }),
+	}, opts);
+	const target = { request_id: "target" };
+	assert.equal((await run({ request_id: "stale" })).details.status, "stale");
+	assert.equal((await run({ ...target, decision: "always" })).details.status, "invalid_request");
+	assert.equal((await run(target, "add_login", "always")).ok, false);
+	assert.equal((await run(target, "add_oauth", "cancel")).ok, false);
+	assert.throws(() => readFileSync(log), /ENOENT/);
+	const saved = await run(target, "add_oauth", "always");
+	assert.equal(saved.details.status, "decided");
+	assert.doesNotMatch(JSON.stringify(saved), /private|synthetic|saved-id/);
+	assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
+		kind: "oauth", alias: "private", origins: [origin, "https://idp.example.test"],
+		fields: { username: "synthetic", identity_path: "/me", identity_field: "email" }, allow_always: "target",
+	});
+	for (const change of [{ can_add_login: false }, { operation: "api" }, { reason: "permission" }, { takeover: true }, { description: { operations: ["login"] } }]) {
+		assert.equal(await chooseVaultDecision([{ ...request, ...change }], async () => "add_oauth", "target"), null);
 	}
 });
 

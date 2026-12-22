@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { createFormController, createMaskedController, createSelectController } from "./controller.ts";
 
 test("createMaskedController masks input, handles paste/backspace/clear, and submits Buffer", () => {
@@ -20,6 +25,10 @@ test("createMaskedController masks input, handles paste/backspace/clear, and sub
 	assert.equal(submitted, undefined);
 	assert.match(lastErr ?? "", /Enter master password/);
 	ctrl.handlePaste({ text: "ab\nc" });
+	assert.equal(lastCount, 0);
+	assert.match(lastErr ?? "", /Field cleared/);
+	ctrl.handleKey({ id: "ctrl+u" });
+	ctrl.handlePaste({ text: "abc" });
 	ctrl.handleKey({ id: "backspace" });
 	ctrl.handleKey({ id: "x", text: "z" });
 	assert.equal(lastCount, 3);
@@ -49,9 +58,49 @@ test("createFormController hides secret display values and enforces required fie
 	ctrl.handleKey({ id: "s", text: "s" });
 	ctrl.handleKey({ id: "e", text: "e" });
 	assert.equal(ctrl.displayValue(0), "g");
-	assert.equal(ctrl.displayValue(1), "••");
+	assert.equal(ctrl.displayValue(1), "(2) ••");
 	ctrl.handleKey({ id: "enter" });
 	assert.deepEqual(out, { alias: "g", password: "se" });
+});
+
+test("OMP rejects invalid paste, preserves complex passwords exactly and blocks mismatches", () => {
+	let submitted: Record<string, string> | null | undefined;
+	const ctrl = createFormController(
+		["password", "confirm_password"].map((name) => ({ name, label: name, secret: true, required: true })),
+		() => {}, (value) => { submitted = value; },
+	);
+	for (const text of ["a\rb", "a\tb", "x".repeat(4097)]) {
+		ctrl.handlePaste({ text });
+		ctrl.handleKey({ id: "enter" });
+		assert.match(ctrl.error() ?? "", /Field cleared/);
+		assert.equal(submitted, undefined);
+		ctrl.handleKey({ id: "ctrl+u" });
+	}
+	const text = " §!#$%&'*()+~\\\"🦋子e\u0301 ";
+	ctrl.handlePaste({ text });
+	ctrl.handleKey({ id: "tab" });
+	ctrl.handlePaste({ text: text.trim() });
+	ctrl.handleKey({ id: "enter" });
+	assert.match(ctrl.error() ?? "", /Passwords differ/);
+	assert.equal(ctrl.displayValue(1), "");
+	assert.doesNotMatch(ctrl.displayValue(0), /§|🦋|子/);
+	assert.equal(submitted, undefined);
+	ctrl.handlePaste({ text });
+	ctrl.handleKey({ id: "enter" });
+	assert.deepEqual(submitted, { password: text, confirm_password: text });
+});
+
+test("OMP private setup resumes once and never resumes after cancellation or disposal", () => {
+	for (const action of ["ready", "cancel", "dispose"]) {
+		const ready = new AbortController();
+		const results: (string | null)[] = [];
+		const ctrl = createSelectController([{ value: "check" }], () => {}, (value) => results.push(value), ready.signal);
+		if (action === "cancel") ctrl.handleKey({ id: "escape" });
+		if (action === "dispose") ctrl.dispose();
+		ready.abort();
+		ctrl.handleKey({ id: "enter" });
+		assert.deepEqual(results, action === "dispose" ? [] : [action === "ready" ? "check" : null]);
+	}
 });
 
 test("createSelectController navigates with j/k and arrow keys and cancels on escape", () => {
@@ -74,4 +123,67 @@ test("createSelectController navigates with j/k and arrow keys and cancels on es
 	});
 	ctrl2.handleKey({ id: "escape" });
 	assert.equal(cancelled, null);
+});
+
+test("OMP desktop account picker cancels, selects the second login, and clears the preference", async (t) => {
+	// Node's type stripper cannot render OMP JSX. Substitute only the view
+	// boundary; run the real extension entry point, picker controller and CLI adapter.
+	const views = `
+		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });
+		export const createVaultFormOverlayView = (spec, done) => ({ spec, done });
+		export const createVaultConfirmOverlayView = null, createVaultMaskedOverlayView = null;
+		export const renderVaultToolCall = null, renderVaultToolResult = null;`;
+	const hooks = registerHooks({
+		resolve(name, context, next) {
+			if (name === "./overlay.tsx" && context.parentURL === new URL("./index.ts", import.meta.url).href) {
+				return { url: `data:text/javascript,${encodeURIComponent(views)}`, shortCircuit: true };
+			}
+			return next(name, context);
+		},
+	});
+	const { runVaultAction } = await import("./index.ts").finally(() => hooks.deregister());
+	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-picker-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const origin = "https://login.example.test";
+	const items = ["a", "b"].map((id) => ({ kind: "login", id, alias: `private-${id}`, desktop_eligible: true, fields: ["username"], origins: [origin] }));
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+ *' status') echo '{"exists":true,"profile":"automation-work","locked":false,"screen_locked":false}' ;;
+ *' list') echo '${JSON.stringify({ items, desktop_preferences: { [origin]: "a" } })}' ;;
+ *' call desktop_preference') cat > "${dir}/changed"; echo '{}' ;;
+ *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const params = { profile: "work", vaultCtlBin: ctl, action: "choose_login" } as const;
+	const run = (keys: string[]) => runVaultAction({
+		cwd: dir, mode: "tui", hasUI: true,
+		ui: {
+			async custom(factory: (ui: unknown, theme: unknown, kb: unknown, done: (value: unknown) => void) => {
+				spec: { profile: string; options?: { value: string }[]; fields?: { name: string }[] };
+				done: (value: unknown) => void;
+			}) {
+				let answer: unknown;
+				const { spec, done } = factory({}, {}, {}, (value) => { answer = value; });
+				assert.equal(spec.profile, "automation-work");
+				if (spec.options) {
+					assert.deepEqual(spec.options.map((o) => o.value), ["cancel", "a", "b", "clear"]);
+					const controller = createSelectController(spec.options, () => {}, done);
+					for (const id of keys) controller.handleKey({ id });
+				} else {
+					assert.deepEqual(spec.fields?.map((f) => f.name), ["origin"]);
+					done({ origin });
+				}
+				return answer;
+			},
+		},
+	} as unknown as ExtensionContext, params);
+	assert.equal((await run(["escape"])).details.status, "cancelled");
+	assert.throws(() => readFileSync(join(dir, "changed")), /ENOENT/);
+	for (const [keys, item] of [[["down", "down", "enter"], "b"], [["up", "enter"], null]] as const) {
+		const result = await run([...keys]);
+		assert.equal(result.details.status, "updated");
+		assert.doesNotMatch(JSON.stringify(result), /private-/);
+		assert.deepEqual(JSON.parse(readFileSync(join(dir, "changed"), "utf8")), { origin, item });
+	}
 });

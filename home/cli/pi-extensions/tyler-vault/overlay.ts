@@ -8,6 +8,7 @@
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { appendVaultText } from "../../tyler-vault-ext/vault-core.ts";
 import {
 	CURSOR_MARKER,
 	decodePrintableKey,
@@ -23,6 +24,39 @@ import {
 
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
+
+// Terminal reads can split the closing delimiter. Consume the whole paste
+// before validating it; never interpret pasted tabs or Enter as form actions.
+class VaultPaste {
+	private pending: string | undefined;
+	private overflow = false;
+
+	clear(): void {
+		this.pending = undefined;
+		this.overflow = false;
+	}
+
+	consume(data: string, append: (text: string | null) => void): boolean {
+		if (this.pending === undefined) {
+			if (!data.startsWith(PASTE_START)) return false;
+			this.pending = "";
+			data = data.slice(PASTE_START.length);
+		}
+		this.pending += data;
+		const end = this.pending.indexOf(PASTE_END);
+		if (end < 0) {
+			if (this.pending.length > 8192 + PASTE_END.length) {
+				this.overflow = true;
+				this.pending = this.pending.slice(1 - PASTE_END.length);
+			}
+			return true;
+		}
+		const text = this.overflow ? null : this.pending.slice(0, end);
+		this.clear();
+		append(text);
+		return true;
+	}
+}
 
 function renderBoxFrame(
 	t: Theme,
@@ -70,9 +104,9 @@ export class VaultMaskedOverlay implements Component, Focusable {
 	private readonly spec: VaultMaskedSpec;
 	private readonly done: (secret: Buffer | null) => void;
 	private readonly chars: string[] = [];
+	private invalidInput = false;
 	private localError: string | undefined;
-	private inPaste = false;
-	private pasteBuf = "";
+	private readonly paste = new VaultPaste();
 	private settled = false;
 
 	constructor(tui: TUI, theme: Theme, spec: VaultMaskedSpec, done: (secret: Buffer | null) => void) {
@@ -86,7 +120,7 @@ export class VaultMaskedOverlay implements Component, Focusable {
 	private clearSecret(): void {
 		this.chars.fill("");
 		this.chars.length = 0;
-		this.pasteBuf = "";
+		this.paste.clear();
 	}
 
 	private finish(secret: Buffer | null): void {
@@ -96,43 +130,26 @@ export class VaultMaskedOverlay implements Component, Focusable {
 		this.done(secret);
 	}
 
-	private appendText(text: string): void {
-		const cleaned = text.replace(/[\r\n\x00]/g, "");
-		for (const ch of cleaned) {
-			const cp = ch.codePointAt(0) ?? 0;
-			if (cp < 0x20 || cp === 0x7f) continue;
-			if (this.chars.length < 4096) this.chars.push(ch);
+	private appendText(text: string | null): void {
+		if (!this.invalidInput) {
+			this.localError = appendVaultText(this.chars, text);
+			this.invalidInput = Boolean(this.localError);
 		}
-		this.localError = undefined;
 	}
 
 	handleInput(data: string): void {
 		if (this.settled) return;
-		if (data.includes(PASTE_START)) {
-			this.inPaste = true;
-			this.pasteBuf = "";
-			data = data.replace(PASTE_START, "");
-		}
-		if (this.inPaste) {
-			this.pasteBuf += data;
-			const endIdx = this.pasteBuf.indexOf(PASTE_END);
-			if (endIdx !== -1) {
-				const pasted = this.pasteBuf.slice(0, endIdx);
-				const rest = this.pasteBuf.slice(endIdx + PASTE_END.length);
-				this.inPaste = false;
-				this.pasteBuf = "";
-				this.appendText(pasted);
-				this.tui.requestRender();
-				if (rest) this.handleInput(rest);
-			}
-			return;
-		}
+		if (this.paste.consume(data, (text) => {
+			this.appendText(text);
+			this.tui.requestRender();
+		})) return;
 		if (isKeyRelease(data)) return;
 		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
 			this.finish(null);
 			return;
 		}
 		if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
+			if (this.invalidInput) return;
 			if (this.chars.length === 0) {
 				this.localError = `Enter ${this.spec.label.toLowerCase()}, or press Esc to cancel.`;
 				this.tui.requestRender();
@@ -152,7 +169,8 @@ export class VaultMaskedOverlay implements Component, Focusable {
 			return;
 		}
 		if (matchesKey(data, "ctrl+u") || matchesKey(data, "ctrl+w")) {
-			if (this.chars.length > 0) {
+			if (this.chars.length > 0 || this.invalidInput) {
+				this.invalidInput = false;
 				this.clearSecret();
 				this.localError = undefined;
 				this.tui.requestRender();
@@ -276,6 +294,8 @@ export interface VaultSelectOption {
 }
 
 export interface VaultSelectSpec {
+	ready?: AbortSignal;
+	signal?: AbortSignal;
 	title: string;
 	profile: string;
 	prompt?: string;
@@ -291,16 +311,23 @@ export class VaultSelectOverlay implements Component, Focusable {
 	private idx = 0;
 	private settled = false;
 
+	private readonly onReady = () => this.finish("check");
+	private readonly onAbort = () => this.finish(null);
+
 	constructor(tui: TUI, theme: Theme, spec: VaultSelectSpec, done: (value: string | null) => void) {
 		this.tui = tui;
 		this.theme = theme;
 		this.spec = spec;
 		this.done = done;
+		spec.ready?.addEventListener("abort", this.onReady, { once: true });
+		spec.signal?.addEventListener("abort", this.onAbort, { once: true });
+		if (spec.signal?.aborted) queueMicrotask(this.onAbort);
+		else if (spec.ready?.aborted) queueMicrotask(this.onReady);
 	}
 
 	private finish(value: string | null): void {
 		if (this.settled) return;
-		this.settled = true;
+		this.dispose();
 		this.done(value);
 	}
 
@@ -331,7 +358,11 @@ export class VaultSelectOverlay implements Component, Focusable {
 	}
 
 	invalidate(): void {}
-	dispose(): void {}
+	dispose(): void {
+		this.settled = true;
+		this.spec.ready?.removeEventListener("abort", this.onReady);
+		this.spec.signal?.removeEventListener("abort", this.onAbort);
+	}
 
 	render(width: number): string[] {
 		const t = this.theme;
@@ -389,6 +420,8 @@ export class VaultFormOverlay implements Component, Focusable {
 	private readonly done: (values: Record<string, string> | null) => void;
 	private readonly buffers: string[][];
 	private fieldIdx = 0;
+	private readonly paste = new VaultPaste();
+	private readonly invalid = new Map<number, string>();
 	private localError: string | undefined;
 	private settled = false;
 
@@ -406,6 +439,8 @@ export class VaultFormOverlay implements Component, Focusable {
 	}
 
 	private clearAll(): void {
+		this.paste.clear();
+		this.invalid.clear();
 		for (const buf of this.buffers) {
 			buf.fill("");
 			buf.length = 0;
@@ -419,8 +454,18 @@ export class VaultFormOverlay implements Component, Focusable {
 		this.done(values);
 	}
 
+	private append(text: string | null): void {
+		const buf = this.buffers[this.fieldIdx];
+		if (!buf) return;
+		this.localError = this.invalid.get(this.fieldIdx) ?? appendVaultText(buf, text);
+		if (this.localError) this.invalid.set(this.fieldIdx, this.localError);
+		this.tui.requestRender();
+	}
+
 	handleInput(data: string): void {
-		if (this.settled || isKeyRelease(data)) return;
+		if (this.settled) return;
+		if (this.paste.consume(data, (text) => this.append(text))) return;
+		if (isKeyRelease(data)) return;
 		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
 			this.finish(null);
 			return;
@@ -438,9 +483,9 @@ export class VaultFormOverlay implements Component, Focusable {
 		if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
 			for (let i = 0; i < this.spec.fields.length; i++) {
 				const f = this.spec.fields[i]!;
-				if (f.required && this.buffers[i]!.length === 0) {
+				if (this.invalid.has(i) || (f.required && this.buffers[i]!.length === 0)) {
 					this.fieldIdx = i;
-					this.localError = `${f.label} is required.`;
+					this.localError = this.invalid.get(i) ?? `${f.label} is required.`;
 					this.tui.requestRender();
 					return;
 				}
@@ -448,6 +493,15 @@ export class VaultFormOverlay implements Component, Focusable {
 			const result: Record<string, string> = {};
 			for (let i = 0; i < this.spec.fields.length; i++) {
 				result[this.spec.fields[i]!.name] = this.buffers[i]!.join("");
+			}
+			const confirm = this.spec.fields.findIndex((f) => f.name === "confirm_password");
+			if (confirm >= 0 && result.password !== result.confirm_password) {
+				this.fieldIdx = confirm;
+				this.buffers[confirm]!.fill("");
+				this.buffers[confirm]!.length = 0;
+				this.localError = "Passwords differ. Confirm again or Shift+Tab to edit.";
+				this.tui.requestRender();
+				return;
 			}
 			this.finish(result);
 			return;
@@ -464,6 +518,7 @@ export class VaultFormOverlay implements Component, Focusable {
 			return;
 		}
 		if (matchesKey(data, "ctrl+u")) {
+			this.invalid.delete(this.fieldIdx);
 			buf.fill("");
 			buf.length = 0;
 			this.localError = undefined;
@@ -471,15 +526,7 @@ export class VaultFormOverlay implements Component, Focusable {
 			return;
 		}
 		const decoded = decodePrintableKey(data) ?? (!data.startsWith("\x1b") ? data : undefined);
-		if (decoded) {
-			for (const ch of decoded.replace(/[\r\n\x00]/g, "")) {
-				const cp = ch.codePointAt(0) ?? 0;
-				if (cp < 0x20 || cp === 0x7f) continue;
-				if (buf.length < 4096) buf.push(ch);
-			}
-			this.localError = undefined;
-			this.tui.requestRender();
-		}
+		if (decoded) this.append(decoded);
 	}
 
 	invalidate(): void {}
@@ -507,7 +554,7 @@ export class VaultFormOverlay implements Component, Focusable {
 					const f = this.spec.fields[i]!;
 					const buf = this.buffers[i]!;
 					const active = i === this.fieldIdx;
-					const shown = f.secret ? "•".repeat(Math.min(buf.length, 32)) : buf.join("");
+					const shown = f.secret ? `${buf.length ? `(${buf.length}) ` : ""}${"•".repeat(Math.min(buf.length, 24))}` : buf.join("");
 					const label = (active ? t.fg("accent", "▸ ") : "  ") + t.fg("muted", `${f.label}: `);
 					const val = t.fg("text", shown) + (active ? t.fg("accent", "▌") : "");
 					add(label + val);

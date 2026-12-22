@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import "../lib/test-setup.ts";
 
-const { VaultMaskedOverlay, VaultFormOverlay } = await import("./overlay.ts");
+const { VaultMaskedOverlay, VaultFormOverlay, VaultSelectOverlay } = await import("./overlay.ts");
 const { runVaultAction } = await import("./index.ts");
 
 function makeTheme(): Theme {
@@ -60,14 +60,44 @@ test("VaultFormOverlay masks secret fields and submits object", () => {
 	overlay.handleInput("g");
 	overlay.handleInput("h");
 	overlay.handleInput("\t");
-	overlay.handleInput("p");
-	overlay.handleInput("w");
+	overlay.handleInput("\x1b[200~p");
+	overlay.handleInput("w\x1b[20");
+	overlay.handleInput("1~");
+	assert.equal(result, undefined);
 	const rendered = overlay.render(70).join("\n");
 	assert.match(rendered, /gh/);
 	assert.doesNotMatch(rendered, /pw/);
 	assert.match(rendered, /••/);
 	overlay.handleInput("\r");
 	assert.deepEqual(result, { alias: "gh", password: "pw" });
+});
+
+test("Pi rejects altered secrets and confirms a complex password without revealing it", () => {
+	let submitted: Record<string, string> | null | undefined;
+	const view = new VaultFormOverlay({ requestRender() {} } as never, makeTheme(), {
+		title: "Correct password", profile: "automation-work",
+		fields: ["password", "confirm_password"].map((name) => ({ name, label: name, secret: true, required: true })),
+	}, (result) => { submitted = result; });
+	const paste = (text: string) => view.handleInput(`\x1b[200~${text}\x1b[201~`);
+	for (const bad of ["a\nb", "a\tb", "x".repeat(4097)]) {
+		paste(bad);
+		view.handleInput("\r");
+		assert.match(view.render(90).join("\n"), /Field cleared/);
+		assert.equal(submitted, undefined);
+		view.handleInput("\x15");
+	}
+	const value = " §!#$%&'*()+~\\\"🦋子e\u0301 ";
+	paste(value);
+	view.handleInput("\t");
+	paste(value.trim());
+	view.handleInput("\r");
+	const display = view.render(90).join("\n");
+	assert.match(display, /Passwords differ/);
+	assert.doesNotMatch(display, /§|🦋|子/);
+	assert.equal(submitted, undefined);
+	paste(value);
+	view.handleInput("\r");
+	assert.deepEqual(submitted, { password: value, confirm_password: value });
 });
 
 test("runVaultAction rejects secret args, refuses non-TUI mutations, and runs enroll+pair", async () => {
@@ -82,6 +112,7 @@ test("runVaultAction rejects secret args, refuses non-TUI mutations, and runs en
 			`#!/bin/sh
 echo "CTL:$*" >> ${JSON.stringify(log)}
 if printf '%s' "$*" | grep -q ' call enroll'; then
+  cat >/dev/null
   echo '{"agent":"${regId}"}'
 else
   echo '{"exists":true,"locked":false,"mode":"manual"}'
@@ -130,6 +161,53 @@ fi
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("Pi closes the setup overlay once on readiness, cancellation or abort", () => {
+	for (const action of ["ready", "cancel", "abort", "dispose"]) {
+		const ready = new AbortController();
+		const owner = new AbortController();
+		const results: (string | null)[] = [];
+		const view = new VaultSelectOverlay({ requestRender() {} } as never, makeTheme(), {
+			title: "Setup", profile: "automation-work", ready: ready.signal, signal: owner.signal,
+			options: [{ value: "check", label: "Check now" }],
+		}, (value) => results.push(value));
+		if (action === "dispose") view.dispose();
+		if (action === "cancel") view.handleInput("\x1b");
+		if (action === "abort") owner.abort();
+		ready.abort();
+		view.handleInput("\r");
+		assert.deepEqual(results, action === "dispose" ? [] : [action === "ready" ? "check" : null]);
+	}
+});
+
+test("desktop preference requires the owner's picker and never accepts model-provided item IDs", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-picker-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const origin = "https://login.example.test";
+	const items = ["a", "b"].map((id) => ({ kind: "login", id, alias: `private-${id}`, desktop_eligible: true, fields: ["username"], origins: [origin] }));
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+ *' status') echo '{"exists":true,"profile":"automation-work","locked":false,"screen_locked":false}' ;;
+ *' list') echo '${JSON.stringify({ items, desktop_preferences: { [origin]: "a" } })}' ;;
+ *' call desktop_preference') cat > "${dir}/changed"; echo '{}' ;;
+ *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const responses: unknown[] = [{ origin }, null, { origin }, "b", { origin }, "clear"];
+	const ctx = { cwd: dir, mode: "tui", ui: { custom: async () => responses.shift() } } as unknown as ExtensionContext;
+	const params = { profile: "work", vaultCtlBin: ctl, action: "choose_login" } as const;
+	assert.equal((await runVaultAction(ctx, { ...params, defaults: { origin, item: "b" } })).ok, false);
+	assert.equal((await runVaultAction(ctx, params)).details.status, "cancelled");
+	assert.throws(() => readFileSync(join(dir, "changed")), /ENOENT/);
+	for (const item of ["b", null]) {
+		const result = await runVaultAction(ctx, params);
+		assert.equal(result.ok, true);
+		assert.doesNotMatch(JSON.stringify(result), /private-/);
+		assert.deepEqual(JSON.parse(readFileSync(join(dir, "changed"), "utf8")), { origin, item });
+	}
+	assert.equal(responses.length, 0);
 });
 
 test("native TUI create/mode and screen_locked reauth_password workflows", async () => {
@@ -195,7 +273,7 @@ fi
 		assert.match(createdUnlocked.text, /replace_recovery/);
 
 		const strict = await runVaultAction(
-			makeTui([{ alias: "strict", origins: "https://example.test", username: "u", password: "p", mode: "" }]),
+			makeTui([{ alias: "strict", origins: "https://example.test", username: "u", password: "p", confirm_password: "p", mode: "" }]),
 			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
 		);
 		assert.equal(strict.ok, true);
@@ -218,7 +296,7 @@ fi
 
 		const saveRes = await runVaultAction(
 			makeTui([
-				{ alias: "gh", origins: "https://github.com", username: "u", password: "p", totp: "", mode: "web_app" },
+				{ alias: "gh", origins: "https://github.com", username: "u", password: "p", confirm_password: "p", totp: "", mode: "web_app" },
 				Buffer.from("reauth-save"),
 			]),
 			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
@@ -226,7 +304,7 @@ fi
 		assert.equal(saveRes.ok, true);
 
 		const badModeRes = await runVaultAction(
-			makeTui([{ alias: "gh", origins: "https://github.com", username: "u", password: "p", totp: "", mode: "invalid" }]),
+			makeTui([{ alias: "gh", origins: "https://github.com", username: "u", password: "p", confirm_password: "p", totp: "", mode: "invalid" }]),
 			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },
 		);
 		assert.equal(badModeRes.ok, false);

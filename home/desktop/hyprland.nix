@@ -202,6 +202,7 @@ let
       workspace = "special:tyler-auto silent";
       no_initial_focus = true;
       suppress_event = "activate activatefocus";
+      render_unfocused = true;
       float = true;
       size = "monitor_w*0.76 monitor_h*0.80";
       center = true;

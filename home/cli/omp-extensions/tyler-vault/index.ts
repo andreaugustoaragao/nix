@@ -7,7 +7,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	assertNoSecretKeys,
-	chooseVaultDecision,
+	loginPasswordFields,
+	passwordConfirmed,
+	prepareLogin,
+	runLoginWorkflow,
+	type VaultOutcome,
 	formatVaultSummary,
 	PAIR_CLIENTS,
 	READ_OPS,
@@ -16,6 +20,7 @@ import {
 	runVaultCtlPrompt,
 	runVaultCtlRead,
 	runVaultPair,
+	unlockVault,
 	VAULT_ACTIONS,
 	type PairClient,
 	type VaultAction,
@@ -31,11 +36,7 @@ import {
 	renderVaultToolResult,
 } from "./overlay.tsx";
 
-export interface VaultOutcome {
-	ok: boolean;
-	text: string;
-	details: Record<string, unknown>;
-}
+export type { VaultOutcome };
 
 const VAULT_MODES = ["manual", "unattended", "desktop"] as const;
 type VaultMode = (typeof VAULT_MODES)[number];
@@ -211,6 +212,26 @@ export async function runVaultAction(
 		return { ok: true, text, details: { status: "ok", profile, op: readOp, data: res.data } };
 	}
 
+	if (params.action === "prepare_login" || params.action === "choose_login") {
+		if (params.action === "prepare_login" && !params.profile?.trim()) {
+			return { ok: false, text: "Specify the desktop task profile.", details: { status: "invalid_profile" } };
+		}
+		const interactive = ctx.mode === "tui" && ctx.hasUI;
+		return prepareLogin(
+			params.defaults ?? {},
+			interactive ? (spec) => ctx.ui.custom<Record<string, string> | null>(
+				(_ui, _theme, _kb, done) => createVaultFormOverlayView({ ...spec, profile }, done),
+				{ overlay: true, signal: params.signal },
+			) : undefined,
+			opts,
+			interactive ? (spec) => ctx.ui.custom<string | null>(
+				(_ui, _theme, _kb, done) => createVaultSelectOverlayView({ ...spec, profile }, done),
+				{ overlay: true, signal: params.signal },
+			) : undefined,
+			params.action === "choose_login",
+		);
+	}
+
 	if (ctx.mode !== "tui" || !ctx.hasUI) {
 		return {
 			ok: false,
@@ -223,20 +244,11 @@ export async function runVaultAction(
 	const defaults = params.defaults ?? {};
 
 	switch (params.action) {
-		case "unlock": {
-			const secret = await ctx.ui.custom<Buffer | null>(
-				(ui, _theme, _kb, done) =>
-					createVaultMaskedOverlayView(ui, { title: "Unlock Agent Vault", profile, label: "Master password", reason }, done),
+		case "unlock":
+			return unlockVault(opts, reason, (spec) => ctx.ui.custom<Buffer | null>(
+				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
 				{ overlay: true, signal: params.signal },
-			);
-			if (!secret) return { ok: false, text: "Unlock cancelled.", details: { status: "cancelled", profile } };
-			const password = secret.toString("utf8");
-			secret.fill(0);
-			const res = await runVaultCtlCall("unlock", { password }, opts);
-			return res.ok
-				? { ok: true, text: `Agent Vault (${profile}) unlocked.`, details: { status: "unlocked", profile } }
-				: { ok: false, text: res.error ?? "Failed to unlock.", details: { status: "error", profile } };
-		}
+			));
 		case "create": {
 			const screenLocked = await checkScreenLocked(opts);
 			const preferredMode =
@@ -374,12 +386,12 @@ export async function runVaultAction(
 						{
 							title: "Save Login Item",
 							profile,
-							description: reason,
+							description: `Shared with standard desktop agents in this profile. Only approve trusted credential origins. ${reason}`,
 							fields: [
 								{ name: "alias", label: "Alias", required: true, defaultValue: String(defaults.alias ?? "") },
 								{ name: "origins", label: "Origins (comma-sep)", required: true, defaultValue: Array.isArray(defaults.origins) ? defaults.origins.join(",") : String(defaults.origins ?? "") },
 								{ name: "username", label: "Username", required: true, defaultValue: String(defaults.username ?? "") },
-								{ name: "password", label: "Password", secret: true, required: true },
+								...loginPasswordFields,
 								{ name: "totp", label: "TOTP seed (optional)", secret: true },
 								{ name: "mode", label: "Mode (web_app or blank)", defaultValue: String(defaults.mode ?? "web_app") },
 							],
@@ -389,6 +401,7 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			);
 			if (!form) return { ok: false, text: "Save item cancelled.", details: { status: "cancelled", profile } };
+			if (!passwordConfirmed(form)) return { ok: false, text: "Passwords did not match. Nothing saved.", details: { status: "mismatch", profile } };
 			const mode = (form.mode ?? "").trim();
 			if (mode && mode !== "web_app") {
 				return { ok: false, text: 'Invalid login mode (use "web_app" or leave blank).', details: { status: "invalid_mode", profile } };
@@ -517,41 +530,30 @@ export async function runVaultAction(
 			const paired = await runVaultPair(clientChoice, profile, regId, opts);
 			return { ok: paired.ok, text: paired.message, details: { status: paired.ok ? "paired" : "error", profile, client: clientChoice } };
 		}
+		case "update_login":
+		case "save_oauth":
 		case "decide_request": {
-			const screenLocked = await checkScreenLocked(opts);
 			let reauth: string | undefined;
-			if (screenLocked) {
+			if (await checkScreenLocked(opts)) {
 				const pw = await collectReauthPassword(
 					ctx,
 					profile,
-					"Screen is locked; enter your master password to review pending requests.",
+					"Screen is locked; re-authenticate to manage Agent Vault sign-ins.",
 					params.signal,
 				);
-				if (!pw) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
+				if (!pw) return { ok: false, text: "Cancelled.", details: { status: "cancelled", profile } };
 				reauth = pw;
 			}
-			const reqRes = await readVaultWithReauth("requests", opts, reauth);
-			if (!reqRes.ok || !Array.isArray(reqRes.data?.requests)) {
-				return { ok: false, text: reqRes.error ?? "Failed to read pending requests.", details: { status: "error", profile } };
-			}
-			const requests = reqRes.data.requests.filter((r) => r && !r.decided);
-			if (requests.length === 0) {
-				return { ok: true, text: `No pending Agent Vault requests in ${profile}.`, details: { status: "empty", profile } };
-			}
-			const selected = await chooseVaultDecision(requests, (spec) =>
-				ctx.ui.custom<string | null>(
+			return runLoginWorkflow(params.action, defaults, {
+				select: (spec) => ctx.ui.custom<string | null>(
 					(_ui, _theme, _kb, done) => createVaultSelectOverlayView({ ...spec, profile }, done),
 					{ overlay: true, signal: params.signal },
 				),
-			);
-			if (!selected) return { ok: false, text: "Decision cancelled.", details: { status: "cancelled", profile } };
-			const { decision } = selected;
-			const payload: Record<string, unknown> = { ...selected };
-			if (reauth !== undefined) payload.reauth_password = reauth;
-			const res = await runVaultCtlCall("decide", payload, opts);
-			return res.ok
-				? { ok: true, text: `Recorded decision "${decision}" for request in ${profile}.`, details: { status: "decided", profile, decision } }
-				: { ok: false, text: res.error ?? "Failed to decide request.", details: { status: "error", profile } };
+				form: (spec) => ctx.ui.custom<Record<string, string> | null>(
+					(_ui, _theme, _kb, done) => createVaultFormOverlayView({ ...spec, profile }, done),
+					{ overlay: true, signal: params.signal },
+				),
+			}, opts, reauth);
 		}
 		case "revoke": {
 			const screenLocked = await checkScreenLocked(opts);
@@ -639,7 +641,7 @@ export default function (pi: ExtensionAPI) {
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
 		loadMode: "essential",
-		description: "Initiate any Tyler Agent Vault management workflow via masked in-TUI modals (never pass secrets in defaults).",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. save_item and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
 		parameters: z.object({
 			action: z.enum(VAULT_ACTIONS as unknown as [string, ...string[]]),
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),
@@ -695,6 +697,9 @@ export default function (pi: ExtensionAPI) {
 									{ value: "create", label: "Create vault" },
 									{ value: "mode", label: "Change unlock mode" },
 									{ value: "save_item", label: "Add login item" },
+									{ value: "update_login", label: "Update saved password or TOTP seed" },
+									{ value: "choose_login", label: "Choose or clear shared desktop account" },
+									{ value: "save_oauth", label: "Add OAuth sign-in" },
 									{ value: "enroll_agent", label: "Register & pair agent" },
 									{ value: "pair", label: "Pair existing client" },
 									{ value: "decide_request", label: "Pending requests" },
