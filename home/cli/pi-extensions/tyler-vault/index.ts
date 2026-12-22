@@ -50,7 +50,7 @@ const OVERLAY_OPTS = {
 	},
 };
 
-const VAULT_MODES = ["manual", "unattended", "desktop"] as const;
+const VAULT_MODES = ["auto", "manual", "unattended", "desktop"] as const;
 type VaultMode = (typeof VAULT_MODES)[number];
 
 function buildModeOptions(
@@ -59,12 +59,13 @@ function buildModeOptions(
 	restrictWhenLocked = false,
 ): Array<{ value: VaultMode; label: string; detail?: string }> {
 	const labels: Record<VaultMode, { label: string; detail: string }> = {
+		auto: { label: "Auto", detail: "OS keyring auto-unlock; stays unlocked over SSH and screen lock" },
 		manual: { label: "Manual", detail: "Password unlock each session" },
 		unattended: { label: "Unattended", detail: "Password unlock; remains active while screen locked" },
 		desktop: { label: "Desktop", detail: "Keyring unlock while screen is unlocked" },
 	};
 	const allowed: VaultMode[] =
-		screenLocked && restrictWhenLocked ? ["unattended"] : [...VAULT_MODES];
+		screenLocked && restrictWhenLocked ? ["auto", "unattended"] : [...VAULT_MODES];
 	const pref = allowed.find((m) => m === preferredMode);
 	const ordered = pref ? [pref, ...allowed.filter((m) => m !== pref)] : allowed;
 	return ordered.map((value) => ({ value, ...labels[value] }));
@@ -288,7 +289,7 @@ export async function runVaultAction(
 			);
 			if (!mode) return { ok: false, text: "Create cancelled.", details: { status: "cancelled", profile } };
 			const payload: Record<string, unknown> = { mode };
-			if (mode !== "desktop") {
+			if (mode !== "desktop" && mode !== "auto") {
 				const password = await collectConfirmedPassword(
 					ctx,
 					profile,
@@ -327,7 +328,7 @@ export async function runVaultAction(
 			);
 			if (!mode) return { ok: false, text: "Mode change cancelled.", details: { status: "cancelled", profile } };
 			const payload: Record<string, unknown> = { mode };
-			if (mode !== "desktop") {
+			if (mode !== "desktop" && mode !== "auto") {
 				const password = await collectConfirmedPassword(
 					ctx,
 					profile,

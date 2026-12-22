@@ -425,9 +425,17 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 		default:
 		}
 
-		obsRaw, err := mcp.call(ctx, "observe_page", map[string]any{"tab_id": tabID})
+		var obsRaw []byte
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			obsRaw, err = mcp.call(ctx, "observe_page", map[string]any{"tab_id": tabID})
+			if err == nil {
+				break
+			}
+			sleepStep(ctx, 400*time.Millisecond)
+		}
 		if err != nil {
-			return result{Status: "error", Profile: cfg.profile, Reason: "observe_failed", Steps: step}, 1
+			return result{Status: "error", Profile: cfg.profile, Reason: "observe_failed", Steps: step, Detail: redactOutput(err.Error())}, 1
 		}
 		obs, err := parseObservation(obsRaw)
 		if err != nil {
@@ -484,7 +492,10 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 				if ok {
 					break
 				}
-				if strings.Contains(strings.ToLower(reason+" "+detail), "no_pending_webauthn_prompt") || strings.Contains(strings.ToLower(detail), "no pending webauthn") {
+				low := strings.ToLower(reason + " " + detail)
+				if strings.Contains(low, "no_pending_webauthn_prompt") ||
+					strings.Contains(low, "no pending webauthn") ||
+					strings.Contains(low, "no available passkey request") {
 					sleepStep(ctx, 500*time.Millisecond)
 					continue
 				}

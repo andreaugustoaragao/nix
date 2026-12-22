@@ -494,7 +494,7 @@ in
             trust_level = "autonomous";
             eval_js = "always";
             mcp_allow_ephemeral_tabs = true;
-            idle_shutdown_secs = 300;
+            idle_shutdown_secs = 0;
           };
         });
 
