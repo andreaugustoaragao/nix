@@ -580,6 +580,7 @@ let
     "lib/osc.ts" = ./pi-extensions/lib/osc.ts;
     "lib/tool-frame.ts" = ./pi-extensions/lib/tool-frame.ts;
     "lib/worktree.ts" = ./pi-extensions/lib/worktree.ts;
+    "loop-guard.ts" = ./pi-extensions/loop-guard.ts;
     "lsp.ts" = lspExtension;
     "mcp-nixos.ts" = ./pi-extensions/mcp-nixos.ts;
     "minimal-ui.ts" = ./pi-extensions/minimal-ui.ts;

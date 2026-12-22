@@ -14,6 +14,7 @@ Disclosed reference for Nix-managed Pi slash commands, shortcuts, and environmen
 | `/context` | `context-view.ts` | Inspect context-window share across system prompt sections, active tool schemas, live branch turns, and heaviest tool results. |
 | `/history [query]` | `session-search.ts` | Search `~/.pi/agent/sessions/**/*.jsonl` interactively; press `Enter` to insert a session reference into the editor. |
 | `/safety-net [on\|off\|status]` | `safety-net.ts` | Toggle confirmation gate for destructive bash commands and sensitive secret file reads (fail-closed in headless/subagent runs). |
+| `/loop-guard [status\|on\|off\|reset]` | `loop-guard.ts` | Inspect, reset, or toggle the loop & spend circuit breaker (blocks repeated identical or period-2/3 cyclic top-level tool calls and enforces per-run turn/USD limits; fail-closed in headless/subagent runs). |
 | `/suggest [text\|clear\|model <provider/id\|auto\|off>]` | `next-step` | Inspect, override, or disable OMP-style composer predictions (`Tab`/`Right` accepts suffix; `Tab` cycles up to 4 alternatives). |
 | `/brief [refresh\|show\|hide\|title <text>\|model <spec>\|status]`, `Alt+S` | `session-brief` | Compact dimmed 2-line session topic, completed milestone count, summary, and idle-age attention cue above the editor; `Alt+S` opens the full brief overlay. |
 | `/outline [tui\|card\|html\|refresh\|model <spec>\|status]`, `Alt+O` | `outline` | Host-aware conversation outline navigator: publishes live `pi.outline` GPUI cards to Herdr Desktop's dedicated `Outline` panel (`personal-outline` mod), opens live SSE HTML card splits in Tern (`tern browser`/`tern open --preview`) and Rex (`terminal-browser`), and falls back to the Pi TUI overlay (`tui`). |
@@ -60,6 +61,12 @@ Run `go run -C home/cli/pi-extensions/orchestrator/verification .` for the bound
 - `PI_EDIT_MODE` — override `smart-edit.ts` edit mode: `auto` (default), `hashline` (always emit `LINE+HASH|TEXT` anchors on `read` and steer `edit` to `lines[]`), or `replace` (disable hashline `read` anchoring; `lines[]` still works if passed explicitly).
 - `PI_HASHLINE_MODELS` — case-insensitive regex of model IDs that activate hashline mode under `PI_EDIT_MODE=auto` (default: `hydrogen|helium|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local`).
 - `PI_EDIT_STRICT_STALENESS=1` — reject `edit` immediately when a previously read/edited file changed externally on disk (default `0`: non-blocking unless matching fails, in which case the mismatch error is annotated with an external-change notice).
+- `PI_LOOP_GUARD_DISABLE=1` — disable the `loop-guard.ts` circuit breaker at startup.
+- `PI_LOOP_GUARD_REPEAT_LIMIT` — consecutive identical top-level tool calls before soft-blocking (default `4`).
+- `PI_LOOP_GUARD_CYCLE_REPEATS` — consecutive full period-2/3 tool-call cycles before soft-blocking (default `4`).
+- `PI_LOOP_GUARD_HARD_ABORT_BLOCKS` — consecutive loop-guard blocks before calling `ctx.abort()` (default `4`).
+- `PI_LOOP_GUARD_MAX_TURNS` — maximum assistant turns per uninterrupted run; `0` disables (default `150`).
+- `PI_LOOP_GUARD_MAX_COST_USD` — maximum USD spend per uninterrupted run; `0` disables (default `15.0`).
 
 ## Deferred & Interactive Tools
 

@@ -20,6 +20,15 @@ let
   # (post-evaluation), so we keep this binding for the home.packages
   # and xdg.desktopEntries gates below.
   inherit (pkgs.stdenv.hostPlatform) isLinux;
+  netskopeK8sWrap = pkgs.callPackage ../../pkgs/netskope-k8s-wrap.nix { };
+  wrapK8s =
+    pkg: bin:
+    if !personalOnly then
+      netskopeK8sWrap.wrap {
+        inherit pkg bin;
+      }
+    else
+      pkg;
 in
 {
   imports = [
@@ -235,9 +244,9 @@ in
       (google-cloud-sdk.withExtraComponents [
         google-cloud-sdk.components.gke-gcloud-auth-plugin
       ])
-      kubectl
+      (wrapK8s kubectl "kubectl")
       kubelogin
-      kubernetes-helm
+      (wrapK8s kubernetes-helm "helm")
       kubectx
       stern
       ansible

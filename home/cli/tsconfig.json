@@ -81,6 +81,8 @@
     "pi-extensions/minimal-ui.test.ts",
     "pi-extensions/tool-ergonomics.ts",
     "pi-extensions/tool-ergonomics.test.ts",
+    "pi-extensions/loop-guard.ts",
+    "pi-extensions/loop-guard.test.ts",
     "pi-extensions/smart-edit.ts",
     "pi-extensions/smart-edit.test.ts",
     "pi-extensions/codemode-ui.ts",

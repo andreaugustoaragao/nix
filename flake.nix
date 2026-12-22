@@ -1258,6 +1258,7 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/pi-rs-tools.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tool-ergonomics.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/loop-guard.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/smart-edit.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
                 node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
@@ -1893,9 +1894,17 @@
                       (cfg.config.nix.settings.ssl-cert-file or null) == caBundle
                       && (cfg.config.environment.variables.SSL_CERT_FILE or null) == caBundle
                       && (cfg.config.environment.variables.NIX_SSL_CERT_FILE or null) == caBundle
+                      && (cfg.config.environment.variables.REQUESTS_CA_BUNDLE or null) == caBundle
+                      && (cfg.config.environment.variables.PYTHONPATH or null) != null
                       &&
                         (cfg.config.launchd.daemons.nix-daemon.serviceConfig.EnvironmentVariables.NIX_SSL_CERT_FILE or null)
                         == caBundle
+                    );
+                  linuxOk =
+                    (isDarwinPlatform host.platform)
+                    || (
+                      (cfg.config.environment.sessionVariables.REQUESTS_CA_BUNDLE or null) == caBundle
+                      && (cfg.config.environment.sessionVariables.PYTHONPATH or null) != null
                     );
                 in
                 assert nixpkgs.lib.assertMsg hasNetskopePki
@@ -1911,6 +1920,8 @@
                 ) "work host ${name}: pkgs.fetchgit missing corporate/Netskope cacert override";
                 assert nixpkgs.lib.assertMsg darwinOk
                   "work host ${name}: Darwin nix.settings.ssl-cert-file / env / nix-daemon must point to ${caBundle}";
+                assert nixpkgs.lib.assertMsg linuxOk
+                  "work host ${name}: Linux sessionVariables must set REQUESTS_CA_BUNDLE=${caBundle} and python-netskope-ssl PYTHONPATH";
                 true;
               results = builtins.mapAttrs checkHost workHosts;
             in

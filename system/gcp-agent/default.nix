@@ -196,6 +196,13 @@ in
   # without invalidating non-FOD binary cache paths.
   security.pki.certificateFiles = import ../../certs/corp.nix;
 
+  environment.sessionVariables = {
+    SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
+    CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
+    REQUESTS_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
+    PYTHONPATH = "${pkgs.callPackage ../../pkgs/python-netskope-ssl.nix { }}";
+  };
+
   nixpkgs.overlays = [
     (_final: prev: {
       fetchgit = prev.fetchgit.override {

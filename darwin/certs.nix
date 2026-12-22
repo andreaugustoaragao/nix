@@ -1,4 +1,4 @@
-_:
+{ pkgs, ... }:
 
 let
   # Corporate internal CAs + the MITM TLS-intercepting proxy root.
@@ -9,6 +9,7 @@ let
   certs = import ../certs/corp.nix;
 
   caBundle = "/etc/ssl/certs/ca-certificates.crt";
+  pythonNetskopeSsl = pkgs.callPackage ../pkgs/python-netskope-ssl.nix { };
 in
 {
   security.pki.certificateFiles = certs;
@@ -26,6 +27,7 @@ in
     CURL_CA_BUNDLE = caBundle;
     NODE_EXTRA_CA_CERTS = caBundle;
     REQUESTS_CA_BUNDLE = caBundle;
+    PYTHONPATH = "${pythonNetskopeSsl}";
   };
 
   # Match system/default.nix: scope the Netskope/corporate CA bundle strictly

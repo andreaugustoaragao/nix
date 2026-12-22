@@ -1,6 +1,7 @@
 {
   config,
   lib,
+  pkgs,
   isServer,
   hostName,
   stateVersion,
@@ -145,6 +146,13 @@
         (import ../certs/corp.nix)
         ++ lib.optionals (hostName == "prl-dev-vm") [ ../certs/tracker-local-ca.pem ]
       );
+
+      environment.sessionVariables = lib.mkIf (!personalOnly) {
+        SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
+        CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
+        REQUESTS_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
+        PYTHONPATH = "${pkgs.callPackage ../pkgs/python-netskope-ssl.nix { }}";
+      };
 
       # Sandboxed FODs (fetchgit, fetchurl, fetchFromGitHub, cargoLock) use
       # pkgs.cacert rather than /etc/ssl/certs/ca-certificates.crt. Scope the

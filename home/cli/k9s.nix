@@ -1,15 +1,26 @@
 {
+  pkgs,
   unstable-pkgs,
   appearance,
+  personalOnly,
   ...
 }:
 
 let
   skinName = if appearance.isGruvbox then "gruvbox-dark" else "catppuccin-mocha";
+  netskopeK8sWrap = pkgs.callPackage ../../pkgs/netskope-k8s-wrap.nix { };
+  k9sPkg =
+    if !personalOnly then
+      netskopeK8sWrap.wrap {
+        pkg = unstable-pkgs.k9s;
+        bin = "k9s";
+      }
+    else
+      unstable-pkgs.k9s;
 in
 {
   home.packages = [
-    unstable-pkgs.k9s
+    k9sPkg
   ];
 
   xdg.configFile = {
