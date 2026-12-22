@@ -610,9 +610,11 @@ async function updateLogin(ui: DecisionUI, opts: VaultRunnerOptions, reauth?: st
 }
 
 // Owner-controlled two-phase import from the strictly paired everyday Vault
-// (`work` -> `automation-work`, `personal` -> `automation-personal`). Only
-// non-secret preview metadata crosses the socket; Tyler immediately locks and
-// drops the temporary everyday Vault after building the preview.
+// (`work` -> `automation-work`, `personal` -> `automation-personal`). Works
+// across all Tyler everyday Vault backends (Bitwarden/Vaultwarden, KeePass,
+// KeePassXC, Pass, SecretService, etc.). Only non-secret preview metadata
+// crosses the socket; Tyler immediately locks and drops the temporary everyday
+// Vault after building the preview.
 export async function importFromEverydayVault(
 	defaults: Record<string, unknown>,
 	ui: DecisionUI,
@@ -630,12 +632,13 @@ export async function importFromEverydayVault(
 		return result("invalid_profile", "Everyday Vault import requires automation-work or automation-personal.");
 	}
 	const everydayName = profile === "automation-work" ? "work" : "personal";
-	if (Object.keys(defaults).some((k) => k !== "origin")) {
-		return result("invalid_request", "Only optional defaults.origin (exact HTTPS origin) is accepted for import.");
+	if (Object.keys(defaults).some((k) => k !== "origin" && k !== "query")) {
+		return result("invalid_request", "Only optional defaults.origin or defaults.query is accepted for import.");
 	}
 	let origin = defaults.origin;
+	let query = typeof defaults.query === "string" ? defaults.query.trim() : undefined;
 	if (origin !== undefined && !exactOrigin(origin)) {
-		return result("invalid_request", "Use an exact HTTPS origin (for example https://accounts.google.com).");
+		return result("invalid_request", "Use an exact HTTPS origin for defaults.origin (or pass defaults.query).");
 	}
 	const status = await runVaultCtlRead("status", opts);
 	if (!status.ok || status.data?.profile !== profile || status.data.exists !== true) {
@@ -644,115 +647,115 @@ export async function importFromEverydayVault(
 	if (status.data.locked !== false) {
 		return result("locked", `Unlock the ${profile} Agent Vault in the TUI first.`);
 	}
-	if (origin === undefined) {
-		const entered = await ui.form({
-			title: "Import from everyday Vault",
-			description: `Copy one login from your paired ${everydayName} everyday Vault into ${profile}. Enter the exact HTTPS sign-in origin.`,
-			fields: [{ name: "origin", label: "HTTPS origin", required: true }],
-		});
-		if (!entered || opts.signal?.aborted) return cancel();
-		const trimmed = entered.origin.trim();
-		if (!exactOrigin(trimmed)) {
-			return result("invalid_request", "Use an exact HTTPS origin without path, query, or trailing slash.");
-		}
-		origin = trimmed;
-	}
-	const sourceMode = await ui.select({
-		title: "Everyday Vault source",
-		prompt: `Origin: ${origin}\nPaired everyday Vault: ${everydayName} → ${profile}\nSecrets stay inside Tyler; the everyday Vault locks immediately after preview.`,
-		options: [
-			{ value: "cache", label: "Use local cached everyday Vault (offline, fast)" },
-			{ value: "sync", label: "Sync latest from Vaultwarden first" },
-			{ value: "cancel", label: "Cancel" },
+	const needsFilter = origin === undefined && query === undefined;
+	const unlockForm = await ui.form({
+		title: `Import from ${everydayName} everyday Vault`,
+		description: origin
+			? `Match ${origin} in your ${everydayName} everyday Vault → ${profile}. Leave password blank for passwordless backends; everyday Vault locks immediately after preview.`
+			: `Copy a login from your ${everydayName} everyday Vault → ${profile}. Filter by name, domain, URL, or leave blank to browse; everyday Vault locks immediately after preview.`,
+		fields: [
+			...(needsFilter ? [{ name: "query", label: "Search or site (optional)", required: false }] : []),
+			{ name: "password", label: "Everyday Vault password (blank if passwordless)", required: false, secret: true },
 		],
 	});
-	if ((sourceMode !== "cache" && sourceMode !== "sync") || opts.signal?.aborted) return cancel();
-	const pwForm = await ui.form({
-		title: `Unlock ${everydayName} everyday Vault`,
-		description: `Enter your ${everydayName} everyday Vault master password to preview matches for ${origin}. Tyler locks it immediately after preview.`,
-		fields: [{ name: "password", label: "Everyday Vault master password", required: true, secret: true }],
-	});
-	const password = pwForm?.password ?? "";
-	if (!pwForm || !password || opts.signal?.aborted) return cancel();
-	const previewRes = await runVaultCtlCall("import_preview", {
+	if (!unlockForm || opts.signal?.aborted) return cancel();
+	if (needsFilter) query = (unlockForm.query ?? "").trim();
+	const password = unlockForm.password ?? "";
+	const fetchPreview = (sync: boolean) => runVaultCtlCall("import_preview", {
 		format: "backend",
-		origin,
+		paired: true,
+		...(origin !== undefined ? { origin } : { query: query ?? "" }),
 		password,
-		sync: sourceMode === "sync",
+		sync,
 	}, opts);
-	if (!previewRes.ok || typeof previewRes.data?.preview !== "string" || !previewRes.data.preview || !Array.isArray(previewRes.data.rows)) {
-		return result("error", previewRes.error ?? "Could not unlock or preview the paired everyday Vault.");
-	}
-	const previewToken = previewRes.data.preview;
-	const cancelPreview = async () => {
-		await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
-		return cancel();
-	};
-	const rawRows = previewRes.data.rows as Array<Record<string, unknown>>;
-	const candidates = rawRows
-		.map((row, index) => ({
-			index,
-			unsupported: row?.unsupported === true,
-			duplicate: row?.duplicate === true,
-			alias: typeof row?.alias === "string" ? row.alias : "",
-			origins: Array.isArray(row?.origins) ? row.origins.filter((o): o is string => typeof o === "string") : [],
-			fields: Array.isArray(row?.fields) ? row.fields.filter((f): f is string => typeof f === "string") : [],
-		}))
-		.filter((r) => !r.unsupported && r.alias && r.origins.length > 0);
-	if (!candidates.length) {
-		await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
-		return result("empty", `No importable logins matched ${origin} in the ${everydayName} everyday Vault.`);
-	}
-	const chosenStr = await ui.select({
-		title: "Choose login to import",
-		prompt: `${origin} · ${everydayName} everyday Vault → ${profile} Agent Vault`,
-		options: [
-			{ value: "cancel", label: "Cancel" },
-			...candidates.map((r) => ({
-				value: String(r.index),
-				label: `${r.alias} · ${r.fields.join(", ")} · ${r.origins.join(", ")}${r.duplicate ? " (duplicate)" : ""}`,
-			})),
-		],
-	});
-	const chosen = candidates.find((r) => String(r.index) === chosenStr);
-	if (!chosen || opts.signal?.aborted) return cancelPreview();
-	let overrideAlias: string | undefined;
-	if (chosen.duplicate) {
-		const renamed = await ui.form({
-			title: "Duplicate login — choose distinct alias",
-			description: `An existing login already matches ${origin}. Enter a new alias distinct from "${chosen.alias}".`,
-			fields: [{ name: "alias", label: "New alias", required: true }],
-		});
-		const nextAlias = renamed?.alias?.trim() ?? "";
-		if (!renamed || !nextAlias || nextAlias.toLowerCase() === chosen.alias.toLowerCase() || opts.signal?.aborted) {
-			return cancelPreview();
+	let synced = false;
+	while (true) {
+		const previewRes = await fetchPreview(synced);
+		if (!previewRes.ok || typeof previewRes.data?.preview !== "string" || !previewRes.data.preview || !Array.isArray(previewRes.data.rows)) {
+			return result("error", previewRes.error ?? "Could not unlock or preview the paired everyday Vault.");
 		}
-		overrideAlias = nextAlias;
+		const previewToken = previewRes.data.preview;
+		const cancelPreview = async () => {
+			await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
+			return cancel();
+		};
+		const rawRows = previewRes.data.rows as Array<Record<string, unknown>>;
+		const candidates = rawRows
+			.map((row, index) => ({
+				index,
+				unsupported: row?.unsupported === true,
+				duplicate: row?.duplicate === true,
+				alias: typeof row?.alias === "string" ? row.alias : "",
+				origins: Array.isArray(row?.origins) ? row.origins.filter((o): o is string => typeof o === "string") : [],
+				fields: Array.isArray(row?.fields) ? row.fields.filter((f): f is string => typeof f === "string") : [],
+			}))
+			.filter((r) => !r.unsupported && r.alias && r.origins.length > 0);
+		if (!candidates.length) {
+			await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
+			if (!synced) {
+				const retry = await ui.select({
+					title: "No local matches found",
+					prompt: `No matches in local ${everydayName} everyday Vault cache for ${origin ?? (query || "all logins")}.`,
+					options: [
+						{ value: "sync", label: "Sync latest from everyday Vault & retry" },
+						{ value: "cancel", label: "Cancel" },
+					],
+				});
+				if (retry === "sync" && !opts.signal?.aborted) {
+					synced = true;
+					continue;
+				}
+				return cancel();
+			}
+			return result("empty", `No importable logins matched in the ${everydayName} everyday Vault.`);
+		}
+		const chosenStr = await ui.select({
+			title: `Import into ${profile}`,
+			prompt: `Select a login to copy from ${everydayName} everyday Vault (standard agents in ${profile} can use it for blind login):`,
+			options: [
+				...candidates.map((r) => ({
+					value: String(r.index),
+					label: `${r.alias} · ${r.fields.join(", ")} · ${r.origins.join(", ")}${r.duplicate ? " (duplicate)" : ""}`,
+				})),
+				...(!synced ? [{ value: "sync", label: "↻ Sync latest from everyday Vault & refresh" }] : []),
+				{ value: "cancel", label: "Cancel" },
+			],
+		});
+		if (chosenStr === "sync" && !synced && !opts.signal?.aborted) {
+			await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
+			synced = true;
+			continue;
+		}
+		const chosen = candidates.find((r) => String(r.index) === chosenStr);
+		if (!chosen || opts.signal?.aborted) return cancelPreview();
+		let overrideAlias: string | undefined;
+		if (chosen.duplicate) {
+			const renamed = await ui.form({
+				title: "Duplicate login — choose distinct alias",
+				description: `An existing login already matches ${chosen.origins.join(", ")}. Enter a new alias distinct from "${chosen.alias}".`,
+				fields: [{ name: "alias", label: "New alias", required: true }],
+			});
+			const nextAlias = renamed?.alias?.trim() ?? "";
+			if (!renamed || !nextAlias || nextAlias.toLowerCase() === chosen.alias.toLowerCase() || opts.signal?.aborted) {
+				return cancelPreview();
+			}
+			overrideAlias = nextAlias;
+		}
+		const selection: Record<string, unknown> = { row: chosen.index };
+		if (overrideAlias) selection.alias = overrideAlias;
+		const auth = reauth === undefined ? {} : { reauth_password: reauth };
+		const committed = await runVaultCtlCall("import_commit", {
+			preview: previewToken,
+			selected: [selection],
+			...auth,
+		}, opts);
+		if (!committed.ok || typeof committed.data?.imported !== "number" || committed.data.imported < 1) {
+			return result("error", committed.error ?? "Import commit not confirmed. Check the vault before retrying.");
+		}
+		return result("imported", `Imported ${committed.data.imported} login from ${everydayName} everyday Vault into ${profile}. Website sign-in not tested.`, {
+			imported: committed.data.imported,
+		});
 	}
-	const targetAlias = overrideAlias ?? chosen.alias;
-	const confirm = await ui.select({
-		title: "Confirm import into Agent Vault",
-		prompt: `Copy "${targetAlias}" (${chosen.fields.join(", ")}) for ${chosen.origins.join(", ")} into ${profile}?\nStandard desktop agents in ${profile} will be able to use it for blind login.`,
-		options: [
-			{ value: "cancel", label: "Cancel" },
-			{ value: "import", label: "Import into Agent Vault" },
-		],
-	});
-	if (confirm !== "import" || opts.signal?.aborted) return cancelPreview();
-	const selection: Record<string, unknown> = { row: chosen.index };
-	if (overrideAlias) selection.alias = overrideAlias;
-	const auth = reauth === undefined ? {} : { reauth_password: reauth };
-	const committed = await runVaultCtlCall("import_commit", {
-		preview: previewToken,
-		selected: [selection],
-		...auth,
-	}, opts);
-	if (!committed.ok || typeof committed.data?.imported !== "number" || committed.data.imported < 1) {
-		return result("error", committed.error ?? "Import commit not confirmed. Check the vault before retrying.");
-	}
-	return result("imported", `Imported ${committed.data.imported} login from ${everydayName} everyday Vault into ${profile}. Website sign-in not tested.`, {
-		imported: committed.data.imported,
-	});
 }
 
 // Never return the form or CLI diagnostics to either harness. A pending save

@@ -599,8 +599,7 @@ esac
 	// Cancel during row selection calls import_cancel
 	const cancelled = await runLoginWorkflow("import", { origin }, {
 		select: async (spec) => {
-			if (spec.title === "Everyday Vault source") return "cache";
-			assert.equal(spec.options.length, 3); // Cancel + 2 supported rows (unsupported excluded)
+			assert.equal(spec.options.length, 4); // 2 supported rows + Sync + Cancel (unsupported excluded)
 			return "cancel";
 		},
 		form: async () => ({ password: "everyday-master-secret" }),
@@ -609,16 +608,16 @@ esac
 	assert.deepEqual(JSON.parse(readFileSync(cancelLog, "utf8")), { preview: "tok-123" });
 	assert.throws(() => readFileSync(commitLog), /ENOENT/);
 
-	// Sync mode + duplicate row requires distinct alias and commits without leaking secrets/aliases
+	// Sync refresh + duplicate row requires distinct alias and commits without leaking secrets/aliases
+	let picks = 0;
 	const imported = await runLoginWorkflow("import", { origin }, {
-		select: async (spec) => {
-			if (spec.title === "Everyday Vault source") return "sync";
-			if (spec.title === "Choose login to import") return "1";
-			return "import";
+		select: async () => {
+			picks++;
+			return picks === 1 ? "sync" : "1";
 		},
 		form: async (spec): Promise<Record<string, string>> => {
-			if (spec.title.startsWith("Unlock")) {
-				assert.deepEqual(spec.fields.map((f) => [f.name, f.required, f.secret]), [["password", true, true]]);
+			if (spec.title.startsWith("Import from")) {
+				assert.deepEqual(spec.fields.map((f) => [f.name, f.secret]), [["password", true]]);
 				return { password: "everyday-master-secret" };
 			}
 			return { alias: "Work Google Copy" };
@@ -628,9 +627,25 @@ esac
 	assert.equal(imported.details.status, "imported");
 	assert.doesNotMatch(JSON.stringify(imported), /everyday-master-secret|Work Google|Existing Google|tok-123/);
 	assert.deepEqual(JSON.parse(readFileSync(previewLog, "utf8")), {
-		format: "backend", origin, password: "everyday-master-secret", sync: true,
+		format: "backend", paired: true, origin, password: "everyday-master-secret", sync: true,
 	});
 	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
 		preview: "tok-123", selected: [{ row: 1, alias: "Work Google Copy" }],
+	});
+
+	// Standalone query/browse flow accepts a keyword or blank filter and works with passwordless backends
+	const byQuery = await runLoginWorkflow("import", {}, {
+		select: async () => "0",
+		form: async (spec): Promise<Record<string, string>> => {
+			assert.deepEqual(spec.fields.map((f) => f.name), ["query", "password"]);
+			return { query: "google", password: "" };
+		},
+	}, opts);
+	assert.equal(byQuery.ok, true);
+	assert.deepEqual(JSON.parse(readFileSync(previewLog, "utf8")), {
+		format: "backend", paired: true, query: "google", password: "", sync: false,
+	});
+	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
+		preview: "tok-123", selected: [{ row: 0 }],
 	});
 });
