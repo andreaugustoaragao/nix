@@ -181,6 +181,30 @@ test("applyHashlineEdits boundary-duplication guard catches long duplicates and 
 	const b2 = `2${computeLineHash("const x = 1;")}`;
 	const ok = applyHashlineEdits(braces, [{ op: "replace", start: b2, content: "}\nconst x = 2;" }], "braces.ts");
 	assert.equal(ok.newContent, ["}", "}", "const x = 2;", "}"].join("\n"));
+
+	// Missing `end` anchor when content restates line `start` and untouched line `start + 1`.
+	const nix = [
+		'  hyprDropdown = pkgs.writeShellScriptBin "hypr-dropdown" \'\'',
+		"    echo ok",
+		"  '';",
+		"in",
+	].join("\n");
+	const n1 = `1${computeLineHash(nix.split("\n")[0]!)}`;
+	assert.throws(
+		() =>
+			applyHashlineEdits(
+				nix,
+				[
+					{
+						op: "replace",
+						start: n1,
+						content: '  hyprDropdown = pkgs.writeShellScriptBin "hypr-dropdown" \'\'\n    echo ok\n  \'\';\n  hyprStatus = 1;',
+					},
+				],
+				"hyprland.nix",
+			),
+		/missing `end` anchor — content restates untouched line 2/,
+	);
 });
 
 test("formatHashLines matches live `pi-rs hash -` output byte-for-byte across edge cases", () => {

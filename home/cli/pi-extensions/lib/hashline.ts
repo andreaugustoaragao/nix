@@ -332,8 +332,22 @@ export function applyHashlineEdits(
 
 		if (kind === "replace") {
 			// Boundary-duplication guard: reject if non-trivial first/last line of content duplicates
-			// adjacent untouched line when the replaced boundary did not already match it.
+			// adjacent untouched line when the replaced boundary did not already match it, or if an
+			// omitted `end` anchor causes content to restate line `start` and untouched line `start + 1`.
 			const newLines = contentText.endsWith("\n") ? contentText.slice(0, -1).split("\n") : contentText.split("\n");
+			if (
+				rawOp.end === undefined &&
+				startAnchor.line < fileLines.length &&
+				newLines.length >= 2 &&
+				newLines[0] === fileLines[startAnchor.line - 1] &&
+				newLines[1]!.trim().length > 0 &&
+				newLines[1] === fileLines[startAnchor.line]
+			) {
+				errors.push(
+					`${label}: missing \`end\` anchor — content restates untouched line ${startAnchor.line + 1} right below line ${startAnchor.line}. Pass \`end\` covering the full replaced range, or use op: "insert_after" instead.`,
+				);
+				continue;
+			}
 			if (startAnchor.line > 1 && newLines.length > 0) {
 				const above = fileLines[startAnchor.line - 2]!;
 				const replacedFirst = fileLines[startAnchor.line - 1]!;
