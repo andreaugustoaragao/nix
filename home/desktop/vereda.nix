@@ -3,6 +3,8 @@
   lib,
   pkgs,
   hostName,
+  inputs,
+  unstable-pkgs,
   ...
 }:
 let
@@ -18,7 +20,10 @@ in
     enable = lib.mkEnableOption "Vereda as the desktop file manager";
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../../pkgs/vereda.nix { };
+      default = pkgs.callPackage ../../pkgs/vereda.nix {
+        veredaSource = inputs.vereda-src;
+        zig = unstable-pkgs.zig_0_17;
+      };
       description = "Vereda native Linux file manager.";
     };
   };

@@ -93,6 +93,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    vereda-src = {
+      url = "git+ssh://git@github-work/andrearagao/vereda.git?rev=b06fa1acef236dc4fa2d63060c09dc7bdab74456";
+      flake = false;
+    };
+
   };
 
   outputs =
@@ -551,7 +556,10 @@
           pdfcraft = pkgs.callPackage ./pkgs/pdfcraft.nix { };
           grok-bot = pkgs.callPackage ./pkgs/grok-bot.nix { };
           folio = pkgs.callPackage ./pkgs/folio.nix { };
-          vereda = pkgs.callPackage ./pkgs/vereda.nix { };
+          vereda = pkgs.callPackage ./pkgs/vereda.nix {
+            veredaSource = inputs.vereda-src;
+            zig = inputs.nixpkgs-unstable.legacyPackages.${system}.zig_0_17;
+          };
           vitals = pkgs.callPackage ./pkgs/vitals.nix { };
           fulcrum-vault-v2 = pkgs.callPackage ./pkgs/vault-v2.nix {
             src = fulcrumSource;

@@ -337,7 +337,8 @@
         "rex": "rex",
         "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix",
-        "tyler": "tyler"
+        "tyler": "tyler",
+        "vereda-src": "vereda-src"
       }
     },
     "rust-overlay": {
@@ -400,6 +401,23 @@
         "ref": "main",
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
+      }
+    },
+    "vereda-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797915342,
+        "narHash": "sha256-4AbX/o1NhNLmg6DW7IIduOVARFJLobt78cpflTqSLOk=",
+        "ref": "refs/heads/main",
+        "rev": "b06fa1acef236dc4fa2d63060c09dc7bdab74456",
+        "revCount": 20,
+        "type": "git",
+        "url": "ssh://git@github-work/andrearagao/vereda.git"
+      },
+      "original": {
+        "rev": "b06fa1acef236dc4fa2d63060c09dc7bdab74456",
+        "type": "git",
+        "url": "ssh://git@github-work/andrearagao/vereda.git"
       }
     }
   },
