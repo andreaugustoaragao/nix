@@ -79,6 +79,7 @@ var cases = []checkCase{
 	{"EvidenceGate", "ignore_deploy_failure", "DeploymentSucceeded"},
 	{"EvidenceGate", "status_only", "SubstantiveReview"},
 	{"EvidenceGate", "skip_on_resume", "ReviewPreserved"},
+	{"EvidenceGate", "unreviewable_review", "ReviewRequiresWork"},
 	{"EvidenceGate", "deny_deploy", "GoodEvidenceUsable"},
 	{"EvidenceGate", "shadow_route", "ShadowIndependent"},
 }
@@ -92,7 +93,8 @@ func expectedResult(exit int, output, violation string) bool {
 		switch line {
 		case "Model checking completed. No error has been found.":
 			completed = true
-		case "Error: Invariant " + violation + " is violated.":
+		case "Error: Invariant " + violation + " is violated.",
+			"Error: Invariant " + violation + " is violated by the initial state:":
 			if violated {
 				return false
 			}

@@ -32,6 +32,7 @@ Expect `PASS fixed`, `PASS evidence` and all `REPLAYED` lines, exit 0. Each fixe
 | `ignore_deploy_failure` | `DeploymentSucceeded` | Verify despite an unresolved deployment failure |
 | `status_only` | `SubstantiveReview` | Accept status/stat alone for verification or repair |
 | `skip_on_resume` | `ReviewPreserved` | Let a replan and new skip request erase mandatory review |
+| `unreviewable_review` | `ReviewRequiresWork` | Enter read-only review on a direct deploy with no edits or checks |
 | `deny_deploy` | `GoodEvidenceUsable` | Disable valid deployment; the fixed model also checks that eligible verified answers are enabled |
 | `shadow_route` | `ShadowIndependent` | Route a resumed handoff according to telemetry instead of phase |
 

@@ -17,12 +17,13 @@ Idle == [kind |-> "none", at |-> 0]
 Missing == [k \in required |-> "missing"]
 Deployments == {"activate", "replace"}
 Executing == phase \in {"execute", "resumed"}
+Reviewable == required # {} \/ revision > 0
 
 Init ==
-    /\ required \in {{"test"}, {"test", "runtime"}, {"ts"}, {"test", "ts"}}
+    /\ required \in {{}, {"test"}, {"test", "runtime"}, {"ts"}, {"test", "ts"}}
     /\ mandatory \in IF "runtime" \in required THEN {TRUE}
-                     ELSE IF required = {"ts"} THEN {FALSE} ELSE BOOLEAN
-    /\ phase = IF required = {"ts"} THEN "direct" ELSE "execute"
+                     ELSE IF required \in {{}, {"ts"}} THEN {FALSE} ELSE BOOLEAN
+    /\ phase = IF required \in {{}, {"ts"}} THEN "direct" ELSE "execute"
     /\ route = IF Executing THEN "executor" ELSE "planner"
     /\ needsReview = mandatory
     /\ reviewed = FALSE
@@ -77,7 +78,7 @@ Resume ==
     /\ needsReview' = IF Bug = "skip_on_resume" THEN FALSE ELSE needsReview
 
 EnterReview ==
-    /\ Executing \/ phase = "plan"
+    /\ Executing \/ phase = "plan" \/ (phase = "direct" /\ (Reviewable \/ Bug = "unreviewable_review"))
     /\ phase' = "review"
     /\ needsReview' = FALSE
 
@@ -167,6 +168,7 @@ ReplacementNeedsProbe == decision = "replace" => "runtime" \in required
 DeploymentSucceeded == decision = "verify" => ~deployGap
 SubstantiveReview == phase = "review" /\ decision \in {"repair", "verify"} => inspected
 ReviewPreserved == mandatory /\ decision = "verify" => phase = "review"
+ReviewRequiresWork == phase = "review" => Reviewable
 
 \* Also check the permissive direction, so a gate that always denies fails.
 GoodEvidenceUsable ==

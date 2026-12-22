@@ -12,6 +12,7 @@ func TestExpectedResult(t *testing.T) {
 		want bool
 	}{
 		{"exact", 12, failure, true},
+		{"initial state", 12, "Error: Invariant FreshEvidence is violated by the initial state:\n", true},
 		{"wrong exit", 1, failure, false},
 		{"different invariant", 12, "Error: Invariant FreshEvidenceExtra is violated.\n", false},
 		{"trace only", 12, "Error: Invariant Other is violated.\nState 2: FreshEvidence\n", false},
