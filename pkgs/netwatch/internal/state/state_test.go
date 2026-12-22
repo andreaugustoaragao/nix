@@ -196,6 +196,24 @@ func TestEventFindingsBaselineAndManualResolve(t *testing.T) {
 	if got := len(st.SnapshotCopy().BaselineExposure.WANPassRules); got != 3 {
 		t.Fatalf("expected AcceptBaseline to promote 3 rules, got %d", got)
 	}
+
+	// AcceptBaseline auto-resolves an open sec:opnsense:exposure-drift finding.
+	drift := model.Finding{
+		ID:       "sec:opnsense:exposure-drift",
+		Category: model.CategoryExposureDrift,
+		Severity: model.SeverityUrgent,
+		Device:   "chief-tui-opn",
+		Title:    "Drift",
+	}
+	if _, _, err := st.RecordEventFinding(drift, t0.Add(16*time.Minute), DefaultUrgentReminder); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AcceptBaseline(t0.Add(17 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if tf := st.SnapshotCopy().Findings["sec:opnsense:exposure-drift"]; tf == nil || tf.Status != model.StatusResolved || tf.ResolvedAt == nil {
+		t.Fatalf("expected AcceptBaseline to auto-resolve exposure-drift, got %+v", tf)
+	}
 }
 
 func TestRecordBackupsPreservesLastSuccessAndAutoResolvesWithoutOPNsenseCleanRecheck(t *testing.T) {

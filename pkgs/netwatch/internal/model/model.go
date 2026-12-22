@@ -245,8 +245,9 @@ type FleetDevicePosture struct {
 	EOLStatus            string    `json:"eol_status,omitempty"`
 	AdvisoryURL          string    `json:"advisory_url,omitempty"`
 	Notes                string    `json:"notes,omitempty"`
-	UpgradeLastResult    string    `json:"upgrade_last_result,omitempty"`
-	UpgradeLastRun       string    `json:"upgrade_last_run,omitempty"`
+	UpgradeLastResult    string            `json:"upgrade_last_result,omitempty"`
+	UpgradeLastRun       string            `json:"upgrade_last_run,omitempty"`
+	ComponentVersions    map[string]string `json:"component_versions,omitempty"`
 }
 
 // FleetIngestPayload is pushed by maui's fleet reporter to POST /ingest/fleet-versions.

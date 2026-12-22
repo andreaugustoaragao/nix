@@ -281,3 +281,43 @@ func TestEvaluateTelemetryAndExposure(t *testing.T) {
 		t.Fatalf("expected maintenance window to suppress exposure-drift, got %+v", findings)
 	}
 }
+
+func TestExposureDriftNormalizesDynamicReplyToGateway(t *testing.T) {
+	now := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	st := model.State{
+		BaselineExposure: &model.ExposureSummary{
+			WANInterface: "igc1",
+			WANPassRules: []string{
+				`pass in log quick on igc1 reply-to (igc1 174.16.192.1) inet proto udp from any to (igc1) port = 51820 keep state label "wg"`,
+				`pass in quick on igc1 reply-to (igc1 174.16.192.1) inet proto tcp from <CloudflareIPs> to 192.168.40.3 port = https flags S/SA keep state label "cf"`,
+			},
+			WANRDRRules: []string{
+				`rdr on igc1 inet proto tcp from <CloudflareIPs> to (igc1) port = https -> 192.168.40.3 port 443`,
+			},
+		},
+		LatestSnapshot: &model.OPNsenseSnapshot{
+			Host:           "chief-tui-opn",
+			ProductVersion: "26.7.11p3",
+			Exposure: model.ExposureSummary{
+				WANInterface: "igc1",
+				WANPassRules: []string{
+					`pass in log quick on igc1 reply-to (igc1 75.166.160.1) inet proto udp from any to (igc1) port = 51820 keep state label "wg"`,
+					`pass in quick on igc1 reply-to (igc1 75.166.160.1) inet proto tcp from <CloudflareIPs> to 192.168.40.3 port = https flags S/SA keep state label "cf"`,
+				},
+				WANRDRRules: []string{
+					`rdr on igc1 inet proto tcp from <CloudflareIPs> to (igc1) port = https -> 192.168.40.3 port 443`,
+				},
+			},
+		},
+	}
+
+	if got := EvaluateTelemetryAndExposure(st, now, false, 0, now); len(got) != 0 {
+		t.Fatalf("expected dynamic reply-to gateway IP change to be ignored, got %+v", got)
+	}
+
+	// Real rule change (port changed) MUST still fire exposure-drift.
+	st.LatestSnapshot.Exposure.WANPassRules[0] = `pass in log quick on igc1 reply-to (igc1 75.166.160.1) inet proto udp from any to (igc1) port = 51821 keep state label "wg"`
+	if got := EvaluateTelemetryAndExposure(st, now, false, 0, now); len(got) != 1 || got[0].ID != "sec:opnsense:exposure-drift" {
+		t.Fatalf("expected port change to trigger exposure-drift, got %+v", got)
+	}
+}

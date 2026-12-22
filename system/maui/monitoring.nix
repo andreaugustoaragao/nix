@@ -304,6 +304,7 @@ let
       teka_ver="$(prom_query 'synoDSMVersion{device="teka"}' | jq -r '.data.result[0].metric.synoDSMVersion // empty')"
       teka_model="$(prom_query 'synoModelName{device="teka"}' | jq -r '.data.result[0].metric.synoModelName // empty')"
       teka_upg="$(prom_query 'synoUpgradeAvailable{device="teka"}' | jq -r '.data.result[0].value[1] // "0"' | awk '{printf "%d", $1}')"
+      grafana_ver="$(curl -fsS --max-time 5 "http://127.0.0.1:2342/api/health" 2>/dev/null | jq -r '.version // empty' || true)"
 
       payload="$(jq -n \
         --arg now "$now" \
@@ -311,12 +312,13 @@ let
         --arg maui_kern "$maui_kern" \
         --arg maui_up_res "$maui_up_res" \
         --arg maui_up_run "$maui_up_run" \
+        --arg grafana_ver "$grafana_ver" \
         --arg tamatoa_descr "$tamatoa_descr" \
         --arg teka_ver "$teka_ver" \
         --arg teka_model "$teka_model" \
         --argjson teka_upg "$teka_upg" '
         [
-          (if $maui_ver != "" then {
+          (if $maui_ver != "" then ({
             device: "maui",
             running_version: $maui_ver,
             kernel_version: $maui_kern,
@@ -324,7 +326,7 @@ let
             last_checked_at: $now,
             upgrade_last_result: $maui_up_res,
             upgrade_last_run: $maui_up_run
-          } else empty end),
+          } + (if $grafana_ver != "" then { component_versions: { grafana: $grafana_ver } } else {} end)) else empty end),
           (if $tamatoa_descr != "" then {
             device: "tamatoa",
             running_version: (

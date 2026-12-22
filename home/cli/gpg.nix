@@ -203,7 +203,6 @@ in
       Type = "oneshot";
       ExecStart = "${gpgPresetKeysScript}";
       ExecReload = "${gpgPresetKeysScript}";
-      RemainAfterExit = true;
     };
     Install = {
       WantedBy = [
@@ -211,6 +210,21 @@ in
         "gpg-agent.service"
       ];
     };
+  };
+
+  systemd.user.paths.gpg-preset-keys = {
+    Unit = {
+      Description = "Re-preset GPG passphrases when SOPS secrets or gpg-agent config change";
+    };
+    Path = {
+      PathChanged = [
+        "/run/secrets/gpg_passphrase_personal"
+        "/run/secrets/gpg_passphrase_work"
+        "%h/.gnupg/gpg-agent.conf"
+      ];
+      Unit = "gpg-preset-keys.service";
+    };
+    Install.WantedBy = [ "default.target" ];
   };
 
   # Cross-platform programs.ssh lives in home/cli/ssh-config.nix so the

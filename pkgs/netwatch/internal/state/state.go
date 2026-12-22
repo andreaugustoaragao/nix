@@ -333,15 +333,22 @@ func (s *Store) RecordSnapshot(snap *model.OPNsenseSnapshot, feeds map[string]mo
 	return s.saveLocked()
 }
 
-// AcceptBaseline promotes the latest snapshot's WAN pass/NAT exposure to the approved baseline.
+// AcceptBaseline promotes the latest snapshot's WAN pass/NAT exposure to the approved baseline
+// and immediately resolves any open sec:opnsense:exposure-drift finding.
 func (s *Store) AcceptBaseline(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.LatestSnapshot == nil {
 		return errors.New("cannot accept baseline before an OPNsense snapshot is stored")
 	}
+	t := now.UTC()
 	s.data.BaselineExposure = cloneSortedExposure(s.data.LatestSnapshot.Exposure)
-	s.data.LastUpdated = now
+	if tf, ok := s.data.Findings["sec:opnsense:exposure-drift"]; ok && tf != nil && tf.Status != model.StatusResolved {
+		tf.Status = model.StatusResolved
+		tf.ResolvedAt = &t
+		tf.LastSeen = t
+	}
+	s.data.LastUpdated = t
 	return s.saveLocked()
 }
 

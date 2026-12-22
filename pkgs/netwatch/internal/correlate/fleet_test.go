@@ -237,6 +237,47 @@ func TestFleetSNMPReviewDueEoLAndCISAKEVMatching(t *testing.T) {
 	}
 }
 
+func TestGrafanaKEVVersionAwareMatching(t *testing.T) {
+	now := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	bundle := &feeds.FeedBundle{
+		KEVByCVE: map[string]feeds.KEVEntry{
+			"CVE-2021-39226": {CVEID: "CVE-2021-39226", VendorProject: "Grafana Labs", Product: "Grafana"},
+			"CVE-2021-43798": {CVEID: "CVE-2021-43798", VendorProject: "Grafana Labs", Product: "Grafana"},
+			"CVE-2025-4123":  {CVEID: "CVE-2025-4123", VendorProject: "Grafana Labs", Product: "Grafana"},
+			"CVE-2026-88888": {CVEID: "CVE-2026-88888", VendorProject: "Grafana Labs", Product: "Grafana"},
+		},
+	}
+
+	// Patched live component version suppresses known fixed CVEs, still fires unknown future KEV.
+	patched := []model.FleetDevicePosture{{
+		Device:            "maui",
+		Product:           "NixOS 26.11",
+		ComponentVersions: map[string]string{"grafana": "13.3.3"},
+	}}
+	got := EvaluateFleetPosture(patched, bundle, now)
+	if len(got) != 1 || got[0].ID != "fleet:kev:maui:CVE-2026-88888" {
+		t.Fatalf("expected only unknown future Grafana KEV, got %+v", got)
+	}
+
+	// Vulnerable live component version MUST still fire CVE-2025-4123.
+	vuln := []model.FleetDevicePosture{{
+		Device:            "maui",
+		Product:           "NixOS 26.11",
+		ComponentVersions: map[string]string{"grafana": "11.6.1"},
+	}}
+	vulnFindings := EvaluateFleetPosture(vuln, bundle, now)
+	vulnIDs := make(map[string]bool, len(vulnFindings))
+	for _, f := range vulnFindings {
+		vulnIDs[f.ID] = true
+	}
+	if !vulnIDs["fleet:kev:maui:CVE-2025-4123"] || !vulnIDs["fleet:kev:maui:CVE-2026-88888"] {
+		t.Fatalf("expected vulnerable 11.6.1 to fire CVE-2025-4123 and CVE-2026-88888, got %+v", vulnFindings)
+	}
+	if vulnIDs["fleet:kev:maui:CVE-2021-43798"] {
+		t.Fatalf("did not expect 11.6.1 to fire CVE-2021-43798")
+	}
+}
+
 func TestLoadFleetManifestWrapperAndMissing(t *testing.T) {
 	if list, err := LoadFleetManifest(""); err != nil || list != nil {
 		t.Fatalf("empty path should return nil, nil: got %v, %v", list, err)

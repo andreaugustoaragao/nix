@@ -2,6 +2,7 @@ package correlate
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,21 @@ import (
 	"faragao.net/netwatch/internal/model"
 	"faragao.net/netwatch/internal/version"
 )
+
+var pfReplyToRe = regexp.MustCompile(`reply-to\s*\(([A-Za-z0-9_.-]+)\s+[0-9a-fA-F:.]+\)`)
+
+func normalizeExposureRule(rule string) string {
+	return pfReplyToRe.ReplaceAllString(strings.TrimSpace(rule), "reply-to ($1 <wan-gw>)")
+}
+
+func normalizeExposureRules(rules []string) []string {
+	out := make([]string, len(rules))
+	for i, r := range rules {
+		out[i] = normalizeExposureRule(r)
+	}
+	sort.Strings(out)
+	return out
+}
 
 const (
 	DefaultStaleAfter = 50 * time.Hour // >2 missed daily cycles
@@ -230,14 +246,10 @@ func EvaluateTelemetryAndExposure(st model.State, now time.Time, syslogEnabled b
 }
 
 func diffExposure(baseline, current model.ExposureSummary) (string, bool) {
-	bPass := append([]string(nil), baseline.WANPassRules...)
-	cPass := append([]string(nil), current.WANPassRules...)
-	bRDR := append([]string(nil), baseline.WANRDRRules...)
-	cRDR := append([]string(nil), current.WANRDRRules...)
-	sort.Strings(bPass)
-	sort.Strings(cPass)
-	sort.Strings(bRDR)
-	sort.Strings(cRDR)
+	bPass := normalizeExposureRules(baseline.WANPassRules)
+	cPass := normalizeExposureRules(current.WANPassRules)
+	bRDR := normalizeExposureRules(baseline.WANRDRRules)
+	cRDR := normalizeExposureRules(current.WANRDRRules)
 
 	if strings.Join(bPass, "\n") == strings.Join(cPass, "\n") &&
 		strings.Join(bRDR, "\n") == strings.Join(cRDR, "\n") {

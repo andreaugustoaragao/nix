@@ -20,10 +20,16 @@ const (
 )
 
 var (
-	nixosBuildRe = regexp.MustCompile(`^([0-9]{2}\.[0-9]{2})\.([0-9]{8})\.([0-9a-fA-F]{7,40})\b`)
-	dsmVerRe     = regexp.MustCompile(`([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:-([0-9]+))?`)
-	dsmUpdateRe  = regexp.MustCompile(`(?i)update\s*([0-9]+)`)
-	ruckusVerRe  = regexp.MustCompile(`([0-9]+)\.([0-9]+)(?:\.[0-9]+)*`)
+	nixosBuildRe        = regexp.MustCompile(`^([0-9]{2}\.[0-9]{2})\.([0-9]{8})\.([0-9a-fA-F]{7,40})\b`)
+	dsmVerRe            = regexp.MustCompile(`([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:-([0-9]+))?`)
+	dsmUpdateRe         = regexp.MustCompile(`(?i)update\s*([0-9]+)`)
+	ruckusVerRe         = regexp.MustCompile(`([0-9]+)\.([0-9]+)(?:\.[0-9]+)*`)
+	grafanaProductVerRe = regexp.MustCompile(`(?i)\bgrafana\s+v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
+	grafanaKEVFixed     = map[string]string{
+		"CVE-2021-39226": "8.1.6",
+		"CVE-2021-43798": "8.3.1",
+		"CVE-2025-4123":  "12.0.1",
+	}
 )
 
 // LoadFleetManifest loads baseline device posture entries from JSON array or {"devices":[...]} manifest.
@@ -185,6 +191,16 @@ func mergeLiveDevice(dst *model.FleetDevicePosture, live model.FleetDevicePostur
 	}
 	if !live.LastCheckedAt.IsZero() {
 		dst.LastCheckedAt = live.LastCheckedAt
+	}
+	if len(live.ComponentVersions) > 0 {
+		if dst.ComponentVersions == nil {
+			dst.ComponentVersions = make(map[string]string, len(live.ComponentVersions))
+		}
+		for k, v := range live.ComponentVersions {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				dst.ComponentVersions[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+			}
+		}
 	}
 }
 
@@ -548,17 +564,31 @@ func kevMatchesDevice(d model.FleetDevicePosture, entry feeds.KEVEntry) bool {
 		return (strings.Contains(vp, "brocade") || strings.Contains(vp, "commscope")) &&
 			(strings.Contains(prod, "fastiron") || strings.Contains(prod, "icx"))
 
-	case strings.EqualFold(d.Device, "maui") && strings.Contains(strings.ToLower(d.Product), "grafana"):
+	case strings.EqualFold(d.Device, "maui") && (strings.Contains(strings.ToLower(d.Product), "grafana") || grafanaVersionForDevice(d) != ""):
 		if !strings.Contains(vp, "grafana") {
 			return false
 		}
-		if cve == "CVE-2021-43798" || cve == "CVE-2021-39226" || cve == "CVE-2025-4123" {
-			return false // Patched well before Grafana 13.3.x
+		if fixed, known := grafanaKEVFixed[cve]; known {
+			if running := grafanaVersionForDevice(d); running != "" {
+				if cmp, err := version.CompareOPNsense(running, fixed); err == nil && cmp >= 0 {
+					return false
+				}
+			}
 		}
 		return true
 	}
 
 	return false
+}
+
+func grafanaVersionForDevice(d model.FleetDevicePosture) string {
+	if v := strings.TrimSpace(d.ComponentVersions["grafana"]); v != "" {
+		return v
+	}
+	if m := grafanaProductVerRe.FindStringSubmatch(d.Product); len(m) == 2 {
+		return m[1]
+	}
+	return ""
 }
 
 func matchesAuthentikAdvisory(running string, adv feeds.GHSAAdvisory) (bool, []string) {
