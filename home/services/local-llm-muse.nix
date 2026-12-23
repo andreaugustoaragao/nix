@@ -245,7 +245,7 @@ in
   };
 
   services.piModels = {
-    modelThinkingLevels."llama-cpp-muse/${model.id}" = "medium";
+    modelThinkingLevels."llama-cpp-muse/${model.id}" = "low";
     providers.llama-cpp-muse = {
       inherit baseUrl;
       api = "openai-completions";
@@ -338,7 +338,7 @@ in
         "--top-k"
         "64"
         "--reasoning-effort"
-        "medium"
+        "low"
         "--jinja"
       ];
       TimeoutStopSec = "30s";
