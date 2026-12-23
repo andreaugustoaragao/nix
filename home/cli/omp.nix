@@ -139,7 +139,7 @@ let
 
   desiredConfig = {
     modelRoles = {
-      default = "litellm/gemini-4-neon:high";
+      default = "cursor/gemini-4-neon:high";
       plan = "litellm/gemini-4-carbon:high";
       vision = "litellm/gemini-4-neon:medium";
       smol = "litellm/gemini-helium:medium";
@@ -203,8 +203,8 @@ let
     };
     retry.fallbackChains = {
       default = [
+        "litellm/gemini-4-neon:high"
         "litellm/gpt-6.2-sol:high"
-        "cursor/gemini-4-neon-1m:high"
         "litellm/gemini-helium:high"
       ];
       plan = [
