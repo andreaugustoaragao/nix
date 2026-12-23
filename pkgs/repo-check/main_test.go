@@ -349,3 +349,44 @@ func TestAcquireRepoNixLockSerializes(t *testing.T) {
 	unlock1()
 	<-acquired
 }
+
+func TestRunCrossEval(t *testing.T) {
+	t.Run("evaluates all active systems", func(t *testing.T) {
+		r := &mockRunner{}
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"cross-eval"}, &stdout, &stderr, r); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(r.calls) != 1 || r.calls[0].name != "nix" {
+			t.Fatalf("got calls %+v, want single nix eval call", r.calls)
+		}
+		args := r.calls[0].args
+		if len(args) != 5 || args[0] != "eval" || args[2] != ".#checks" || args[3] != "--apply" || !strings.Contains(args[4], `removeAttrs c ["x86_64-darwin"]`) {
+			t.Fatalf("unexpected cross-eval args: %v", args)
+		}
+	})
+
+	t.Run("untracked preflight failure", func(t *testing.T) {
+		r := &mockRunner{
+			outputs: map[string]string{
+				"git ls-files --others --exclude-standard": "pkgs/new.nix\n",
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		err := run([]string{"cross-eval"}, &stdout, &stderr, r)
+		if err == nil || !strings.Contains(err.Error(), "pkgs/new.nix") {
+			t.Fatalf("expected untracked error, got: %v", err)
+		}
+		if len(r.calls) != 0 {
+			t.Fatalf("expected no nix call on untracked error, got %+v", r.calls)
+		}
+	})
+
+	t.Run("rejects positional args", func(t *testing.T) {
+		r := &mockRunner{}
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"cross-eval", "extra"}, &stdout, &stderr, r); err == nil {
+			t.Fatal("expected error for unexpected positional argument")
+		}
+	})
+}

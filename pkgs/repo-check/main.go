@@ -235,6 +235,7 @@ func usage(w io.Writer) {
 
 Subcommands:
   fast                    Verify no untracked flake files, then run checks.<system>.fast
+  cross-eval              Verify no untracked flake files, then eval checks across all supported systems
   pi-ext [test-files...]  Run checks.<system>.pi-extensions, or run node --test on specific files
   build <attr>            Run nix build --no-link .#<attr> (expands <system> placeholder)
   searx [endpoint]        Smoke-test local SearXNG JSON API (results, URLs, unresponsive engines)
@@ -311,6 +312,20 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 		nixArgs := buildNixBuildArgs("checks.<system>.fast", system, opts.Remote)
 		return r.RunStreaming("nix", nixArgs, nil)
 
+	case "cross-eval":
+		if len(subargs) > 0 {
+			return fmt.Errorf("cross-eval takes no positional arguments, got %v", subargs)
+		}
+		if err := checkUntrackedFiles(r); err != nil {
+			return err
+		}
+		unlock, err := acquireRepoNixLock(r)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return r.RunStreaming("nix", buildCrossEvalArgs(), nil)
+
 	case "pi-ext":
 		if err := checkUntrackedFiles(r); err != nil {
 			return err
@@ -383,6 +398,13 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 	default:
 		return fmt.Errorf("unknown subcommand: %s", subcmd)
 	}
+}
+
+// buildCrossEvalArgs evaluates every check derivation across all active
+// flake systems (skipping x86_64-darwin, dropped by nixpkgs 26.11).
+func buildCrossEvalArgs() []string {
+	expr := `c: builtins.mapAttrs (_: s: builtins.all builtins.isString (builtins.map (k: s.${k}.drvPath) (builtins.attrNames s))) (builtins.removeAttrs c ["x86_64-darwin"])`
+	return []string{"eval", "--json", ".#checks", "--apply", expr}
 }
 
 func resolvePiExtTestArg(arg string, root string) string {
