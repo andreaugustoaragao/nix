@@ -90,7 +90,8 @@ in
     {
       ".codex/AGENTS.md".text = lib.mkAfter instructions;
       ".pi/agent/AGENTS.md".text = lib.mkAfter instructions;
-      ".omp/agent/AGENTS.md".text = lib.mkAfter instructions;
+      # OMP task subagents read RULES.md (not AGENTS.md), so append Wayland/terminal rules there.
+      ".omp/agent/RULES.md".text = lib.mkAfter instructions;
     }
   ];
 

@@ -213,6 +213,7 @@ in
   # depend on a runtime-decrypted value.
   # Codex reads this file globally, independently of project instructions.
   home.file.".codex/AGENTS.md".text = ''
+    ${(import ./shared-agent-rules.nix).core}
     # Code intelligence
 
     Use the lsp tools for definitions, references, types, symbol outlines and
@@ -232,6 +233,7 @@ in
     and changes that do not depend on an uncertain external API. Use
     openaiDeveloperDocs for Codex/OpenAI behavior and configuration.
 
+    ${(import ./shared-agent-rules.nix).codegraph}
     ${lib.optionalString isLinux (import ./browser-instructions.nix)}
   '';
 

@@ -706,6 +706,7 @@ let
       --replace-fail __PI_PRETTIER_MODULE__ "${pkgs.prettier}/lib/node_modules/prettier/index.mjs"
     substituteInPlace "$out/lsp.ts" --replace-fail '"./pi-extensions/lib/lifecycle.ts"' '"./lib/lifecycle.ts"'
   '';
+  sharedRules = import ./shared-agent-rules.nix;
   settings = {
     my.agentHarness.piManagedExtensions = piManagedExtensions;
 
@@ -872,10 +873,7 @@ let
     # Global pi context file. Loaded into every pi session's system prompt.
     # See: pi-coding-agent/README.md (Context Files).
     home.file.".pi/agent/AGENTS.md".text = ''
-      Never estimate time, hours, effort, or duration. If asked, refuse and
-      offer concrete scope instead (files touched, comparable prior work,
-      decision points, unknowns).
-
+      ${sharedRules.core}
       For local Pi slash commands, shortcuts, or extension env vars, read `~/.pi/agent/docs/extensions.md`.
 
       # Pi subagents
@@ -890,25 +888,14 @@ let
       - Named Agent Profiles: `scout` (read-only codebase recon), `reviewer`
         (read-only diff/architecture review), `researcher` (web/docs/NixOS),
         `worker` (full coding tools), or omit `agent` for an ad-hoc run.
-      - Slow reasoning models such as `litellm/gemini-4-carbon` inherit a 600s
-        default per-run timeout (overridable via `timeoutSec`). For code and
-        plan reviews, keep `thinking: "high"` with `timeoutSec: 1800` and split
-        multi-file reviews into parallel subsystem-scoped `tasks` rather than
-        downgrading to `thinking: "low"`.
+      - Standard models default to a 600s per-run timeout; slow reasoning
+        models such as `litellm/gemini-4-carbon` default to 1800s
+        (`SLOW_REASONING_TIMEOUT_SEC`, overridable via `timeoutSec`). For code
+        and plan reviews, keep `thinking: "high"` with `timeoutSec: 1800` and
+        split multi-file reviews into parallel subsystem-scoped `tasks` rather
+        than downgrading to `thinking: "low"`.
 
-      # CodeGraph
-
-      When `.codegraph/` exists in the workspace root, use CodeGraph for
-      architectural questions, multi-hop call flows, and blast-radius / impact
-      analysis instead of chaining many search+read hops:
-      - Main session: call `codegraph_explore` (via `mcp__codegraph` in
-        `codemode` or `tool_search` for `codegraph_explore`).
-      - Subagents (`--no-mcp`): run `codegraph explore "<query>"` via `bash`
-        (plus `codegraph query` / `codegraph node` as needed).
-      - Treat returned verbatim source as already read; if a staleness banner
-        appears, `read` that file directly.
-      - Keep `code_search` and `code_summary` as the default for targeted
-        literal/regex lookups, live uncommitted edits, and unindexed repos.
+      ${sharedRules.codegraph}
     ''
     + lib.optionalString isLinux (import ./browser-instructions.nix);
 

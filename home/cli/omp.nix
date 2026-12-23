@@ -301,13 +301,17 @@ in
     {
       ".local/bin/omp".source = lib.getExe omp;
       # Task subagents also receive RULES.md, but not AGENTS.md.
-      ".omp/agent/RULES.md".text = ''
-        - Never estimate time, hours, effort, or duration. If asked, refuse and offer concrete scope instead (files touched, decision points, unknowns).
-        - Keep `~` clean: create personal projects under `~/projects/personal`, work projects under `~/projects/work`, and disposable scratch files in `/tmp`.
-        - Never commit or push unless explicitly asked.
-        - Prefer OMP's native tools (`read` for files/directories/static URLs/`ssh://`, `glob`, `grep`, `edit`, `write`, `web_search`) and `bash` Tool Commands (`lsp`, `ast_grep`, `ast_edit`, `github`) over external duplicates.
-      ''
-      + lib.optionalString isLinux (import ./browser-instructions.nix);
+      ".omp/agent/RULES.md".text =
+        let
+          sharedRules = import ./shared-agent-rules.nix;
+        in
+        ''
+          ${sharedRules.core}
+          - Prefer OMP's native tools (`read` for files/directories/static URLs/`ssh://`, `glob`, `grep`, `edit`, `write`, `web_search`) and `bash` Tool Commands (`lsp`, `ast_grep`, `ast_edit`, `github`) over external duplicates.
+
+          ${sharedRules.codegraph}
+        ''
+        + lib.optionalString isLinux (import ./browser-instructions.nix);
       ".omp/agent/extensions/gpg-unlock".source = ompGpgUnlockExtension;
       ".omp/agent/rules".source = ./omp-rules;
       ".omp/agent/lsp.json".text = builtins.toJSON {
