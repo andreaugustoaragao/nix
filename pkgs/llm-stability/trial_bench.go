@@ -184,13 +184,14 @@ func (m trialMeter) measure(r *trialResult, fn func()) {
 }
 
 type trialServer struct {
-	adaptive bool
-	client   *http.Client
-	url      string
-	alias    string
-	weights  string
-	build    string
-	meter    trialMeter
+	adaptive        bool
+	client          *http.Client
+	url             string
+	alias           string
+	weights         string
+	build           string
+	reasoningEffort string
+	meter           trialMeter
 }
 
 func (s *trialServer) get(ctx context.Context, path string, out any) error {
@@ -248,7 +249,18 @@ func (s *trialServer) idle(ctx context.Context) error {
 
 func (s *trialServer) runCase(ctx context.Context, t task) trialResult {
 	r := trialResult{Group: t.group, Task: t.name, Config: filepath.Base(s.weights)}
-	data, err := json.Marshal(t.req)
+	body := make(obj, len(t.req)+1)
+	for k, v := range t.req {
+		body[k] = v
+	}
+	if s.alias != "" {
+		body["model"] = s.alias
+	}
+	if s.reasoningEffort != "" {
+		body["reasoning_effort"] = s.reasoningEffort
+		r.Budget = s.reasoningEffort
+	}
+	data, err := json.Marshal(body)
 	if s.adaptive && err == nil {
 		var limit int
 		data, limit, err = budgetBody(data)
@@ -280,7 +292,7 @@ func (s *trialServer) runCase(ctx context.Context, t task) trialResult {
 			r.Error = res.Status
 			return
 		}
-		if !s.adaptive {
+		if !s.adaptive && s.reasoningEffort == "" {
 			r.Budget = res.Header.Get("X-Reasoning-Budget-Tokens")
 		}
 		err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&reply)

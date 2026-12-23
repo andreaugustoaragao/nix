@@ -188,3 +188,14 @@ func TestTrialApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCodingReferences(t *testing.T) {
+	for _, tc := range codingTasks() {
+		t.Run(tc.name, func(t *testing.T) {
+			ok, status := runGoTest(tc.ref, tc.tests)
+			if !ok || status != "ok" {
+				t.Fatalf("reference %s failed: ok=%v status=%s", tc.name, ok, status)
+			}
+		})
+	}
+}

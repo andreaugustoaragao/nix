@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,7 +110,7 @@ func (s *trialServer) compare(ctx context.Context, dir string, cases []task) (tr
 	if err := s.idle(ctx); err != nil {
 		return empty, err
 	}
-	warm := task{"warm", "warm", "", obj{"model": "qwen4-35b-a3b-local", "cache_prompt": false, "max_tokens": 8, "temperature": 0, "messages": []obj{msg("user", "Say hi.")}}, ""}
+	warm := task{"warm", "warm", "", obj{"model": s.alias, "cache_prompt": false, "max_tokens": 8, "temperature": 0, "messages": []obj{msg("user", "Say hi.")}}, ""}
 	if r := s.runCase(ctx, warm); r.Error != "" {
 		return empty, fmt.Errorf("warmup failed: %s", r.Error)
 	}
@@ -238,8 +239,27 @@ func (s *trialServer) qualify(ctx context.Context, dir string, cases []task, pre
 }
 
 func runTrial(argv []string) error {
-	if len(argv) != 1 || !slices.Contains([]string{"compare", "history", "qualify", "serve"}, argv[0]) {
-		return errors.New("usage: llm-trial compare | history | qualify | serve")
+	if len(argv) < 1 || !slices.Contains([]string{"compare", "history", "qualify", "serve", "coding"}, argv[0]) {
+		return errors.New("usage: llm-trial compare [-url URL] [-unit UNIT] [-reasoning-effort LEVEL] | coding [-url URL] [-unit UNIT] [-max-tokens N] [-reasoning-effort LEVEL] | history | qualify | serve")
+	}
+	mode := argv[0]
+	if mode == "coding" {
+		return runCoding(argv[1:])
+	}
+	var compareURL, compareUnit, reasoningEffort string
+	if mode == "compare" {
+		fs := flag.NewFlagSet("compare", flag.ContinueOnError)
+		fs.StringVar(&compareURL, "url", base, "OpenAI-compatible server base URL (without /v1)")
+		fs.StringVar(&compareUnit, "unit", normal, "systemd user unit name for CPU metering")
+		fs.StringVar(&reasoningEffort, "reasoning-effort", "", "optional reasoning_effort override (e.g. low, medium, high, xhigh)")
+		if err := fs.Parse(argv[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("usage: llm-trial compare [-url URL] [-unit UNIT] [-reasoning-effort LEVEL]")
+		}
+	} else if len(argv) != 1 {
+		return errors.New("usage: llm-trial compare [-url URL] [-unit UNIT] [-reasoning-effort LEVEL] | history | qualify | serve")
 	}
 	dir, err := trialDir()
 	if err != nil {
@@ -249,15 +269,21 @@ func runTrial(argv []string) error {
 	if err != nil {
 		return err
 	}
-	mode := argv[0]
 	if mode == "history" {
 		return trialTable(os.Stdout, dir, cases)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	s := trialServer{client: &http.Client{Transport: &http.Transport{}}, url: base}
+	s := trialServer{
+		client:          &http.Client{Transport: &http.Transport{}},
+		url:             base,
+		reasoningEffort: reasoningEffort,
+	}
 	unit := normal
-	if mode != "compare" {
+	if mode == "compare" {
+		s.url = strings.TrimRight(compareURL, "/")
+		unit = compareUnit
+	} else {
 		s.url = trialBackend
 		s.adaptive = true
 		unit = candidateService
@@ -278,7 +304,7 @@ func runTrial(argv []string) error {
 		case <-time.After(time.Second):
 		}
 	}
-	if s.alias != "qwen4-35b-a3b-local" {
+	if mode != "compare" && s.alias != "qwen4-35b-a3b-local" {
 		unit = candidateService
 	}
 	s.meter = meterFor(unit)
