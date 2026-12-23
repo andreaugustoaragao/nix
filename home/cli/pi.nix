@@ -639,18 +639,49 @@ let
       removeAttrs managedSources [ "codemode-ui.ts" ]
     else
       removeAttrs managedSources [ "minimal-ui.ts" ];
+  # Co-located directory extensions that import ../lib/*.ts so symlinks
+  # under ~/.pi/agent/extensions/ resolve relative imports natively with zero rewrites.
+  managedDirExtensions = {
+    "next-step" = {
+      src = ./pi-extensions/next-step;
+    };
+    "orchestrator" = {
+      src = ./pi-extensions/orchestrator;
+      enabled = enableLiteLLM;
+    };
+    "outline" = {
+      src = ./pi-extensions/outline;
+    };
+    "session-brief" = {
+      src = ./pi-extensions/session-brief;
+    };
+    "subagent" = {
+      src = ./pi-extensions/subagent;
+    };
+    "usage-footer" = {
+      src = ./pi-extensions/usage-footer;
+    };
+    "work-plan" = {
+      src = ./pi-extensions/work-plan;
+    };
+  };
   piManagedTsconfig = pkgs.writeText "pi-managed-tsconfig.json" (
     builtins.toJSON (
-      lib.recursiveUpdate (builtins.fromJSON (builtins.readFile ./tsconfig.json)) {
-        files = builtins.attrNames enabledSources;
-        compilerOptions = {
-          paths = {
-            "typebox/value" = [ "${pi}/lib/node_modules/typebox/build/value/index.d.mts" ];
-            "*" = [ "${pi}/lib/node_modules/*" ];
+      lib.recursiveUpdate
+        (builtins.removeAttrs (builtins.fromJSON (builtins.readFile ./tsconfig.json)) [
+          "include"
+          "exclude"
+        ])
+        {
+          files = builtins.attrNames enabledSources;
+          compilerOptions = {
+            paths = {
+              "typebox/value" = [ "${pi}/lib/node_modules/typebox/build/value/index.d.mts" ];
+              "*" = [ "${pi}/lib/node_modules/*" ];
+            };
+            typeRoots = [ "${pi}/lib/node_modules/@types" ];
           };
-          typeRoots = [ "${pi}/lib/node_modules/@types" ];
-        };
-      }
+        }
     )
   );
   piManagedExtensions = pkgs.runCommand "pi-managed-extensions" { } ''
@@ -661,16 +692,12 @@ let
         cp ${src} "$out/${name}"
       '') managedSources
     )}
-    # Co-locate directory extensions that import ../lib/*.ts so symlinks
-    # under ~/.pi/agent/extensions/ resolve relative imports natively with zero rewrites.
-    cp -r ${./pi-extensions/orchestrator} "$out/orchestrator"
-    cp -r ${./pi-extensions/subagent} "$out/subagent"
-    cp -r ${./pi-extensions/usage-footer} "$out/usage-footer"
-    cp -r ${./pi-extensions/work-plan} "$out/work-plan"
-    cp -r ${./pi-extensions/next-step} "$out/next-step"
-    cp -r ${./pi-extensions/session-brief} "$out/session-brief"
-    cp -r ${./pi-extensions/outline} "$out/outline"
-    chmod -R u+w "$out/orchestrator" "$out/subagent" "$out/usage-footer" "$out/work-plan" "$out/next-step" "$out/session-brief" "$out/outline"
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (name: spec: ''
+        cp -r ${spec.src} "$out/${name}"
+        chmod -R u+w "$out/${name}"
+      '') managedDirExtensions
+    )}
     mkdir -p "$out/usage-footer/fonts"
     ln -s "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode/FiraCodeNerdFont-Regular.ttf" "$out/usage-footer/fonts/regular.ttf"
     ln -s "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode/FiraCodeNerdFont-Medium.ttf" "$out/usage-footer/fonts/medium.ttf"
@@ -784,20 +811,8 @@ let
     # Opt-in Nexo-RACE-inspired context masking mode (`--race` / `/race`).
     home.file.".pi/agent/extensions/race".source = ./pi-extensions/race;
 
-    # Antigravity-style intra-turn Planner + Executor virtual model (`pi/orchestrator`).
-    # Gated to LiteLLM hosts so keyless/server hosts never synthesize an unbacked orchestrator.
-    home.file.".pi/agent/extensions/orchestrator" = lib.mkIf enableLiteLLM {
-      source = "${piManagedExtensions}/orchestrator";
-    };
-
-    # Footer status-bar / UI directory extensions.
-    home.file.".pi/agent/extensions/usage-footer".source = "${piManagedExtensions}/usage-footer";
-    home.file.".pi/agent/extensions/work-plan".source = "${piManagedExtensions}/work-plan";
-    home.file.".pi/agent/extensions/next-step".source = "${piManagedExtensions}/next-step";
-    home.file.".pi/agent/extensions/session-brief".source = "${piManagedExtensions}/session-brief";
-    home.file.".pi/agent/extensions/outline".source = "${piManagedExtensions}/outline";
+    # Co-located directory extensions are declared once in `managedDirExtensions`.
     home.file.".pi/agent/extensions/gpg-unlock".source = piGpgUnlockExtension;
-    home.file.".pi/agent/extensions/subagent".source = "${piManagedExtensions}/subagent";
     home.file.".pi/agent/extensions/elevate" = lib.mkIf isLinux {
       source = piElevateExtension;
     };
@@ -1027,12 +1042,21 @@ in
       };
     })
     {
-      home.file = lib.mapAttrs' (
-        name: _:
-        lib.nameValuePair ".pi/agent/extensions/${name}" {
-          source = "${piManagedExtensions}/${name}";
-        }
-      ) enabledSources;
+      home.file =
+        (lib.mapAttrs' (
+          name: _:
+          lib.nameValuePair ".pi/agent/extensions/${name}" {
+            source = "${piManagedExtensions}/${name}";
+          }
+        ) enabledSources)
+        // (lib.mapAttrs' (
+          name: spec:
+          lib.nameValuePair ".pi/agent/extensions/${name}" (
+            lib.mkIf (spec.enabled or true) {
+              source = "${piManagedExtensions}/${name}";
+            }
+          )
+        ) managedDirExtensions);
     }
   ];
 }

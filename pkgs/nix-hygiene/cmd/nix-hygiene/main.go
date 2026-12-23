@@ -1133,6 +1133,83 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkWriteShellScriptBinShellcheck(root)...)
 	errs = append(errs, checkHerdrDesktop(root)...)
 	errs = append(errs, checkGoModuleNestedSubPackages(root)...)
+	errs = append(errs, checkPiExtensionRegistry(root)...)
+	return errs
+}
+
+func checkPiExtensionRegistry(root string) []string {
+	var errs []string
+
+	tsconfigPath := filepath.Join(root, "home", "cli", "tsconfig.json")
+	if data, err := os.ReadFile(tsconfigPath); err == nil {
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			errs = append(errs, fmt.Sprintf("home/cli/tsconfig.json: [pi-extension-registry] Invalid JSON (%v).", err))
+		} else {
+			if _, hasFiles := doc["files"]; hasFiles {
+				errs = append(errs, "home/cli/tsconfig.json: [pi-extension-registry] Replace hand-synced `files` array with `include`/`exclude` globs so new Pi TS files are type-checked automatically.")
+			}
+			inc, hasInc := doc["include"].([]any)
+			if !hasInc || len(inc) == 0 {
+				errs = append(errs, "home/cli/tsconfig.json: [pi-extension-registry] Missing non-empty `include` globs array.")
+			}
+		}
+	}
+
+	piNixPath := filepath.Join(root, "home", "cli", "pi.nix")
+	piNixData, err := os.ReadFile(piNixPath)
+	if err != nil {
+		return errs
+	}
+	piNix := string(piNixData)
+	tylerNix := ""
+	if b, err := os.ReadFile(filepath.Join(root, "home", "cli", "tyler-browser.nix")); err == nil {
+		tylerNix = string(b)
+	}
+
+	managedBlock := ""
+	managedRe := regexp.MustCompile(`\bmanagedSources\s*=\s*\{`)
+	if loc := managedRe.FindStringIndex(piNix); loc != nil {
+		openIdx := loc[1] - 1
+		if block, ok := extractBraceBlock(piNix, openIdx); ok {
+			managedBlock = block
+		}
+	}
+
+	extDir := filepath.Join(root, "home", "cli", "pi-extensions")
+	entries, err := os.ReadDir(extDir)
+	if err != nil {
+		return errs
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() {
+			if !strings.HasSuffix(name, ".ts") || strings.HasSuffix(name, ".test.ts") {
+				continue
+			}
+			needle := fmt.Sprintf(`"%s"`, name)
+			if !strings.Contains(managedBlock, needle) {
+				errs = append(errs, fmt.Sprintf(
+					"home/cli/pi-extensions/%s: [pi-extension-registry] Single-file Pi extension is not registered in `managedSources` in `home/cli/pi.nix`.",
+					name,
+				))
+			}
+			continue
+		}
+		if name == "lib" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(extDir, name, "index.ts")); err != nil {
+			continue
+		}
+		needle := "./pi-extensions/" + name
+		if !strings.Contains(piNix, needle) && !strings.Contains(tylerNix, needle) {
+			errs = append(errs, fmt.Sprintf(
+				"home/cli/pi-extensions/%s: [pi-extension-registry] Directory Pi extension (contains `index.ts`) is not wired in `home/cli/pi.nix` (`managedDirExtensions` / `home.file`) or `home/cli/tyler-browser.nix`.",
+				name,
+			))
+		}
+	}
 	return errs
 }
 

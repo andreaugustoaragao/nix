@@ -435,3 +435,42 @@ func TestCatchesHerdrLayoutBackgroundAndCornerIssues(t *testing.T) {
 		t.Fatalf("expected [herdr-layout-corners], got:\n%s", joined)
 	}
 }
+
+func TestCatchesPiExtensionRegistryDrift(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "home/cli/tsconfig.json", `{"compilerOptions":{},"include":["pi-extensions/**/*.ts"],"exclude":[]}`)
+	writeFixture(t, root, "home/cli/pi.nix", `{ ... }:
+let
+  managedSources = {
+    "good.ts" = ./pi-extensions/good.ts;
+  };
+  managedDirExtensions = {
+    "good-dir" = { src = ./pi-extensions/good-dir; };
+  };
+in { inherit managedSources managedDirExtensions; }
+`)
+	writeFixture(t, root, "home/cli/pi-extensions/good.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/pi-extensions/good.test.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/pi-extensions/good-dir/index.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/pi-extensions/lib/helper.ts", "export {}\n")
+	if errs := checkPiExtensionRegistry(root); len(errs) != 0 {
+		t.Fatalf("expected clean pi extension registry to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	// Past mistake: hand-maintained `files` array in tsconfig.json, plus unregistered single and dir extensions.
+	writeFixture(t, root, "home/cli/tsconfig.json", `{"compilerOptions":{},"files":["pi-extensions/good.ts"]}`)
+	writeFixture(t, root, "home/cli/pi-extensions/orphan.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/pi-extensions/orphan-dir/index.ts", "export {}\n")
+	joined := strings.Join(checkPiExtensionRegistry(root), "\n")
+	for _, want := range []string{
+		"home/cli/tsconfig.json: [pi-extension-registry]",
+		"home/cli/pi-extensions/orphan.ts: [pi-extension-registry]",
+		"home/cli/pi-extensions/orphan-dir: [pi-extension-registry]",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+}

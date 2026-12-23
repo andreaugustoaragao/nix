@@ -1200,7 +1200,15 @@
                   "*": [`''${nodeModules}/*`],
                 };
                 base.compilerOptions.typeRoots = [`''${nodeModules}/@types`];
-                base.files = base.files.map((f) => `''${srcDir}/''${f}`);
+                if (Array.isArray(base.files)) {
+                  base.files = base.files.map((f) => `''${srcDir}/''${f}`);
+                }
+                if (Array.isArray(base.include)) {
+                  base.include = base.include.map((f) => `''${srcDir}/''${f}`);
+                }
+                if (Array.isArray(base.exclude)) {
+                  base.exclude = base.exclude.map((f) => `''${srcDir}/''${f}`);
+                }
                 fs.writeFileSync("tsconfig.source.json", JSON.stringify(base));
                 JS
                 tsc -p tsconfig.source.json --noEmit
@@ -1258,28 +1266,16 @@
                   console.log(JSON.stringify({ check: "A3b", bundle, loaded: names, registered: tools, spawns }));
                 } finally { cp.spawn = original; syncBuiltinESMExports(); }
                 JS
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/hashline.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/osc.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/lib/worktree.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/pi-rs-tools.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tool-ergonomics.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/loop-guard.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/smart-edit.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/race/race.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/usage-footer/usage-footer.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/elevate/elevate.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/gpg-unlock/gpg-unlock.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/tyler-vault/tyler-vault.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/web-and-docs.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/subagent/subagent.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/work-plan/work-plan.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/next-step/next-step.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/session-brief/session-brief.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/outline/outline.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/minimal-ui.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/enhancements.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/pi-extensions/orchestrator/orchestrator.test.ts
+                mapfile -t pi_ext_tests < <(
+                  {
+                    printf '%s\n' "${self.outPath}/home/cli/pi-extensions-lifecycle.test.ts"
+                    find "${self.outPath}/home/cli/pi-extensions" -name '*.test.ts' -not -path '*/node_modules/*'
+                  } | sort -u
+                )
+                test "''${#pi_ext_tests[@]}" -gt 0
+                for t in "''${pi_ext_tests[@]}"; do
+                  node --experimental-strip-types --test "$t"
+                done
                 touch "$out"
               '';
           retire-hm-backups =
