@@ -2468,8 +2468,12 @@
                 grep -Fq '["monitor"] = "DP-4"' ${wsHyprFile}
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/niri-workspace.test.py
 
-                printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/local-llm-launch'
                 printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/llama-server'
+                if ! printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/local-llm-launch' &&
+                   ! printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Eq -- '--device[[:space:]]+ROCm0'; then
+                  echo "expected /bin/local-llm-launch or --device ROCm0 in local-llm ExecStart" >&2
+                  exit 1
+                fi
                 if printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Eq -- '--device[[:space:]]+Vulkan'; then
                   echo "hardcoded --device Vulkan index found in local-llm ExecStart" >&2
                   exit 1
