@@ -1167,6 +1167,51 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkFlakeCrossSystemRefs(root)...)
 	errs = append(errs, checkPlaceholderHashPinJSON(root)...)
 	errs = append(errs, checkWiredGoPkgTests(root)...)
+	errs = append(errs, checkNoctaliaLuauNoStateJson(root)...)
+	return errs
+}
+
+func checkNoctaliaLuauNoStateJson(root string) []string {
+	pluginsDir := filepath.Join(root, "home", "desktop", "noctalia-plugins")
+	if _, err := os.Stat(pluginsDir); err != nil {
+		return nil
+	}
+	var errs []string
+	_ = filepath.WalkDir(pluginsDir, func(full string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".luau") || strings.HasSuffix(name, ".test.luau") {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, full)
+		rel = filepath.ToSlash(rel)
+		for i, raw := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(raw)
+			if strings.HasPrefix(trimmed, "--") {
+				continue
+			}
+			// Strip trailing Luau line comments outside strings minimally (split on -- when not quoted).
+			code := raw
+			if idx := strings.Index(code, "--"); idx >= 0 {
+				if strings.Count(code[:idx], `"`)%2 == 0 {
+					code = code[:idx]
+				}
+			}
+			if strings.Contains(code, "state.json") {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-noctalia-luau-state-json-decode] Do not read or decode `state.json` inside Noctalia Luau plugins (exceeds Luau CPU budget on large recordings). Read per-recording `recording.json` and bounded `transcript*.txt` via `readFileAsync` instead.",
+					rel, i+1,
+				))
+			}
+		}
+		return nil
+	})
 	return errs
 }
 

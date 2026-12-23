@@ -335,6 +335,124 @@ print("Recorder panel passed: live transcript, background diarizing queue, filte
             script.write_text(host + "\n" + panel_src + "\n" + assertions)
             subprocess.run([LUAU, str(script)], check=True)
 
+    def test_recorder_panel_large_transcript_cpu_budget(self):
+        host = r'''
+local values, watchers, pendingAsyncReads = {}, {}, {}
+local nowMs = 1794189615000
+local renderedTree = nil
+local parts = {}
+for i = 1, 5000 do
+    table.insert(parts, string.format("[%02d:%02d] Speaker %d: Line %d simulating a long call transcript", math.floor(i / 60), i % 60, (i % 2) + 1, i))
+end
+local bigTranscript = table.concat(parts, "\n") .. "\n"
+local files = {
+    ["/calls/20261109-020000/recording.json"] = "active_manifest",
+    ["/calls/20261109-020000/transcript.txt"] = bigTranscript,
+}
+local jsonMap = {
+    active_manifest = { status = "recording", startedAt = "2026-11-09T02:00:00.000Z" },
+}
+local function makeNode(kind)
+    return function(props, children)
+        return { kind = kind, props = props or {}, children = children or {} }
+    end
+end
+ui = {}
+for _, name in ipairs({"row", "column", "label", "glyph", "button", "progress", "toggle", "input", "scroll"}) do
+    ui[name] = makeNode(name)
+end
+panel = {
+    render = function(tree) renderedTree = tree end,
+    setWantsSecondTicks = function(_) end,
+    close = function() end,
+}
+noctalia = {
+    nowMs = function() return nowMs end,
+    state = {
+        get = function(key) return values[key] end,
+        set = function(key, value)
+            values[key] = value
+            for _, cb in ipairs(watchers[key] or {}) do cb(value) end
+        end,
+        watch = function(key, cb)
+            watchers[key] = watchers[key] or {}
+            table.insert(watchers[key], cb)
+        end,
+    },
+    listDir = function(dir)
+        if dir == "/calls" then return { "20261109-020000" } end
+        return nil
+    end,
+    readFile = function(path) return files[path] end,
+    fileExists = function(path) return files[path] ~= nil end,
+    fileInfo = function(path)
+        local c = files[path]
+        if not c then return nil end
+        return { mtime = 100, size = #c, isDir = false }
+    end,
+    readFileAsync = function(path, cb)
+        table.insert(pendingAsyncReads, { path = path, cb = cb })
+        return true
+    end,
+    copyToClipboard = function() return true end,
+    runAsync = function(_, cb) cb({ exitCode = 0, stdout = "", stderr = "" }); return true end,
+    json = { decode = function(raw) return jsonMap[raw] end },
+}
+local function countNodes(node, kinds)
+    if not node then return 0 end
+    local n = kinds[node.kind] and 1 or 0
+    for _, ch in ipairs(node.children or {}) do
+        n += countNodes(ch, kinds)
+    end
+    return n
+end
+'''
+        panel_src = (PLUGINS / "recorder-panel.luau").read_text().replace("./recording.luau", "./recording")
+        assertions = r'''
+values.recorderState = {
+    state = {
+        status = "recording",
+        recordingId = "rec-big",
+        startedAt = "2026-11-09T02:00:00.000Z",
+        outputDir = "/calls/20261109-020000",
+        canStartRecording = false,
+    },
+}
+local t0 = os.clock()
+onOpen()
+assert(#pendingAsyncReads == 1)
+local req = table.remove(pendingAsyncReads, 1)
+req.cb(files[req.path], nil)
+local labelNodes = countNodes(renderedTree, { label = true })
+-- MAX_TRANSCRIPT_LINES=200 renders at most 2 labels/line (speaker + text) plus header chrome.
+assert(labelNodes > 0 and labelNodes <= 450, "rendered transcript must stay bounded (<=450 label nodes), got " .. tostring(labelNodes))
+onFilterChanged("line 49")
+local filteredLabels = countNodes(renderedTree, { label = true })
+assert(filteredLabels > 0 and filteredLabels <= 450, "filtered transcript must stay bounded, got " .. tostring(filteredLabels))
+onFilterChanged("")
+local parseCalls = 0
+local origParse = recording.parseTranscriptLines
+recording.parseTranscriptLines = function(...)
+    parseCalls += 1
+    return origParse(...)
+end
+for _ = 1, 10 do
+    nowMs += 1000
+    update()
+end
+recording.parseTranscriptLines = origParse
+local elapsed = os.clock() - t0
+assert(parseCalls == 0, "10 unchanged update() ticks must not re-parse transcript; got " .. tostring(parseCalls))
+assert(elapsed < 0.15, string.format("large-transcript panel flow took %.4fs (>150ms CPU budget)", elapsed))
+print(string.format("Recorder panel large-transcript budget passed: %.4fs, %d label nodes.", elapsed, labelNodes))
+'''
+        with tempfile.TemporaryDirectory(prefix="noctalia-toolbar-panel-big-") as directory:
+            tmp = pathlib.Path(directory)
+            (tmp / "recording.luau").write_text((PLUGINS / "recording.luau").read_text())
+            script = tmp / "recorder_panel_big.test.luau"
+            script.write_text(host + "\n" + panel_src + "\n" + assertions)
+            subprocess.run([LUAU, str(script)], check=True)
+
     def test_volume_controls_and_queued_drag_updates(self):
         host = r'''
 local current = 0.84

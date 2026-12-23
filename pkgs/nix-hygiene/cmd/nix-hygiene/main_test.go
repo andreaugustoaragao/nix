@@ -679,3 +679,22 @@ func TestCatchesUnwiredGoPkgTests(t *testing.T) {
 		}
 	}
 }
+
+func TestCatchesNoctaliaLuauStateJson(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "home/desktop/noctalia-plugins/dms-toolbar/bad.luau", "local st = decodeJsonFile(dir .. \"/.record-call/state.json\")\n")
+	writeFixture(t, root, "home/desktop/noctalia-plugins/dms-toolbar/ok.luau", "-- never read state.json here\nlocal st = decodeJsonFile(dir .. \"/recording.json\")\n")
+	writeFixture(t, root, "home/desktop/noctalia-plugins/dms-toolbar/bad.test.luau", "assert(not string.find(path, \"state.json\"))\n")
+
+	joined := strings.Join(checkNoctaliaLuauNoStateJson(root), "\n")
+	if !strings.Contains(joined, "home/desktop/noctalia-plugins/dms-toolbar/bad.luau:1: [no-noctalia-luau-state-json-decode]") {
+		t.Fatalf("expected bad.luau violation, got:\n%s", joined)
+	}
+	for _, okName := range []string{"ok.luau", "bad.test.luau"} {
+		if strings.Contains(joined, okName) {
+			t.Fatalf("unexpected violation for %q in:\n%s", okName, joined)
+		}
+	}
+}
