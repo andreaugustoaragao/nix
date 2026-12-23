@@ -616,6 +616,10 @@ func checkDomainDocsAndScratch(root string) []string {
 		slices.Sort(matches)
 		docFiles = append(docFiles, matches...)
 	}
+	if matches, err := filepath.Glob(filepath.Join(root, "home", "cli", "portable-skills", "*", "SKILL.md")); err == nil {
+		slices.Sort(matches)
+		docFiles = append(docFiles, matches...)
+	}
 
 	for _, doc := range docFiles {
 		rel, _ := filepath.Rel(root, doc)
@@ -1168,6 +1172,174 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkPlaceholderHashPinJSON(root)...)
 	errs = append(errs, checkWiredGoPkgTests(root)...)
 	errs = append(errs, checkNoctaliaLuauNoStateJson(root)...)
+	errs = append(errs, checkRuleTableConsistency(root)...)
+	errs = append(errs, checkInstructionConflicts(root)...)
+	return errs
+}
+
+var (
+	hygieneRuleIDEmitRe   = regexp.MustCompile(`: \[([a-z][a-z0-9-]+)\] `)
+	backtickRuleIDRe      = regexp.MustCompile("`\\[([a-z][a-z0-9-]+)\\]`")
+	checksAttrRefInDocRe  = regexp.MustCompile(`checks\.(?:<system>|x86_64-linux|aarch64-linux|aarch64-darwin)\.([a-z0-9-]+)`)
+	instructionNegateRe   = regexp.MustCompile(`(?i)\b(never|do not|don't|avoid|forbid|forbidden|instead of|no|no-|not|deprecated|rather than|blocks|rejects|without|zero|drop|replace|warning|rule|ban|bans|banned|disallow|disallowed|prohibit|prohibited|retire|retired|unless)\b`)
+	forbiddenDocPatterns  = []struct {
+		re          *regexp.Regexp
+		replacement string
+	}{
+		{regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`), "`nixos-rebuild --sudo` (or in-Pi `elevate`)"},
+		{regexp.MustCompile(`\bhyprctl\s+keyword\b`), "`hyprctl eval hl...` (Hyprland 0.57 Lua IPC)"},
+		{regexp.MustCompile(`--vo(?:=|\s+)wlshm\b`), "`--vo=gpu --gpu-context=wayland`"},
+		{regexp.MustCompile(`\bimport\s+inputs\.nixpkgs-unstable\b`), "`unstable-pkgs` module argument"},
+		{regexp.MustCompile(`\bpkgs\.system\b`), "`pkgs.stdenv.hostPlatform.system`"},
+		{regexp.MustCompile(`\bwriteShellScriptBin\b`), "`pkgs.writeShellApplication`"},
+		{regexp.MustCompile(`\bpi\s+-p\b`), "built-in `subagent` tool"},
+	}
+)
+
+func checkRuleTableConsistency(root string) []string {
+	agentsPath := filepath.Join(root, "AGENTS.md")
+	agentsData, err := os.ReadFile(agentsPath)
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(agentsData), "\n")
+	startIdx := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "## Rule enforcement table" {
+			startIdx = i + 1
+			break
+		}
+	}
+	if startIdx < 0 {
+		return nil
+	}
+	endIdx := len(lines)
+	for i := startIdx; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "## ") {
+			endIdx = i
+			break
+		}
+	}
+
+	// Discover emitted rule IDs from pkgs/nix-hygiene/cmd/nix-hygiene/*.go (if present).
+	knownRules := map[string]bool{}
+	hygieneDir := filepath.Join(root, "pkgs", "nix-hygiene", "cmd", "nix-hygiene")
+	hasHygieneSrc := false
+	if goFiles, err := filepath.Glob(filepath.Join(hygieneDir, "*.go")); err == nil && len(goFiles) > 0 {
+		for _, p := range goFiles {
+			if strings.HasSuffix(p, "_test.go") {
+				continue
+			}
+			hasHygieneSrc = true
+			if b, err := os.ReadFile(p); err == nil {
+				for _, m := range hygieneRuleIDEmitRe.FindAllStringSubmatch(string(b), -1) {
+					knownRules[m[1]] = true
+				}
+			}
+		}
+	}
+
+	// Discover flake check names from flake.nix `checks = forEachAppSystem` (if present).
+	knownChecks := map[string]bool{}
+	hasFlake := false
+	if flakeData, err := os.ReadFile(filepath.Join(root, "flake.nix")); err == nil {
+		chkSec, _ := sliceFlakeSection(string(flakeData), "checks")
+		if chkSec != "" {
+			hasFlake = true
+			// Unconditional top-level checks at 10-space indent.
+			topChkRe := regexp.MustCompile(`(?m)^          ([A-Za-z0-9_-]+)\s*=`)
+			for _, m := range topChkRe.FindAllStringSubmatch(chkSec, -1) {
+				knownChecks[m[1]] = true
+			}
+			// Any optionalAttrs block inside checks.
+			anyOptRe := regexp.MustCompile(`optionalAttrs\s*\([^)]*\)\s*\{`)
+			for _, loc := range anyOptRe.FindAllStringIndex(chkSec, -1) {
+				if block, ok := extractBraceBlock(chkSec, loc[1]-1); ok {
+					for _, name := range extractTopLevelAttrNames(block) {
+						knownChecks[name] = true
+					}
+				}
+			}
+		}
+	}
+
+	var errs []string
+	for i := startIdx; i < endIdx; i++ {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "| ---") || strings.HasPrefix(trimmed, "| Rule ") {
+			continue
+		}
+		cols := strings.Split(trimmed, "|")
+		if len(cols) < 3 {
+			continue
+		}
+		enforceCol := cols[2]
+		lineno := i + 1
+		if hasHygieneSrc {
+			for _, m := range backtickRuleIDRe.FindAllStringSubmatch(enforceCol, -1) {
+				ruleID := m[1]
+				if !knownRules[ruleID] {
+					errs = append(errs, fmt.Sprintf(
+						"AGENTS.md:%d: [rule-table-consistency] Rule enforcement table cites unknown nix-hygiene rule `[%s]`; fix the rule ID or implement it in `pkgs/nix-hygiene`.",
+						lineno, ruleID,
+					))
+				}
+			}
+		}
+		if hasFlake {
+			for _, m := range checksAttrRefInDocRe.FindAllStringSubmatch(enforceCol, -1) {
+				chkName := m[1]
+				if !knownChecks[chkName] {
+					errs = append(errs, fmt.Sprintf(
+						"AGENTS.md:%d: [rule-table-consistency] Rule enforcement table cites unknown flake check `checks.<system>.%s`; fix the name or define it in `flake.nix`.",
+						lineno, chkName,
+					))
+				}
+			}
+		}
+	}
+	return errs
+}
+
+func checkInstructionConflicts(root string) []string {
+	var docFiles []string
+	if p := filepath.Join(root, "AGENTS.md"); func() bool { _, err := os.Stat(p); return err == nil }() {
+		docFiles = append(docFiles, p)
+	}
+	for _, pat := range []string{
+		filepath.Join(root, "docs", "agents", "*.md"),
+		filepath.Join(root, ".agents", "skills", "*", "SKILL.md"),
+		filepath.Join(root, "home", "cli", "portable-skills", "*", "SKILL.md"),
+	} {
+		if matches, err := filepath.Glob(pat); err == nil {
+			slices.Sort(matches)
+			docFiles = append(docFiles, matches...)
+		}
+	}
+
+	var errs []string
+	for _, p := range docFiles {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		rel, _ := filepath.Rel(root, p)
+		rel = filepath.ToSlash(rel)
+		for i, line := range strings.Split(string(data), "\n") {
+			if instructionNegateRe.MatchString(line) {
+				continue
+			}
+			for _, rule := range forbiddenDocPatterns {
+				if m := rule.re.FindString(line); m != "" {
+					errs = append(errs, fmt.Sprintf(
+						"%s:%d: [instruction-conflicts] Instruction recommends forbidden pattern `%s`; use %s instead (or explicitly forbid it).",
+						rel, i+1, m, rule.replacement,
+					))
+				}
+			}
+		}
+	}
 	return errs
 }
 

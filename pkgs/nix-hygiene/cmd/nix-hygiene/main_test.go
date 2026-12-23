@@ -698,3 +698,73 @@ func TestCatchesNoctaliaLuauStateJson(t *testing.T) {
 		}
 	}
 }
+
+func TestCatchesRuleTableConsistencyAndInstructionConflicts(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "pkgs/nix-hygiene/cmd/nix-hygiene/main.go", `package main
+func f() { _ = "x: [real-rule] msg" }
+`)
+	writeFixture(t, root, "flake.nix", `{
+  outputs = _: {
+      checks = forEachAppSystem (system: {
+          real-check = 1;
+      }
+      // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          linux-check = 1;
+      });
+  };
+}
+`)
+	writeFixture(t, root, "AGENTS.md", `# Repo
+
+## Rule enforcement table
+
+| Rule | Enforcement |
+| --- | --- |
+| Valid row | `+"`[real-rule]`"+` + checks.<system>.real-check + checks.x86_64-linux.linux-check |
+| Phantom rule | `+"`[no-such-rule]`"+` |
+| Missing check | checks.<system>.nonexistent-check |
+
+## Other
+Never run `+"`sudo nixos-rebuild`"+`; use `+"`nixos-rebuild --sudo`"+`.
+`)
+	writeFixture(t, root, ".agents/skills/demo/SKILL.md", `---
+name: demo
+description: Demo
+---
+Run sudo nixos-rebuild switch to apply.
+Call hyprctl keyword monitor to update.
+Delegate via pi -p "review".
+`)
+
+	ruleErrs := strings.Join(checkRuleTableConsistency(root), "\n")
+	for _, want := range []string{
+		"AGENTS.md:8: [rule-table-consistency] Rule enforcement table cites unknown nix-hygiene rule `[no-such-rule]`",
+		"AGENTS.md:9: [rule-table-consistency] Rule enforcement table cites unknown flake check `checks.<system>.nonexistent-check`",
+	} {
+		if !strings.Contains(ruleErrs, want) {
+			t.Fatalf("expected %q in rule table errors, got:\n%s", want, ruleErrs)
+		}
+	}
+	for _, unwant := range []string{"real-rule", "real-check", "linux-check"} {
+		if strings.Contains(ruleErrs, unwant) {
+			t.Fatalf("unexpected violation for %q in:\n%s", unwant, ruleErrs)
+		}
+	}
+
+	conflictErrs := strings.Join(checkInstructionConflicts(root), "\n")
+	for _, want := range []string{
+		".agents/skills/demo/SKILL.md:5: [instruction-conflicts] Instruction recommends forbidden pattern `sudo nixos-rebuild`",
+		".agents/skills/demo/SKILL.md:6: [instruction-conflicts] Instruction recommends forbidden pattern `hyprctl keyword`",
+		".agents/skills/demo/SKILL.md:7: [instruction-conflicts] Instruction recommends forbidden pattern `pi -p`",
+	} {
+		if !strings.Contains(conflictErrs, want) {
+			t.Fatalf("expected %q in instruction conflict errors, got:\n%s", want, conflictErrs)
+		}
+	}
+	if strings.Contains(conflictErrs, "AGENTS.md") {
+		t.Fatalf("expected negated mention in AGENTS.md to pass, got:\n%s", conflictErrs)
+	}
+}
