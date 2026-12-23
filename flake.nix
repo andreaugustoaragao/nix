@@ -1043,11 +1043,13 @@
                   "tylerBrowserMcpPrepare"
                   "vaultV2ClientsPrepare"
                   "cursorAtlassianMcpPrepare"
+                  "piAtlassianMcpPrepare"
                   "codexConfig"
                   "ompConfig"
                   "vaultV2Clients"
                   "tylerBrowserMcp"
                   "cursorAtlassianMcp"
+                  "piAtlassianMcp"
                 ];
                 sorted = home-manager.lib.hm.dag.topoSort wsHome.home.activation;
                 orderedHooks = builtins.filter (item: builtins.elem item.name hookNames) (sorted.result or [ ]);
@@ -1089,15 +1091,16 @@
                     find "$HOME" \( -type f -o -type l \) | sort | xargs -r stat -c '%n|%i|%Y:%y|%s'
                   }
 
-                  # Boot 1: cold bootstrap runs all 8 MCP prepare/apply commands.
+                  # Boot 1: cold bootstrap runs all 10 MCP prepare/apply commands.
                   boot1="$(${activationSlice})"
-                  [ "$(printf '%s\n' "$boot1" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -eq 8 ]
+                  [ "$(printf '%s\n' "$boot1" | jq -cs 'map(select(type == "object" and .version == 1)) | length')" -eq 10 ]
 
                   # Boot 2: converges cross-client timestamps after first apply.
                   ${activationSlice} >/dev/null
                   ${vaultClientConfig}/bin/vault-v2-client-config check >/dev/null
                   jq -e '.phase == "settled"' "$XDG_STATE_HOME/tyler-browser/registrations/activation.json" >/dev/null
                   jq -e '.phase == "settled"' "$XDG_STATE_HOME/cursor-atlassian/registrations/activation.json" >/dev/null
+                  jq -e '.phase == "settled"' "$XDG_STATE_HOME/pi-atlassian/registrations/activation.json" >/dev/null
 
                   # Boot 3 & Boot 4: settled repeat boots must run 0 MCP commands and rewrite nothing.
                   snapshot_state > "$TMPDIR/state.before"
@@ -1122,8 +1125,11 @@
                   ${vaultClientConfig}/bin/vault-v2-client-config check >/dev/null
                   jq -e '.phase == "settled"' "$XDG_STATE_HOME/tyler-browser/registrations/activation.json" >/dev/null
                   jq -e '.phase == "settled"' "$XDG_STATE_HOME/cursor-atlassian/registrations/activation.json" >/dev/null
+                  jq -e '.phase == "settled"' "$XDG_STATE_HOME/pi-atlassian/registrations/activation.json" >/dev/null
                   jq -e '.mcpServers.custom.command == "echo" and .mcpServers."shared-vault" and .mcpServers."ai-task-scheduler" and .mcpServers.tyler and .mcpServers.atlassian.url == "https://mcp.atlassian.com/v2/mcp"' \
                     "$HOME/.cursor/mcp.json" >/dev/null
+                  jq -e '.mcpServers.atlassian.url == "https://mcp.atlassian.com/v2/mcp"' \
+                    "$HOME/.pi/agent/mcp.json" >/dev/null
 
                   snapshot_state > "$TMPDIR/state.resettled"
                   boot6="$(${activationSlice})"

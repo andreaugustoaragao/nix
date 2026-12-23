@@ -44,6 +44,47 @@ let
       --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
       --replace-fail __PI_GIT_BIN__ "${lib.getExe pkgs.git}"
   '';
+  hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
+  pythonMcp = pkgs.python3.withPackages (ps: [
+    ps.tomlkit
+    ps.json5
+  ]);
+  atlassianMcpManifest = pkgs.writeText "pi-atlassian-mcp-registrations.json" (
+    builtins.toJSON {
+      version = 1;
+      name = "atlassian";
+      clients = [
+        {
+          kind = "pi";
+          target = "${config.home.homeDirectory}/.pi/agent/mcp.json";
+          desired =
+            if !personalOnly then
+              {
+                type = "http";
+                url = "https://mcp.atlassian.com/v2/mcp";
+              }
+            else
+              null;
+        }
+      ];
+    }
+  );
+  atlassianStateDir = "${config.xdg.stateHome}/pi-atlassian/registrations";
+  atlassianConfigureCmd = "${lib.getExe pythonMcp} ${./shared-vault-configure.py} --manifest ${atlassianMcpManifest} --state-directory ${lib.escapeShellArg atlassianStateDir}";
+  atlassianStampFlags = tag: ''
+    ${hmStamp} \
+      --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/pi-atlassian-mcp-settled.sha256"} \
+      --id ${lib.escapeShellArg atlassianConfigureCmd} ${
+        lib.optionalString (tag == "prepare") "--prepare-only"
+      } \
+      --store ${atlassianMcpManifest} \
+      --file ${lib.escapeShellArg atlassianStateDir} \
+      --file ${lib.escapeShellArg "${atlassianStateDir}/lock"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/mcp.json"} \
+      --file ${lib.escapeShellArg "${atlassianStateDir}/pi.json"} \
+      --file ${lib.escapeShellArg "${atlassianStateDir}/activation.json"} \
+      -- ${atlassianConfigureCmd} --${tag}
+  '';
   piVim = pkgs.callPackage ../../pkgs/pi-vim.nix { };
   localModels = config.services.piModels.providers.llama-cpp.models or [ ];
   localModel = if localModels == [ ] then "" else "llama-cpp/${(builtins.head localModels).id}";
@@ -725,6 +766,17 @@ let
         ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/extensions"} \
         ${lib.escapeShellArg "${config.xdg.stateHome}/nix-skill-adoption/hm-backups/.pi/agent/extensions"}
     '';
+
+    home.activation.piAtlassianMcpPrepare =
+      lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ]
+        ''
+          run ${atlassianStampFlags "prepare"}
+        '';
+    home.activation.piAtlassianMcp =
+      lib.hm.dag.entryAfter [ "linkGeneration" "vaultV2Clients" "tylerBrowserMcp" ]
+        ''
+          run ${atlassianStampFlags "apply"}
+        '';
 
     home.file.".pi/agent/extensions/tsconfig.json".source = "${piManagedExtensions}/tsconfig.json";
     home.file.".pi/agent/node_modules".source = "${pi}/lib/node_modules";
