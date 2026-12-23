@@ -116,10 +116,11 @@ func fetchYouTube(ctx context.Context, url, dir string) (string, videoMeta, stri
 	var meta videoMeta
 	args := []string{
 		"--no-playlist",
+		"--ignore-errors",
 		"--write-info-json",
 		"--write-subs",
 		"--write-auto-subs",
-		"--sub-langs", "en.*,en",
+		"--sub-langs", "en,-live_chat",
 		"--sub-format", "vtt",
 		"-f", "bv*[height<=480][ext=mp4]+ba[ext=m4a]/b[height<=480][ext=mp4]/b[height<=480]/b",
 		"--merge-output-format", "mp4",
@@ -142,6 +143,9 @@ func fetchYouTube(ctx context.Context, url, dir string) (string, videoMeta, stri
 				break
 			}
 		}
+	}
+	if _, err := os.Stat(videoPath); err != nil {
+		return "", meta, "", fmt.Errorf("yt-dlp did not produce a video file: %w", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "video.info.json")); err == nil {
 		_ = json.Unmarshal(b, &meta)
