@@ -129,6 +129,7 @@ let
   commonPath = lib.makeBinPath [
     pkgs.coreutils
     pkgs.curl
+    pkgs.ffmpeg
     pkgs.gnugrep
     pkgs.openssl
     pkgs.procps
@@ -194,6 +195,7 @@ in
       # (`local-llm-logs` would tail a non-existent journal unit).
       lib.optionals isWorkstation [
         llamaCpp
+        (pkgs.callPackage ../../pkgs/yt-summarize { })
         (pkgs.writeShellScriptBin "local-llm-download" ''
           set -euo pipefail
 
