@@ -5,6 +5,12 @@ description: Apply this Nix repository's configuration to the current NixOS or m
 
 # Apply Nix with interactive authentication
 
+Requested Nix changes that require activation carry standing authorization per
+`docs/adr/0006-unprivileged-gui-nix-rebuild.md` and `AGENTS.md` — do not ask
+for the same approval again. Creating or reading this skill alone does not
+authorize a rebuild. This workflow targets the local desktop host (NixOS or
+macOS), not remote hosts.
+
 Select the activation flow for the current OS and host harness:
 
 - **Linux (interactive Pi or OMP TUI with `elevate` tool):**
@@ -51,11 +57,6 @@ Select the activation flow for the current OS and host harness:
 
 `darwin-nix-rebuild` runs independently of the agent so activation cannot lose
 the rebuild job.
-
-An explicit request to apply the current changes authorizes this workflow;
-do not ask for the same approval again. Creating or reading this skill alone
-does not authorize a rebuild. This workflow targets the local desktop host
-(NixOS or macOS), not remote hosts.
 
 ## Start or join the job
 

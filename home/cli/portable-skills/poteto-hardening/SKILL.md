@@ -1,6 +1,6 @@
 ---
 name: poteto-hardening
-description: "Run a systematic /poteto-mode hardening pass on a repository: mine git history and reviews for recurring mistakes, eliminate them structurally (architecture -> types -> fix-naming lint -> real tests), run /no-comments, add executable TLA+ formal models for concurrency/state-machine bugs, replace implementation-pinning unit tests while preserving all security/legal tests, and ship one RED->GREEN-proven PR per step."
+description: "Run a systematic /poteto-mode hardening pass on a repository: mine git history and reviews for recurring mistakes, eliminate them structurally (architecture -> types -> fix-naming lint -> real tests), run /no-comments, add executable TLA+ formal models for concurrency/state-machine bugs, replace implementation-pinning unit tests while preserving all security/legal tests, and prepare one RED->GREEN-proven slice per step (commit/push/PR only when explicitly authorized)."
 ---
 
 # Poteto Hardening
@@ -41,9 +41,9 @@ Where concurrency, retries, shutdown races, locking, or state machines caused re
 - Replace them with formal models plus real DB, HTTP, or browser E2E tests exercising observable behavior and adversarial concurrency cases.
 - **Never drop a security or legal guard.** Keep every security/auth/sanitization/confinement/anti-phishing/ReDoS test intact (or migrate its exact security assertion into a real E2E test before removing a mock wrapper).
 
-## 6. Ship one verifiable PR per step with RED -> GREEN proof
+## 6. Prepare one verifiable slice per step with RED -> GREEN proof
 
-- Ship one focused, verifiable PR per step (e.g., server/core invariants, web/tooling invariants, formal models + CI, `/no-comments` + test replacement).
+- Prepare one focused, verifiable branch/slice per step (e.g., server/core invariants, web/tooling invariants, formal models + CI, `/no-comments` + test replacement). Only commit, push, or open PRs when explicitly authorized by the user (matching `autopilot` and `split-to-prs`).
 - **Prove every check catches a real past mistake before trusting it**:
   - Run each new regression test's *exact final bytes* unchanged against the clean base commit and confirm it fails RED on the specific bug it guards, then passes GREEN after the fix.
   - Run each new lint/hygiene rule against a real violation before fixing it (plus positive and negative unit fixtures).

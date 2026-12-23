@@ -10,7 +10,7 @@ Audit proposed or existing instruction files (`AGENTS.md`, `docs/agents/*.md`, `
 ## Precedence order (higher wins)
 
 1. **Layer 1 — Global & architectural invariants**
-   - Global Nix-managed agent instructions (`~/.pi/agent/AGENTS.md`, `~/.codex/AGENTS.md`, `~/.omp/agent/AGENTS.md`)
+   - Global Nix-managed agent instructions (`~/.pi/agent/AGENTS.md`, `~/.codex/AGENTS.md`, `~/.omp/agent/RULES.md`)
    - System ADRs (`docs/adr/*.md`)
 2. **Layer 2 — Repository rules & deterministic enforcement**
    - Repo root `AGENTS.md` (including its Rule enforcement table)
@@ -29,7 +29,7 @@ A lower layer may specialize a higher layer, never weaken or contradict it. Reje
 
 2. **Run a fresh read-only semantic audit.**
    - Identify the target text (a proposed rule, staged/unstaged diff, or specific `AGENTS.md` / `SKILL.md` file).
-   - Delegate to a fresh read-only `reviewer` subagent (via `subagent`, `thinking: "high"`, omitting mutating tools) with:
+   - Delegate to a fresh read-only reviewer following [`../review/references/independent-review.md`](../review/references/independent-review.md) (in Pi: `subagent` with `agent: "reviewer"`, `thinking: "high"`, `timeoutSec: 1800`; in Codex: `spawn_agent` with `fork_turns: "none"`), passing:
      - the exact target text or diff,
      - the paths to Layer 1, Layer 2, and relevant peer Layer 3 files.
    - Ask the reviewer to check for:
