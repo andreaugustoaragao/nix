@@ -1137,6 +1137,230 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkPiExtensionRegistry(root)...)
 	errs = append(errs, checkWiredTestFiles(root)...)
 	errs = append(errs, checkVaultV2WorkIntakeEnvAllowlist(root)...)
+	errs = append(errs, checkFlakeCrossSystemRefs(root)...)
+	return errs
+}
+
+var (
+	linuxOptAttrsRe     = regexp.MustCompile(`nixpkgs\.lib\.optionalAttrs\s*\(([^)]*(?:hasSuffix\s+"-linux"|x86_64-linux|aarch64-linux|isLinux)[^)]*)\)\s*\{`)
+	linuxOptListRe      = regexp.MustCompile(`nixpkgs\.lib\.optionals\s*\(([^)]*(?:hasSuffix\s+"-linux"|x86_64-linux|aarch64-linux|isLinux)[^)]*)\)\s*\[`)
+	topLevelAttrRe      = regexp.MustCompile(`(?m)^([ \t]+)([A-Za-z0-9_-]+)\s*=`)
+	selfPkgRefRe        = regexp.MustCompile(`self\.packages\.\$\{system\}\.([A-Za-z0-9_-]+)`)
+	selfCheckRefRe      = regexp.MustCompile(`self\.checks\.\$\{system\}\.([A-Za-z0-9_-]+)`)
+	topFlakeSectionRe   = regexp.MustCompile(`(?m)^      (packages|checks)\s*=\s*forEachAppSystem\s*\(`)
+)
+
+func extractTopLevelAttrNames(block string) []string {
+	// block starts with '{'. Find indentation of first attribute line after '{'.
+	lines := strings.Split(block, "\n")
+	attrIndent := ""
+	var names []string
+	depth := 0
+	for _, raw := range lines {
+		code := stripNixLineComment(raw)
+		if depth == 1 {
+			if m := topLevelAttrRe.FindStringSubmatch(code); m != nil {
+				if attrIndent == "" {
+					attrIndent = m[1]
+				}
+				if m[1] == attrIndent {
+					names = append(names, m[2])
+				}
+			}
+		}
+		// Track brace depth outside strings.
+		inStr := false
+		esc := false
+		for i := range len(code) {
+			c := code[i]
+			if inStr {
+				if esc {
+					esc = false
+				} else if c == '\\' {
+					esc = true
+				} else if c == '"' {
+					inStr = false
+				}
+				continue
+			}
+			switch c {
+			case '"':
+				inStr = true
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+	}
+	return names
+}
+
+func extractSquareBracketBlock(text string, openIdx int) (string, bool) {
+	depth := 0
+	inStr := false
+	esc := false
+	for i := openIdx; i < len(text); i++ {
+		c := text[i]
+		if inStr {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return text[openIdx : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func sliceFlakeSection(src, section string) (string, int) {
+	locs := topFlakeSectionRe.FindAllStringSubmatchIndex(src, -1)
+	for _, loc := range locs {
+		name := src[loc[2]:loc[3]]
+		if name != section {
+			continue
+		}
+		start := loc[0]
+		// Find next section at column 6 (`      <ident> =`) or EOF.
+		end := len(src)
+		nextRe := regexp.MustCompile(`(?m)^      [a-zA-Z0-9_-]+\s*=`)
+		if restLoc := nextRe.FindStringIndex(src[loc[1]:]); restLoc != nil {
+			end = loc[1] + restLoc[0]
+		}
+		return src[start:end], start
+	}
+	return "", 0
+}
+
+func checkFlakeCrossSystemRefs(root string) []string {
+	data, err := os.ReadFile(filepath.Join(root, "flake.nix"))
+	if err != nil {
+		return nil
+	}
+	src := string(data)
+
+	pkgSec, _ := sliceFlakeSection(src, "packages")
+	chkSec, chkStart := sliceFlakeSection(src, "checks")
+	if pkgSec == "" || chkSec == "" {
+		return nil
+	}
+
+	linuxPkgs := map[string]bool{}
+	for _, loc := range linuxOptAttrsRe.FindAllStringIndex(pkgSec, -1) {
+		openIdx := loc[1] - 1
+		if block, ok := extractBraceBlock(pkgSec, openIdx); ok {
+			for _, name := range extractTopLevelAttrNames(block) {
+				linuxPkgs[name] = true
+			}
+		}
+	}
+
+	linuxChecks := map[string]bool{}
+	type span struct{ start, end int }
+	var linuxCheckSpans []span
+	for _, loc := range linuxOptAttrsRe.FindAllStringIndex(chkSec, -1) {
+		openIdx := loc[1] - 1
+		if block, ok := extractBraceBlock(chkSec, openIdx); ok {
+			linuxCheckSpans = append(linuxCheckSpans, span{loc[0], openIdx + len(block)})
+			for _, name := range extractTopLevelAttrNames(block) {
+				linuxChecks[name] = true
+			}
+		}
+	}
+	// Also exclude linux optionals [...] lists (e.g., fast.checks).
+	var linuxListSpans []span
+	for _, loc := range linuxOptListRe.FindAllStringIndex(chkSec, -1) {
+		openIdx := loc[1] - 1
+		if block, ok := extractSquareBracketBlock(chkSec, openIdx); ok {
+			linuxListSpans = append(linuxListSpans, span{loc[0], openIdx + len(block)})
+		}
+	}
+
+	inSpans := func(pos int, spans []span) bool {
+		for _, sp := range spans {
+			if pos >= sp.start && pos < sp.end {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Build binding ranges inside the unconditional checks attrset (before first optionalAttrs).
+	firstOpt := len(chkSec)
+	if len(linuxCheckSpans) > 0 {
+		firstOpt = linuxCheckSpans[0].start
+	}
+	uncondChk := chkSec[:firstOpt]
+	bindingRe := regexp.MustCompile(`(?m)^          ([A-Za-z0-9_-]+)\s*=`)
+	bindingLocs := bindingRe.FindAllStringSubmatchIndex(uncondChk, -1)
+
+	var errs []string
+	for i, bloc := range bindingLocs {
+		bStart := bloc[0]
+		bEnd := len(uncondChk)
+		if i+1 < len(bindingLocs) {
+			bEnd = bindingLocs[i+1][0]
+		}
+		checkName := uncondChk[bloc[2]:bloc[3]]
+		body := uncondChk[bStart:bEnd]
+		hasLinuxGuard := strings.Contains(body, `hasSuffix "-linux"`) ||
+			strings.Contains(body, "isLinux") ||
+			strings.Contains(body, `system == "x86_64-linux"`) ||
+			strings.Contains(body, `system == "aarch64-linux"`)
+
+		for _, m := range selfPkgRefRe.FindAllStringSubmatchIndex(body, -1) {
+			pkgName := body[m[2]:m[3]]
+			if !linuxPkgs[pkgName] {
+				continue
+			}
+			absPos := bStart + m[0]
+			if inSpans(absPos, linuxListSpans) {
+				continue
+			}
+			after := body[m[1]:]
+			if strings.HasPrefix(after, " or ") {
+				continue
+			}
+			if hasLinuxGuard || strings.Contains(body, "? "+pkgName) {
+				continue
+			}
+			line := strings.Count(src[:chkStart+absPos], "\n") + 1
+			errs = append(errs, fmt.Sprintf(
+				"flake.nix:%d: [flake-cross-system-refs] Unconditional check `%s` references Linux-only package `self.packages.${system}.%s` (breaks `aarch64-darwin` eval). Move `%s` into a Linux-only `optionalAttrs` block or guard with `? %s` / `or null`.",
+				line, checkName, pkgName, checkName, pkgName,
+			))
+		}
+
+		for _, m := range selfCheckRefRe.FindAllStringSubmatchIndex(body, -1) {
+			refName := body[m[2]:m[3]]
+			if !linuxChecks[refName] {
+				continue
+			}
+			absPos := bStart + m[0]
+			if inSpans(absPos, linuxListSpans) {
+				continue
+			}
+			line := strings.Count(src[:chkStart+absPos], "\n") + 1
+			errs = append(errs, fmt.Sprintf(
+				"flake.nix:%d: [flake-cross-system-refs] Unconditional check `%s` references Linux-only check `self.checks.${system}.%s` (breaks `aarch64-darwin` eval). Guard it inside `nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix \"-linux\" system)`.",
+				line, checkName, refName,
+			))
+		}
+	}
 	return errs
 }
 

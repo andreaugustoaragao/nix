@@ -545,3 +545,52 @@ in {}
 		t.Fatalf("unexpected violation in:\n%s", joined)
 	}
 }
+
+func TestCatchesFlakeCrossSystemRefs(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "flake.nix", `{
+  outputs = _: {
+      packages = forEachAppSystem (system: {
+        common = 1;
+      }
+      // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+        noctalia = 2;
+        fulcrum-work-intake = 3;
+      });
+      checks = forEachAppSystem (system: {
+          bad-pkg = self.packages.${system}.noctalia;
+          good-guarded = if self.packages.${system} ? fulcrum-work-intake then self.packages.${system}.fulcrum-work-intake else null;
+          good-or = self.packages.${system}.fulcrum-work-intake or null;
+          fast = pkgs.runCommand "fast" {
+            checks = [
+              self.checks.${system}.linux-only
+            ]
+            ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
+              self.checks.${system}.linux-only
+            ];
+          } "";
+      }
+      // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          linux-only = 1;
+      });
+      other = 1;
+  };
+}
+`)
+	joined := strings.Join(checkFlakeCrossSystemRefs(root), "\n")
+	for _, want := range []string{
+		"[flake-cross-system-refs] Unconditional check `bad-pkg` references Linux-only package `self.packages.${system}.noctalia`",
+		"[flake-cross-system-refs] Unconditional check `fast` references Linux-only check `self.checks.${system}.linux-only`",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+	for _, unwant := range []string{"good-guarded", "good-or"} {
+		if strings.Contains(joined, unwant) {
+			t.Fatalf("unexpected violation for %q in:\n%s", unwant, joined)
+		}
+	}
+}
