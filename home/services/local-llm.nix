@@ -278,6 +278,8 @@ in
     # either at 127.0.0.1 or mac-work.local).
     file = lib.optionalAttrs isWorkstation {
       ".local/share/llm/models/.keep".text = "";
+      ".agents/skills/yt-summarize/SKILL.md".source = ../../pkgs/yt-summarize/SKILL.md;
+      ".cursor/skills/yt-summarize/SKILL.md".source = ../../pkgs/yt-summarize/SKILL.md;
     };
   };
 
