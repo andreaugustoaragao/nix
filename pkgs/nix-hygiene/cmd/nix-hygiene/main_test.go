@@ -21,7 +21,7 @@ func writeFixture(t *testing.T, root, rel, content string) {
 
 func seedCleanRepo(t *testing.T, root string) {
 	t.Helper()
-	writeFixture(t, root, ".gitignore", "/.scratch/\n")
+	writeFixture(t, root, ".gitignore", "/.scratch/\n.worktrees/\n")
 	writeFixture(t, root, "flake.nix", "{ inputs, ... }: let unstable-pkgs = import inputs.nixpkgs-unstable {}; in {}\n")
 	lock, _ := json.Marshal(map[string]any{
 		"nodes": map[string]any{
@@ -621,5 +621,25 @@ func TestCatchesPlaceholderHashesAndPkgsSystem(t *testing.T) {
 	}
 	if strings.Contains(joined, "good-source.json") {
 		t.Fatalf("unexpected violation for good-source.json in:\n%s", joined)
+	}
+}
+
+func TestCatchesBrokenAgentAndSkillLinksAndWorktreesGitignore(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, ".gitignore", "/.scratch/\n")
+	writeFixture(t, root, "AGENTS.md", "See [missing](docs/does-not-exist.md).\n")
+	writeFixture(t, root, ".agents/skills/demo/SKILL.md", "See [bad](../nope/SKILL.md).\n")
+
+	joined := strings.Join(checkDomainDocsAndScratch(root), "\n")
+	for _, want := range []string{
+		".gitignore: [worktrees-gitignored]",
+		"AGENTS.md: [domain-doc-links] Broken relative link `docs/does-not-exist.md`",
+		".agents/skills/demo/SKILL.md: [domain-doc-links] Broken relative link `../nope/SKILL.md`",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, joined)
+		}
 	}
 }

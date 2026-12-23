@@ -582,24 +582,37 @@ func checkDomainDocsAndScratch(root string) []string {
 	var errs []string
 	gitignorePath := filepath.Join(root, ".gitignore")
 	if data, err := os.ReadFile(gitignorePath); err == nil {
-		found := false
+		foundScratch := false
+		foundWorktrees := false
 		for _, line := range strings.Split(string(data), "\n") {
-			if strings.TrimSpace(line) == "/.scratch/" {
-				found = true
-				break
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "/.scratch/" {
+				foundScratch = true
+			}
+			if trimmed == ".worktrees/" || trimmed == "/.worktrees/" {
+				foundWorktrees = true
 			}
 		}
-		if !found {
+		if !foundScratch {
 			errs = append(errs, ".gitignore: [scratch-gitignored] Add `/.scratch/` to `.gitignore` so private local tickets are never staged.")
+		}
+		if !foundWorktrees {
+			errs = append(errs, ".gitignore: [worktrees-gitignored] Add `.worktrees/` to `.gitignore` so temporary linked worktrees are never staged.")
 		}
 	}
 
 	var docFiles []string
-	glossaryMap := filepath.Join(root, "GLOSSARY-MAP.md")
-	if _, err := os.Stat(glossaryMap); err == nil {
-		docFiles = append(docFiles, glossaryMap)
+	for _, top := range []string{"GLOSSARY-MAP.md", "AGENTS.md"} {
+		p := filepath.Join(root, top)
+		if _, err := os.Stat(p); err == nil {
+			docFiles = append(docFiles, p)
+		}
 	}
 	if matches, err := filepath.Glob(filepath.Join(root, "docs", "agents", "*.md")); err == nil {
+		slices.Sort(matches)
+		docFiles = append(docFiles, matches...)
+	}
+	if matches, err := filepath.Glob(filepath.Join(root, ".agents", "skills", "*", "SKILL.md")); err == nil {
 		slices.Sort(matches)
 		docFiles = append(docFiles, matches...)
 	}
