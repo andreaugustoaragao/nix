@@ -9,19 +9,12 @@
 }:
 
 let
-  # Set to false to restore the workstation's original weights and router together.
-  useSwift = true;
-  router = pkgs.callPackage ../../pkgs/llama-token-alpha.nix { };
-  llmStability = pkgs.callPackage ../../pkgs/llm-stability { };
-  variant = if useSwift then "Swift-Qwen4-35B-A3B-Q4_K_XL" else "Qwen4-35B-A3B-UD-Q4_K_XL";
   # Keep one API alias across the workstation, mac-work and dev VMs.
   model = {
     id = "qwen4-35b-a3b-local";
     name =
-      if isWorkstation && useSwift then
-        "Swift Qwen4 35B A3B Local (Vulkan Q4_K_XL, calibrated K=10)"
-      else if isWorkstation then
-        "Qwen4 35B A3B Local (Vulkan UD-Q4_K_XL)"
+      if isWorkstation then
+        "Muse Glimmer 1.5 30B Local (ROCm R9700 UD-Q4_K_XL + DFlash-2)"
       else
         "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
     input = [
@@ -51,70 +44,87 @@ let
     else
       "http://${remoteLlm}/v1";
 
-  # ===== Workstation-only: llama-cpp-vulkan (R9700 + RX 7900 GRE) + systemd service =====
+  # ===== Workstation-only: llama-cpp-rocm b13665 (R9700 gfx1201) + Muse Glimmer 1.5 =====
 
   llamaCpp = pkgs.stdenv.mkDerivation {
-    pname = "llama-cpp-vulkan";
-    version = "b13171";
+    pname = "llama-cpp-rocm";
+    version = "b13665";
     src = pkgs.fetchurl {
-      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-ubuntu-vulkan-x64.tar.gz";
-      hash = "sha256-QCM+RZYkZUwtBcxOQ99Rwwcr5KwlXj2D5pOA/honCLA=";
+      url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13665";
+      name = "llama-b13665.tar.gz";
+      hash = "sha256-kCcSIlKtJ3bK4WkiMTsftTjl8a02Shc6FQjg7SChglQ=";
     };
-    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+    nativeBuildInputs = [
+      pkgs.cmake
+      pkgs.ninja
+      pkgs.pkg-config
+      pkgs.rocmPackages.clr
+    ];
     buildInputs = [
-      pkgs.stdenv.cc.cc.lib
-      pkgs.vulkan-loader
+      pkgs.rocmPackages.clr
+      pkgs.rocmPackages.hipblas
+      pkgs.rocmPackages.rocblas
+      pkgs.rocmPackages.rocwmma
       pkgs.curl
       pkgs.openssl
       pkgs.zlib
     ];
-    dontConfigure = true;
-    dontBuild = true;
+    cmakeFlags = [
+      "-DGGML_HIP=ON"
+      "-DGGML_HIP_ROCWMMA_FATTN=ON"
+      "-DAMDGPU_TARGETS=gfx1201"
+      "-DGPU_TARGETS=gfx1201"
+      "-DGGML_NATIVE=OFF"
+      "-DLLAMA_BUILD_TESTS=OFF"
+      "-DLLAMA_BUILD_EXAMPLES=OFF"
+      "-DLLAMA_BUILD_SERVER=ON"
+      "-DLLAMA_CURL=ON"
+      "-DBUILD_SHARED_LIBS=ON"
+      "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
+      "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
+      "-DCMAKE_INSTALL_RPATH=$ORIGIN"
+    ];
+    preConfigure = ''
+      export HIPCXX="${pkgs.rocmPackages.llvm.clang}/bin/clang++"
+      export HIP_PATH="${pkgs.rocmPackages.clr}"
+    '';
+    buildPhase = ''
+      runHook preBuild
+      cmake --build . --target llama-server -j "$NIX_BUILD_CORES"
+      runHook postBuild
+    '';
     installPhase = ''
       runHook preInstall
       mkdir -p "$out/bin" "$out/lib"
-      if [ -d llama-b13171 ]; then
-        cp -a llama-b13171/* "$out/bin/"
-      else
-        cp -a ./* "$out/bin/"
-      fi
+      cp -a bin/* "$out/bin/"
       runHook postInstall
     '';
     meta.mainProgram = "llama-server";
   };
 
+  variant = "Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
   modelRoot = "${config.home.homeDirectory}/.local/share/llm/models";
   modelDir = "${modelRoot}/${variant}";
-  stateDir = "${config.xdg.stateHome}/llama-cpp-qwen4";
+  stateDir = "${config.xdg.stateHome}/llama-cpp-muse";
 
-  q4Shard1File = "${variant}-00001-of-00002.gguf";
-  q4Shard2File = "${variant}-00002-of-00002.gguf";
-  mmprojFile = "mmproj-BF16.gguf";
-  q4Shard1Path = "${modelDir}/${q4Shard1File}";
-  q4Shard2Path = "${modelDir}/${q4Shard2File}";
+  hfRev = "3fd47b689ebdc2e160b537717cae869a85e1811a";
+  release = "unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/${hfRev}";
+
+  modelFile = "${variant}.gguf";
+  mmprojFile = "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf";
+  dflashFile = "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf";
+
+  modelPath = "${modelDir}/${modelFile}";
   mmprojPath = "${modelDir}/${mmprojFile}";
+  dflashPath = "${modelDir}/${dflashFile}";
 
-  # Both releases share the same second shard.
-  release =
-    if useSwift then
-      "ukisai/Swift-Qwen4-35B-A3B-GGUF/resolve/660ec6cb76afef682697c24d03c331ee2d9c0d05"
-    else
-      "unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c";
-  quant = if useSwift then "Q4_K_XL" else "UD-Q4_K_XL";
-  q4Shard1Sha256 =
-    if useSwift then
-      "c0b1a1570b8bb9bc44d91f6b7782e509ca9dedd73da0858c1530a78b507df712"
-    else
-      "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8";
-  q4Shard2Sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4";
-  mmprojSha256 =
-    if useSwift then
-      "1cc9c43b7d4eaa61d72849cd96ea6c9d3728ddaf4b021ef5cb5a0afe010e013c"
-    else
-      "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e";
-  q4Shard1Url = "https://huggingface.co/${release}/${quant}/${q4Shard1File}?download=true";
-  q4Shard2Url = "https://huggingface.co/${release}/${quant}/${q4Shard2File}?download=true";
+  modelSha256 = "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa";
+  mmprojSha256 = "96ae317bb6741636efe642451abe709c223b6d435977b0ba3134e0483ad2f057";
+  dflashSha256 = "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9";
+
+  modelUrl = "https://huggingface.co/${release}/${modelFile}?download=true";
   mmprojUrl = "https://huggingface.co/${release}/${mmprojFile}?download=true";
+  dflashUrl = "https://huggingface.co/${release}/${dflashFile}?download=true";
 
   commonPath = lib.makeBinPath [
     pkgs.coreutils
@@ -226,16 +236,16 @@ in
             mv "$dest.tmp" "$dest"
           }
 
-          fetch_verified ${lib.escapeShellArg q4Shard1Path} ${lib.escapeShellArg q4Shard1Url} ${lib.escapeShellArg q4Shard1Sha256} "${variant} shard 1"
-          fetch_verified ${lib.escapeShellArg q4Shard2Path} ${lib.escapeShellArg q4Shard2Url} ${lib.escapeShellArg q4Shard2Sha256} "${variant} shard 2"
-          fetch_verified ${lib.escapeShellArg mmprojPath} ${lib.escapeShellArg mmprojUrl} ${lib.escapeShellArg mmprojSha256} "Qwen4 vision projector"
+          fetch_verified ${lib.escapeShellArg modelPath} ${lib.escapeShellArg modelUrl} ${lib.escapeShellArg modelSha256} "${variant}"
+          fetch_verified ${lib.escapeShellArg mmprojPath} ${lib.escapeShellArg mmprojUrl} ${lib.escapeShellArg mmprojSha256} "Muse Glimmer 1.5 BF16 vision projector"
+          fetch_verified ${lib.escapeShellArg dflashPath} ${lib.escapeShellArg dflashUrl} ${lib.escapeShellArg dflashSha256} "Muse Glimmer 1.5 DFlash-2 Q4_K_M drafter"
 
           echo "${variant} ready in ${modelDir}"
         '')
         (pkgs.writeShellScriptBin "local-llm-start" ''
           set -euo pipefail
 
-          if [ ! -s ${lib.escapeShellArg q4Shard1Path} ] || [ ! -s ${lib.escapeShellArg q4Shard2Path} ] || [ ! -s ${lib.escapeShellArg mmprojPath} ]; then
+          if [ ! -s ${lib.escapeShellArg modelPath} ] || [ ! -s ${lib.escapeShellArg mmprojPath} ] || [ ! -s ${lib.escapeShellArg dflashPath} ]; then
             local-llm-download
           fi
 
@@ -272,35 +282,38 @@ in
   # Contribute the llama-cpp provider to the aggregator. The provider key
   # stays `llama-cpp` for cross-host compatibility across pi, pi-task,
   # herdr auto-namer, and pi-models activation checks.
-  services.piModels.providers.llama-cpp = {
-    inherit baseUrl;
-    api = "openai-completions";
-    apiKey = "local";
-    compat = {
-      supportsDeveloperRole = false;
-      supportsReasoningEffort = true;
-      # Request usage in the final stream chunk so the throughput.ts
-      # footer metric can compute the exact output tok/s rate.
-      supportsUsageInStreaming = true;
+  services.piModels = {
+    modelThinkingLevels = lib.mkIf isWorkstation { "llama-cpp/${model.id}" = "low"; };
+    providers.llama-cpp = {
+      inherit baseUrl;
+      api = "openai-completions";
+      apiKey = "local";
+      compat = {
+        supportsDeveloperRole = false;
+        supportsReasoningEffort = true;
+        # Request usage in the final stream chunk so the throughput.ts
+        # footer metric can compute the exact output tok/s rate.
+        supportsUsageInStreaming = true;
+      };
+      models = [
+        {
+          inherit (model)
+            id
+            name
+            input
+            contextWindow
+            maxTokens
+            ;
+          reasoning = true;
+          cost = {
+            input = 0;
+            output = 0;
+            cacheRead = 0;
+            cacheWrite = 0;
+          };
+        }
+      ];
     };
-    models = [
-      {
-        inherit (model)
-          id
-          name
-          input
-          contextWindow
-          maxTokens
-          ;
-        reasoning = true;
-        cost = {
-          input = 0;
-          output = 0;
-          cacheRead = 0;
-          cacheWrite = 0;
-        };
-      }
-    ];
   };
 
   # Tyler on prl-dev-vm can only call loopback HTTP. This activated
@@ -420,10 +433,10 @@ in
   };
 
   # Server-side systemd unit — only on workstation. On VM hosts the
-  # equivalent role is filled by mac-work's launchd LaunchAgent (see
+  # equivalent role is filled by mac-work's launchd LaunchAgent.
   systemd.user.services.local-llm = lib.mkIf isWorkstation {
     Unit = {
-      Description = "Local ${model.name} on R9700 + 7900 GRE";
+      Description = "Local ${model.name} on R9700";
       After = [ "network-online.target" ];
       Wants = [ "network-online.target" ];
     };
@@ -432,27 +445,21 @@ in
       Type = "exec";
       Environment = [
         "PATH=${commonPath}"
-        "AMD_VULKAN_ICD=RADV"
-      ]
-      ++ lib.optionals useSwift [
-        "LD_LIBRARY_PATH=${router}/lib:${llamaCpp}/bin"
-        "LLAMA_QWEN4_K=10"
-        "LLAMA_QWEN4_ALPHA=1"
+        "ROCR_VISIBLE_DEVICES=0"
       ];
+      UnsetEnvironment = [ "HSA_OVERRIDE_GFX_VERSION" ];
       ExecStartPre = [
         "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg stateDir}"
-        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg q4Shard1Path}"
-        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg q4Shard2Path}"
+        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg modelPath}"
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg mmprojPath}"
+        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg dflashPath}"
       ];
-      # Favor the R9700 while leaving room for the full context and vision.
-      # Single-GPU decoding timed out on both RADV compute and graphics queues.
-      # The GGUF includes an MTP head. The main model verifies its drafts.
       ExecStart = lib.escapeShellArgs [
-        "${llmStability}/bin/local-llm-launch"
         "${llamaCpp}/bin/llama-server"
+        "--device"
+        "ROCm0"
         "--model"
-        q4Shard1Path
+        modelPath
         "--mmproj"
         mmprojPath
         "--alias"
@@ -461,12 +468,14 @@ in
         "127.0.0.1"
         "--port"
         "8080"
-        "--tensor-split"
-        "92,8"
+        "--parallel"
+        "1"
         "--spec-type"
-        "draft-mtp"
+        "draft-dflash2,ngram-mod"
         "--spec-draft-n-max"
-        "2"
+        "15"
+        "--spec-draft-model"
+        dflashPath
         "--n-gpu-layers"
         "99"
         "--ctx-size"
@@ -477,6 +486,14 @@ in
         "q8_0"
         "-ctv"
         "q8_0"
+        "--temp"
+        "1.0"
+        "--top-p"
+        "0.95"
+        "--top-k"
+        "64"
+        "--reasoning-effort"
+        "low"
         "--jinja"
       ];
       TimeoutStopSec = "30s";

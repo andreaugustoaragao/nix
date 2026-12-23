@@ -61,8 +61,5 @@
   # hosts where none apply (tala).
   ++ lib.optionals (hostName == "workstation" || hostName == "mac-work" || hostName == "prl-dev-vm") [
     ./local-llm.nix
-  ]
-  ++ lib.optionals (hostName == "workstation") [
-    ./local-llm-muse.nix
   ];
 }
