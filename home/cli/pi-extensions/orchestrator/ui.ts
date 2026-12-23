@@ -15,8 +15,31 @@ import {
 } from "@earendil-works/pi-tui";
 import { FrameViewport, sectionRule, toolFrame } from "../lib/tool-frame.ts";
 import type { HandoffAction } from "./protocol.ts";
+import type { EvidenceCheckSnapshot, EvidenceState } from "./evidence.ts";
 
 export const TRANSITION_RECEIPT_TYPE = "orchestrator.receipt.v1";
+export const VERIFICATION_ENTRY_TYPE = "orchestrator.verification.v1";
+
+export type VerificationCheckItem = EvidenceCheckSnapshot;
+
+export interface VerificationEntryData {
+	status: EvidenceState;
+	reason: string;
+	checks: VerificationCheckItem[];
+	extensionCheck: boolean;
+	extensionStatus?: EvidenceState;
+	deployStatus?: EvidenceState;
+	runtimeMissing?: boolean;
+	reviewMissing?: boolean;
+	limit?: {
+		reviews: number;
+		maxReviews: number;
+		repairs: number;
+		maxRepairs: number;
+		handoffs: number;
+		maxHandoffs: number;
+	};
+}
 
 export interface HandoffToolDetails {
 	action: HandoffAction;
@@ -292,4 +315,179 @@ export function registerTransitionMessageRenderer(pi: ExtensionAPI): void {
 			return [truncateToWidth(line, Math.max(1, width), "…")];
 		},
 	}));
+}
+
+function stateGlyph(state: EvidenceState): { glyph: string; tone: ThemeColor } {
+	if (state === "passed") return { glyph: "✓", tone: "success" };
+	if (state === "failed") return { glyph: "✗", tone: "error" };
+	if (state === "blocked") return { glyph: "⊘", tone: "error" };
+	return { glyph: "○", tone: "warning" };
+}
+
+function verificationTone(data: VerificationEntryData): ThemeColor {
+	const hasHardError =
+		data.status === "failed" ||
+		data.status === "blocked" ||
+		data.checks.some((c) => c.status === "failed" || c.status === "blocked") ||
+		data.extensionStatus === "failed" ||
+		data.extensionStatus === "blocked" ||
+		data.deployStatus === "failed" ||
+		data.deployStatus === "blocked";
+	return hasHardError ? "error" : "warning";
+}
+
+function missingGateSummary(data: VerificationEntryData): string[] {
+	const parts: string[] = [];
+	if (data.extensionCheck && data.extensionStatus && data.extensionStatus !== "passed") {
+		parts.push(`TS build ${data.extensionStatus}`);
+	}
+	if (data.deployStatus && data.deployStatus !== "passed") {
+		parts.push(`deploy ${data.deployStatus}`);
+	}
+	if (data.runtimeMissing) {
+		parts.push("runtime probe missing");
+	}
+	if (data.reviewMissing) {
+		parts.push("review pending");
+	}
+	return parts;
+}
+
+export function formatCollapsedVerification(
+	data: VerificationEntryData,
+	theme: Theme,
+	expandHint = "ctrl+o",
+): string {
+	const tone = verificationTone(data);
+	const unpassed = data.checks.filter((c) => c.status !== "passed");
+	const gates = missingGateSummary(data);
+
+	const summaryParts: string[] = [];
+	if (unpassed.length > 0) {
+		const preview = unpassed
+			.slice(0, 2)
+			.map((c) => clip(c.label, 32))
+			.join(", ");
+		const more = unpassed.length > 2 ? ` +${unpassed.length - 2}` : "";
+		summaryParts.push(`${preview}${more}`);
+	}
+	if (gates.length > 0) summaryParts.push(...gates);
+	if (data.limit) summaryParts.push("cycle limit");
+	if (summaryParts.length === 0 && data.reason) {
+		summaryParts.push(clip(data.reason, 64));
+	}
+
+	const label = tone === "error" ? "Verification failed" : "Unverified";
+	const suffix = summaryParts.length > 0 ? `· ${summaryParts.join(" · ")}` : "";
+	const hint = expandHint ? `(${expandHint})` : "";
+	return bulletLine(
+		theme,
+		tone,
+		tone,
+		label,
+		[suffix, hint].filter(Boolean).join(" "),
+		{ glyph: tone === "error" ? "✗" : "⚠", bold: true },
+	);
+}
+
+export function buildVerificationLines(data: VerificationEntryData, width: number, theme: Theme): string[] {
+	const lines: string[] = [];
+	const tone = verificationTone(data);
+
+	if (data.checks.length > 0) {
+		lines.push(sectionRule(`Checks (${data.checks.length})`, width, theme, tone));
+		for (const check of data.checks) {
+			const { glyph, tone: itemTone } = stateGlyph(check.status);
+			const prefix = `${theme.fg(itemTone, glyph)} `;
+			const detail = check.expected ? `${check.label} => ${check.expected}` : check.label;
+			const statusTag = check.status === "passed" ? "" : `  ${theme.fg(itemTone, check.status)}`;
+			const avail = Math.max(8, width - 2);
+			const wrapped = wrapTextWithAnsi(`${clean(detail)}${statusTag}`, avail);
+			for (let i = 0; i < wrapped.length; i++) {
+				lines.push((i === 0 ? prefix : "  ") + wrapped[i]!);
+			}
+		}
+	}
+
+	const gateRows: { label: string; state: EvidenceState; note: string }[] = [];
+	if (data.extensionCheck && data.extensionStatus && data.extensionStatus !== "passed") {
+		gateRows.push({ label: "pi-extensions TypeScript build", state: data.extensionStatus, note: data.extensionStatus });
+	}
+	if (data.deployStatus && data.deployStatus !== "passed") {
+		gateRows.push({ label: "Deployment", state: data.deployStatus, note: data.deployStatus });
+	}
+	if (data.runtimeMissing) {
+		gateRows.push({ label: "Runtime acceptance probe", state: "missing", note: "required before binary replacement" });
+	}
+	if (data.reviewMissing) {
+		gateRows.push({ label: "Planner review", state: "missing", note: "no substantive review evidence" });
+	}
+	if (gateRows.length > 0) {
+		lines.push(sectionRule(`Gates (${gateRows.length})`, width, theme, tone));
+		for (const gate of gateRows) {
+			const { glyph, tone: itemTone } = stateGlyph(gate.state);
+			const prefix = `${theme.fg(itemTone, glyph)} `;
+			const avail = Math.max(8, width - 2);
+			const wrapped = wrapTextWithAnsi(`${gate.label}  ${theme.fg(itemTone, gate.note)}`, avail);
+			for (let i = 0; i < wrapped.length; i++) {
+				lines.push((i === 0 ? prefix : "  ") + wrapped[i]!);
+			}
+		}
+	}
+
+	if (data.limit) {
+		const { reviews, maxReviews, repairs, maxRepairs, handoffs, maxHandoffs } = data.limit;
+		lines.push(sectionRule("Cycle Limit", width, theme, "warning"));
+		pushWrapped(
+			lines,
+			`Reached cycle limit (reviews ${reviews}/${maxReviews}, repairs ${repairs}/${maxRepairs}, handoffs ${handoffs}/${maxHandoffs}). Send a follow-up prompt to continue.`,
+			width,
+		);
+	}
+
+	if (lines.length === 0) {
+		lines.push(sectionRule("Status", width, theme, tone));
+		pushWrapped(lines, data.reason || "Verification incomplete.", width);
+	}
+	return lines;
+}
+
+export function registerVerificationEntryRenderer(pi: ExtensionAPI): void {
+	if (typeof pi.registerEntryRenderer !== "function") return;
+	const viewports = new WeakMap<object, FrameViewport>();
+	pi.registerEntryRenderer<VerificationEntryData>(VERIFICATION_ENTRY_TYPE, (entry, options, theme) => {
+		const data = entry.data;
+		if (!data) return undefined;
+		const key = entry as object;
+		const tone = verificationTone(data);
+		if (options.expanded) {
+			let view = viewports.get(key);
+			if (!view) {
+				view = new FrameViewport();
+				viewports.set(key, view);
+			}
+			const hint = typeof options.keyText === "function" ? options.keyText("app.tools.expand") || "ctrl+o" : "ctrl+o";
+			return toolFrame({
+				events: pi.events,
+				theme,
+				viewport: view,
+				redraw: () => {},
+				padding: 1,
+				rows: 12,
+				tone,
+				title: theme.fg(tone, tone === "error" ? "Verification failed" : "Unverified"),
+				footer: `${hint} to collapse`,
+				body: (width) => buildVerificationLines(data, width, theme),
+			});
+		}
+		viewports.get(key)?.hide();
+		const hint = typeof options.keyText === "function" ? options.keyText("app.tools.expand") || "ctrl+o" : "ctrl+o";
+		return {
+			invalidate() {},
+			render(width: number): string[] {
+				const line = ` ${formatCollapsedVerification(data, theme, hint)}`;
+				return [truncateToWidth(line, Math.max(1, width), "…")];
+			},
+		};
+	});
 }

@@ -40,10 +40,14 @@ const { registerOrchestrator } = await import("./index.ts");
 const { AUDIT, Evidence, shadow, validCheck } = await import("./evidence.ts");
 const { HANDOFF_TOOL, isReadOnlyBash, readOnly, SAFE_SHELL_COMMANDS, STATIC_PROTOCOL } = await import("./protocol.ts");
 const {
+	buildVerificationLines,
 	createHandoffRenderers,
 	formatCollapsedReceipt,
+	formatCollapsedVerification,
 	formatFallbackReceipt,
+	registerVerificationEntryRenderer,
 	TRANSITION_RECEIPT_TYPE,
+	VERIFICATION_ENTRY_TYPE,
 } = await import("./ui.ts");
 hook.deregister();
 
@@ -1006,7 +1010,10 @@ test("inline images: Pi edits require the TS build before activation, even on di
 		tool("read", { path: "home/cli/pi-extensions/test.ts" }), reply("Verified!"));
 	const last = f.session.messages.at(-1)!;
 	assert.ok(last.role === "assistant");
-	assert.match(JSON.stringify(last.content), /not verified.*TypeScript/);
+	assert.doesNotMatch(JSON.stringify(last.content), /Orchestrator: not verified/);
+	const vEntries = f.session.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 1);
+	assert.match(JSON.stringify(vEntries[0]), /TypeScript/);
 	assert.ok(f.session.messages.some(m => m.role === "toolResult" && m.toolName === "bash" && m.isError));
 	assert.ok(f.audits().some(e => e.final && e.status !== "passed"));
 	const e = new Evidence(f.cwd);
@@ -1028,7 +1035,10 @@ test("skipReview cannot settle a stale check or accept checksRun claims", async 
 		writeNote("v1"), tool("bash", { command: "test -f note.txt" }), writeNote("v2"), reply("All passed!"),
 		tool("read", { path: "note.txt" }), reply("All passed!"));
 	assert.equal(f.requests.at(-1)?.status, "Planner review (neon)");
-	assert.match(JSON.stringify(f.session.messages.at(-1)), /not verified.*missing/);
+	assert.doesNotMatch(JSON.stringify(f.session.messages.at(-1)), /Orchestrator: not verified/);
+	const vEntries = f.session.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 1);
+	assert.match(JSON.stringify(vEntries[0]), /test -f note\.txt \(missing\)/);
 	assert.ok(f.audits().some(e => e.kind === "verification" && e.final && e.status === "missing"));
 	assert.ok(f.audits().some(e => e.kind === "routing" && e.actual === "executor" && e.recommendation === "planner"));
 });
@@ -1037,7 +1047,10 @@ test("status-only Fulcrum review gets one bounded retry, never a verified result
 	const f = await fixture(t);
 	await f.prompt("Check patch", handoffExecute(), writeNote("v1"), tool("read", { path: "note.txt" }), handoffReview(),
 		tool("bash", { command: "git status --short" }), tool("bash", { command: "git diff --stat" }), reply("Verified"), reply("Verified"));
-	assert.match(JSON.stringify(f.session.messages.at(-1)), /no substantive review/);
+	assert.doesNotMatch(JSON.stringify(f.session.messages.at(-1)), /Orchestrator: not verified/);
+	const vEntries = f.session.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 1);
+	assert.match(JSON.stringify(vEntries[0]), /no substantive review/);
 	assert.ok(f.audits().some(e => e.kind === "review" && e.status === "insufficient"));
 	const e = new Evidence(f.cwd);
 	for (const command of ["git status --short", "git diff --stat"]) e.observe("bash", { command }, true, false, true, "file | 1 +");
@@ -1177,8 +1190,11 @@ test("direct Planner deployment failure preserves explanation and skips unreacha
 	const last = f.session.messages.at(-1)!;
 	assert.ok(last.role === "assistant");
 	const text = JSON.stringify(last.content);
-	assert.match(text, /Orchestrator: not verified — deployment failed\./);
+	assert.doesNotMatch(text, /Orchestrator: not verified/);
 	assert.match(text, /Activation failed because the target flake output does not exist\./);
+	const vEntries = f.session.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 1);
+	assert.match(JSON.stringify(vEntries[0]), /deployment failed/);
 	assert.ok(f.audits().some((e) => e.kind === "verification" && e.final && e.status === "failed"));
 });
 
@@ -1191,4 +1207,288 @@ test("session_shutdown unregisters the orchestrator virtual model", async (t) =>
 	// In real Pi, session_shutdown runs before oldRunner.invalidate() so stale virtual models
 	// (especially across provider/id renames) are removed before the new runner loads.
 	assert.equal(f.models.getModel("pi", "orchestrator"), undefined);
+});
+
+test("TUI keeps intermediate and final assistant text unmutated and emits one verification entry", async (t) => {
+	const f = await fixture(t);
+	await f.prompt(
+		"Run checks",
+		tool(HANDOFF_TOOL, {
+			action: "execute",
+			summary: "edit note",
+			steps: ["edit"],
+			verification: ["bash: go test ./...", "read: note.txt"],
+		}),
+		writeNote("v1"),
+		reply("Intermediate status before review"),
+		tool("read", { path: "note.txt" }),
+		reply("Summary after inspection"),
+	);
+	const assistantTexts = f.session.messages
+		.filter((m): m is AssistantMessage => m.role === "assistant")
+		.flatMap((m) => m.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text));
+	assert.ok(assistantTexts.every((text) => !text.includes("Orchestrator: not verified")));
+	const vEntries = f.session.sessionManager
+		.getBranch()
+		.filter((e) => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 1);
+	const data = (vEntries[0] as { type: "custom"; data: { reason: string; checks: { label: string; status: string }[] } }).data;
+	assert.match(data.reason, /go test \.\//);
+	assert.doesNotMatch(data.reason, /#1/);
+	assert.equal(data.checks.find((c) => c.label === "go test ./...")?.status, "missing");
+	assert.equal(data.checks.find((c) => c.label === "read note.txt")?.status, "passed");
+});
+
+test("TUI stays silent with zero verification entries when all checks pass", async (t) => {
+	const f = await fixture(t);
+	await f.prompt(
+		"Edit note",
+		tool(HANDOFF_TOOL, {
+			action: "execute",
+			summary: "edit",
+			steps: ["write"],
+			verification: ["read: note.txt"],
+			skipReview: true,
+		}),
+		writeNote("ok"),
+		tool("read", { path: "note.txt" }),
+		reply("Done"),
+	);
+	const vEntries = f.session.sessionManager
+		.getBranch()
+		.filter((e) => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 0);
+});
+
+test("headless !hasUI prepends a single deduplicated readable banner", async (t) => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-orchestrator-headless-"));
+	const sm = SessionManager.inMemory(cwd);
+	const runtime = createExtensionRuntime();
+	const ext = await loadExtensionFromFactory((pi) => registerOrchestrator(pi, {}), cwd, createEventBus(), runtime);
+	const models = await ModelRuntime.create({
+		authPath: join(cwd, "auth"),
+		modelsPath: null,
+		modelsStorePath: join(cwd, "store"),
+		refreshOnCreate: false,
+	});
+	const faux = fauxProvider({
+		provider: "litellm",
+		models: [planner, executor].map((id) => ({ id, reasoning: true })),
+	});
+	models.registerNativeProvider(faux.provider);
+	const { session } = await createAgentSession({
+		cwd,
+		agentDir: cwd,
+		modelRuntime: models,
+		model: faux.getModel(),
+		sessionManager: sm,
+		settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
+		resourceLoader: {
+			getExtensions: () => ({ extensions: [ext], errors: [], runtime }),
+			getSkills: () => ({ skills: [], diagnostics: [] }),
+			getPrompts: () => ({ prompts: [], diagnostics: [] }),
+			getThemes: () => ({ themes: [], diagnostics: [] }),
+			getAgentsFiles: () => ({ agentsFiles: [] }),
+			getSystemPrompt: () => "Test session",
+			getSystemPromptSource: () => undefined,
+			getAppendSystemPrompt: () => [],
+			getAppendSystemPromptSources: () => [],
+			reload: async () => {},
+			extendResources() {},
+		},
+	});
+	t.after(async () => {
+		session.dispose();
+		await rm(cwd, { recursive: true, force: true });
+	});
+	await session.bindExtensions({ mode: "print" });
+	await models.refresh({ allowNetwork: false });
+	await session.setModel(models.getModel("pi", "orchestrator")!);
+	session.setThinkingLevel("high");
+	faux.setResponses([
+		() => Promise.resolve(tool(HANDOFF_TOOL, { action: "execute", summary: "edit", steps: ["write"], verification: ["bash: go test ./..."], skipReview: true })),
+		() => Promise.resolve(writeNote("v1")),
+		() => Promise.resolve(reply("   ")), // empty text must not get a ghost banner
+		() => Promise.resolve(tool("read", { path: "note.txt" })),
+		() => Promise.resolve(reply("Orchestrator: not verified — old banner\n\nAlready noted.")),
+	]);
+	await session.prompt("Test headless");
+	const assistants = session.messages.filter((m): m is AssistantMessage => m.role === "assistant");
+	const emptyReply = assistants.find((m) => m.content.every((b) => b.type === "text" && b.text.trim() === ""));
+	assert.ok(emptyReply, "empty reply stays empty without ghost banner");
+	const lastText = assistants.at(-1)!.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
+	assert.equal((lastText.match(/Orchestrator: not verified/g) ?? []).length, 1);
+	const vEntries = session.sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntries.length, 0);
+});
+
+test("verification entry renderer formats collapsed line and expanded checklist cleanly", () => {
+	const theme = {
+		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as never;
+	const data = {
+		status: "failed" as const,
+		reason: "go test ./... (failed), read note.txt (missing)",
+		checks: [
+			{ kind: "bash" as const, label: "go test ./...", target: "go test ./...", status: "failed" as const },
+			{ kind: "read" as const, label: "read note.txt", target: "/repo/note.txt", status: "missing" as const },
+			{ kind: "bash" as const, label: "cargo check", target: "cargo check", status: "passed" as const },
+		],
+		extensionCheck: true,
+		extensionStatus: "missing" as const,
+		limit: { reviews: 4, maxReviews: 4, repairs: 3, maxRepairs: 3, handoffs: 6, maxHandoffs: 6 },
+	};
+	const collapsed = formatCollapsedVerification(data, theme, "ctrl+o");
+	assert.match(collapsed, /Verification failed/);
+	assert.match(collapsed, /go test \.\/\.\.\./);
+	assert.match(collapsed, /TS build missing/);
+	assert.match(collapsed, /cycle limit/);
+	assert.match(collapsed, /ctrl\+o/);
+
+	const expanded = buildVerificationLines(data, 80, theme).join("\n");
+	assert.match(expanded, /Checks \(3\)/);
+	assert.match(expanded, /✗ go test \.\/\.\.\./);
+	assert.match(expanded, /○ read note\.txt/);
+	assert.match(expanded, /✓ cargo check/);
+	assert.match(expanded, /Gates \(1\)/);
+	assert.match(expanded, /pi-extensions TypeScript build/);
+	assert.match(expanded, /Cycle Limit/);
+
+	let entryRenderer: ((entry: { data?: unknown }, opts: { expanded: boolean; keyText?: (k: string) => string }, theme: unknown) => { render(w: number): string[] } | undefined) | undefined;
+	registerVerificationEntryRenderer({
+		events: createEventBus(),
+		registerEntryRenderer: (type: string, fn: typeof entryRenderer) => {
+			if (type === VERIFICATION_ENTRY_TYPE) entryRenderer = fn;
+		},
+	} as never);
+	assert.ok(entryRenderer);
+	const renderedExpanded = entryRenderer({ data }, { expanded: true, keyText: () => "ctrl+o" }, theme)?.render(80).join("\n") ?? "";
+	assert.match(renderedExpanded, /ctrl\+o to collapse/);
+	assert.doesNotMatch(renderedExpanded, /click or /);
+});
+
+test("readable gaps, monotonic sameCommand matching, and non-invalidating inspection commands", () => {
+	const cwd = "/repo";
+	const e = new Evidence(cwd);
+	e.add({
+		action: "execute",
+		summary: "verify",
+		steps: ["test"],
+		verification: [
+			"bash: go test ./...",
+			"bash: nix build .#checks.aarch64-linux.fast",
+			"read: /repo/home/cli/pi.nix",
+		],
+	});
+	assert.equal(
+		e.gaps,
+		"go test ./... (missing), nix build .#checks.aarch64-linux.fast (missing), read home/cli/pi.nix (missing)",
+	);
+
+	// Monotonic variants pass: leading cd to cwd, go test -v -count=1 -race, nix build with --builders '' --no-link and abs flake ref.
+	e.observe("bash", { command: "cd /repo && go test -v -count=1 -race ./..." }, true, true, false, "");
+	e.observe("bash", { command: "nix build --builders '' --no-link -L /repo#checks.aarch64-linux.fast" }, true, false, false, "");
+	e.observe("read", { path: "/repo/home/cli/pi.nix" }, true, false, false, "contents");
+	assert.equal(e.status, "passed");
+
+	// Read-only inspection and validation commands (including leading cd to cwd) must NOT wipe passed checks.
+	for (const cmd of [
+		"cd /repo && go vet ./...",
+		"free -h",
+		"uptime",
+		"nproc",
+		"nvidia-smi",
+		"rocm-smi",
+		"lsblk",
+		"lsof -i :8080",
+		"ss -tlnp",
+		"pi mcp list",
+		"pi list",
+		"pi --version",
+		"go vet ./...",
+		"cargo check",
+		"cargo clippy",
+		"python3 -m unittest discover",
+		"pytest -q",
+		"nix run .#nix-flake-check",
+	]) {
+		e.observe("bash", { command: cmd }, true, true, false, "");
+		assert.equal(e.status, "passed", `expected non-invalidating: ${cmd}`);
+	}
+
+	// Narrowing/mutating/unsafe variants must NOT satisfy checks.
+	const e2 = new Evidence(cwd);
+	e2.add({
+		action: "execute",
+		summary: "verify",
+		steps: ["test"],
+		verification: ["bash: go test ./...", "bash: nix build --no-link .#checks.aarch64-linux.fast"],
+	});
+	e2.observe("bash", { command: "go test -run TestOne ./..." }, true, true, false, "");
+	e2.observe("bash", { command: "go test -short ./..." }, true, true, false, "");
+	e2.observe("bash", { command: "cd /other && go test ./..." }, true, true, false, "");
+	e2.observe("bash", { command: "go test ./... || true" }, true, true, false, "");
+	e2.observe("bash", { command: "nix build --dry-run .#checks.aarch64-linux.fast" }, true, false, false, "");
+	e2.observe("bash", { command: "nix build .#checks.aarch64-linux.fast" }, true, false, false, "");
+	assert.equal(e2.status, "missing");
+
+	// Dropping required -race or -count=1 must NOT satisfy stricter declared go test checks.
+	const e3 = new Evidence(cwd);
+	e3.add({
+		action: "execute",
+		summary: "verify",
+		steps: ["test"],
+		verification: ["bash: go test -race ./...", "bash: go test -count=1 ./..."],
+	});
+	e3.observe("bash", { command: "go test ./..." }, true, true, false, "");
+	assert.equal(e3.checks[0]!.status, "missing");
+	assert.equal(e3.checks[1]!.status, "missing");
+	e3.observe("bash", { command: "go test -race -count=1 -v ./..." }, true, true, false, "");
+	assert.equal(e3.status, "passed");
+
+	// ss -K is mutating, not read-only.
+	assert.equal(isReadOnlyBash("ss -K dst 1.2.3.4"), false);
+	assert.equal(isReadOnlyBash("ss -tlnp"), true);
+	assert.equal(isReadOnlyBash("pi mcp list"), true);
+	assert.equal(isReadOnlyBash("pi mcp remove foo"), false);
+});
+
+test("post-review user follow-up clears stale evidence without dropping unreviewed steering debt", async (t) => {
+	const f = await fixture(t);
+	// Case 1: followUp arriving after substantive review (reviewed=true) skips before_agent_start
+	// and hits message_start directly — stale evidence from the first task must clear.
+	await f.prompt(
+		"First task",
+		tool(HANDOFF_TOOL, { action: "execute", summary: "edit", steps: ["write"], verification: ["bash: go test ./..."] }),
+		writeNote("v1"),
+		handoffReview(),
+		tool("read", { path: "note.txt" }),
+		async () => {
+			await f.session.followUp("Pure question?");
+			return reply("Reviewed first task");
+		},
+		reply("Simple answer"),
+	);
+	const vEntriesAfterFollowUp = f.session.sessionManager
+		.getBranch()
+		.filter((e) => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
+	assert.equal(vEntriesAfterFollowUp.length, 0);
+
+	// Case 2: steer arriving during review BEFORE inspection (reviewed=false) keeps needsReview=true.
+	const f2 = await fixture(t);
+	await f2.prompt(
+		"Second task",
+		handoffExecute(),
+		writeNote("v1"),
+		handoffReview(),
+		async () => {
+			await f2.session.steer("Wait, also answer this");
+			return reply("Paused before review");
+		},
+		reply("Answered side question"),
+		tool("read", { path: "note.txt" }),
+		reply("Reviewed note.txt"),
+	);
+	assert.equal(f2.requests.at(-1)?.status, "Planner review (neon)");
 });

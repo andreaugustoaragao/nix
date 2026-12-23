@@ -1,10 +1,45 @@
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { isReadOnlySegment, parseReadOnlyShell, resolveGitSub, type HandoffPayload } from "./protocol.ts";
 
 export const AUDIT = "orchestrator.audit.v1";
 type Brief = Extract<HandoffPayload, { action: "execute" }>;
-type State = "missing" | "passed" | "failed" | "blocked";
-type Check = { kind: "bash" | "read" | "runtime" | "manual"; target: string; expected?: string; status: State };
+export type EvidenceState = "missing" | "passed" | "failed" | "blocked";
+type State = EvidenceState;
+export type CheckKind = "bash" | "read" | "runtime" | "manual";
+type Check = { kind: CheckKind; target: string; expected?: string; status: State };
+
+export interface EvidenceCheckSnapshot {
+	kind: CheckKind;
+	label: string;
+	target: string;
+	expected?: string;
+	status: EvidenceState;
+}
+
+export interface EvidenceSnapshot {
+	status: EvidenceState;
+	checks: EvidenceCheckSnapshot[];
+	extensionCheck: boolean;
+	extensionStatus: EvidenceState;
+	deployStatus?: EvidenceState;
+	runtimeRequired: boolean;
+	runtimeMissing: boolean;
+}
+
+function clipLabel(text: string, max = 48): string {
+	const clean = text.replace(/\s+/g, " ").trim();
+	if (clean.length <= max) return clean;
+	return `${clean.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
+}
+
+export function formatCheckLabel(check: Pick<Check, "kind" | "target" | "expected">, cwd: string, max = 48): string {
+	if (check.kind === "read") {
+		const rel = relative(cwd, check.target);
+		const display = rel && !rel.startsWith("..") && !rel.startsWith("/") ? rel : check.target;
+		return `read ${clipLabel(display, max)}`;
+	}
+	return clipLabel(check.target, max);
+}
 
 // Never execute a string from a brief. Only correlate an independently observed call.
 function requirement(label: string, cwd: string): Check {
@@ -55,12 +90,134 @@ function argv(command: string): string[] {
 	return words[0] === "pi-rs" ? words.slice(1) : words;
 }
 
-function sameCommand(actual: string, target: string): boolean {
-	if (actual === target) return true;
-	if (!standalone(actual) || !standalone(target)) return false;
-	const words = argv(actual);
+// Strip a single safe leading `cd <dir> &&` when `<dir>` resolves to cwd.
+function stripLeadingCd(command: string, cwd?: string): string | undefined {
+	if (!cwd) return undefined;
+	const parts = parseReadOnlyShell(command);
+	if (!parts || parts.length !== 2) return undefined;
+	const [first, second] = parts;
+	if (!first || !second || first.length !== 2 || first[0] !== "cd") return undefined;
+	if (!/&&/.test(command) || /[;|]/.test(command)) return undefined;
+	if (resolve(cwd, first[1]!) !== resolve(cwd)) return undefined;
+	const match = /^\s*cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*([\s\S]+)$/.exec(command);
+	return match?.[1]?.trim();
+}
+
+function normalizeFlakeRef(token: string, cwd?: string): string {
+	const hash = token.indexOf("#");
+	if (hash < 0 || !cwd) return token;
+	const base = token.slice(0, hash);
+	const attr = token.slice(hash);
+	if (base === "." || resolve(cwd, base) === resolve(cwd)) return `.${attr}`;
+	return token;
+}
+
+function sameNixBuild(actualWords: readonly string[], expectedWords: readonly string[], cwd?: string): boolean {
+	if (actualWords[0] !== "nix" || actualWords[1] !== "build" || expectedWords[0] !== "nix" || expectedWords[1] !== "build") {
+		return false;
+	}
+	const nonWeakeningFlags = new Set(["--no-link", "-L", "--print-build-logs", "--no-write-lock-file"]);
+	const parse = (words: readonly string[]) => {
+		const pos: string[] = [];
+		const otherFlags: string[] = [];
+		let sawNoLink = false;
+		for (let i = 2; i < words.length; i++) {
+			const w = words[i]!;
+			if (w === "--dry-run" || w === "--help" || w === "--version" || w === "--update-input" || w === "--recreate-lock-file") {
+				return undefined;
+			}
+			if (w === "--no-link") {
+				sawNoLink = true;
+				continue;
+			}
+			if (w === "--builders") {
+				if (i + 1 >= words.length) return undefined;
+				i++;
+				continue;
+			}
+			if (w.startsWith("--builders=")) continue;
+			if (nonWeakeningFlags.has(w)) continue;
+			if (w.startsWith("-")) {
+				otherFlags.push(w);
+				if ((w === "-o" || w === "--out-link" || w === "--option" || w === "--store") && i + 1 < words.length) {
+					otherFlags.push(words[++i]!);
+					if (w === "--option" && i + 1 < words.length) otherFlags.push(words[++i]!);
+				}
+				continue;
+			}
+			pos.push(normalizeFlakeRef(w, cwd));
+		}
+		return { pos, otherFlags, sawNoLink };
+	};
+	const a = parse(actualWords);
+	const e = parse(expectedWords);
+	if (!a || !e) return false;
+	if (a.pos.length === 0 || a.pos.length !== e.pos.length) return false;
+	if (!a.pos.every((p, i) => p === e.pos[i])) return false;
+	// Allow adding --no-link, never dropping an explicit out-link or altering other flags.
+	if (e.sawNoLink && !a.sawNoLink) return false;
+	return a.otherFlags.length === e.otherFlags.length && a.otherFlags.every((f, i) => f === e.otherFlags[i]);
+}
+
+function sameGoTest(actualWords: readonly string[], expectedWords: readonly string[]): boolean {
+	if (actualWords[0] !== "go" || actualWords[1] !== "test" || expectedWords[0] !== "go" || expectedWords[1] !== "test") {
+		return false;
+	}
+	const parse = (words: readonly string[]) => {
+		const pos: string[] = [];
+		const flags: string[] = [];
+		let hasRace = false;
+		let hasCount1 = false;
+		for (let i = 2; i < words.length; i++) {
+			const w = words[i]!;
+			if (w === "--help" || w === "-h" || w === "-n") return undefined;
+			if (w === "-run" || w.startsWith("-run=") || w === "-skip" || w.startsWith("-skip=") || w === "-short" || w === "--short") {
+				// Keep narrowing flags exact so actual can never be narrower than expected.
+				flags.push(w);
+				if ((w === "-run" || w === "-skip") && i + 1 < words.length) flags.push(words[++i]!);
+				continue;
+			}
+			if (w === "-v") continue;
+			if (w === "-race") {
+				hasRace = true;
+				continue;
+			}
+			if (w === "-count=1") {
+				hasCount1 = true;
+				continue;
+			}
+			if (w === "-count" && words[i + 1] === "1") {
+				hasCount1 = true;
+				i++;
+				continue;
+			}
+			if (w.startsWith("-")) {
+				flags.push(w);
+				continue;
+			}
+			pos.push(w);
+		}
+		return { pos, flags, hasRace, hasCount1 };
+	};
+	const a = parse(actualWords);
+	const e = parse(expectedWords);
+	if (!a || !e) return false;
+	if (e.hasRace && !a.hasRace) return false;
+	if (e.hasCount1 && !a.hasCount1) return false;
+	if (a.pos.length !== e.pos.length || !a.pos.every((p, i) => p === e.pos[i])) return false;
+	return a.flags.length === e.flags.length && a.flags.every((f, i) => f === e.flags[i]);
+}
+
+function sameCommand(actual: string, target: string, cwd?: string): boolean {
+	const unwrapped = stripLeadingCd(actual, cwd) ?? actual;
+	if (unwrapped === target || actual === target) return true;
+	if (!standalone(unwrapped) || !standalone(target)) return false;
+	const words = argv(unwrapped);
 	const expected = argv(target);
-	return words.length === expected.length && words.every((word, i) => word === expected[i]);
+	if (words.length === expected.length && words.every((word, i) => word === expected[i])) return true;
+	if (sameNixBuild(words, expected, cwd)) return true;
+	if (sameGoTest(words, expected)) return true;
+	return false;
 }
 
 function safeOutLink(value: string): boolean {
@@ -112,6 +269,7 @@ function isSafeNixValidation(words: readonly string[]): boolean {
 	if (pos[0] === "build") return true;
 	if (pos[0] === "flake" && pos[1] === "check") return true;
 	if (pos[0] === "run" && pos[1] === ".#check" && pos[2] === "--") return true;
+	if (pos[0] === "run" && pos[1] === ".#nix-flake-check") return true;
 	return false;
 }
 
@@ -180,7 +338,7 @@ function isValidationSegment(rawSeg: readonly string[]): boolean {
 		const dirs = args.filter(a => a !== "-p");
 		return dirs.length > 0 && args.every(a => a === "-p" || safeStateDir(a));
 	}
-	return /^(?:go test|cargo test|node --test)(?:\s|$)/.test(words.join(" "));
+	return /^(?:go (?:test|vet)|cargo (?:test|check|clippy)|node --test|python3 -m unittest|pytest)(?:\s|$)/.test(words.join(" "));
 }
 
 export function nonInvalidatingBash(command: string): boolean {
@@ -259,8 +417,26 @@ export class Evidence {
 		return this.changed.size > 0 || this.checks.length > 0 || this.extensionCheck;
 	}
 
+	snapshot(): EvidenceSnapshot {
+		return {
+			status: this.status,
+			checks: this.checks.map((c) => ({
+				kind: c.kind,
+				label: formatCheckLabel(c, this.cwd),
+				target: c.target,
+				...(c.expected !== undefined ? { expected: c.expected } : {}),
+				status: c.status,
+			})),
+			extensionCheck: this.extensionCheck,
+			extensionStatus: this.extensionStatus,
+			...(this.deployStatus !== undefined ? { deployStatus: this.deployStatus } : {}),
+			runtimeRequired: this.runtimeRequired,
+			runtimeMissing: this.runtimeRequired && !this.checks.some((c) => c.kind === "runtime"),
+		};
+	}
+
 	get gaps(): string {
-		const pending = this.checks.flatMap((c, i) => c.status === "passed" ? [] : [`#${i + 1} ${c.status}`]);
+		const pending = this.checks.flatMap((c) => c.status === "passed" ? [] : [`${formatCheckLabel(c, this.cwd)} (${c.status})`]);
 		if (this.extensionCheck && this.extensionStatus !== "passed") pending.push(`pi-extensions TypeScript build ${this.extensionStatus}`);
 		if (this.deployStatus && this.deployStatus !== "passed") pending.push(`deployment ${this.deployStatus}`);
 		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) pending.push("runtime acceptance command required");
@@ -289,16 +465,17 @@ export class Evidence {
 		const path = typeof args.path === "string" ? resolve(this.cwd, args.path) : undefined;
 		const current = startedAt === this.revision;
 		const read = name === "read" && path && args.limit === undefined && args.offset === undefined && !truncated;
-		const single = name === "bash" && standalone(cmd);
-		const build = name === "bash" && extensionBuild(cmd);
+		const effectiveCmd = stripLeadingCd(cmd, this.cwd) ?? cmd;
+		const single = name === "bash" && standalone(effectiveCmd);
+		const build = name === "bash" && extensionBuild(effectiveCmd);
 		const matched = this.checks.filter(c => c.kind === "read" ? read && path === c.target :
-			(c.kind === "bash" || c.kind === "runtime") && single && sameCommand(cmd, c.target));
+			(c.kind === "bash" || c.kind === "runtime") && single && sameCommand(cmd, c.target, this.cwd));
 		const sourceEdit = ["edit", "write", "ast_edit"].includes(name) || (name === "lsp" && mutating);
 		const deploy = deployment(name, args);
 		const privilegedRecovery = !deploy && name === "elevate" && this.deployStatus === "failed" && ok && this.preDeployReady;
 		if (deploy) this.deployStatus = ok ? "passed" : "failed";
 		else if (privilegedRecovery) this.deployStatus = "passed";
-		const validation = name === "bash" && nonInvalidatingBash(cmd);
+		const validation = name === "bash" && nonInvalidatingBash(effectiveCmd);
 		// Unknown mutators may have changed the tree even on partial failure. A bound
 		// test command or extension type-check is a check, not an edit; don't clear its sibling checks.
 		if (mutating && !deploy && !privilegedRecovery && !validation && !matched.length && !build && (!sourceEdit || ok)) {
@@ -333,7 +510,7 @@ export class Evidence {
 		if (deployment(name, args)) this.deployStatus = "blocked";
 		if (extensionBuild(command)) this.extensionStatus = "blocked";
 		for (const check of this.checks) {
-			if ((name === "bash" && check.kind !== "read" && sameCommand(command, check.target)) ||
+			if ((name === "bash" && check.kind !== "read" && sameCommand(command, check.target, this.cwd)) ||
 				(name === "read" && check.kind === "read" && check.target === resolve(this.cwd, String(args.path)))) check.status = "blocked";
 		}
 	}

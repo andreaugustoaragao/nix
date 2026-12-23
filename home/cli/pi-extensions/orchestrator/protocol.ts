@@ -214,6 +214,13 @@ export const SAFE_SHELL_COMMANDS = new Set([
 	"date",
 	"ps",
 	"pgrep",
+	"free",
+	"uptime",
+	"nproc",
+	"nvidia-smi",
+	"rocm-smi",
+	"lsblk",
+	"lsof",
 	"agent-host-context",
 ]);
 
@@ -611,6 +618,14 @@ export function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 	}
 	if (cmd === "journalctl") {
 		return !args.some((a) => JOURNALCTL_MUTATING_FLAGS.some((f) => a === f || a.startsWith(`${f}=`)));
+	}
+	if (cmd === "ss") {
+		return !args.some((a) => a === "-K" || a === "--kill");
+	}
+	if (cmd === "pi") {
+		if (args.length === 1 && (args[0] === "list" || args[0] === "--version" || args[0] === "-v")) return true;
+		if (args.length === 2 && args[0] === "mcp" && args[1] === "list") return true;
+		return false;
 	}
 	return false;
 }

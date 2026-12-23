@@ -15,9 +15,12 @@ import {
 import {
 	createHandoffRenderers,
 	registerTransitionMessageRenderer,
+	registerVerificationEntryRenderer,
 	TRANSITION_RECEIPT_TYPE,
+	VERIFICATION_ENTRY_TYPE,
 	type HandoffToolDetails,
 	type TransitionReceiptDetails,
+	type VerificationEntryData,
 } from "./ui.ts";
 
 const PROVIDER = "pi";
@@ -135,6 +138,45 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	const recentHit = (ctx: ExtensionContext) => lastEntry && Date.now() - lastEntry.timestamp < 300_000 &&
 		lastEntry.model === (overrides(ctx).executor ?? base.executor) ? lastEntry.hit : null;
 	const reviewEvent = (e: Evidence) => ({ kind: "review", status: e.reviewed ? "substantive" : "insufficient", repair: false });
+	const verificationReason = (current: Run, e: Evidence): string =>
+		e.gaps ||
+		(current.phase === "review" && !e.reviewed
+			? "no substantive review evidence"
+			: current.phase !== "review" && current.needsReview
+				? "Planner review pending"
+				: "");
+
+	const verificationEntry = (current: Run, e: Evidence, reason: string): VerificationEntryData => {
+		const snap = e.snapshot();
+		const limitReached =
+			current.reviews >= MAX_REVIEWS || current.repairs >= MAX_REPAIRS || current.handoffs >= MAX_HANDOFFS;
+		return {
+			status: snap.status,
+			reason,
+			checks: snap.checks,
+			extensionCheck: snap.extensionCheck,
+			...(snap.extensionCheck ? { extensionStatus: snap.extensionStatus } : {}),
+			...(snap.deployStatus !== undefined ? { deployStatus: snap.deployStatus } : {}),
+			...(snap.runtimeMissing ? { runtimeMissing: true } : {}),
+			...(current.phase === "review" && !e.reviewed
+				? { reviewMissing: true }
+				: current.phase !== "review" && current.needsReview
+					? { reviewMissing: true }
+					: {}),
+			...(limitReached
+				? {
+						limit: {
+							reviews: current.reviews,
+							maxReviews: MAX_REVIEWS,
+							repairs: current.repairs,
+							maxRepairs: MAX_REPAIRS,
+							handoffs: current.handoffs,
+							maxHandoffs: MAX_HANDOFFS,
+						},
+					}
+				: {}),
+		};
+	};
 
 	const isSelected = (ctx: ExtensionContext) => ctx.model?.provider === PROVIDER && ctx.model.id === MODEL;
 	const isActive = (ctx: ExtensionContext) => isSelected(ctx) && !deferred;
@@ -279,6 +321,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	}
 
 	registerTransitionMessageRenderer(pi);
+	registerVerificationEntryRenderer(pi);
 	const handoffRenderers = createHandoffRenderers(pi.events);
 
 	pi.registerTool<typeof HandoffSchema, HandoffToolDetails>({
@@ -416,7 +459,15 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		// Mid-run user steering/follow-ups skip `before_agent_start`; flip back to Planner immediately.
 		if (!isActive(ctx) || !run || event.message.role !== "user") return;
 		if (run.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
-		if (run.phase === "review" && !run.evidence?.reviewed) run.needsReview = true;
+		if (run.phase === "review") {
+			if (!run.evidence?.reviewed) run.needsReview = true;
+			else {
+				// Clear stale evidence from a completed review before handling the new follow-up.
+				run.evidence = undefined;
+				run.needsReview = false;
+				run.reviewRetried = false;
+			}
+		}
 		run.phase = "plan";
 		run.skipReview = false;
 		run.pendingTransition = undefined;
@@ -504,8 +555,9 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		}
 	});
 
-	// Replace the finalized answer, not just the HUD: neither a free-text success
-	// claim nor checksRun can authorize settlement. Never alter tool calls or errors.
+	// Keep TUI assistant messages clean so unverified notices never enter LLM
+	// context or trigger mimicry loops; emit a collapsible custom entry once on
+	// settlement in TUI mode. Headless (!ctx.hasUI) keeps one deduplicated banner.
 	pi.on("message_end", (event, ctx) => {
 		const msg = event.message;
 		if (!isActive(ctx) || !run || msg.role !== "assistant") return;
@@ -516,22 +568,24 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			lastEntry = { model: overrides(ctx).executor ?? base.executor, hit: 100 * msg.usage.cacheRead / tokens, timestamp: Date.now() };
 			run.entryPending = false;
 		}
+		if (ctx.hasUI) return;
 		const e = run.evidence;
 		if (!e || msg.stopReason !== "stop" || msg.content.some(b => b.type === "toolCall")) return;
-		const reason = e.gaps || (run.phase === "review" && !e.reviewed ? "no substantive review evidence" :
-			run.phase !== "review" && run.needsReview ? "Planner review pending" : "");
+		const reason = verificationReason(run, e);
 		if (!reason) return;
+		const firstText = msg.content.findIndex(b => b.type === "text");
+		if (firstText < 0) return;
+		const firstBlock = msg.content[firstText];
+		if (!firstBlock || firstBlock.type !== "text" || !firstBlock.text.trim()) return;
+		if (firstBlock.text.trimStart().startsWith("Orchestrator: not verified —")) return;
 		const limitReached = run.reviews >= MAX_REVIEWS || run.repairs >= MAX_REPAIRS || run.handoffs >= MAX_HANDOFFS;
 		const limitNote = limitReached
 			? ` Cycle limit reached (reviews ${run.reviews}/${MAX_REVIEWS}, repairs ${run.repairs}/${MAX_REPAIRS}, handoffs ${run.handoffs}/${MAX_HANDOFFS}); send a follow-up prompt to continue fixing the remaining issues.`
 			: "";
 		const banner = `Orchestrator: not verified — ${reason}.${limitNote}`;
-		const firstText = msg.content.findIndex(b => b.type === "text");
-		const content = firstText >= 0
-			? msg.content.map((b, i) => i === firstText && b.type === "text"
-				? { ...b, text: b.text.trim() ? `${banner}\n\n${b.text}` : banner }
-				: b)
-			: [...msg.content, { type: "text" as const, text: banner }];
+		const content = msg.content.map((b, i) => i === firstText && b.type === "text"
+			? { ...b, text: `${banner}\n\n${b.text}` }
+			: b);
 		return { message: { ...msg, content } };
 	});
 
@@ -640,7 +694,24 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		const outcome = e.audit(!again);
 		if (reviewing && !e.reviewed && outcome.status === "passed") outcome.status = "missing";
 		pi.appendEntry(AUDIT, outcome);
-		if (!again) return;
+		if (!again) {
+			if (ctx.hasUI) {
+				const reason = verificationReason(run, e);
+				if (reason) {
+					return {
+						entries: [
+							...event.entries,
+							{
+								type: "custom" as const,
+								customType: VERIFICATION_ENTRY_TYPE,
+								data: verificationEntry(run, e, reason),
+							},
+						],
+					};
+				}
+			}
+			return;
+		}
 		if (retry) run.reviewRetried = true;
 		run.reviews++;
 		run.needsReview = false;
