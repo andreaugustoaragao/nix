@@ -185,7 +185,7 @@ let
     bashInterceptor.enabled = true;
     bash.gitGuard = true;
     advisor = {
-      enabled = true;
+      enabled = false;
       reviewMode = "agent-end";
       continueSeverity = "blocker";
     };
