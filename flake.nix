@@ -267,7 +267,6 @@
       # with the platforms in machines.toml.
       appSystems = [
         "aarch64-darwin"
-        "x86_64-darwin"
         "x86_64-linux"
         "aarch64-linux"
       ];
@@ -519,8 +518,6 @@
           tyler-config-parity = pkgs.callPackage ./pkgs/tyler-config-parity.nix { };
           darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
           uml-viewer = umlViewer;
-        }
-        // nixpkgs.lib.optionalAttrs (system != "x86_64-darwin") {
           inherit (ubTools) crapper dryer mutator;
           ub-tools = pkgs.symlinkJoin {
             name = "ub-tools";
@@ -532,7 +529,6 @@
             ];
           };
           graphify = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/graphify.nix { };
-          mr-boxington = pkgs.callPackage ./pkgs/mr-boxington.nix { };
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           vaultctl = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/vaultctl.nix { };

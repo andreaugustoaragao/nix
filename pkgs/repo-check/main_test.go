@@ -361,7 +361,7 @@ func TestRunCrossEval(t *testing.T) {
 			t.Fatalf("got calls %+v, want single nix eval call", r.calls)
 		}
 		args := r.calls[0].args
-		if len(args) != 5 || args[0] != "eval" || args[2] != ".#checks" || args[3] != "--apply" || !strings.Contains(args[4], `removeAttrs c ["x86_64-darwin"]`) {
+		if len(args) != 5 || args[0] != "eval" || args[2] != ".#checks" || args[3] != "--apply" || !strings.Contains(args[4], ".drvPath") {
 			t.Fatalf("unexpected cross-eval args: %v", args)
 		}
 	})

@@ -400,10 +400,9 @@ func run(args []string, stdout, stderr io.Writer, r cmdRunner) error {
 	}
 }
 
-// buildCrossEvalArgs evaluates every check derivation across all active
-// flake systems (skipping x86_64-darwin, dropped by nixpkgs 26.11).
+// buildCrossEvalArgs evaluates every check derivation across all flake systems.
 func buildCrossEvalArgs() []string {
-	expr := `c: builtins.mapAttrs (_: s: builtins.all builtins.isString (builtins.map (k: s.${k}.drvPath) (builtins.attrNames s))) (builtins.removeAttrs c ["x86_64-darwin"])`
+	expr := `c: builtins.mapAttrs (_: s: builtins.all builtins.isString (builtins.map (k: s.${k}.drvPath) (builtins.attrNames s))) c`
 	return []string{"eval", "--json", ".#checks", "--apply", expr}
 }
 
