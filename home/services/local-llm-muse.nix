@@ -6,36 +6,61 @@
 }:
 
 let
-  llmStability = pkgs.callPackage ../../pkgs/llm-stability { };
-
-  # llama.cpp b13665 (Ubuntu Vulkan x64): includes PR #35153 for Muse Glimmer
-  # 1.5 vision/video and DFlash-2 speculative decoding. Kept separate from
+  # llama.cpp b13665 built from source with native ROCm/HIP for gfx1201
+  # (Radeon AI PRO R9700). Includes PR #35153 for Muse Glimmer 1.5
+  # vision/video and DFlash-2 speculative decoding. Kept separate from
   # local-llm.nix's b13171 binary so Qwen4's patched Swift router stays intact.
   llamaCppMuse = pkgs.stdenv.mkDerivation {
-    pname = "llama-cpp-vulkan-muse";
+    pname = "llama-cpp-rocm-muse";
     version = "b13665";
     src = pkgs.fetchurl {
-      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13665/llama-b13665-bin-ubuntu-vulkan-x64.tar.gz";
-      hash = "sha256-38j6960wEqlYHkQr/S7JyJDgA4uEJdA7bf5Jtyonsss=";
+      url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13665";
+      name = "llama-b13665.tar.gz";
+      hash = "sha256-kCcSIlKtJ3bK4WkiMTsftTjl8a02Shc6FQjg7SChglQ=";
     };
-    nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+    nativeBuildInputs = [
+      pkgs.cmake
+      pkgs.ninja
+      pkgs.pkg-config
+      pkgs.rocmPackages.clr
+    ];
     buildInputs = [
-      pkgs.stdenv.cc.cc.lib
-      pkgs.vulkan-loader
+      pkgs.rocmPackages.clr
+      pkgs.rocmPackages.hipblas
+      pkgs.rocmPackages.rocblas
+      pkgs.rocmPackages.rocwmma
       pkgs.curl
       pkgs.openssl
       pkgs.zlib
     ];
-    dontConfigure = true;
-    dontBuild = true;
+    cmakeFlags = [
+      "-DGGML_HIP=ON"
+      "-DGGML_HIP_ROCWMMA_FATTN=ON"
+      "-DAMDGPU_TARGETS=gfx1201"
+      "-DGPU_TARGETS=gfx1201"
+      "-DGGML_NATIVE=OFF"
+      "-DLLAMA_BUILD_TESTS=OFF"
+      "-DLLAMA_BUILD_EXAMPLES=OFF"
+      "-DLLAMA_BUILD_SERVER=ON"
+      "-DLLAMA_CURL=ON"
+      "-DBUILD_SHARED_LIBS=ON"
+      "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
+      "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
+      "-DCMAKE_INSTALL_RPATH=$ORIGIN"
+    ];
+    preConfigure = ''
+      export HIPCXX="${pkgs.rocmPackages.llvm.clang}/bin/clang++"
+      export HIP_PATH="${pkgs.rocmPackages.clr}"
+    '';
+    buildPhase = ''
+      runHook preBuild
+      cmake --build . --target llama-server -j "$NIX_BUILD_CORES"
+      runHook postBuild
+    '';
     installPhase = ''
       runHook preInstall
       mkdir -p "$out/bin" "$out/lib"
-      if [ -d llama-b13665 ]; then
-        cp -a llama-b13665/* "$out/bin/"
-      else
-        cp -a ./* "$out/bin/"
-      fi
+      cp -a bin/* "$out/bin/"
       runHook postInstall
     '';
     meta.mainProgram = "llama-server";
@@ -44,7 +69,7 @@ let
   variant = "Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
   model = {
     id = "muse-glimmer-1.5-30b-local";
-    name = "Muse Glimmer 1.5 30B Local (Vulkan UD-Q4_K_XL + DFlash-2)";
+    name = "Muse Glimmer 1.5 30B Local (ROCm R9700 UD-Q4_K_XL + DFlash-2)";
     input = [
       "text"
       "image"
@@ -252,10 +277,10 @@ in
   };
 
   # On-demand only (no Install.WantedBy): stops Qwen4 cleanly via Conflicts
-  # so both models never compete for the R9700 + RX 7900 GRE GPUs.
+  # so both models never compete for the R9700 GPU.
   systemd.user.services.local-llm-muse = {
     Unit = {
-      Description = "Local ${model.name} on R9700 + 7900 GRE (on-demand)";
+      Description = "Local ${model.name} on R9700 (on-demand)";
       After = [ "network-online.target" ];
       Wants = [ "network-online.target" ];
       Conflicts = [ "local-llm.service" ];
@@ -265,8 +290,9 @@ in
       Type = "exec";
       Environment = [
         "PATH=${commonPath}"
-        "AMD_VULKAN_ICD=RADV"
+        "ROCR_VISIBLE_DEVICES=0"
       ];
+      UnsetEnvironment = [ "HSA_OVERRIDE_GFX_VERSION" ];
       ExecStartPre = [
         "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArg stateDir}"
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg modelPath}"
@@ -274,8 +300,9 @@ in
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg dflashPath}"
       ];
       ExecStart = lib.escapeShellArgs [
-        "${llmStability}/bin/local-llm-launch"
         "${llamaCppMuse}/bin/llama-server"
+        "--device"
+        "ROCm0"
         "--model"
         modelPath
         "--mmproj"
@@ -286,12 +313,12 @@ in
         "127.0.0.1"
         "--port"
         "8081"
-        "--tensor-split"
-        "92,8"
+        "--parallel"
+        "1"
         "--spec-type"
         "draft-dflash2,ngram-mod"
         "--spec-draft-n-max"
-        "7"
+        "15"
         "--spec-draft-model"
         dflashPath
         "--n-gpu-layers"
