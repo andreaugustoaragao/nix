@@ -68,3 +68,29 @@ func TestCallLLM(t *testing.T) {
 		t.Fatalf("got=%q in=%d out=%d err=%v", got, inTok, outTok, err)
 	}
 }
+
+func TestSupportsVideo(t *testing.T) {
+	mk := func(mods []string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/models" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []map[string]any{
+					{"architecture": map[string]any{"input_modalities": mods}},
+				},
+			})
+		}))
+	}
+	muse := mk([]string{"text", "image", "video"})
+	defer muse.Close()
+	if !supportsVideo(context.Background(), muse.URL+"/v1/chat/completions") {
+		t.Fatal("expected video support for muse")
+	}
+	qwen := mk([]string{"text", "image"})
+	defer qwen.Close()
+	if supportsVideo(context.Background(), qwen.URL+"/v1/chat/completions") {
+		t.Fatal("expected no video support for qwen")
+	}
+}

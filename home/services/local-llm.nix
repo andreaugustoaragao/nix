@@ -195,7 +195,6 @@ in
       # (`local-llm-logs` would tail a non-existent journal unit).
       lib.optionals isWorkstation [
         llamaCpp
-        (pkgs.callPackage ../../pkgs/yt-summarize { })
         (pkgs.writeShellScriptBin "local-llm-download" ''
           set -euo pipefail
 
@@ -259,6 +258,7 @@ in
       ]
       # workstation, mac-work, and dev VMs.
       ++ [
+        (pkgs.callPackage ../../pkgs/yt-summarize { })
         # Health-check the local Strata / llama.cpp server (or mac-work LaunchAgent),
         # then explicitly select this host's local model with basic coding
         # tools enabled (overriding pi-task's --no-tools default while keeping
@@ -270,16 +270,21 @@ in
         '')
       ];
 
-    sessionVariables = lib.optionalAttrs isWorkstation {
+    sessionVariables = {
+      YT_SUMMARIZE_ENDPOINT = "${baseUrl}/chat/completions";
+    }
+    // lib.optionalAttrs isWorkstation {
       LOCAL_LLAMA_CPP = "${llamaCpp}";
     };
     # don't need it. The models.json contribution is unconditional
     # (every host with this module gets a llama-cpp entry pointing
     # either at 127.0.0.1 or mac-work.local).
-    file = lib.optionalAttrs isWorkstation {
-      ".local/share/llm/models/.keep".text = "";
+    file = {
       ".agents/skills/yt-summarize/SKILL.md".source = ../../pkgs/yt-summarize/SKILL.md;
       ".cursor/skills/yt-summarize/SKILL.md".source = ../../pkgs/yt-summarize/SKILL.md;
+    }
+    // lib.optionalAttrs isWorkstation {
+      ".local/share/llm/models/.keep".text = "";
     };
   };
 

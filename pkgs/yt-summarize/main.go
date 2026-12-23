@@ -239,6 +239,44 @@ func buildContent(text string, video []byte, frames [][]byte) []map[string]any {
 	return parts
 }
 
+func supportsVideo(ctx context.Context, chatEndpoint string) bool {
+	modelsURL := strings.Replace(chatEndpoint, "/chat/completions", "/models", 1)
+	if modelsURL == chatEndpoint {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return false
+	}
+	var parsed struct {
+		Data []struct {
+			Architecture struct {
+				InputModalities []string `json:"input_modalities"`
+			} `json:"architecture"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&parsed); err != nil {
+		return false
+	}
+	for _, m := range parsed.Data {
+		for _, mod := range m.Architecture.InputModalities {
+			if mod == "video" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func callLLM(ctx context.Context, cfg config, content []map[string]any) (string, int, int, error) {
 	body := map[string]any{
 		"model":       cfg.model,
@@ -296,9 +334,13 @@ func callLLM(ctx context.Context, cfg config, content []map[string]any) (string,
 
 func run(args []string) error {
 	home, _ := os.UserHomeDir()
+	defaultEndpoint := os.Getenv("YT_SUMMARIZE_ENDPOINT")
+	if defaultEndpoint == "" {
+		defaultEndpoint = "http://127.0.0.1:8080/v1/chat/completions"
+	}
 	var cfg config
 	fs := flag.NewFlagSet("yt-summarize", flag.ContinueOnError)
-	fs.StringVar(&cfg.endpoint, "endpoint", "http://127.0.0.1:8080/v1/chat/completions", "OpenAI-compatible chat completions endpoint")
+	fs.StringVar(&cfg.endpoint, "endpoint", defaultEndpoint, "OpenAI-compatible chat completions endpoint")
 	fs.StringVar(&cfg.model, "model", "qwen4-35b-a3b-local", "model alias")
 	fs.StringVar(&cfg.reasoningEffort, "reasoning-effort", "low", "reasoning_effort override")
 	fs.IntVar(&cfg.maxTokens, "max-tokens", 4096, "max completion tokens")
@@ -356,7 +398,8 @@ func run(args []string) error {
 	var videoBytes []byte
 	var frames [][]byte
 	if !cfg.noVideo {
-		if meta.Duration > 0 && meta.Duration <= cfg.videoMaxSec {
+		useNativeVideo := meta.Duration > 0 && meta.Duration <= cfg.videoMaxSec && supportsVideo(ctx, cfg.endpoint)
+		if useNativeVideo {
 			fmt.Fprintf(os.Stderr, "Transcoding %.1fs video for native video_url...\n", meta.Duration)
 			videoBytes, err = transcodeCompactVideo(ctx, videoPath, dir)
 			if err != nil {

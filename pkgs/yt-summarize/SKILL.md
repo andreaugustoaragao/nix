@@ -1,11 +1,11 @@
 ---
 name: yt-summarize
-description: Summarize YouTube videos or local video files using the workstation's local Muse Glimmer 1.5 LLM via the yt-summarize CLI. Always use this instead of web_fetch or cloud/SOTA summarization so video decoding, transcription, and summarization run 100% locally at zero cloud token cost.
+description: Summarize YouTube videos or local video files using the local LLM server via the yt-summarize CLI. Always use this instead of web_fetch or cloud/SOTA summarization so video decoding, transcription, and summarization run 100% locally at zero cloud token cost.
 ---
 
 # Summarize videos locally with `yt-summarize`
 
-When the user asks to summarize, extract key points from, or inspect the visual contents of a YouTube URL or local video file on `workstation`, **always delegate the work to the local LLM via `yt-summarize`** rather than fetching transcripts/frames into this session or summarizing with a cloud/SOTA model.
+When the user asks to summarize, extract key points from, or inspect the visual contents of a YouTube URL or local video file, **always delegate the work to the local LLM via `yt-summarize`** rather than fetching transcripts/frames into this session or summarizing with a cloud/SOTA model.
 
 ## Rules
 
@@ -31,6 +31,6 @@ yt-summarize -reasoning-effort medium -prompt "..." "https://www.youtube.com/wat
 
 ## Notes
 
-- Short videos (≤ 240s, configurable via `-video-max-sec`) are transcoded to compact `480p @ 1fps` MP4 and sent via native `video_url` to Muse Glimmer 1.5's temporal video encoder.
+- `yt-summarize` auto-detects `/v1/models` `input_modalities`: short videos (≤ 240s) use native `video_url` on video-capable models (Muse Glimmer 1.5 on `workstation`), and automatically fall back to evenly-spaced `image_url` keyframes on image-only models (Qwen4 on `mac-work` / `prl-dev-vm`) or for longer videos.
 - Longer videos automatically sample evenly-spaced keyframes (`-frames 12` default) alongside YouTube subtitles (or local `whisper-cli` transcription when captions are absent).
 - If `http://127.0.0.1:8080` is down, start it with `local-llm-start` and retry.

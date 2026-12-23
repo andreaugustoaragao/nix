@@ -27,6 +27,6 @@ buildGoModule {
   meta = {
     description = "Summarize YouTube and local videos using local llama-server (video_url / keyframes + transcript)";
     mainProgram = "yt-summarize";
-    platforms = lib.platforms.linux;
+    platforms = lib.platforms.unix;
   };
 }
