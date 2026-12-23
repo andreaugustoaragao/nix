@@ -278,11 +278,42 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 
 test("evidence: non-Nix Linux activation and standalone tsc --noEmit satisfy Pi extension gate", () => {
 	const e = new Evidence("/project");
+	e.add({ action: "execute", summary: "Test", steps: ["edit"], verification: ["bash: nix run .#check -- pi-ext home/cli/pi-extensions/test.test.ts"] });
 	e.observe("write", { path: "home/cli/pi-extensions/test.ts", content: "export {};" }, true, true, false, "");
+	e.observe("bash", { command: "nix run .#check -- pi-ext home/cli/pi-extensions/test.test.ts" }, true, true, false, "");
 	const restart = { command: "systemctl restart my-agent.service" };
 	assert.match(e.guard("bash", restart)!, /TypeScript/);
-	e.observe("bash", { command: "tsc --noEmit" }, true, false, false, "");
+	// Even with mutating=true (real bash runtime), standalone tsc --noEmit must not invalidate sibling checks.
+	e.observe("bash", { command: "tsc --noEmit -p home/cli/tsconfig.json" }, true, true, false, "");
 	assert.equal(e.guard("bash", restart), undefined);
+	assert.equal(e.status, "passed");
+
+	for (const cmd of [
+		"/nix/store/aaaa-typescript/bin/tsc --noEmit -p home/cli/tsconfig.json",
+		"nix develop .#pi-extensions -c tsc --noEmit -p home/cli/tsconfig.json",
+		"nix shell nixpkgs#typescript -c tsc --noEmit",
+		"nix run nixpkgs#typescript -- --noEmit -p home/cli/tsconfig.json",
+		"nix run .#check -- pi-ext",
+	]) {
+		const ev = new Evidence("/project");
+		ev.observe("write", { path: "home/cli/pi-extensions/test.ts", content: "export {};" }, true, true, false, "");
+		assert.equal(ev.status, "missing", cmd);
+		ev.observe("bash", { command: cmd }, true, true, false, "");
+		assert.equal(ev.status, "passed", cmd);
+	}
+
+	// Emitting tsc (no --noEmit) and single-file pi-ext test runs must NOT satisfy the TypeScript gate.
+	for (const cmd of [
+		"tsc -p home/cli/tsconfig.json",
+		"nix develop .#pi-extensions -c tsc -p home/cli/tsconfig.json",
+		"nix run .#check -- pi-ext home/cli/pi-extensions/test.test.ts",
+	]) {
+		const ev = new Evidence("/project");
+		ev.observe("write", { path: "home/cli/pi-extensions/test.ts", content: "export {};" }, true, true, false, "");
+		ev.observe("bash", { command: cmd }, true, true, false, "");
+		assert.equal(ev.status, "missing", cmd);
+	}
+
 	assert.equal(validCheck("bash: node --test home/cli/pi-extensions/orchestrator/orchestrator.test.ts"), true);
 	assert.equal(validCheck("bash: node --experimental-strip-types --test home/cli/pi-extensions/orchestrator/orchestrator.test.ts"), true);
 	assert.equal(validCheck("bash: nix run .#check -- pi-ext home/cli/pi-extensions/orchestrator/orchestrator.test.ts"), true);

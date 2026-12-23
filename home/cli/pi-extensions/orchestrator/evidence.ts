@@ -144,9 +144,35 @@ function isNonInvalidatingGit(args: readonly string[]): boolean {
 	return false;
 }
 
+function isDirectTscNoEmit(words: readonly string[]): boolean {
+	if (words.length === 0) return false;
+	const bin = words[0]!;
+	if ((bin === "tsc" || bin.endsWith("/tsc")) && words.includes("--noEmit")) return true;
+	if (bin === "npx" && words[1] === "tsc" && words.includes("--noEmit")) return true;
+	if ((bin === "npm" || bin === "pnpm" || bin === "bun") && words[1] === "run" && words[2] === "typecheck") return true;
+	return false;
+}
+
+function isTscNoEmit(words: readonly string[]): boolean {
+	if (isDirectTscNoEmit(words)) return true;
+	if (words[0] === "nix" && (words[1] === "develop" || words[1] === "shell")) {
+		const cIdx = words.findIndex((w, i) => i >= 2 && (w === "-c" || w === "--command"));
+		if (cIdx !== -1) return isDirectTscNoEmit(words.slice(cIdx + 1));
+	}
+	if (words[0] === "nix" && words[1] === "run") {
+		const sepIdx = words.indexOf("--", 2);
+		if (sepIdx !== -1) {
+			const target = words.slice(2, sepIdx).find(w => !w.startsWith("-"));
+			if (target && /#typescript$/.test(target) && words.slice(sepIdx + 1).includes("--noEmit")) return true;
+		}
+	}
+	return false;
+}
+
 function isValidationSegment(rawSeg: readonly string[]): boolean {
 	const words = rawSeg[0] === "pi-rs" ? rawSeg.slice(1) : rawSeg;
 	if (words.length === 0) return false;
+	if (isTscNoEmit(words)) return true;
 	if (words[0] === "nix") return isSafeNixValidation(words);
 	if (words[0] === "git") return isNonInvalidatingGit(words.slice(1));
 	if (words[0] === "mkdir") {
@@ -168,11 +194,10 @@ function extensionBuild(command: string): boolean {
 	if (words[0] === "nix" && words[1] === "build") {
 		return words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word));
 	}
-	// Non-Nix hosts: accept standalone TypeScript type-check commands.
-	if (words[0] === "tsc" && words.includes("--noEmit")) return true;
-	if (words[0] === "npx" && words[1] === "tsc" && words.includes("--noEmit")) return true;
-	if ((words[0] === "npm" || words[0] === "pnpm" || words[0] === "bun") && words[1] === "run" && words[2] === "typecheck") return true;
-	return false;
+	if (words[0] === "nix" && words[1] === "run" && words[2] === ".#check" && words[3] === "--" && words[4] === "pi-ext" && words.length === 5) {
+		return true;
+	}
+	return isTscNoEmit(words);
 }
 
 function activation(command: string): boolean {
@@ -275,8 +300,8 @@ export class Evidence {
 		else if (privilegedRecovery) this.deployStatus = "passed";
 		const validation = name === "bash" && nonInvalidatingBash(cmd);
 		// Unknown mutators may have changed the tree even on partial failure. A bound
-		// test command is a check, not an edit; don't clear its sibling checks.
-		if (mutating && !deploy && !privilegedRecovery && !validation && !matched.length && (!sourceEdit || ok)) {
+		// test command or extension type-check is a check, not an edit; don't clear its sibling checks.
+		if (mutating && !deploy && !privilegedRecovery && !validation && !matched.length && !build && (!sourceEdit || ok)) {
 			this.revision++;
 			this.reviewed = false;
 			this.extensionStatus = "missing";
