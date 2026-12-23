@@ -1166,6 +1166,71 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkVaultV2WorkIntakeEnvAllowlist(root)...)
 	errs = append(errs, checkFlakeCrossSystemRefs(root)...)
 	errs = append(errs, checkPlaceholderHashPinJSON(root)...)
+	errs = append(errs, checkWiredGoPkgTests(root)...)
+	return errs
+}
+
+func checkWiredGoPkgTests(root string) []string {
+	flakeData, err := os.ReadFile(filepath.Join(root, "flake.nix"))
+	if err != nil {
+		return nil
+	}
+	src := string(flakeData)
+	pkgSec, _ := sliceFlakeSection(src, "packages")
+	chkSec, _ := sliceFlakeSection(src, "checks")
+	corpus := pkgSec + "\n" + chkSec
+	if strings.TrimSpace(corpus) == "" {
+		return nil
+	}
+
+	pkgsDir := filepath.Join(root, "pkgs")
+	entries, err := os.ReadDir(pkgsDir)
+	if err != nil {
+		return nil
+	}
+	var errs []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		dir := filepath.Join(pkgsDir, name)
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+			continue
+		}
+		hasTest := false
+		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if p != dir && (d.Name() == "verification" || d.Name() == "vendor" || skipDirs[d.Name()]) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.HasSuffix(d.Name(), "_test.go") {
+				hasTest = true
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		if !hasTest {
+			continue
+		}
+		if strings.Contains(corpus, "./pkgs/"+name+".nix") ||
+			strings.Contains(corpus, "./pkgs/"+name+"-bin.nix") ||
+			strings.Contains(corpus, "./pkgs/"+name+" ") ||
+			strings.Contains(corpus, "./pkgs/"+name+"\n") ||
+			strings.Contains(corpus, "./pkgs/"+name+"\"") ||
+			strings.Contains(corpus, "self.packages.${system}."+name) {
+			continue
+		}
+		errs = append(errs, fmt.Sprintf(
+			"pkgs/%s: [wired-go-pkg-tests] Go package contains `*_test.go` but is not wired into `flake.nix` `packages` or `checks`. Add it to `checks.<system>` so `nix flake check --build` runs its tests.",
+			name,
+		))
+	}
 	return errs
 }
 

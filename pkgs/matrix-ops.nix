@@ -19,6 +19,12 @@ buildGoModule {
   ];
 
   doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    # internal/chatops/investigation_test.go reads ../../../../system/maui/dashboards.
+    go test -skip '^TestGrafanaProvisioning$' ./cmd/... ./internal/...
+    runHook postCheck
+  '';
 
   meta = {
     description = "Zero-dependency Matrix Ops webhooks, briefing engine, Loki change watcher, and ChatOps bot (Go)";

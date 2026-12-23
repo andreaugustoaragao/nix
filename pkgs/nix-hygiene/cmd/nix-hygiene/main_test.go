@@ -643,3 +643,39 @@ func TestCatchesBrokenAgentAndSkillLinksAndWorktreesGitignore(t *testing.T) {
 		}
 	}
 }
+
+func TestCatchesUnwiredGoPkgTests(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "flake.nix", `{
+  outputs = _: {
+      packages = forEachAppSystem (system: {
+        wired-pkg = pkgs.callPackage ./pkgs/wired-pkg.nix { };
+      });
+      checks = forEachAppSystem (system: {
+        wired-dir = pkgs.callPackage ./pkgs/wired-dir { };
+      });
+  };
+}
+`)
+	writeFixture(t, root, "pkgs/wired-pkg/go.mod", "module example.com/wired-pkg\n")
+	writeFixture(t, root, "pkgs/wired-pkg/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/wired-dir/go.mod", "module example.com/wired-dir\n")
+	writeFixture(t, root, "pkgs/wired-dir/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/orphan-go/go.mod", "module example.com/orphan-go\n")
+	writeFixture(t, root, "pkgs/orphan-go/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/no-tests/go.mod", "module example.com/no-tests\n")
+	writeFixture(t, root, "pkgs/verify-only/go.mod", "module example.com/verify-only\n")
+	writeFixture(t, root, "pkgs/verify-only/verification/main_test.go", "package main\n")
+
+	joined := strings.Join(checkWiredGoPkgTests(root), "\n")
+	if !strings.Contains(joined, "pkgs/orphan-go: [wired-go-pkg-tests]") {
+		t.Fatalf("expected pkgs/orphan-go violation, got:\n%s", joined)
+	}
+	for _, okName := range []string{"wired-pkg", "wired-dir", "no-tests", "verify-only"} {
+		if strings.Contains(joined, okName) {
+			t.Fatalf("unexpected violation for %q in:\n%s", okName, joined)
+		}
+	}
+}

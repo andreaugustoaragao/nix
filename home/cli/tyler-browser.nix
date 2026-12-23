@@ -68,33 +68,14 @@ let
       exec ${lib.getExe python} ${./shared-vault-configure.py} "$@"
     '';
   };
-  vaultPair = pkgs.buildGoModule {
-    pname = "tyler-vault-pair";
-    version = "0.1.0";
-    src = ../../pkgs/tyler-vault-pair;
-    vendorHash = null;
-    doCheck = true;
-    nativeBuildInputs = [ pkgs.makeWrapper ];
-    postFixup = ''
-      wrapProgram "$out/bin/tyler-vault-pair" \
-        --prefix PATH : ${
-          lib.makeBinPath [
-            vaultConfigure
-            pkgs.zenity
-          ]
-        }
-    '';
-    meta.mainProgram = "tyler-vault-pair";
+  vaultPair = pkgs.callPackage ../../pkgs/tyler-vault-pair.nix {
+    runtimePath = [
+      vaultConfigure
+      pkgs.zenity
+    ];
   };
 
-  vaultHookGuard = pkgs.buildGoModule {
-    pname = "tyler-vault-hook-guard";
-    version = "0.1.0";
-    src = ../../pkgs/tyler-vault-hook-guard;
-    vendorHash = null;
-    doCheck = true;
-    meta.mainProgram = "tyler-vault-hook-guard";
-  };
+  vaultHookGuard = pkgs.callPackage ../../pkgs/tyler-vault-hook-guard.nix { };
 
   agyTylerVaultPlugin =
     if isLinux then

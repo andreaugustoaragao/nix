@@ -1580,6 +1580,27 @@
             PYTHONDONTWRITEBYTECODE=1 ${pkgs.python3}/bin/python3 ${self.outPath}/home/desktop/gruvbox-trial.test.py
             touch "$out"
           '';
+          avaya-infinity-video-mix-audio = pkgs.callPackage ./pkgs/avaya-infinity-video-mix-audio.nix { };
+          hm-activation-stamp = pkgs.callPackage ./pkgs/hm-activation-stamp.nix { };
+          matrix-ops = pkgs.callPackage ./pkgs/matrix-ops.nix { };
+          matrix-ops-dashboards =
+            pkgs.runCommand "check-matrix-ops-dashboards"
+              {
+                nativeBuildInputs = [ pkgs.go ];
+              }
+              ''
+                export HOME="$TMPDIR" GOCACHE="$TMPDIR/go-cache" GOPROXY=off CGO_ENABLED=0
+                mkdir -p src/pkgs src/system/maui
+                cp -r ${self.outPath}/pkgs/matrix-ops src/pkgs/matrix-ops
+                cp -r ${self.outPath}/system/maui/dashboards src/system/maui/dashboards
+                cd src/pkgs/matrix-ops
+                go test -run '^TestGrafanaProvisioning$' ./internal/chatops
+                touch "$out"
+              '';
+          netskope-k8s-wrap = pkgs.callPackage ./pkgs/netskope-k8s-wrap.nix { };
+          pua-inference = pkgs.callPackage ./pkgs/pua-inference { };
+          tyler-vault-hook-guard = pkgs.callPackage ./pkgs/tyler-vault-hook-guard.nix { };
+          tyler-vault-pair = pkgs.callPackage ./pkgs/tyler-vault-pair.nix { };
           browser-system-theme = pkgs.callPackage ./pkgs/browser-system-theme-bin.nix { };
           gruvbox-appearance =
             assert import ./home/appearance/startup.test.nix { inherit (nixpkgs) lib; };
@@ -2533,6 +2554,9 @@
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           pi-elevate-askpass = pkgs.callPackage ./pkgs/pi-elevate { };
+          herdr-focus = pkgs.callPackage ./pkgs/herdr-focus.nix { };
+          silence-log-martians = pkgs.callPackage ./pkgs/silence-log-martians.nix { };
+          tyler-oauth-login = pkgs.callPackage ./pkgs/tyler-oauth-login.nix { };
         }
       );
     };
