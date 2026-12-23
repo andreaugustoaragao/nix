@@ -52,7 +52,7 @@ When corrected, fix the mistake and add a row here. If the rule was already list
 | Stable profile paths for `xdph` `custom_picker_binary`; no `sudo nixos-rebuild`, `hyprctl keyword`, `--vo=wlshm`, `systemd.user` `ManagedOOMMemoryPressure*`, or cross-channel `*-unwrapped` | `nix-hygiene` `[xdph-stable-picker-path]`, `[no-sudo-nixos-rebuild]`, `[no-deprecated-hyprctl-keyword]`, `[no-mpv-vo-wlshm]`, `[no-user-managed-oom-pressure]`, `[no-cross-channel-unwrapped]` |
 | Work host corporate/Netskope TLS parity & `server-no-private-ssh` | `checks.<system>.work-tls-parity` (in `fast`), `checks.x86_64-linux.server-no-private-ssh` |
 | `/.scratch/` and `.worktrees/` stay gitignored; doc/skill relative links resolve | `nix-hygiene` `[scratch-gitignored]`, `[worktrees-gitignored]`, `[domain-doc-links]` |
-| Rule table stays accurate and skills/docs do not recommend forbidden patterns | `nix-hygiene` `[rule-table-consistency]`, `[instruction-conflicts]` |
+| Rule table stays accurate and skills/docs do not recommend forbidden patterns | `nix-hygiene` `[rule-table-consistency]`, `[instruction-conflicts]`; `rule-conflict-check` skill |
 | Stage new flake files immediately before checks/rebuilds | `repo-check` preflight (`git ls-files --others`) |
 | Pre-push cross-host flake check & clean commit verification | `.githooks/pre-push` (`git-pre-push-guard`) + `.githooks/pre-commit` (`checks.<system>.fast` + TLA+ area checks) |
 | Package scope (`home/` vs `system/`), `.override` before overlay, consult `docs/*.md` runbooks | `judgment` |
