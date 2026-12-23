@@ -1136,6 +1136,76 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkGoModuleNestedSubPackages(root)...)
 	errs = append(errs, checkPiExtensionRegistry(root)...)
 	errs = append(errs, checkWiredTestFiles(root)...)
+	errs = append(errs, checkVaultV2WorkIntakeEnvAllowlist(root)...)
+	return errs
+}
+
+var (
+	nixQuotedStrRe     = regexp.MustCompile(`"([A-Z0-9_]+)"`)
+	shellExportVarRe   = regexp.MustCompile(`(?m)^[ \t]*export[ \t]+([A-Z0-9_]+)=`)
+	fulcrumTokenEnvRe  = regexp.MustCompile(`fulcrum_token_env\s*=\s*"([A-Z0-9_]+)"`)
+	workIntakeListRe   = regexp.MustCompile(`(?s)\b(?:workIntakeEnvAllowlist\s*=\s*\[|env_allowlist\s*=\s*\[)(.*?)\]`)
+	internalTokensRe   = regexp.MustCompile(`(?s)\bschedulerInternalTokens\s*=\s*\[(.*?)\]`)
+	schedulerStartDecl = regexp.MustCompile(`\bschedulerStart(?:Text)?\s*=\s*(?:pkgs\.writeShellScript\s+"[^"]+"\s*)?''`)
+)
+
+func checkVaultV2WorkIntakeEnvAllowlist(root string) []string {
+	rel := "home/services/vault-v2.nix"
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return nil
+	}
+	src := string(data)
+
+	allowlist := map[string]bool{}
+	if m := workIntakeListRe.FindStringSubmatch(src); m != nil {
+		for _, sm := range nixQuotedStrRe.FindAllStringSubmatch(m[1], -1) {
+			allowlist[sm[1]] = true
+		}
+	} else {
+		return nil
+	}
+
+	internal := map[string]bool{}
+	if m := internalTokensRe.FindStringSubmatch(src); m != nil {
+		for _, sm := range nixQuotedStrRe.FindAllStringSubmatch(m[1], -1) {
+			internal[sm[1]] = true
+		}
+	}
+	for _, m := range fulcrumTokenEnvRe.FindAllStringSubmatch(src, -1) {
+		internal[m[1]] = true
+	}
+
+	loc := schedulerStartDecl.FindStringIndex(src)
+	if loc == nil {
+		return nil
+	}
+	rest := src[loc[1]:]
+	// End at the closing indented-string delimiter `  '';` (two spaces).
+	endIdx := len(rest)
+	if idx := strings.Index(rest, "\n  '';"); idx >= 0 {
+		endIdx = idx
+	}
+	scriptBody := rest[:endIdx]
+
+	var missing []string
+	seen := map[string]bool{}
+	for _, m := range shellExportVarRe.FindAllStringSubmatch(scriptBody, -1) {
+		name := m[1]
+		if seen[name] || internal[name] || allowlist[name] {
+			continue
+		}
+		seen[name] = true
+		missing = append(missing, name)
+	}
+	slices.Sort(missing)
+	var errs []string
+	for _, name := range missing {
+		errs = append(errs, fmt.Sprintf(
+			"%s: [vault-v2-work-intake-env-allowlist] `schedulerStart` exports `%s` which is missing from `workIntakeEnvAllowlist` (or `schedulerInternalTokens` / `fulcrum_token_env`).",
+			rel, name,
+		))
+	}
 	return errs
 }
 

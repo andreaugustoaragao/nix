@@ -120,6 +120,14 @@ let
     "WORK_INTAKE_NIX_PIN_CMD"
   ];
 
+  schedulerInternalTokens = [
+    "FULCRUM_SCHEDULER_TOKEN"
+    "FULCRUM_SELF_IMPROVEMENT_TRIGGER_TOKEN"
+    "FULCRUM_WORK_INTAKE_REPORT_TOKEN"
+  ];
+
+  # Externally inherited or secret-backed vars required by work-intake even if
+  # not set via `export ...=` in schedulerStartText on every host configuration.
   requiredWorkIntakeEnvVars = [
     "FULCRUM_V2_STATE_DIR"
     "FULCRUM_SYNTHESIS_API_KEY"
@@ -129,6 +137,22 @@ let
     "GWS_BRIDGE_CONFIG"
     "FULCRUM_BROWSER_TASK_SOCKET"
   ];
+
+  exportedSchedulerEnvVars = lib.unique (
+    builtins.concatMap (
+      line:
+      let
+        m = builtins.match "^[[:space:]]*export[[:space:]]+([A-Z0-9_]+)=.*$" line;
+      in
+      lib.optional (m != null) (builtins.head m)
+    ) (lib.splitString "\n" schedulerStartText)
+  );
+
+  missingAllowlistedSchedulerVars = builtins.filter (
+    v: !(builtins.elem v schedulerInternalTokens) && !(builtins.elem v workIntakeEnvAllowlist)
+  ) exportedSchedulerEnvVars;
+
+  schedulerStart = pkgs.writeShellScript "ai-task-scheduler-start" schedulerStartText;
 
   mkSchedulerConfig =
     includeSelfImprovement:
@@ -234,7 +258,7 @@ let
   schedulerConfigBase = mkSchedulerConfig false;
   schedulerConfigWithSelfImprovement = mkSchedulerConfig true;
 
-  schedulerStart = pkgs.writeShellScript "ai-task-scheduler-start" ''
+  schedulerStartText = ''
     set -eu
     app_state=${lib.escapeShellArg "${cfg.stateRoot}/app"}
     action_locks="$app_state/action-locks"
@@ -450,6 +474,10 @@ in
           workIntakeExecutable == null
           || builtins.all (k: builtins.elem k workIntakeEnvAllowlist) requiredWorkIntakeEnvVars;
         message = "my.vaultV2: work-intake env_allowlist is missing required runtime keys.";
+      }
+      {
+        assertion = workIntakeExecutable == null || missingAllowlistedSchedulerVars == [ ];
+        message = "my.vaultV2: schedulerStart exports env var(s) missing from `workIntakeEnvAllowlist` (or `schedulerInternalTokens`): ${lib.concatStringsSep ", " missingAllowlistedSchedulerVars}.";
       }
     ];
     home.packages = [

@@ -514,3 +514,34 @@ func TestCatchesUnwiredTestFiles(t *testing.T) {
 		t.Fatalf("expected pi-extensions auto-discovery to cover orphan.test.ts, got:\n%s", joined)
 	}
 }
+
+func TestCatchesVaultV2MissingEnvAllowlist(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "home/services/vault-v2.nix", `
+let
+  workIntakeEnvAllowlist = [
+    "PATH"
+    "FULCRUM_V2_STATE_DIR"
+  ];
+  schedulerInternalTokens = [
+    "FULCRUM_SCHEDULER_TOKEN"
+  ];
+  schedulerStartText = ''
+    export FULCRUM_V2_STATE_DIR="$app_state"
+    export FULCRUM_SCHEDULER_TOKEN="tok"
+    export FULCRUM_BROWSER_TASK_SOCKET="/run/broker.sock"
+  '';
+  schedulerStart = pkgs.writeShellScript "ai-task-scheduler-start" schedulerStartText;
+in {}
+`)
+	joined := strings.Join(checkVaultV2WorkIntakeEnvAllowlist(root), "\n")
+	if !strings.Contains(joined, "[vault-v2-work-intake-env-allowlist]") ||
+		!strings.Contains(joined, "FULCRUM_BROWSER_TASK_SOCKET") {
+		t.Fatalf("expected FULCRUM_BROWSER_TASK_SOCKET violation, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "FULCRUM_SCHEDULER_TOKEN") || strings.Contains(joined, "FULCRUM_V2_STATE_DIR") {
+		t.Fatalf("unexpected violation in:\n%s", joined)
+	}
+}
