@@ -19,13 +19,10 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 ## Repo invariants
 
 - **Hosts**: `machines.toml` is the single source of truth for host metadata, platforms, profiles, and flags. Gate platform/profile differences via `pkgs.stdenv.hostPlatform.system` or `specialArgs` (`isWorkstation`, `isVm`, `isServer`, `isDarwinHost`, `isWorkMachine`, `personalOnly`, `useNoctalia`, `appearance`).
-- **Unstable packages**: take `unstable-pkgs` from module arguments (`flake.nix` instantiates one shared set per host). Never call `import inputs.nixpkgs-unstable` inside a module.
-- **Flake inputs**: pin transitive nixpkgs dependencies with `inputs.nixpkgs.follows = "nixpkgs"`, sync a clean `main` checkout with `origin/main` first via `nix run .#flake-bump -- <name>` (or `git fetch origin && git merge --ff-only origin/main` before `nix flake update <name>`), and keep `flake.lock` intact.
+- **Flake inputs**: pin transitive nixpkgs dependencies with `inputs.nixpkgs.follows = "nixpkgs"`, sync a clean `main` checkout with `origin/main` first via `nix run .#flake-bump -- <name>` / `-all` (or `git fetch origin && git merge --ff-only origin/main` before `nix flake update`), and keep `flake.lock` intact.
 - **Package scope**: add user apps/dotfiles under `home/` (`home.packages`) and system-wide tools/services under `system/` (`environment.systemPackages`). Use `.override` / `.overrideAttrs` before adding an overlay; inside overlays use `final` for dependencies and `prev` for the modified package.
-- **Automation language**: write all new automation, CLIs, and deterministic helper scripts in **Go** (see `docs/adr/0012-go-for-automation-scripts.md`); enforced by `nix-hygiene` `[no-new-python-scripts]` (no new `.py` files or inline Python heredocs outside the shrinking baseline).
 - **Secrets**: encrypt with **sops-nix** (`secrets/*.yaml`, age keys in `.sops.yaml`) and pass decrypted runtime paths (`config.sops.secrets.<name>.path` → `/run/secrets/`). Never inline plaintext secrets in Nix expressions.
 - **Stage new flake files immediately**: Nix flakes evaluate only the Git index. Run `git add <path>` right after creating any new file the flake reads (modules, packages, patches, scripts, assets) before running checks or rebuilds — no need to commit. **Exception**: never stage `/.scratch/` (gitignored local tickets).
-- **Temporary worktrees & review clones**: keep linked worktrees inside `.worktrees/` (gitignored) and clean up with `worktree-clean` (see global Project locations instructions).
 - **Operational runbooks**: consult `docs/*.md` when modifying `maui`, `workstation` KVM guests (`workstation-worker`, `workstation-k8s-vm`), Polkit GUI elevation, agent browsers, or Shared Vault recovery.
 
 ## Rule enforcement table
@@ -35,9 +32,9 @@ When corrected, fix the mistake and add a row here. If the rule was already list
 | Rule | Enforcement |
 | --- | --- |
 | Single host metadata source (`machines.toml`) & `pkgs.stdenv.hostPlatform.system` | `nix-hygiene` `[no-deprecated-pkgs-system]`; `flake.nix` reads `machines.toml` |
-| Take `unstable-pkgs` as module arg (never `import inputs.nixpkgs-unstable`) | `nix-hygiene` `[no-local-unstable-import]` |
+| Take `unstable-pkgs` as module arg (never `import inputs.nixpkgs-unstable`; [ADR-0001](docs/adr/0001-machines-toml-driven-flake.md)) | `nix-hygiene` `[no-local-unstable-import]` |
 | Pin transitive `inputs.nixpkgs.follows = "nixpkgs"` | `nix-hygiene` `[flake-nixpkgs-follows]` |
-| Write new automation/helpers in Go (no new `.py` or inline Python heredocs) | `nix-hygiene` `[no-new-python-scripts]` + shrinking `legacy-python-baseline.txt` |
+| Write new automation/helpers in Go (no new `.py` or inline Python heredocs; [ADR-0012](docs/adr/0012-go-for-automation-scripts.md)) | `nix-hygiene` `[no-new-python-scripts]` + shrinking `legacy-python-baseline.txt` |
 | Use `pkgs.writeShellApplication` (no new `writeShellScriptBin`, zero new ShellCheck issues) | `nix-hygiene` `[no-new-write-shell-script-bin]` + ShellCheck ratchet |
 | Encrypt secrets with sops-nix; no plaintext private keys | `nix-hygiene` `[sops-encrypted-secrets]`, `[no-plaintext-private-key]` |
 | No impure Nix (`<nixpkgs>`, `builtins.getEnv`, `builtins.currentSystem`) | `nix-hygiene` `[no-impure-nix]` |

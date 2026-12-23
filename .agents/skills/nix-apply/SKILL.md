@@ -1,6 +1,6 @@
 ---
 name: nix-apply
-description: Apply this Nix repository's configuration to the current NixOS or macOS (nix-darwin) desktop host, using a native GUI authentication dialog for privileged activation. Use when the user asks to apply, rebuild, or switch the system with graphical authentication.
+description: Apply this Nix repository's configuration to the current NixOS or macOS (nix-darwin) desktop host using interactive authentication (in-session masked PAM modal via `elevate` on Linux Pi/OMP, or native SecurityAgent dialog via `darwin-nix-rebuild` on macOS). Use after requested Nix changes that require activation (standing authorization) or when explicitly asked to apply/rebuild/switch.
 ---
 
 # Apply Nix with interactive authentication

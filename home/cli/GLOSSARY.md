@@ -26,7 +26,7 @@ _Avoid_: subagent template, agent preset, persona
 
 **Subagent Run**:
 A single isolated execution of a delegated task—either from an **Agent Profile** or an ad-hoc invocation—with its own context window, live activity stream, and return payload.
-_Avoid_: child agent, sub-task, worker process
+_Avoid_: child agent (for Pi subagent runs; distinct from Herdr Desktop worker-tab agent sessions), sub-task, worker process
 
 ## Automated Browsers
 

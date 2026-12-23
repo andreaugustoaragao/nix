@@ -18,10 +18,11 @@ requested.
   Save the working lockfile to a unique scratch path under `/tmp` before
   changing it. Existing uncommitted lock changes are part of the starting
   state, not something to discard or compare only against Git HEAD.
-- Follow the `AGENTS.md` clean-`main` sync rule (`nix run .#flake-bump -- <input>...`)
-  when updating named inputs on a clean `main` checkout; preserve dirty working
-  trees untouched when edits are already in progress, or run `nix flake update`
-  for a general/dirty-tree update.
+- On a clean `main` checkout, sync with `origin/main` first using
+  `nix run .#flake-bump -- <input>...` (or `nix run .#flake-bump -- -all` for
+  all inputs, or `git fetch origin && git merge --ff-only origin/main` before
+  `nix flake update`). Reserve bare `nix flake update` for dirty working trees
+  (preserving in-progress edits untouched) or non-`main` branches.
 - Preserve explicit revisions, release branches, tags, compatibility pins,
   and `follows` relationships (checked by `nix-hygiene` `[flake-nixpkgs-follows]`).
   Updating a lock does not mean changing the configured source URLs to newer
@@ -70,7 +71,7 @@ Summarize the input changes, necessary compatibility edits, checks completed,
 and any remaining failure. Distinguish updated files from the running system.
 
 If activation was also requested, use the project-local
-[nix-apply skill](../nix-apply/SKILL.md) for GUI authentication and activation
-verification, without asking again for authorization already given. Otherwise
-leave the system running its current generation and mention `$nix-apply` as
-the way to apply the update.
+[nix-apply skill](../nix-apply/SKILL.md) for interactive authentication and
+activation verification, without asking again for authorization already given.
+Otherwise leave the system running its current generation and mention
+`$nix-apply` as the way to apply the update.
