@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1134,6 +1135,147 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkHerdrDesktop(root)...)
 	errs = append(errs, checkGoModuleNestedSubPackages(root)...)
 	errs = append(errs, checkPiExtensionRegistry(root)...)
+	errs = append(errs, checkWiredTestFiles(root)...)
+	return errs
+}
+
+var (
+	wiredTestAllowRe = regexp.MustCompile(`nix-hygiene:allow\[wired-test-files\]([^\n]*)`)
+	kvAttrRe         = regexp.MustCompile(`(\w+)="([^"]*)"`)
+)
+
+func checkWiredTestAllowHeader(rel, full string) (allowed bool, errMsg string) {
+	f, err := os.Open(full)
+	if err != nil {
+		return false, ""
+	}
+	defer f.Close()
+	buf := make([]byte, 1024)
+	n, _ := f.Read(buf)
+	if n == 0 {
+		return false, ""
+	}
+	m := wiredTestAllowRe.FindStringSubmatch(string(buf[:n]))
+	if m == nil {
+		return false, ""
+	}
+	attrs := map[string]string{}
+	for _, kv := range kvAttrRe.FindAllStringSubmatch(m[1], -1) {
+		attrs[kv[1]] = strings.TrimSpace(kv[2])
+	}
+	if attrs["reason"] == "" || attrs["approved"] == "" || attrs["expires"] == "" {
+		return false, fmt.Sprintf(
+			`%s: [wired-test-files] Exception directive must specify non-empty reason="...", expires="YYYY-MM-DD", and approved="...".`,
+			rel,
+		)
+	}
+	exp, err := time.Parse("2006-01-02", attrs["expires"])
+	if err != nil {
+		return false, fmt.Sprintf(
+			`%s: [wired-test-files] Invalid expires date %q (expected YYYY-MM-DD).`,
+			rel, attrs["expires"],
+		)
+	}
+	if time.Now().UTC().Truncate(24*time.Hour).After(exp) {
+		return false, fmt.Sprintf(
+			`%s: [wired-test-files] Exception expired on %s; wire the test into flake.nix checks or remove it.`,
+			rel, attrs["expires"],
+		)
+	}
+	return true, ""
+}
+
+func checkWiredTestFiles(root string) []string {
+	flakeData, err := os.ReadFile(filepath.Join(root, "flake.nix"))
+	if err != nil {
+		return nil
+	}
+	flakeText := string(flakeData)
+
+	// Collect all runner texts: flake.nix, check/module .nix files under home/, system/, pkgs/,
+	// plus GitHub workflows and .githooks/pre-commit.
+	var corpusBuilder strings.Builder
+	corpusBuilder.WriteString(flakeText)
+	corpusBuilder.WriteByte('\n')
+	for _, dir := range []string{"home", "system", "pkgs"} {
+		base := filepath.Join(root, dir)
+		if _, err := os.Stat(base); err != nil {
+			continue
+		}
+		_ = filepath.WalkDir(base, func(full string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				if err == nil && d.IsDir() && (skipDirs[d.Name()] || strings.HasPrefix(d.Name(), "result-")) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if filepath.Ext(d.Name()) == ".nix" {
+				if b, err := os.ReadFile(full); err == nil {
+					corpusBuilder.Write(b)
+					corpusBuilder.WriteByte('\n')
+				}
+			}
+			return nil
+		})
+	}
+	if wfMatches, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml")); err == nil {
+		for _, p := range wfMatches {
+			if b, err := os.ReadFile(p); err == nil {
+				corpusBuilder.Write(b)
+				corpusBuilder.WriteByte('\n')
+			}
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(root, ".githooks", "pre-commit")); err == nil {
+		corpusBuilder.Write(b)
+		corpusBuilder.WriteByte('\n')
+	}
+	corpus := corpusBuilder.String()
+
+	hasPiExtAutoDiscovery := strings.Contains(flakeText, "find \"${self.outPath}/home/cli/pi-extensions\" -name '*.test.ts'") ||
+		strings.Contains(flakeText, "find ${self.outPath}/home/cli/pi-extensions -name '*.test.ts'")
+
+	var errs []string
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if strings.HasPrefix(rel, "benchmarks/") ||
+			strings.HasPrefix(rel, "home/cli/pi-rs/") ||
+			strings.HasPrefix(rel, "pkgs/nix-hygiene/") {
+			return nil
+		}
+		isTestPy := strings.HasSuffix(rel, ".test.py")
+		isTestTs := strings.HasSuffix(rel, ".test.ts")
+		isNonPkgGoTest := strings.HasSuffix(rel, "_test.go") && !strings.HasPrefix(rel, "pkgs/")
+		if !isTestPy && !isTestTs && !isNonPkgGoTest {
+			return nil
+		}
+		// Pi extension TS tests are wired when flake.nix contains the auto-discovery loop.
+		if isTestTs && (rel == "home/cli/pi-extensions-lifecycle.test.ts" || strings.HasPrefix(rel, "home/cli/pi-extensions/")) {
+			if hasPiExtAutoDiscovery {
+				return nil
+			}
+		}
+		base := filepath.Base(rel)
+		if strings.Contains(corpus, rel) || strings.Contains(corpus, base) {
+			return nil
+		}
+		if isNonPkgGoTest {
+			dir := filepath.ToSlash(filepath.Dir(rel))
+			if strings.Contains(corpus, "go test -C "+dir+" ") {
+				return nil
+			}
+		}
+		if allowed, errMsg := checkWiredTestAllowHeader(rel, full); allowed {
+			return nil
+		} else if errMsg != "" {
+			errs = append(errs, errMsg)
+			return nil
+		}
+		errs = append(errs, fmt.Sprintf(
+			"%s: [wired-test-files] Test file is not referenced in `flake.nix`, a `.nix` check module, `.github/workflows/*.yml`, or `.githooks/pre-commit`. Wire it into a check or add a reasoned `nix-hygiene:allow[wired-test-files]` header.",
+			rel,
+		))
+		return nil
+	})
 	return errs
 }
 

@@ -1563,6 +1563,19 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/noctalia-toolbar.test.py
                 touch "$out"
               '';
+          desktop-python-tests =
+            pkgs.runCommand "check-desktop-python-tests"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+              }
+              ''
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/hypr-dropdown.test.py
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/niri-dropdown.test.py
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/parallels-display-layout.test.py
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/services/voxtype-auto-stop.test.py
+                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/services/voxtype-cancel-bind.test.py
+                touch "$out"
+              '';
           gruvbox-trial = pkgs.runCommand "check-gruvbox-trial" { } ''
             PYTHONDONTWRITEBYTECODE=1 ${pkgs.python3}/bin/python3 ${self.outPath}/home/desktop/gruvbox-trial.test.py
             touch "$out"

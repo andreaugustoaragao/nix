@@ -29,4 +29,5 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - run: go test -C home/cli/pi-extensions/orchestrator/verification -race ./...
       - run: go run -C home/cli/pi-extensions/orchestrator/verification .

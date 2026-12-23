@@ -474,3 +474,43 @@ in { inherit managedSources managedDirExtensions; }
 		}
 	}
 }
+
+func TestCatchesUnwiredTestFiles(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	// Without auto-discovery, orphaned .test.py and .test.ts and non-pkgs _test.go fail.
+	writeFixture(t, root, "flake.nix", `{ outputs = _: {}; }`)
+	writeFixture(t, root, "home/desktop/wired.test.py", "pass\n")
+	writeFixture(t, root, "home/desktop/check.nix", `# references wired.test.py`)
+	writeFixture(t, root, "home/desktop/orphan.test.py", "pass\n")
+	writeFixture(t, root, "home/cli/pi-extensions/orphan.test.ts", "export {}\n")
+	writeFixture(t, root, "home/desktop/orphan_test.go", "package main\n")
+	writeFixture(t, root, "home/desktop/allowed.test.py", "# nix-hygiene:allow[wired-test-files] reason=\"manual hw test\" expires=\"2099-01-01\" approved=\"aragao\"\n")
+	writeFixture(t, root, "home/desktop/expired.test.py", "# nix-hygiene:allow[wired-test-files] reason=\"old\" expires=\"2020-01-01\" approved=\"aragao\"\n")
+	writeFixture(t, root, "benchmarks/ignored.test.py", "pass\n")
+
+	joined := strings.Join(checkWiredTestFiles(root), "\n")
+	for _, want := range []string{
+		"home/desktop/orphan.test.py: [wired-test-files]",
+		"home/cli/pi-extensions/orphan.test.ts: [wired-test-files]",
+		"home/desktop/orphan_test.go: [wired-test-files]",
+		"home/desktop/expired.test.py: [wired-test-files] Exception expired",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+	for _, unwant := range []string{"wired.test.py", "allowed.test.py", "benchmarks/ignored.test.py"} {
+		if strings.Contains(joined, unwant) {
+			t.Fatalf("unexpected error for %q in:\n%s", unwant, joined)
+		}
+	}
+
+	// With pi-extensions auto-discovery loop in flake.nix, orphan.test.ts is covered.
+	writeFixture(t, root, "flake.nix", `find "${self.outPath}/home/cli/pi-extensions" -name '*.test.ts'`)
+	joined = strings.Join(checkWiredTestFiles(root), "\n")
+	if strings.Contains(joined, "orphan.test.ts") {
+		t.Fatalf("expected pi-extensions auto-discovery to cover orphan.test.ts, got:\n%s", joined)
+	}
+}
