@@ -1892,12 +1892,15 @@
                   };
                   u = cfg.pkgs.fetchurl {
                     url = "https://example.com/";
-                    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                    # nixpkgs fetchurl disables TLS (SSL_CERT_FILE=/no-cert-file.crt) for known
+                    # hashes without credentials; set netrcPhase so it exposes the overridden cacert.
+                    hash = "sha256-hR9as9nXKR+rexj0MJtgGOq9beDRx7X1bPXarGKcaKk=";
+                    netrcPhase = "true";
                   };
                   g = cfg.pkgs.fetchgit {
                     url = "https://example.com/repo.git";
                     rev = "0000000000000000000000000000000000000000";
-                    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+                    hash = "sha256-hR9as9nXKR+rexj0MJtgGOq9beDRx7X1bPXarGKcaKk=";
                   };
                   gCacert = builtins.head (builtins.filter (x: (x.pname or "") == "nss-cacert") g.nativeBuildInputs);
                   hasNetskopePki = builtins.any (

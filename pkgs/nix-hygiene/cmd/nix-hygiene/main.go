@@ -35,6 +35,8 @@ var (
 	buildGoModuleCallRe        = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
 	goModuleSrcPathRe          = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
 	goModuleSubPackagesRe      = regexp.MustCompile(`\bsubPackages\s*=`)
+	placeholderHashRe          = regexp.MustCompile(`sha256-(?:A{43}|0{43})=|\b0{52}\b|\blib\.fake(?:Hash|Sha256)\b`)
+	deprecatedPkgsSystemRe     = regexp.MustCompile(`\bpkgs\.system\b`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -184,6 +186,18 @@ func checkNixFiles(root string) []string {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-cross-channel-unwrapped] Do not pass `unstable-pkgs.*-unwrapped` into a stable `programs.<name>.package` wrapper; use the same nixpkgs channel for both.",
 					rel, lineno,
+				))
+			}
+			if deprecatedPkgsSystemRe.MatchString(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-deprecated-pkgs-system] Use `pkgs.stdenv.hostPlatform.system` instead of deprecated `pkgs.system`.",
+					rel, lineno,
+				))
+			}
+			if m := placeholderHashRe.FindString(code); m != "" {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-placeholder-hash] Found placeholder Nix hash `%s`; prefetch and commit the real SRI hash instead.",
+					rel, lineno, m,
 				))
 			}
 		}
@@ -1138,6 +1152,40 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkWiredTestFiles(root)...)
 	errs = append(errs, checkVaultV2WorkIntakeEnvAllowlist(root)...)
 	errs = append(errs, checkFlakeCrossSystemRefs(root)...)
+	errs = append(errs, checkPlaceholderHashPinJSON(root)...)
+	return errs
+}
+
+func checkPlaceholderHashPinJSON(root string) []string {
+	var errs []string
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if strings.HasPrefix(rel, "pkgs/nix-hygiene/") {
+			return nil
+		}
+		base := filepath.Base(rel)
+		if !strings.HasSuffix(base, ".json") {
+			return nil
+		}
+		if !strings.Contains(base, "hash") && !strings.Contains(base, "source") {
+			return nil
+		}
+		if strings.Contains(base, ".test.") || strings.Contains(base, "_test.") {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if m := placeholderHashRe.FindString(line); m != "" {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-placeholder-hash] Found placeholder Nix hash `%s` in pin file; prefetch and commit the real SRI hash instead.",
+					rel, i+1, m,
+				))
+			}
+		}
+		return nil
+	})
 	return errs
 }
 

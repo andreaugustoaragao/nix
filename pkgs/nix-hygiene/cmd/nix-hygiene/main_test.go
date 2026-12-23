@@ -594,3 +594,32 @@ func TestCatchesFlakeCrossSystemRefs(t *testing.T) {
 		}
 	}
 }
+
+func TestCatchesPlaceholderHashesAndPkgsSystem(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "pkgs/bad.nix", `{ pkgs, lib }: {
+  sys = pkgs.system;
+  hash = lib.fakeHash;
+  sri = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+  # Comment mentioning lib.fakeHash and pkgs.system is ignored.
+}`)
+	writeFixture(t, root, "pkgs/fulcrum-node-modules-hash.json", `{"x86_64-linux":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	writeFixture(t, root, "pkgs/good-source.json", `{"hash":"sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="}`)
+
+	joined := strings.Join(runAllChecks(root), "\n")
+	for _, want := range []string{
+		"pkgs/bad.nix:2: [no-deprecated-pkgs-system]",
+		"pkgs/bad.nix:3: [no-placeholder-hash]",
+		"pkgs/bad.nix:4: [no-placeholder-hash]",
+		"pkgs/fulcrum-node-modules-hash.json:1: [no-placeholder-hash]",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "good-source.json") {
+		t.Fatalf("unexpected violation for good-source.json in:\n%s", joined)
+	}
+}
