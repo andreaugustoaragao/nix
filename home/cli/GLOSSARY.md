@@ -30,12 +30,16 @@ _Avoid_: child agent, sub-task, worker process
 
 ## Automated Browsers
 
+**Tyler**:
+The default automated browser engine (`tyler_help` / `tyler_call` MCP) running isolated `automation-work` and `automation-personal` shared desktop tasks (`desktop_task`) with private **Agent Vault** sign-in (`request_vault_login`).
+_Avoid_: default browser, automated Chrome
+
 **Agent Browser**:
-A dedicated headless Chromium user service (`accounts` or `development` role) controlled via `browser-task` with separate cookies/storage — never the user's everyday Brave browser.
+A dedicated headless Chromium user service (e.g., `accounts` for Google Workspace `gws`/`email-send`/`chat-send`) controlled via `browser-task` with separate cookies/storage — never the user's everyday Brave browser.
 _Avoid_: headless Chrome, dev browser
 
 **Browser Assistance**:
-The native Rune screenshot/input handoff window (`browser-task assist`) that pauses agent actions while a human signs in or solves a prompt, passing credentials only over local pipes.
+Interactive human sign-in or CAPTCHA handoff (`desktop_task` handoff in Tyler, or `browser-task assist` / `Mod+F10` for the managed `accounts` browser) that pauses agent actions while a human signs in without passing credentials through chat or tool arguments.
 _Avoid_: manual browser mode, visible browser
 
 ## Knowledge & Work Tooling
@@ -67,7 +71,7 @@ The intra-turn virtual model (`pi/orchestrator`) that routes each LLM request be
 _Avoid_: router model, dual-model wrapper
 
 **Planner**:
-The read-only reasoning role of the **Orchestrator** that inspects context, initiates an **Execution Brief** via a **Handoff**, and verifies completed work during final review.
+The reasoning role of the **Orchestrator** that inspects context, handles surgical 1–2 file edits or one-shot commands directly under soft delegation (strictly read-only only in `/plan` and final `review`), initiates an **Execution Brief** via a **Handoff** for multi-turn/broad work, and verifies completed work during final review.
 _Avoid_: architect phase, review mode
 
 **Executor**:

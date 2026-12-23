@@ -22,10 +22,10 @@ Multi-context vocabulary via root `GLOSSARY-MAP.md` (`system/`, `home/desktop/`,
 - **Unstable packages**: take `unstable-pkgs` from module arguments (`flake.nix` instantiates one shared set per host). Never call `import inputs.nixpkgs-unstable` inside a module.
 - **Flake inputs**: pin transitive nixpkgs dependencies with `inputs.nixpkgs.follows = "nixpkgs"`, sync a clean `main` checkout with `origin/main` first via `nix run .#flake-bump -- <name>` (or `git fetch origin && git merge --ff-only origin/main` before `nix flake update <name>`), and keep `flake.lock` intact.
 - **Package scope**: add user apps/dotfiles under `home/` (`home.packages`) and system-wide tools/services under `system/` (`environment.systemPackages`). Use `.override` / `.overrideAttrs` before adding an overlay; inside overlays use `final` for dependencies and `prev` for the modified package.
-- **Automation language**: write all new automation, CLIs, and deterministic helper scripts in **Go** (see `docs/adr/0012-go-for-automation-scripts.md`). `checks.<system>.nix-hygiene` blocks new `.py` files outside the shrinking legacy baseline (`pkgs/nix-hygiene/legacy-python-baseline.txt`).
+- **Automation language**: write all new automation, CLIs, and deterministic helper scripts in **Go** (see `docs/adr/0012-go-for-automation-scripts.md`); enforced by `nix-hygiene` `[no-new-python-scripts]` (no new `.py` files or inline Python heredocs outside the shrinking baseline).
 - **Secrets**: encrypt with **sops-nix** (`secrets/*.yaml`, age keys in `.sops.yaml`) and pass decrypted runtime paths (`config.sops.secrets.<name>.path` → `/run/secrets/`). Never inline plaintext secrets in Nix expressions.
 - **Stage new flake files immediately**: Nix flakes evaluate only the Git index. Run `git add <path>` right after creating any new file the flake reads (modules, packages, patches, scripts, assets) before running checks or rebuilds — no need to commit. **Exception**: never stage `/.scratch/` (gitignored local tickets).
-- **Temporary worktrees & review clones**: create linked worktrees inside `.worktrees/` (gitignored) or throwaway clones in `/tmp` — never as sibling `~/projects/personal/nix-*` directories — and clean up with `worktree-clean` when done.
+- **Temporary worktrees & review clones**: keep linked worktrees inside `.worktrees/` (gitignored) and clean up with `worktree-clean` (see global Project locations instructions).
 - **Operational runbooks**: consult `docs/*.md` when modifying `maui`, `workstation` KVM guests (`workstation-worker`, `workstation-k8s-vm`), Polkit GUI elevation, agent browsers, or Shared Vault recovery.
 
 ## Rule enforcement table
@@ -56,7 +56,6 @@ When corrected, fix the mistake and add a row here. If the rule was already list
 | Stage new flake files immediately before checks/rebuilds | `repo-check` preflight (`git ls-files --others`) |
 | Pre-push cross-host flake check & clean commit verification | `.githooks/pre-push` (`git-pre-push-guard`) + `.githooks/pre-commit` (`checks.<system>.fast` + TLA+ area checks) |
 | Package scope (`home/` vs `system/`), `.override` before overlay, consult `docs/*.md` runbooks | `judgment` |
-| Never create sibling `~/projects/personal/nix-*` worktrees; run `worktree-clean` | `judgment` (global rule; `.worktrees/` gitignore enforced) |
 
 ## Quality checks
 
@@ -65,7 +64,7 @@ When corrected, fix the mistake and add a row here. If the rule was already list
 
 ## Activation
 
-After requested changes that require Nix activation, automatically start or join the desktop rebuild flow using [`.agents/skills/nix-apply/SKILL.md`](.agents/skills/nix-apply/SKILL.md) (standing authorization — do not re-ask). Let the native GUI authentication dialog collect credentials, then verify `/run/current-system` and live services before reporting changes as applied.
+After requested changes that require Nix activation, automatically start or join the desktop rebuild flow using [`.agents/skills/nix-apply/SKILL.md`](.agents/skills/nix-apply/SKILL.md) (standing authorization — do not re-ask). Use the interactive auth prompt (in-session masked PAM modal via `elevate` on Linux Pi/OMP, or native SecurityAgent dialog via `darwin-nix-rebuild` on macOS), then verify `/run/current-system` and live services before reporting changes as applied. **Exception**: lock-only `nix-update` refreshes leave the current generation running unless activation was also requested.
 
 ## Post-task retro
 
