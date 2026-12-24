@@ -1492,3 +1492,60 @@ test("post-review user follow-up clears stale evidence without dropping unreview
 	);
 	assert.equal(f2.requests.at(-1)?.status, "Planner review (neon)");
 });
+
+test("evidence: safe &&-only chains satisfy bash checks and pi-extensions build, while unsafe chains and runtime chains do not", () => {
+	const cwd = "/repo";
+	const tsBuild = "nix build --builders '' --no-link .#checks.aarch64-linux.pi-extensions";
+
+	// 1. &&-chained pi-extensions build + git status --short satisfies extensionCheck (including in review mode).
+	const e1 = new Evidence(cwd);
+	e1.observe("edit", { path: "home/cli/pi-extensions/usage-footer/index.ts" }, true, true, false, "");
+	assert.equal(e1.status, "missing");
+	e1.observe("bash", { command: `${tsBuild} && git status --short` }, true, true, true, "");
+	assert.equal(e1.status, "passed");
+	assert.equal(e1.reviewed, true);
+
+	// 2. Multi-check && chain with leading cd <cwd> and trailing read-only probe satisfies both bash checks.
+	const e2 = new Evidence(cwd);
+	e2.add({
+		action: "execute",
+		summary: "verify",
+		steps: ["test"],
+		verification: [
+			"bash: go test ./...",
+			"bash: nix build .#checks.aarch64-linux.fast",
+		],
+	});
+	e2.observe("bash", { command: "cd /repo && go test -v ./... && nix build --builders '' --no-link .#checks.aarch64-linux.fast && git status --short" }, true, true, false, "");
+	assert.equal(e2.status, "passed");
+
+	// 3. Negative security cases must NOT satisfy checks or extensionCheck.
+	const unsafeChains = [
+		`${tsBuild} || true`,
+		`${tsBuild}; git status --short`,
+		`${tsBuild} | cat`,
+		`! ${tsBuild}`,
+		`${tsBuild} && rm -rf /tmp/foo`,
+		`cd /other && ${tsBuild} && git status --short`,
+		`${tsBuild} && systemctl restart my-agent.service`,
+	];
+	for (const cmd of unsafeChains) {
+		const ev = new Evidence(cwd);
+		ev.observe("edit", { path: "home/cli/pi-extensions/usage-footer/index.ts" }, true, true, false, "");
+		ev.observe("bash", { command: cmd }, true, true, false, "");
+		assert.notEqual(ev.status, "passed", `expected unsafe chain to be rejected: ${cmd}`);
+	}
+
+	// 4. Runtime checks must remain strictly standalone (chaining cannot forge expected output).
+	const e3 = new Evidence(cwd);
+	e3.add({
+		action: "execute",
+		summary: "probe",
+		steps: ["build"],
+		verification: ["runtime: ./isolated-test => FRAME_OK"],
+	});
+	e3.observe("bash", { command: "./isolated-test && echo FRAME_OK" }, true, true, false, "FRAME_OK\n");
+	assert.equal(e3.status, "missing");
+	e3.observe("bash", { command: "./isolated-test" }, true, true, false, "FRAME_OK\n");
+	assert.equal(e3.status, "passed");
+});

@@ -1,5 +1,5 @@
 import { relative, resolve } from "node:path";
-import { isReadOnlySegment, parseReadOnlyShell, resolveGitSub, type HandoffPayload } from "./protocol.ts";
+import { isReadOnlySegment, parseAndOnlyShell, parseReadOnlyShell, resolveGitSub, type HandoffPayload } from "./protocol.ts";
 
 export const AUDIT = "orchestrator.audit.v1";
 type Brief = Extract<HandoffPayload, { action: "execute" }>;
@@ -208,16 +208,47 @@ function sameGoTest(actualWords: readonly string[], expectedWords: readonly stri
 	return a.flags.length === e.flags.length && a.flags.every((f, i) => f === e.flags[i]);
 }
 
+function stripPiRs(words: readonly string[]): string[] {
+	return words[0] === "pi-rs" ? words.slice(1) : [...words];
+}
+
+function isSafeCdToCwd(words: readonly string[], cwd?: string): boolean {
+	return Boolean(cwd && words.length === 2 && words[0] === "cd" && resolve(cwd, words[1]!) === resolve(cwd));
+}
+
+function sameCommandWords(actualWords: readonly string[], expectedWords: readonly string[], cwd?: string): boolean {
+	if (actualWords.length === 0 || expectedWords.length === 0) return false;
+	if (actualWords.length === expectedWords.length && actualWords.every((word, i) => word === expectedWords[i])) return true;
+	if (sameNixBuild(actualWords, expectedWords, cwd)) return true;
+	if (sameGoTest(actualWords, expectedWords)) return true;
+	return false;
+}
+
 function sameCommand(actual: string, target: string, cwd?: string): boolean {
 	const unwrapped = stripLeadingCd(actual, cwd) ?? actual;
 	if (unwrapped === target || actual === target) return true;
 	if (!standalone(unwrapped) || !standalone(target)) return false;
-	const words = argv(unwrapped);
-	const expected = argv(target);
-	if (words.length === expected.length && words.every((word, i) => word === expected[i])) return true;
-	if (sameNixBuild(words, expected, cwd)) return true;
-	if (sameGoTest(words, expected)) return true;
-	return false;
+	return sameCommandWords(argv(unwrapped), argv(target), cwd);
+}
+
+// Return normalized argv segments for a safe standalone command or `&&`-only chain
+// where no segment is a deployment command and every segment is either `cd <cwd>`,
+// read-only, a validation command, or a declared bash check.
+function andChainSegments(command: string, cwd?: string, bashTargets: readonly string[][] = []): string[][] | undefined {
+	if (activation(command) || replacement(command)) return undefined;
+	const raw = parseAndOnlyShell(command);
+	if (!raw || raw.length === 0) return undefined;
+	const segments = raw.map(stripPiRs);
+	if (segments.some(seg => seg.length === 0)) return undefined;
+	if (segments.length === 1) return segments;
+	const ok = segments.every(
+		seg =>
+			isSafeCdToCwd(seg, cwd) ||
+			isReadOnlySegment(seg) ||
+			isValidationSegment(seg) ||
+			bashTargets.some(target => sameCommandWords(seg, target, cwd)),
+	);
+	return ok ? segments : undefined;
 }
 
 function safeOutLink(value: string): boolean {
@@ -341,14 +372,18 @@ function isValidationSegment(rawSeg: readonly string[]): boolean {
 	return /^(?:go (?:test|vet)|cargo (?:test|check|clippy)|node --test|python3 -m unittest|pytest)(?:\s|$)/.test(words.join(" "));
 }
 
-export function nonInvalidatingBash(command: string): boolean {
+export function nonInvalidatingBash(command: string, cwd?: string): boolean {
 	const segments = parseReadOnlyShell(command);
-	return Boolean(segments && segments.length > 0 && segments.every(seg => isReadOnlySegment(seg) || isValidationSegment(seg)));
+	return Boolean(
+		segments &&
+			segments.length > 0 &&
+			segments.every(seg => isSafeCdToCwd(stripPiRs(seg), cwd) || isReadOnlySegment(seg) || isValidationSegment(seg)),
+	);
 }
 
-function extensionBuild(command: string): boolean {
-	const words = argv(command);
-	if (!standalone(command) || /--dry-run|--help|--version/.test(command)) return false;
+function extensionBuildWords(words: readonly string[]): boolean {
+	if (words.length === 0) return false;
+	if (words.some(w => w === "--dry-run" || w === "--help" || w === "--version")) return false;
 	if (words[0] === "nix" && words[1] === "build") {
 		return words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word));
 	}
@@ -356,6 +391,10 @@ function extensionBuild(command: string): boolean {
 		return true;
 	}
 	return isTscNoEmit(words);
+}
+
+function extensionBuild(command: string): boolean {
+	return standalone(command) && extensionBuildWords(argv(command));
 }
 
 function activation(command: string): boolean {
@@ -467,15 +506,29 @@ export class Evidence {
 		const read = name === "read" && path && args.limit === undefined && args.offset === undefined && !truncated;
 		const effectiveCmd = stripLeadingCd(cmd, this.cwd) ?? cmd;
 		const single = name === "bash" && standalone(effectiveCmd);
-		const build = name === "bash" && extensionBuild(effectiveCmd);
-		const matched = this.checks.filter(c => c.kind === "read" ? read && path === c.target :
-			(c.kind === "bash" || c.kind === "runtime") && single && sameCommand(cmd, c.target, this.cwd));
+		const bashTargets = this.checks
+			.filter(c => c.kind === "bash" && standalone(c.target))
+			.map(c => argv(c.target));
+		const chainSegs = name === "bash" ? andChainSegments(cmd, this.cwd, bashTargets) : undefined;
+		const build = name === "bash" && (extensionBuild(effectiveCmd) || Boolean(chainSegs?.some(extensionBuildWords)));
+		const matched = this.checks.filter(c => {
+			if (c.kind === "read") return read && path === c.target;
+			if (c.kind === "runtime") return single && sameCommand(cmd, c.target, this.cwd);
+			if (c.kind === "bash") {
+				if (single && sameCommand(cmd, c.target, this.cwd)) return true;
+				if (chainSegs && standalone(c.target)) {
+					const expected = argv(c.target);
+					return chainSegs.some(seg => sameCommandWords(seg, expected, this.cwd));
+				}
+			}
+			return false;
+		});
 		const sourceEdit = ["edit", "write", "ast_edit"].includes(name) || (name === "lsp" && mutating);
 		const deploy = deployment(name, args);
 		const privilegedRecovery = !deploy && name === "elevate" && this.deployStatus === "failed" && ok && this.preDeployReady;
 		if (deploy) this.deployStatus = ok ? "passed" : "failed";
 		else if (privilegedRecovery) this.deployStatus = "passed";
-		const validation = name === "bash" && nonInvalidatingBash(effectiveCmd);
+		const validation = name === "bash" && nonInvalidatingBash(effectiveCmd, this.cwd);
 		// Unknown mutators may have changed the tree even on partial failure. A bound
 		// test command or extension type-check is a check, not an edit; don't clear its sibling checks.
 		if (mutating && !deploy && !privilegedRecovery && !validation && !matched.length && !build && (!sourceEdit || ok)) {
@@ -508,10 +561,23 @@ export class Evidence {
 	blocked(name: string, args: Record<string, unknown>) {
 		const command = commandFor(name, args);
 		if (deployment(name, args)) this.deployStatus = "blocked";
-		if (extensionBuild(command)) this.extensionStatus = "blocked";
+		const bashTargets = this.checks
+			.filter(c => c.kind === "bash" && standalone(c.target))
+			.map(c => argv(c.target));
+		const chainSegs = name === "bash" ? andChainSegments(command, this.cwd, bashTargets) : undefined;
+		if (extensionBuild(command) || chainSegs?.some(extensionBuildWords)) this.extensionStatus = "blocked";
 		for (const check of this.checks) {
-			if ((name === "bash" && check.kind !== "read" && sameCommand(command, check.target, this.cwd)) ||
-				(name === "read" && check.kind === "read" && check.target === resolve(this.cwd, String(args.path)))) check.status = "blocked";
+			if (name === "read" && check.kind === "read" && check.target === resolve(this.cwd, String(args.path))) {
+				check.status = "blocked";
+			} else if (name === "bash" && check.kind !== "read") {
+				const singleMatch = sameCommand(command, check.target, this.cwd);
+				const chainMatch =
+					check.kind === "bash" &&
+					chainSegs !== undefined &&
+					standalone(check.target) &&
+					chainSegs.some(seg => sameCommandWords(seg, argv(check.target), this.cwd));
+				if (singleMatch || chainMatch) check.status = "blocked";
+			}
 		}
 	}
 }

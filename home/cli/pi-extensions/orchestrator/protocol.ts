@@ -272,11 +272,7 @@ const JOURNALCTL_MUTATING_FLAGS = [
 
 const DIAGNOSTIC_EXIT1_CMDS = new Set(["rg", "grep", "egrep", "fgrep", "diff", "cmp", "test", "[", "pgrep"]);
 
-/**
- * Quote-aware shell parser for read-only command inspection.
- * Returns segmented argv vectors, or `undefined` if syntax, substitutions, or unsafe redirects appear.
- */
-export function parseReadOnlyShell(raw: string): string[][] | undefined {
+function parseShell(raw: string, andOnly: boolean): string[][] | undefined {
 	const trimmed = raw.trim();
 	if (!trimmed) return [];
 
@@ -358,6 +354,7 @@ export function parseReadOnlyShell(raw: string): string[][] | undefined {
 			continue;
 		}
 		if (ch === "#" && !started) {
+			if (andOnly) return undefined;
 			while (i < trimmed.length && trimmed[i] !== "\n") i++;
 			flushSegment();
 			continue;
@@ -378,6 +375,8 @@ export function parseReadOnlyShell(raw: string): string[][] | undefined {
 		}
 		if (ch === "&") {
 			if (next === "&") {
+				flushToken();
+				if (andOnly && current.length === 0) return undefined;
 				i++;
 				flushSegment();
 				continue;
@@ -386,11 +385,13 @@ export function parseReadOnlyShell(raw: string): string[][] | undefined {
 			return undefined;
 		}
 		if (ch === "|") {
+			if (andOnly) return undefined;
 			if (next === "|") i++;
 			flushSegment();
 			continue;
 		}
 		if (ch === ";" || ch === "\n" || ch === "(" || ch === ")") {
+			if (andOnly) return undefined;
 			flushSegment();
 			continue;
 		}
@@ -427,8 +428,27 @@ export function parseReadOnlyShell(raw: string): string[][] | undefined {
 	}
 
 	if (inSingle || inDouble) return undefined;
+	flushToken();
+	if (andOnly && segments.length > 0 && current.length === 0) return undefined;
 	flushSegment();
+	if (andOnly && segments.some(seg => seg.length === 0 || seg[0] === "!")) return undefined;
 	return segments;
+}
+
+/**
+ * Quote-aware shell parser for read-only command inspection.
+ * Returns segmented argv vectors, or `undefined` if syntax, substitutions, or unsafe redirects appear.
+ */
+export function parseReadOnlyShell(raw: string): string[][] | undefined {
+	return parseShell(raw, false);
+}
+
+/**
+ * Strict `&&`-only shell parser for evidence matching.
+ * Rejects `||`, `|`, `;`, newlines, subshells, `!` negation, comments, empty segments, and unsafe redirects.
+ */
+export function parseAndOnlyShell(raw: string): string[][] | undefined {
+	return parseShell(raw, true);
 }
 
 const TRUSTED_BIN_PREFIXES = ["/bin/", "/usr/bin/", "/run/current-system/sw/bin/", "/nix/store/"];
