@@ -10,15 +10,6 @@ const LIMIT: i64 = 20000;
 const MODEL: &str = "qwen3-embedding-0.6b-q8-06507c7b";
 
 pub(crate) async fn encode(prefix: &str, text: &str) -> Result<Vec<f32>> {
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(1400))
-        .redirect(reqwest::redirect::Policy::none());
-    if let Ok(path) = env::var("PUA_EMBED_SOCKET") {
-        builder = builder.unix_socket(path)
-    } else {
-        ensure!(env::var("PUA_EMBED_PILOT").as_deref() == Ok("1"))
-    }
     let text = text.chars().take(450).collect::<String>();
     let input = if prefix == "query" {
         format!(
@@ -27,15 +18,43 @@ pub(crate) async fn encode(prefix: &str, text: &str) -> Result<Vec<f32>> {
     } else {
         text
     };
-    let res: serde_json::Value = builder
-        .build()?
-        .post("http://127.0.0.1:18972/v1/embeddings")
-        .json(&json!({"input":input}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let (client, endpoint, token) = if let Ok(url) = env::var("PUA_MODEL_URL") {
+        let base = url.trim_end_matches('/');
+        ensure!(
+            base.starts_with("http://") || base.starts_with("https://"),
+            "invalid inference URL"
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(1400))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        (
+            client,
+            format!("{base}/v1/embeddings"),
+            agent_runtime::model::read_token("PUA_MODEL_TOKEN_FILE")?,
+        )
+    } else {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(1400))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Ok(path) = env::var("PUA_EMBED_SOCKET") {
+            builder = builder.unix_socket(path)
+        } else {
+            ensure!(env::var("PUA_EMBED_PILOT").as_deref() == Ok("1"))
+        }
+        (
+            builder.build()?,
+            "http://127.0.0.1:18972/v1/embeddings".into(),
+            None,
+        )
+    };
+    let mut req = client.post(endpoint).json(&json!({"input":input}));
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let res: serde_json::Value = req.send().await?.error_for_status()?.json().await?;
     let mut vector: Vec<f32> = serde_json::from_value(res["data"][0]["embedding"].clone())?;
     ensure!(vector.len() == DIM);
     let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();

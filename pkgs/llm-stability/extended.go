@@ -26,7 +26,7 @@ func extendedChecks(ctx context.Context, c *http.Client) error {
 		map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())}},
 		map[string]string{"type": "text", "text": "Name the solid color in one word."},
 	}
-	body := map[string]any{"model": "qwen4-35b-a3b-local", "temperature": 0, "max_tokens": 128,
+	body := map[string]any{"model": "local-default", "temperature": 0, "max_tokens": 128,
 		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
 		"messages":             []any{map[string]any{"role": "user", "content": content}}}
 	var reply struct {

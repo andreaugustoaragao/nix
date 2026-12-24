@@ -26,7 +26,7 @@ func function(name, desc, key string) obj {
 func trialCases(jpeg []byte) []task {
 	var list []task
 	add := func(group, name, want string, m ...obj) {
-		body := obj{"messages": m, "temperature": 0, "seed": 42, "stream": false, "cache_prompt": false, "max_tokens": 768, "model": "qwen4-35b-a3b-local"}
+		body := obj{"messages": m, "temperature": 0, "seed": 42, "stream": false, "cache_prompt": false, "max_tokens": 768, "model": "local-default"}
 		if group == "network" {
 			body["chat_template_kwargs"] = obj{"enable_thinking": false}
 		}

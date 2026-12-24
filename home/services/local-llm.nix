@@ -11,7 +11,7 @@
 let
   # Keep one API alias across the workstation, mac-work and dev VMs.
   model = {
-    id = "qwen4-35b-a3b-local";
+    id = "local-default";
     name =
       if isWorkstation then
         "Muse Glimmer 1.5 30B Local (ROCm R9700 UD-Q4_K_XL + DFlash-2)"
@@ -337,51 +337,6 @@ in
     };
   };
 
-  systemd.user.services.matrix-voice = lib.mkIf isWorkstation {
-    Unit.Description = "Local Matrix voice transcription";
-    Service = {
-      Environment = "PATH=${
-        lib.makeBinPath [
-          pkgs.ffmpeg-headless
-          pkgs.whisper-cpp
-        ]
-      }";
-      ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference voice";
-      RuntimeDirectory = "matrix-voice";
-      RuntimeDirectoryMode = "0700";
-      Restart = "on-failure";
-      RestartSec = "10s";
-      NoNewPrivileges = true;
-      LimitCORE = 0;
-      MemoryMax = "4G";
-    };
-    Install.WantedBy = [ "default.target" ];
-  };
-
-  # Reverse Unix socket keeps inference off the LAN. Only the monitoring group can connect.
-  systemd.user.services.matrix-model-forward = lib.mkIf isWorkstation {
-    Unit = {
-      Description = "Forward local inference to Matrix Ops on maui";
-      After = [
-        "network-online.target"
-        "local-llm.service"
-      ];
-    };
-    Service =
-      let
-        ssh = "${pkgs.openssh}/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=20 -o ServerAliveCountMax=3";
-        socket = "/run/matrix-model/model.sock";
-        voice = "/run/matrix-model/voice.sock";
-      in
-      {
-        ExecStartPre = "${ssh} maui rm -f ${socket} ${voice}";
-        ExecStart = "${ssh} -o ExitOnForwardFailure=yes -R ${socket}:127.0.0.1:8080 -R ${voice}:%t/matrix-voice/voice.sock maui chmod 660 ${socket} ${voice} && exec sleep infinity";
-        Restart = "always";
-        RestartSec = "30s";
-      };
-    Install.WantedBy = [ "default.target" ];
-  };
-
   # Optional, bounded CPU search. Missing weights leave keyword search intact.
   systemd.user.services.pua-embedding = lib.mkIf isWorkstation {
     Unit = {
@@ -410,28 +365,34 @@ in
     Install.WantedBy = [ "default.target" ];
   };
 
-  # Tala disables SSH forwarding. Only typed inference requests travel here.
-  systemd.user.services.pua-inference = lib.mkIf isWorkstation {
+  # Single authenticated HTTP gateway on the workstation LAN address.
+  # Replaces SSH reverse socket forwards and the stdio bridge; firewall allows
+  # only maui (192.168.40.3) and tala (192.168.40.10).
+  systemd.user.services.inference-gateway = lib.mkIf isWorkstation {
     Unit = {
-      Description = "Local Qwen inference for Pua";
+      Description = "Authenticated LAN inference gateway for Matrix agents";
       After = [
         "network-online.target"
         "local-llm.service"
       ];
     };
     Service = {
-      Environment = "PATH=${
-        lib.makeBinPath [
-          pkgs.openssh
-          pkgs.ffmpeg-headless
-          pkgs.whisper-cpp
-        ]
-      }";
-      ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference work";
+      Environment = [
+        "PATH=${
+          lib.makeBinPath [
+            pkgs.ffmpeg-headless
+            pkgs.whisper-cpp
+          ]
+        }"
+        "INFERENCE_LISTEN=192.168.10.75:8088"
+        "INFERENCE_TOKEN_FILE=/run/secrets/inference_token"
+      ];
+      ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference serve";
       Restart = "on-failure";
-      RestartSec = "30s";
+      RestartSec = "5s";
       NoNewPrivileges = true;
       LimitCORE = 0;
+      MemoryMax = "4G";
     };
     Install.WantedBy = [ "default.target" ];
   };

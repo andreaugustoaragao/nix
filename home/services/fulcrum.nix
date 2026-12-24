@@ -378,8 +378,8 @@ in
             if hostName == "workstation" then "http://127.0.0.1:8080/v1" else "http://10.211.55.2:8080/v1"
           )
         }
-        export FULCRUM_LOCAL_LLM_MODEL=${lib.escapeShellArg "qwen4-35b-a3b-local"}
-        export FULCRUM_LOCAL_LLM_LABEL=${lib.escapeShellArg "Qwen4 35B A3B Local"}
+        export FULCRUM_LOCAL_LLM_MODEL=${lib.escapeShellArg "local-default"}
+        export FULCRUM_LOCAL_LLM_LABEL=${lib.escapeShellArg "Local Default"}
         export FULCRUM_LOCAL_LLM_CONTEXT_WINDOW=262144
         export FULCRUM_LOCAL_LLM_MAX_TOKENS=32768
 

@@ -304,7 +304,7 @@ func runTrial(argv []string) error {
 		case <-time.After(time.Second):
 		}
 	}
-	if mode != "compare" && s.alias != "qwen4-35b-a3b-local" {
+	if mode != "compare" && s.alias != "local-default" {
 		unit = candidateService
 	}
 	s.meter = meterFor(unit)

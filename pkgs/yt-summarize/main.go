@@ -341,7 +341,7 @@ func run(args []string) error {
 	var cfg config
 	fs := flag.NewFlagSet("yt-summarize", flag.ContinueOnError)
 	fs.StringVar(&cfg.endpoint, "endpoint", defaultEndpoint, "OpenAI-compatible chat completions endpoint")
-	fs.StringVar(&cfg.model, "model", "qwen4-35b-a3b-local", "model alias")
+	fs.StringVar(&cfg.model, "model", "local-default", "model alias")
 	fs.StringVar(&cfg.reasoningEffort, "reasoning-effort", "low", "reasoning_effort override")
 	fs.IntVar(&cfg.maxTokens, "max-tokens", 4096, "max completion tokens")
 	fs.StringVar(&cfg.prompt, "prompt", "Summarize the main contents of this video concisely: overview, key takeaways (with timestamps if available), and notable visuals shown on screen.", "instruction prompt")

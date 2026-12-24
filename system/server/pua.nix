@@ -39,21 +39,31 @@ in
         message = "Pua state is restricted to Tala.";
       }
     ];
-    sops.secrets = lib.genAttrs [ "pua_key" "pua_matrix_session" "pua_env" "pua_searx_env" ] (name: {
-      sopsFile = cfg.secretsFile;
-      key =
-        if
-          cfg.palpo
-          && builtins.elem name [
-            "pua_env"
-            "pua_matrix_session"
-          ]
-        then
-          (if name == "pua_env" then "palpo_pua_env" else "palpo_pua_session")
-        else
-          name;
-      restartUnits = if name == "pua_searx_env" then [ "searx.service" ] else [ "pua.service" ];
-    });
+    sops.secrets =
+      lib.genAttrs [ "pua_key" "pua_matrix_session" "pua_env" "pua_searx_env" ] (name: {
+        sopsFile = cfg.secretsFile;
+        key =
+          if
+            cfg.palpo
+            && builtins.elem name [
+              "pua_env"
+              "pua_matrix_session"
+            ]
+          then
+            (if name == "pua_env" then "palpo_pua_env" else "palpo_pua_session")
+          else
+            name;
+        restartUnits = if name == "pua_searx_env" then [ "searx.service" ] else [ "pua.service" ];
+      })
+      // {
+        inference_token = {
+          sopsFile = ../../secrets/tala.yaml;
+          owner = "aragao";
+          group = "pua";
+          mode = "0440";
+          restartUnits = [ "pua.service" ];
+        };
+      };
 
     services.searx = {
       enable = true;
@@ -78,7 +88,6 @@ in
     };
 
     users.groups.pua = { };
-    environment.systemPackages = [ (pkgs.callPackage ../../pkgs/pua-inference { }) ];
     systemd.tmpfiles.rules = [
       "d /run/pua-transport 2750 aragao pua -"
     ]
@@ -271,8 +280,7 @@ in
         PUA_SANDBOX_SOCKET = "/run/pua-sandbox.sock";
         PUA_STATE = "/var/lib/pua";
         PUA_PHOTO_ENCODER = lib.getExe photoEncoder;
-        PUA_MODEL_SOCKET = "/run/pua-transport/model.sock";
-        PUA_EMBED_SOCKET = "/run/pua-transport/model.sock";
+        PUA_MODEL_URL = "http://192.168.10.75:8088";
         PUA_ARCHIVE_SOCKET = "/run/pua-transport/archive.sock";
         PUA_ARCHIVE_SSH = "${pkgs.openssh}/bin/ssh";
       };
@@ -284,10 +292,12 @@ in
         Environment = [
           "PUA_KEY_FILE=%d/key"
           "PUA_SESSION_FILE=%d/session"
+          "PUA_MODEL_TOKEN_FILE=%d/inference_token"
         ];
         LoadCredential = [
           "key:${secret "pua_key"}"
           "session:${secret "pua_matrix_session"}"
+          "inference_token:${secret "inference_token"}"
         ];
         Restart = "on-failure";
         RestartSec = 20;
@@ -313,6 +323,7 @@ in
         IPAddressAllow = [
           "localhost"
           "192.168.40.3"
+          "192.168.10.75"
         ];
       };
     };

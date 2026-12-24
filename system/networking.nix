@@ -374,12 +374,21 @@ in
       # Allow loopback
       iptables -A INPUT -i lo -j ACCEPT
     ''
+    + lib.optionalString (hostName == "workstation") ''
+      # Allow only maui and tala (VLAN 40) to reach the authenticated inference gateway.
+      iptables -w -A nixos-fw -s 192.168.40.3/32 -d 192.168.10.75/32 -p tcp --dport 8088 -j nixos-fw-accept
+      iptables -w -A nixos-fw -s 192.168.40.10/32 -d 192.168.10.75/32 -p tcp --dport 8088 -j nixos-fw-accept
+    ''
     + lib.optionalString (hostName == "prl-dev-vm") ''
       # SSH to this VM is only used by its Parallels Mac host.
       iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 22 -j nixos-fw-accept
       # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach private Fulcrum HTTPS gateway (:443).
       iptables -w -A nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p tcp --dport 443 -j nixos-fw-accept
       iptables -w -A nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p tcp --dport 443 -j nixos-fw-accept
+    '';
+    extraStopCommands = lib.optionalString (hostName == "workstation") ''
+      iptables -w -D nixos-fw -s 192.168.40.3/32 -d 192.168.10.75/32 -p tcp --dport 8088 -j nixos-fw-accept 2>/dev/null || true
+      iptables -w -D nixos-fw -s 192.168.40.10/32 -d 192.168.10.75/32 -p tcp --dport 8088 -j nixos-fw-accept 2>/dev/null || true
     '';
   };
 

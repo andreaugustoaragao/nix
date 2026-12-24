@@ -226,7 +226,7 @@ func runHoldout(ctx context.Context, c *http.Client, results *[]score, direct bo
 	fmt.Printf("holdout thinking=%t\n", !direct)
 	for _, q := range holdout() {
 		body := map[string]any{
-			"model": "qwen4-35b-a3b-local", "temperature": 0, "seed": 42,
+			"model": "local-default", "temperature": 0, "seed": 42,
 			"max_tokens": 2048, "cache_prompt": false,
 			"chat_template_kwargs": map[string]any{"enable_thinking": true, "reasoning_effort": "high"},
 			"messages":             []any{map[string]string{"role": "user", "content": q.prompt}},

@@ -143,6 +143,16 @@ _: {
         group = "root";
         mode = "0400";
       };
+
+      "inference_token" = {
+        owner = "adm";
+        group = "matrix-ops";
+        mode = "0440";
+        restartUnits = [
+          "matrix-agent.service"
+          "faragao-matrix-ops.service"
+        ];
+      };
     };
   };
 }

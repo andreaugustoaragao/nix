@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,42 +56,4 @@ func voice(ctx context.Context, audio []byte) json.RawMessage {
 	}
 	raw, _ := json.Marshal(map[string]string{"text": text})
 	return raw
-}
-
-func voiceServer() error {
-	dir := os.Getenv("RUNTIME_DIRECTORY")
-	if !filepath.IsAbs(dir) {
-		return errors.New("runtime directory required")
-	}
-	path := filepath.Join(dir, "voice.sock")
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-		if err = os.Remove(path); err != nil {
-			return err
-		}
-	}
-	socket, err := net.Listen("unix", path)
-	if err != nil {
-		return err
-	}
-	defer socket.Close()
-	if err = os.Chmod(path, 0600); err != nil {
-		return err
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/voice", func(w http.ResponseWriter, r *http.Request) {
-		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, audioLimit))
-		if err != nil {
-			w.WriteHeader(413)
-			return
-		}
-		text := voice(r.Context(), data)
-		if len(text) == 0 {
-			w.WriteHeader(422)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(text)
-	})
-	server := http.Server{Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: 55 * time.Second, MaxHeaderBytes: 4096}
-	return server.Serve(socket)
 }

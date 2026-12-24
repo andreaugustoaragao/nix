@@ -342,6 +342,12 @@
         group = "root";
         mode = "0400";
       };
+      "inference_token" = {
+        sopsFile = ../secrets/netadmin.yaml;
+        owner = owner.name;
+        group = "users";
+        mode = "0400";
+      };
     };
     templates = lib.mkIf (hostName == "workstation" && wirelessInterface != null) {
       "wifi_env_workstation" = {

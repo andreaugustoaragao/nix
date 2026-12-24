@@ -97,7 +97,7 @@ services remain mutually exclusive. No remote deployment is needed.
 
 The workstation default is Swift Q4_K_XL with calibrated K=10. The service
 loads the patched b13171 library privately. Clients keep the existing
-`qwen4-35b-a3b-local` alias. Set `useSwift = false;` in
+`local-default` alias. Set `useSwift = false;` in
 `home/services/local-llm.nix` and rebuild to restore the original model,
 projector and router together. Keep the original weights on disk. The
 Swift second shard links to the identical stock shard on this machine.

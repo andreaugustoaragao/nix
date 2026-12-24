@@ -26,7 +26,6 @@ in
     isSystemUser = true;
     group = "matrix-ops";
   };
-  systemd.tmpfiles.rules = [ "d /run/matrix-model 2750 adm matrix-ops - -" ];
 
   # Only matrix-agent may submit data. A fresh user and process per calculation
   # keeps the interpreter away from both the agent history and bot credentials.
@@ -83,11 +82,16 @@ in
       requires = [ "matrix-analysis.socket" ];
       after = [ "matrix-analysis.socket" ];
       wantedBy = [ "multi-user.target" ];
-      environment.TZ = roomTimezone;
+      environment = {
+        TZ = roomTimezone;
+        MODEL_URL = "http://192.168.10.75:8088";
+      };
       serviceConfig = {
         ExecStart = "${lib.getExe agent}";
         User = "matrix-agent";
         Group = "matrix-ops";
+        Environment = [ "MODEL_TOKEN_FILE=%d/inference_token" ];
+        LoadCredential = [ "inference_token:${config.sops.secrets.inference_token.path}" ];
         StateDirectory = "matrix-agent";
         StateDirectoryMode = "0700";
         RuntimeDirectory = "matrix-agent";
@@ -100,7 +104,12 @@ in
         PrivateTmp = true;
         ProtectHome = true;
         ProtectSystem = "strict";
-        RestrictAddressFamilies = [ "AF_UNIX" ];
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+        ];
+        IPAddressDeny = "any";
+        IPAddressAllow = [ "192.168.10.75" ];
       };
     };
 
@@ -126,6 +135,7 @@ in
         MATRIX_RESVG = "${pkgs.resvg}/bin/resvg";
         MATRIX_FONT_DIR = "${pkgs.dejavu_fonts}/share/fonts/truetype";
         MATRIX_OPS_ASK = "1";
+        MATRIX_VOICE_URL = "http://192.168.10.75:8088";
         MATRIX_GRAFANA_DASHBOARDS = "${./dashboards}";
         MATRIX_HOMESERVER_URL =
           if networkRoom && !cfg.publish then "http://127.0.0.1:6168" else "http://127.0.0.1:6167";
@@ -139,11 +149,13 @@ in
         User = "matrix-ops";
         Group = "matrix-ops";
         ExecStart = "${lib.getExe matrixOpsPkg} serve";
+        Environment = [ "MATRIX_VOICE_TOKEN_FILE=%d/inference_token" ];
         LoadCredential = [
           "matrix_bot_token:${config.sops.secrets.matrix_bot_token.path}"
           "matrix_ops_env:${config.sops.secrets.matrix_ops_env.path}"
           "loki_query_env:${config.sops.secrets.loki_query_env.path}"
           "fleet_reporter_env:${config.sops.secrets.fleet_reporter_env.path}"
+          "inference_token:${config.sops.secrets.inference_token.path}"
         ];
         StateDirectory = "matrix-ops";
         RuntimeDirectory = "matrix-ops";

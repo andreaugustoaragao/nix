@@ -48,7 +48,7 @@ pi_task_defaults=(
   --system-prompt 'Complete only the specific task in the supplied brief. Use only supplied facts and explicitly enabled tools. Ask for essential missing input. Keep the result concise and state uncertainty.'
 )
 if [[ -n "$pi_task_model" ]]; then
-  pi_task_defaults+=(--model "$pi_task_model" --models 'llama-cpp/*-local')
+  pi_task_defaults+=(--model "$pi_task_model" --models "$pi_task_model")
 fi
 
 # --no-extensions disables discovery, but explicit -e paths still load.

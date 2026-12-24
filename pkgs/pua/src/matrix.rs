@@ -165,17 +165,12 @@ async fn transcribe(client: &Client, db: &Connection, job: &Job) -> Result<Strin
         .await?
         .context("audio download")?;
     ensure!(data.len() <= 2 << 20);
-    let response = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .unix_socket(env::var("PUA_MODEL_SOCKET")?)
-        .timeout(Duration::from_secs(62))
-        .build()?
-        .post("http://localhost/v1/voice")
-        .body(data)
-        .send()
-        .await?
-        .error_for_status()?;
+    let (http, base, token) = agent::inference_client(Duration::from_secs(62))?;
+    let mut req = http.post(format!("{base}/v1/voice")).body(data);
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let response = req.send().await?.error_for_status()?;
     let value: serde_json::Value =
         serde_json::from_slice(&agent_runtime::model::bounded(response, 8192).await?)?;
     let transcript = value["text"].as_str().context("speech unavailable")?.trim();

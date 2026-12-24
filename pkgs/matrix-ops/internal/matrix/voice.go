@@ -7,7 +7,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -37,13 +39,31 @@ func (c *Client) Voice(ctx context.Context, mxc string) ([]byte, error) {
 	if err != nil || len(raw) > 2<<20 {
 		return nil, errors.New("audio too large")
 	}
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", "/run/matrix-model/voice.sock")
-	}}
-	voice := http.Client{Timeout: 55 * time.Second, Transport: transport, CheckRedirect: client.CheckRedirect}
-	req, err = http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/v1/voice", bytes.NewReader(raw))
+	var voice http.Client
+	endpoint := "http://localhost/v1/voice"
+	var bearer string
+	if base := strings.TrimSpace(os.Getenv("MATRIX_VOICE_URL")); base != "" {
+		endpoint = strings.TrimRight(base, "/") + "/v1/voice"
+		if tokenFile := strings.TrimSpace(os.Getenv("MATRIX_VOICE_TOKEN_FILE")); tokenFile != "" {
+			tok, err := os.ReadFile(tokenFile)
+			if err != nil {
+				return nil, errors.New("voice auth unavailable")
+			}
+			bearer = strings.TrimSpace(string(tok))
+		}
+		voice = http.Client{Timeout: 55 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: client.CheckRedirect}
+	} else {
+		transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", "/run/matrix-model/voice.sock")
+		}}
+		voice = http.Client{Timeout: 55 * time.Second, Transport: transport, CheckRedirect: client.CheckRedirect}
+	}
+	req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	res, err = voice.Do(req)
 	if err != nil {

@@ -74,7 +74,7 @@ let
   };
 
   model = {
-    id = "qwen4-35b-a3b-local";
+    id = "local-default";
     name = "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
     repo = "unsloth/Qwen4-35B-A3B-GGUF";
     # Pinned HF revision + LFS SHA-256 digests so fresh and cached loads

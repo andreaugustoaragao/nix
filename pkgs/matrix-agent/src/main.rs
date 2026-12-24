@@ -8,7 +8,7 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
-use agent_runtime::model::{Model, bounded};
+use agent_runtime::model::{Model, bounded, read_token};
 use anyhow::{Result, ensure};
 use chrono::DateTime;
 use chrono_tz::Tz;
@@ -58,7 +58,7 @@ struct Network {
 impl Network {
     fn open(
         dir: Option<&Path>,
-        model: &Path,
+        model: Model,
         tools: &Path,
         analysis: PathBuf,
         zone: Tz,
@@ -68,7 +68,6 @@ impl Network {
             None => Connection::open_in_memory()?,
         };
         queue::initialize(&db)?;
-        let model = Model::new(Some(model), 768, true)?;
         let tools = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -214,9 +213,14 @@ fn main() -> Result<()> {
             None => Some(dir.as_path()),
             _ => anyhow::bail!("expected check, sandbox or no arguments"),
         };
+        let model = if let Ok(url) = env::var("MODEL_URL") {
+            Model::with_http(url, read_token("MODEL_TOKEN_FILE")?, 768, true)?
+        } else {
+            Model::new(Some(&path("MODEL_SOCKET", "/run/matrix-model/model.sock")), 768, true)?
+        };
         let app = Network::open(
             state,
-            &path("MODEL_SOCKET", "/run/matrix-model/model.sock"),
+            model,
             &path("TOOLS_SOCKET", "/run/matrix-ops/tools.sock"),
             path("ANALYSIS_SOCKET", "/run/matrix-analysis.sock"),
             env::var("TZ")

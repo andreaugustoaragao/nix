@@ -18,7 +18,7 @@ impl Fixture {
     fn open(&self) -> Network {
         Network::open(
             Some(self.0.path()),
-            &self.socket(),
+            Model::new(Some(&self.socket()), 768, true).unwrap(),
             &self.socket(),
             self.0.path().join("analysis.sock"),
             "America/Denver".parse().unwrap(),

@@ -839,14 +839,14 @@ let
     # remain editable through pi's /scoped-models UI.
     #
     # Direct Anthropic API key decryption was retired (fd912a2), so keep
-    # only active provider wildcards in the cycle. The local wildcard selects
-    # Qwen4 on the workstation and Bonsai 2 on VM hosts using mac-work.
+    # only active provider wildcards in the cycle. The local entry selects
+    # whichever model is currently aliased as local-default on each host.
     services.piModels.enabledModels =
       lib.optionals enableLiteLLM [
         "pi/orchestrator"
         "litellm/*"
       ]
-      ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/*-local" ];
+      ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/local-default" ];
 
     services.piModels.defaultModel = lib.mkIf enableLiteLLM "pi/orchestrator";
 

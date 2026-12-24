@@ -1,8 +1,8 @@
-//! Non-streaming workstation inference. The network agent requires its
-//! forwarded Unix socket. The archive bridge accepts a strict request schema.
+//! Non-streaming workstation inference. Supports direct authenticated HTTP
+//! (`with_http`) and Unix sockets (`new`) for offline fixtures.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{env, fs, path::Path, time::Duration};
 
 #[derive(Default)]
 struct Breaker {
@@ -13,9 +13,21 @@ struct Breaker {
 #[derive(Clone)]
 pub struct Model {
     client: reqwest::Client,
+    base_url: String,
+    token: Option<String>,
     breaker: std::sync::Arc<std::sync::Mutex<Breaker>>,
     max_tokens: usize,
     no_thinking: bool,
+}
+
+pub fn read_token(env_var: &str) -> Result<Option<String>> {
+    let Some(path) = env::var_os(env_var) else {
+        return Ok(None);
+    };
+    let raw = fs::read_to_string(path)?;
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "{env_var} points to empty token file");
+    Ok(Some(trimmed.to_owned()))
 }
 
 pub async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
@@ -38,20 +50,52 @@ impl Model {
         }
         Ok(Self {
             client: builder.build()?,
+            base_url: "http://127.0.0.1:8080".into(),
+            token: None,
             breaker: Default::default(),
             max_tokens,
             no_thinking,
         })
     }
 
+    pub fn with_http(
+        base_url: impl Into<String>,
+        token: Option<String>,
+        max_tokens: usize,
+        no_thinking: bool,
+    ) -> Result<Self> {
+        let base_url = base_url.into().trim_end_matches('/').to_owned();
+        ensure!(
+            base_url.starts_with("http://") || base_url.starts_with("https://"),
+            "model URL must start with http:// or https://"
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(65))
+            .build()?;
+        Ok(Self {
+            client,
+            base_url,
+            token,
+            breaker: Default::default(),
+            max_tokens,
+            no_thinking,
+        })
+    }
+
+    fn auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) => req.bearer_auth(token),
+            None => req,
+        }
+    }
+
     pub async fn ready(&self) -> bool {
-        let Ok(res) = self
-            .client
-            .get("http://127.0.0.1:8080/health")
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-        else {
+        let req = self
+            .auth(self.client.get(format!("{}/health", self.base_url)))
+            .timeout(Duration::from_secs(2));
+        let Ok(res) = req.send().await else {
             return false;
         };
         res.status() == 200
@@ -94,16 +138,16 @@ impl Model {
     }
 
     async fn complete(&self, messages: &[Value], tools: &[Value]) -> Result<Value> {
-        let mut payload = json!({"model":"qwen4-35b-a3b-local","temperature":if self.no_thinking {0.0} else {0.1},"max_tokens":self.max_tokens,"stream":false,"messages":messages});
+        let mut payload = json!({"model":"local-default","temperature":if self.no_thinking {0.0} else {0.1},"max_tokens":self.max_tokens,"stream":false,"messages":messages});
         if self.no_thinking {
             payload["chat_template_kwargs"] = json!({"enable_thinking":false});
         }
         if !tools.is_empty() {
             payload["tools"] = json!(tools);
         }
+        let endpoint = format!("{}/v1/chat/completions", self.base_url);
         let send = || {
-            self.client
-                .post("http://127.0.0.1:8080/v1/chat/completions")
+            self.auth(self.client.post(&endpoint))
                 .json(&payload)
                 .send()
         };

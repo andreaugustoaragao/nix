@@ -8,7 +8,7 @@ const SAMPLE_MODELS_JSON = JSON.stringify({
       api: "openai-completions",
       apiKey: "local",
       baseUrl: "http://mac-work.local:8080/v1/",
-      models: [{ id: "qwen4-35b-a3b-local" }],
+      models: [{ id: "local-default" }],
     },
   },
 });
@@ -19,7 +19,7 @@ test("parseLocalLlmConfig extracts llama-cpp baseUrl, serverRoot, apiKey, and mo
     baseUrl: "http://mac-work.local:8080/v1",
     serverRoot: "http://mac-work.local:8080",
     apiKey: "local",
-    model: "qwen4-35b-a3b-local",
+    model: "local-default",
   });
   assert.equal(parseLocalLlmConfig("{}"), null);
   assert.equal(parseLocalLlmConfig("not json"), null);
@@ -87,7 +87,7 @@ test("createLocalLlmClient sends tool-free chat completion with thinking disable
   );
   assert.equal(res.title, "fix-herdr-tab-naming");
   assert.equal(res.reason, "ok");
-  assert.equal(completionBody.model, "qwen4-35b-a3b-local");
+  assert.equal(completionBody.model, "local-default");
   assert.equal(completionBody.tools, undefined);
   assert.equal(completionBody.chat_template_kwargs.enable_thinking, false);
   assert.equal(completionBody.temperature, 0);

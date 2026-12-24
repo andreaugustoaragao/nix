@@ -3,7 +3,7 @@ use crate::{archive::Hit, catalog, matrix};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::Value;
-use std::{env, time::Duration};
+use std::time::Duration;
 
 pub(super) fn image(db: &Connection, hash: &str) -> Result<Hit> {
     ensure!(hash.len() == 64 && hex::decode(hash).is_ok());
@@ -63,21 +63,17 @@ pub fn resolve(db: &Connection, id: &str) -> Result<Hit> {
 
 pub async fn inspect(db: &Connection, hit: &Hit, focus: &str) -> Result<String> {
     ensure!(focus.len() <= 512);
-    let socket = env::var_os("PUA_MODEL_SOCKET").context("inference socket")?;
+    let (client, base, token) = crate::agent::inference_client(Duration::from_secs(68))?;
     let (_, bytes) = matrix::original(db, &hit.original[..16]).await?;
     ensure!(crate::archive::digest(&bytes) == hit.original);
-    let response = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .unix_socket(std::path::PathBuf::from(socket))
-        .timeout(Duration::from_secs(68))
-        .build()?
-        .post("http://localhost/v1/vision")
+    let mut req = client
+        .post(format!("{base}/v1/vision"))
         .query(&[("focus", focus)])
-        .body(bytes)
-        .send()
-        .await?
-        .error_for_status()?;
+        .body(bytes);
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let response = req.send().await?.error_for_status()?;
     let reply: Value =
         serde_json::from_slice(&agent_runtime::model::bounded(response, 256 << 10).await?)?;
     if let Ok(layout) = serde_json::from_value::<Vec<u8>>(reply["signature"].clone())
@@ -119,17 +115,12 @@ async fn layout(db: &Connection, hit: &Hit) -> Result<Vec<u8>> {
     }
     let (_, bytes) = matrix::original(db, &hit.original[..16]).await?;
     ensure!(crate::archive::digest(&bytes) == hit.original);
-    let r = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .unix_socket(env::var("PUA_MODEL_SOCKET")?)
-        .timeout(Duration::from_secs(10))
-        .build()?
-        .post("http://localhost/v1/features")
-        .body(bytes)
-        .send()
-        .await?
-        .error_for_status()?;
+    let (client, base, token) = crate::agent::inference_client(Duration::from_secs(10))?;
+    let mut req = client.post(format!("{base}/v1/features")).body(bytes);
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let r = req.send().await?.error_for_status()?;
     let data: Value = serde_json::from_slice(&agent_runtime::model::bounded(r, 4096).await?)?;
     let vector: Vec<u8> = serde_json::from_value(data["signature"].clone())?;
     ensure!(vector.len() == 192);

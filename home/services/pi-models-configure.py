@@ -9,9 +9,10 @@ from pathlib import Path
 import sys
 import tempfile
 
-LOCAL_SCOPE = "llama-cpp/*-local"
+LOCAL_SCOPE = "llama-cpp/local-default"
 LEGACY_LOCAL_SCOPE_TOKENS = {
     LOCAL_SCOPE,
+    "llama-cpp/*-local",
     "llama-cpp/qwen3.6-35b-a3b-*",
     "llama-cpp/qwen3.6-35b-a3b-q8-local",
 }
@@ -76,8 +77,8 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
         local_scope = classify_pre_receipt_local_scope(providers, settings, known.get("llama-cpp", []))
         uncertain_thinking = list(settings.get("modelThinkingLevels", {}))
     else:
-        local_scope = ("unestablished" if LOCAL_SCOPE in previous.get("unestablishedScopes", []) else
-                       "proven_managed" if LOCAL_SCOPE in previous.get("managedScopes", []) else "absent")
+        local_scope = ("unestablished" if any(t in previous.get("unestablishedScopes", []) for t in LEGACY_LOCAL_SCOPE_TOKENS) else
+                       "proven_managed" if any(t in previous.get("managedScopes", []) for t in LEGACY_LOCAL_SCOPE_TOKENS) else "absent")
         uncertain_thinking = list(previous.get("unestablishedThinkingKeys", []))
     decisions, notices = {}, []
     for name in ("litellm", "llama-cpp"):
@@ -114,7 +115,7 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
             if name == "llama-cpp" and local_scope == "proven_managed":
                 settings["enabledModels"] = [x for x in enabled if not (isinstance(x, str) and x in LEGACY_LOCAL_SCOPE_TOKENS)]
             elif name == "llama-cpp" and local_scope == "unestablished":
-                notices.append("piModels: preserving unestablished scope 'llama-cpp/*-local' in settings.json")
+                notices.append(f"piModels: preserving unestablished scope '{LOCAL_SCOPE}' in settings.json")
             elif name == "litellm" and (receipt is None or "litellm/*" in previous.get("managedScopes", [])):
                 settings["enabledModels"] = [x for x in enabled if x != "litellm/*"]
         thinking = settings.get("modelThinkingLevels")
@@ -158,12 +159,21 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
     elif local_scope == "unestablished" and has_local_scope_string(settings.get("enabledModels")):
         uncertain_scopes.append(LOCAL_SCOPE)
         if receipt is None:
-            notices.append("piModels: recording unestablished scope 'llama-cpp/*-local' in managed-state.json")
+            notices.append(f"piModels: recording unestablished scope '{LOCAL_SCOPE}' in managed-state.json")
     elif LOCAL_SCOPE in desired["enabledModels"] and local_scope == "proven_managed":
         managed_scopes.append(LOCAL_SCOPE)
     next_default = desired["defaultModel"]
     if next_default is not None:
         settings["defaultProvider"], settings["defaultModel"] = next_default.split("/", 1)
+    thinking = settings.get("modelThinkingLevels")
+    if isinstance(thinking, dict):
+        for key, value in previous.get("modelThinkingLevels", {}).items():
+            provider = key.split("/", 1)[0]
+            if (provider in desired["providers"] and key not in desired["modelThinkingLevels"]
+                    and key not in uncertain_thinking and thinking.get(key) == value):
+                del thinking[key]
+        if not thinking:
+            settings.pop("modelThinkingLevels", None)
     next_thinking = {}
     for key, value in desired["modelThinkingLevels"].items():
         if key not in uncertain_thinking:

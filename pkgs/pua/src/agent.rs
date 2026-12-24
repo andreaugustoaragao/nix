@@ -211,13 +211,39 @@ pub(crate) fn compose(text: &str, hits: &[Hit], _deep: bool) -> String {
     reply
 }
 
+pub(crate) fn inference_client(
+    timeout: Duration,
+) -> Result<(reqwest::Client, String, Option<String>)> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+    if let Ok(url) = env::var("PUA_MODEL_URL") {
+        let base = url.trim_end_matches('/').to_owned();
+        ensure!(
+            base.starts_with("http://") || base.starts_with("https://"),
+            "invalid inference URL"
+        );
+        let token = agent_runtime::model::read_token("PUA_MODEL_TOKEN_FILE")?;
+        return Ok((builder.build()?, base, token));
+    }
+    let socket = env::var_os("PUA_MODEL_SOCKET").ok_or_else(|| anyhow::anyhow!("inference socket"))?;
+    builder = builder.unix_socket(std::path::PathBuf::from(socket));
+    Ok((builder.build()?, "http://localhost".into(), None))
+}
+
 pub fn model() -> Result<agent_runtime::model::Model> {
     static LOCAL: std::sync::OnceLock<agent_runtime::model::Model> = std::sync::OnceLock::new();
     if let Some(m) = LOCAL.get() {
         return Ok(m.clone());
     }
-    let path = env::var_os("PUA_MODEL_SOCKET").map(std::path::PathBuf::from);
-    let m = agent_runtime::model::Model::new(path.as_deref(), 1024, false)?;
+    let m = if let Ok(url) = env::var("PUA_MODEL_URL") {
+        let token = agent_runtime::model::read_token("PUA_MODEL_TOKEN_FILE")?;
+        agent_runtime::model::Model::with_http(url, token, 1024, false)?
+    } else {
+        let path = env::var_os("PUA_MODEL_SOCKET").map(std::path::PathBuf::from);
+        agent_runtime::model::Model::new(path.as_deref(), 1024, false)?
+    };
     Ok(LOCAL.get_or_init(|| m).clone())
 }
 

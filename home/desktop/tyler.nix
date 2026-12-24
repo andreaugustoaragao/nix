@@ -380,7 +380,7 @@ in
           local = {
             kind = "openai_compat";
             base_url = "http://127.0.0.1:8080/v1";
-            model = "qwen4-35b-a3b-local";
+            model = "local-default";
             vision = true;
             max_tokens = 32768;
             context_window = 262144;

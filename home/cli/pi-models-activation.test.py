@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / 'home/services/pi-models-configure.py'
-LOCAL = 'llama-cpp/*-local'
+LOCAL = 'llama-cpp/local-default'
 CLOUD = 'litellm/gemini-4-neon'
 QWEN = 'llama-cpp/qwen3.6-35b-a3b-*'
 COST = dict(input=0, output=0, cacheRead=0, cacheWrite=0)
@@ -245,6 +245,51 @@ class Reconciliation(unittest.TestCase):
                 self.assertIn('recording unestablished scope', stderr)
             else:
                 self.assertEqual(stderr, '')
+
+    def test_12_migrates_legacy_wildcard_scope_and_thinking_key(self):
+        self.f.seed(
+            {'litellm': CLOUD_PROVIDER, 'llama-cpp': LOCAL_PROVIDER},
+            {
+                'enabledModels': ['pi/orchestrator', 'llama-cpp/*-local', 'litellm/*'],
+                'modelThinkingLevels': {
+                    CLOUD: 'medium',
+                    'llama-cpp/qwen4-35b-a3b-local': 'low',
+                    'llama-cpp/user-custom': 'high',
+                },
+            },
+        )
+        self.f.receipt.write_text(json.dumps({
+            'version': 1,
+            'providers': {
+                'litellm': digest(CLOUD_PROVIDER),
+                'llama-cpp': digest(LOCAL_PROVIDER),
+            },
+            'defaultModel': CLOUD,
+            'managedScopes': ['litellm/*', 'llama-cpp/*-local'],
+            'unestablishedScopes': [],
+            'unestablishedThinkingKeys': [],
+            'modelThinkingLevels': {
+                CLOUD: 'medium',
+                'llama-cpp/qwen4-35b-a3b-local': 'low',
+            },
+        }))
+        config = desired(local=True, cloud=True)
+        config['modelThinkingLevels']['llama-cpp/local-default'] = 'low'
+        models, settings, receipt, stderr = self.f.run(config)
+        self.assertEqual(models, {'providers': config['providers']})
+        self.assertEqual(settings['enabledModels'], ['pi/orchestrator', LOCAL, 'litellm/*'])
+        self.assertEqual(settings['modelThinkingLevels'], {
+            CLOUD: 'medium',
+            'llama-cpp/user-custom': 'high',
+            'llama-cpp/local-default': 'low',
+        })
+        self.assertIn(LOCAL, receipt['managedScopes'])
+        self.assertEqual(receipt['unestablishedScopes'], [])
+        self.assertEqual(receipt['modelThinkingLevels'], {
+            CLOUD: 'medium',
+            'llama-cpp/local-default': 'low',
+        })
+        self.assertEqual(stderr, '')
 
 
 if __name__ == '__main__':

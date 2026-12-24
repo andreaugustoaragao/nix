@@ -8,7 +8,7 @@ const SAMPLE_MODELS_JSON = JSON.stringify({
       api: "openai-completions",
       apiKey: "local",
       baseUrl: "http://mac-work.local:8080/v1",
-      models: [{ id: "qwen4-35b-a3b-local" }],
+      models: [{ id: "local-default" }],
     },
   },
 });

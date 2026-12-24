@@ -31,7 +31,7 @@ func reasoningChecks(ctx context.Context, c *http.Client, effort string, problem
 	correct, tokens, thinking := 0, 0, 0
 	var wall time.Duration
 	for _, q := range problems {
-		body := map[string]any{"model": "qwen4-35b-a3b-local", "temperature": 0, "seed": 42, "max_tokens": 2048, "cache_prompt": false,
+		body := map[string]any{"model": "local-default", "temperature": 0, "seed": 42, "max_tokens": 2048, "cache_prompt": false,
 			"chat_template_kwargs": map[string]any{"enable_thinking": true, "reasoning_effort": effort},
 			"messages":             []any{map[string]string{"role": "user", "content": q.prompt + " Return only the exact final answer without explanation or Markdown."}}}
 		var r struct {

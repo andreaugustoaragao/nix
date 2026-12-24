@@ -43,7 +43,7 @@ export type MatchTier =
 export type EditMode = "hashline" | "replace";
 
 export const DEFAULT_HASHLINE_MODELS_PATTERN =
-	/hydrogen|helium|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local/i;
+	/hydrogen|helium|flash|qwen|bonsai|glm|deepseek|grok|minimax|devstral|-local|local-default/i;
 
 export function resolveEditMode(modelId: string | undefined, env: Record<string, string | undefined> = process.env): EditMode {
 	const raw = env.PI_EDIT_MODE?.trim().toLowerCase();
