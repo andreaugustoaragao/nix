@@ -258,7 +258,6 @@ in
       ]
       # workstation, mac-work, and dev VMs.
       ++ [
-        (pkgs.callPackage ../../pkgs/yt-summarize { })
         # Health-check the local Strata / llama.cpp server (or mac-work LaunchAgent),
         # then explicitly select this host's local model with basic coding
         # tools enabled (overriding pi-task's --no-tools default while keeping
@@ -279,11 +278,7 @@ in
     # don't need it. The models.json contribution is unconditional
     # (every host with this module gets a llama-cpp entry pointing
     # either at 127.0.0.1 or mac-work.local).
-    file = {
-      ".agents/skills/yt-summarize/SKILL.md".source = ../../pkgs/yt-summarize/SKILL.md;
-      ".cursor/skills/yt-summarize/SKILL.md".source = ../../pkgs/yt-summarize/SKILL.md;
-    }
-    // lib.optionalAttrs isWorkstation {
+    file = lib.optionalAttrs isWorkstation {
       ".local/share/llm/models/.keep".text = "";
     };
   };

@@ -47,6 +47,7 @@ in
     ./development.nix
     ./rust.nix
     ./agents.nix
+    ./yt-summarize.nix
     ./docker.nix
     ./fzf.nix
     # Cross-platform programs.ssh — defines the github-personal /

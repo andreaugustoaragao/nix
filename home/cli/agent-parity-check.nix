@@ -29,6 +29,7 @@ let
     "terminal-host"
     "tyler-browser"
     "vault-companion"
+    "yt-summarize"
   ];
   # Realize the skill-metadata check against the home matching this build platform
   # so `checks.<system>.agent-desktop-parity` runs locally without a cross-arch builder
