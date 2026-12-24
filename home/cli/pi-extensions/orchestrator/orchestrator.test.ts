@@ -1368,6 +1368,46 @@ test("verification entry renderer formats collapsed line and expanded checklist 
 	assert.doesNotMatch(renderedExpanded, /click or /);
 });
 
+test("verification UI distinguishes stale checks from failures and sorts failed checks first", () => {
+	const theme = {
+		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	} as never;
+
+	// Stale-only checks render amber "Verification stale (re-run after edit)" with ↻ glyph.
+	const staleOnly = {
+		status: "missing" as const,
+		reason: "go test ./... (stale)",
+		checks: [
+			{ kind: "bash" as const, label: "go test ./...", target: "go test ./...", status: "missing" as const, stale: true },
+		],
+		extensionCheck: false,
+	};
+	const collapsedStale = formatCollapsedVerification(staleOnly, theme, "ctrl+o");
+	assert.match(collapsedStale, /Verification stale \(re-run after edit\)/);
+	assert.doesNotMatch(collapsedStale, /Verification failed/);
+	const expandedStale = buildVerificationLines(staleOnly, 80, theme).join("\n");
+	assert.match(expandedStale, /↻ go test \.\/\.\.\./);
+	assert.match(expandedStale, /stale \(re-run after edit\)/);
+
+	// Mixed stale + failed renders "Verification failed" and lists the failed check first.
+	const mixed = {
+		status: "failed" as const,
+		reason: "go test ./... (stale), fast (failed)",
+		checks: [
+			{ kind: "bash" as const, label: "go test ./...", target: "go test ./...", status: "missing" as const, stale: true },
+			{ kind: "bash" as const, label: "nix build .#fast", target: "nix build .#fast", status: "failed" as const },
+		],
+		extensionCheck: false,
+	};
+	const collapsedMixed = formatCollapsedVerification(mixed, theme, "ctrl+o");
+	assert.match(collapsedMixed, /Verification failed/);
+	assert.ok(
+		collapsedMixed.indexOf("nix build .#fast") < collapsedMixed.indexOf("go test ./..."),
+		`expected failed check before stale check in: ${collapsedMixed}`,
+	);
+});
+
 test("readable gaps, monotonic sameCommand matching, and non-invalidating inspection commands", () => {
 	const cwd = "/repo";
 	const e = new Evidence(cwd);

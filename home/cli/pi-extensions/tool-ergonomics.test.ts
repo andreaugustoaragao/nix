@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,6 +14,7 @@ const {
 	formatEditDiffSnippet,
 	formatEditMismatchContext,
 	handleToolResult,
+	maybeAutoFormatNix,
 	realignEditIndentation,
 	resolveConfig,
 	splitBashStatusSuffix,
@@ -564,4 +565,55 @@ test("formatEditMismatchContext handles long blocks and fuzzy duplicate occurren
 	assert.ok(tokCtx);
 	assert.match(tokCtx, /First mismatch at line 2:/);
 	assert.match(tokCtx, /PI_HUD_FONT_DIR/);
+});
+
+test("maybeAutoFormatNix formats .nix files on write/edit, skips non-.nix, and respects PI_AUTO_NIXFMT=0", () => {
+	assert.equal(resolveConfig({}).autoFormatNix, true);
+	assert.equal(resolveConfig({ PI_AUTO_NIXFMT: "0" }).autoFormatNix, false);
+
+	const dir = mkdtempSync(join(tmpdir(), "pi-tool-ergo-nixfmt-"));
+	const binDir = join(dir, "bin");
+	mkdirSync(binDir);
+	const fakeNixfmt = join(binDir, "nixfmt");
+	writeFileSync(
+		fakeNixfmt,
+		'#!/bin/sh\nfor f in "$@"; do\n  sed -i \'s/a=1/a = 1/g\' "$f"\ndone\n',
+	);
+	chmodSync(fakeNixfmt, 0o755);
+
+	const origPath = process.env.PATH;
+	process.env.PATH = `${binDir}:${origPath ?? ""}`;
+	try {
+		const nixFile = join(dir, "sample.nix");
+		const txtFile = join(dir, "sample.txt");
+		writeFileSync(nixFile, "{ a=1; }\n");
+		writeFileSync(txtFile, "{ a=1; }\n");
+
+		// Disabled flag and non-.nix files are no-ops.
+		assert.equal(maybeAutoFormatNix("sample.nix", dir, false), false);
+		assert.equal(maybeAutoFormatNix("sample.txt", dir, true), false);
+		assert.equal(readFileSync(nixFile, "utf8"), "{ a=1; }\n");
+
+		// Successful write triggers auto-format and appends note.
+		const cfg = resolveConfig({});
+		const writeEvent = {
+			type: "tool_result",
+			toolCallId: "w1",
+			toolName: "write",
+			input: { path: "sample.nix", content: "{ a=1; }\n" },
+			content: [{ type: "text", text: "Successfully wrote to sample.nix" }],
+			details: undefined,
+			isError: false,
+		} as unknown as ToolResultEvent;
+		const res = handleToolResult(writeEvent, cfg, dir);
+		assert.ok(res?.content?.[0] && res.content[0].type === "text");
+		assert.match(res.content[0].text, /\[auto-formatted with nixfmt\]/);
+		assert.equal(readFileSync(nixFile, "utf8"), "{ a = 1; }\n");
+
+		// Already-formatted file returns false (no spurious note).
+		assert.equal(maybeAutoFormatNix("sample.nix", dir, true), false);
+	} finally {
+		process.env.PATH = origPath;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
