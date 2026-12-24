@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -198,6 +199,10 @@ func postJSON(ctx context.Context, c *http.Client, endpoint string, payload any)
 }
 
 func newHandler(token, chatBase, embedBase string) http.Handler {
+	return newHandlerWithThermal(token, chatBase, embedBase, nil)
+}
+
+func newHandlerWithThermal(token, chatBase, embedBase string, thermal *thermalGuard) http.Handler {
 	chatBase = strings.TrimRight(chatBase, "/")
 	embedBase = strings.TrimRight(embedBase, "/")
 	expected := []byte("Bearer " + token)
@@ -230,6 +235,55 @@ func newHandler(token, chatBase, embedBase string) http.Handler {
 			<-slots
 			return nil, false
 		}
+	}
+
+	tryAcquireGPU := func() (func(), bool) {
+		select {
+		case slots <- struct{}{}:
+		default:
+			return nil, false
+		}
+		select {
+		case active <- struct{}{}:
+			return func() { <-active; <-slots }, true
+		default:
+			<-slots
+			return nil, false
+		}
+	}
+
+	chatIdle := func(ctx context.Context) bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, chatBase+"/slots", nil)
+		if err != nil {
+			return false
+		}
+		res, err := healthClient.Do(req)
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		if res.StatusCode == http.StatusNotFound {
+			return true
+		}
+		if res.StatusCode != http.StatusOK {
+			return false
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		if err != nil {
+			return false
+		}
+		var state []struct {
+			IsProcessing bool `json:"is_processing"`
+		}
+		if json.Unmarshal(data, &state) != nil {
+			return true
+		}
+		for _, s := range state {
+			if s.IsProcessing {
+				return false
+			}
+		}
+		return true
 	}
 
 	mux := http.NewServeMux()
@@ -275,6 +329,24 @@ func newHandler(token, chatBase, embedBase string) http.Handler {
 		}
 		defer release()
 		status, data, err := postJSON(r.Context(), chatClient, chatBase+"/v1/chat/completions", p)
+		if err == nil && status == http.StatusInternalServerError && bytes.Contains(data, []byte("peg-native")) {
+			_, _ = os.Stderr.WriteString("inference-gateway: retrying chat completion after peg-native parse error\n")
+			retry := p
+			if retry.Temperature < 0.35 {
+				retry.Temperature = 0.35
+			} else {
+				retry.Temperature = 0.5
+			}
+			status, data, err = postJSON(r.Context(), chatClient, chatBase+"/v1/chat/completions", retry)
+			if err == nil && status == http.StatusInternalServerError && bytes.Contains(data, []byte("peg-native")) &&
+				len(p.Tools) > 0 && p.Messages[len(p.Messages)-1].Role == "tool" {
+				_, _ = os.Stderr.WriteString("inference-gateway: falling back to tool-free chat synthesis after repeated peg-native error\n")
+				synth := p
+				synth.Tools = nil
+				synth.Temperature = 0.2
+				status, data, err = postJSON(r.Context(), chatClient, chatBase+"/v1/chat/completions", synth)
+			}
+		}
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -359,6 +431,81 @@ func newHandler(token, chatBase, embedBase string) http.Handler {
 		_, _ = w.Write(data)
 	})
 
+	mux.HandleFunc("POST /v1/photo-index", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 18<<20))
+		if err != nil || len(raw) == 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if thermal != nil {
+			if ok, tempC, peakC, retryAfter := thermal.allow(); !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				w.Header().Set("X-Inference-Backoff", "thermal")
+				if tempC > 0 {
+					w.Header().Set("X-Gpu-Temp-C", strconv.Itoa(tempC))
+				}
+				if peakC > 0 {
+					w.Header().Set("X-Gpu-Peak-Temp-C", strconv.Itoa(peakC))
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+		}
+		img, err := previewEdgeSize(raw, indexEdge)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		release, ok := tryAcquireGPU()
+		if !ok {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if !chatIdle(r.Context()) {
+			release()
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		status, data, err := postJSON(r.Context(), chatClient, chatBase+"/v1/chat/completions", photoIndexPayload(img))
+		release()
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		var reply struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(data, &reply) != nil || len(reply.Choices) == 0 {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		cap, err := parsePhotoCaption(reply.Choices[0].Message.Content)
+		if err != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		if eStatus, eData, eErr := postJSON(r.Context(), embedClient, embedBase+"/v1/embeddings", map[string]string{"input": cap.SearchText}); eErr == nil && eStatus == http.StatusOK {
+			var eReply struct {
+				Data []struct {
+					Embedding []float32 `json:"embedding"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(eData, &eReply) == nil && len(eReply.Data) > 0 && len(eReply.Data[0].Embedding) == 1024 {
+				cap.Embedding = eReply.Data[0].Embedding
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cap)
+	})
+
 	mux.HandleFunc("POST /v1/voice", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, audioLimit))
 		if err != nil {
@@ -414,12 +561,16 @@ func serve() error {
 	if embedBase == "" {
 		embedBase = defaultEmbedBase
 	}
+	thermal := newThermalGuardFromEnv()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	thermal.startPoller(ctx, 250*time.Millisecond)
 	srv := http.Server{
 		Addr:              addr,
-		Handler:           newHandler(token, chatBase, embedBase),
+		Handler:           newHandlerWithThermal(token, chatBase, embedBase, thermal),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      75 * time.Second,
+		WriteTimeout:      90 * time.Second,
 		MaxHeaderBytes:    4096,
 	}
 	return srv.ListenAndServe()

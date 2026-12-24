@@ -96,6 +96,70 @@ in
       isSystemUser = true;
       group = "pua";
     };
+    systemd.timers.pua-photo-captions = {
+      description = "Resume backup-only structured VLM photo caption indexing";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "4min";
+        OnUnitInactiveSec = "45s";
+        AccuracySec = "15s";
+      };
+    };
+    systemd.services.pua-photo-captions = {
+      description = "Index structured VLM captions for verified backup photos via workstation gateway";
+      restartIfChanged = false;
+      wants = [ "network-online.target" ];
+      after = [
+        "pua.service"
+        "network-online.target"
+      ];
+      unitConfig.ConditionPathExists = [
+        approval
+        "/var/lib/pua/files.db"
+        "/var/lib/pua/files.key"
+      ];
+      environment = {
+        PUA_STATE = "/var/lib/pua";
+        PUA_ARCHIVE_SSH = "${pkgs.openssh}/bin/ssh";
+        PUA_MODEL_URL = "http://192.168.10.75:8088";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe cfg.package} index-photo-captions 50";
+        User = "pua";
+        Group = "pua";
+        Environment = [
+          "PUA_KEY_FILE=%d/key"
+          "PUA_MODEL_TOKEN_FILE=%d/inference_token"
+        ];
+        LoadCredential = [
+          "key:${secret "pua_key"}"
+          "inference_token:${secret "inference_token"}"
+        ];
+        Nice = 15;
+        IOSchedulingClass = "idle";
+        MemoryMax = "768M";
+        TasksMax = 32;
+        TimeoutStartSec = "15min";
+        LimitCORE = 0;
+        UMask = "0077";
+        NoNewPrivileges = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ReadWritePaths = [ "/var/lib/pua" ];
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+        ];
+        IPAddressDeny = "any";
+        IPAddressAllow = [
+          "192.168.40.3"
+          "192.168.10.75"
+        ];
+      };
+    };
     systemd.timers.pua-photos = {
       description = "Resume backup-only visual indexing";
       wantedBy = [ "timers.target" ];

@@ -149,6 +149,8 @@ pub fn local_command(db: &Connection, j: &Job) -> Result<Option<String>> {
             if crate::catalog::available(db) && crate::photos::current(db)? {
                 let (total, pending, deferred) = crate::photos::counts(db)?;
                 lines.push(format!("- Visual search covers {} of {total} eligible backup photos. {deferred} awaiting retry.",total-pending));
+                let (cap_total, captioned, cap_deferred) = crate::photos::caption_counts(db)?;
+                lines.push(format!("- Detailed visual captions cover {captioned} of {cap_total} eligible backup photos. {cap_deferred} awaiting retry."));
             }
             lines.join("\n")
         }

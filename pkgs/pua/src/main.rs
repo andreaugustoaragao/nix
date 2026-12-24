@@ -143,6 +143,89 @@ fn run() -> Result<()> {
                 .build()?
                 .block_on(photos::check(&db))?;
         }
+        Some("caption-stats") => {
+            println!("{}", serde_json::to_string_pretty(&photos::caption_stats(&db)?)?);
+        }
+        Some("index-photo-captions") => {
+            ensure!(catalog::attach(&db, &dir)?);
+            let n = env::args().nth(2).unwrap_or_else(|| "50".into()).parse()?;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let (indexed, busy) = rt.block_on(photos::index_captions(&db, n))?;
+            let (eligible, captioned, deferred) = photos::caption_counts(&db)?;
+            let remaining = (eligible - captioned).max(0);
+            println!(
+                "captioned_photos={indexed} eligible={eligible} captioned={captioned} remaining={remaining} deferred={deferred} busy={busy}"
+            );
+        }
+        Some("probe-photo-query") => {
+            let question = env::args().nth(2).unwrap_or_default();
+            ensure!(!question.trim().is_empty());
+            let probe_db = archive::open(std::path::Path::new(":memory:"), &key)?;
+            let live_path = dir.join("archive.db");
+            let escaped = live_path.display().to_string().replace('\'', "''");
+            probe_db.execute_batch(&format!(
+                "ATTACH '{escaped}' AS live_ro KEY \"x'{key}'\";"
+            ))?;
+            probe_db.execute_batch(
+                "INSERT INTO photo_generation SELECT * FROM live_ro.photo_generation;
+                 INSERT INTO photo_vectors SELECT * FROM live_ro.photo_vectors;
+                 INSERT INTO photo_captions SELECT * FROM live_ro.photo_captions;
+                 INSERT INTO photo_captions_fts SELECT hash,setting,actions,objects,visible_text,caption FROM live_ro.photo_captions_fts;
+                 DETACH live_ro;",
+            )?;
+            let (eligible, captioned, _) = photos::caption_counts(&probe_db)?;
+            ensure!(catalog::attach(&probe_db, &dir)?);
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let job = agent::Job {
+                id: format!("probe:{}", agent::now()),
+                thread: "probe".into(),
+                question: question.clone(),
+                asked: agent::now(),
+                device: "probe".into(),
+                answer: None,
+            };
+            probe_db.execute(
+                "INSERT INTO jobs(id,thread,asked,question,device) VALUES(?,?,?,?,?)",
+                rusqlite::params![job.id, job.thread, job.asked, job.question, job.device],
+            )?;
+            let start = std::time::Instant::now();
+            let reply = rt.block_on(research::research(
+                &probe_db,
+                &job,
+                vec![serde_json::json!({"role":"user","content":question})],
+                &[],
+                false,
+            ))?;
+            let elapsed_ms = start.elapsed().as_millis();
+            let media_count: i64 = probe_db.query_row(
+                "SELECT count(*) FROM media WHERE job=?",
+                [&job.id],
+                |r| r.get(0),
+            )?;
+            let tool_steps: i64 = probe_db
+                .query_row("SELECT count(*) FROM progress WHERE job=?", [&job.id], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(0);
+            let preview = reply
+                .unwrap_or_default()
+                .chars()
+                .take(600)
+                .collect::<String>();
+            let out = serde_json::json!({
+                "elapsed_ms": elapsed_ms,
+                "eligible_photos": eligible,
+                "captioned_photos": captioned,
+                "tool_steps_saved": tool_steps,
+                "attached_photos": media_count,
+                "answer_preview": preview,
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
         Some("index-photos") => {
             ensure!(catalog::attach(&db, &dir)?);
             let n = env::args().nth(2).unwrap_or_else(|| "24".into()).parse()?;

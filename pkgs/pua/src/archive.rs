@@ -23,6 +23,10 @@ pub fn open(path: &Path, key: &str) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS photo_generation(stamp TEXT NOT NULL,model TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS photo_vectors(hash TEXT PRIMARY KEY,years TEXT NOT NULL,vector BLOB,attempts INTEGER DEFAULT 0,retry INTEGER DEFAULT 0);
  CREATE INDEX IF NOT EXISTS waiting_photos ON photo_vectors(retry,hash) WHERE vector IS NULL;
+ CREATE TABLE IF NOT EXISTS photo_captions(hash TEXT PRIMARY KEY,model TEXT NOT NULL,people_count INTEGER NOT NULL,indoor_outdoor TEXT NOT NULL,setting TEXT NOT NULL,actions TEXT NOT NULL,objects TEXT NOT NULL,visible_text TEXT NOT NULL,caption TEXT NOT NULL,search_text TEXT NOT NULL,embedding BLOB,indexed_at INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS photo_captions_people ON photo_captions(people_count,indoor_outdoor);
+ CREATE VIRTUAL TABLE IF NOT EXISTS photo_captions_fts USING fts5(hash UNINDEXED,setting,actions,objects,visible_text,caption,tokenize='unicode61 remove_diacritics 2');
+ CREATE TABLE IF NOT EXISTS photo_caption_retry(hash TEXT PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0,retry INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS pictures(hash TEXT PRIMARY KEY,layout BLOB NOT NULL,caption TEXT,embedding BLOB);
  CREATE TABLE IF NOT EXISTS embeddings(obj INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,model TEXT,vector BLOB);
  CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body,content='objects',content_rowid='id',tokenize='unicode61 remove_diacritics 2');

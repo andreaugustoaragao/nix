@@ -216,12 +216,17 @@ pub async fn search(db: &Connection, mut args: Value) -> Result<(Vec<Hit>, Value
     let Some((mode, arg)) = mode else {
         return catalog::find(db, q);
     };
-    ensure!(q.query.len() <= 400 && q.path.is_empty() && q.format.is_empty() && q.kind.is_empty());
     let text = arg.as_str().unwrap_or("");
+    if matches!(mode, "visual" | "similar_to") {
+        // Legacy callers (and models following search_files schemas) often echo
+        // kind="image" or duplicate the visual phrase in query; accept those cleanly.
+        let allowed_kind = q.kind.is_empty() || q.kind.eq_ignore_ascii_case("image");
+        let allowed_query = q.query.is_empty() || q.query.trim().eq_ignore_ascii_case(text.trim());
+        ensure!(q.query.len() <= 400 && q.path.is_empty() && q.format.is_empty() && allowed_kind && allowed_query);
+        return crate::photos::search(db, mode, text, &year, q.offset).await;
+    }
+    ensure!(q.query.len() <= 400 && q.path.is_empty() && q.format.is_empty() && q.kind.is_empty());
     match mode {
-        "visual" | "similar_to" if q.query.is_empty() => {
-            crate::photos::search(db, mode, text, &year, q.offset).await
-        }
         "timeline" if q.query.is_empty() => timeline(db, text, q.offset),
         "copies_of" if q.query.is_empty() => copies(db, text, q.offset),
         "contact" if q.offset == 0 => {
@@ -355,6 +360,40 @@ mod tests {
                 .await
                 .is_err()
         );
+        // Regression test for photo-110245.jpg: search_files with visual + echoed query/kind must not fail.
+        let pool_hash = archive::digest("pool-img");
+        let data2 = format!(
+            "{}\n{}\n{}\n{{\"complete\":3}}\n",
+            row("2021/Travel.pdf"),
+            row("2022/Travel.pdf"),
+            json!({"Path":"photos/pool.jpg","Name":"pool.jpg","Body":"","Kind":"image","Format":"jpg","Method":"","Hash":pool_hash,"Size":200})
+        );
+        let dir2 = tempfile::tempdir()?;
+        std::fs::write(dir2.path().join("files.key"), &key)?;
+        db.execute_batch("DETACH catalog;")?;
+        catalog::build(dir2.path(), &key, data2.as_bytes())?;
+        ensure!(catalog::attach(&db, dir2.path())?);
+        crate::photos::save_caption(
+            &db,
+            &pool_hash,
+            crate::photos::CAPTION_MODEL,
+            0,
+            "outdoor",
+            "backyard swimming pool",
+            &[],
+            &["swimming pool".into()],
+            "",
+            "An outdoor swimming pool.",
+            "0 people. outdoor. backyard swimming pool.",
+            None,
+        )?;
+        let (hits, _) = search(
+            &db,
+            json!({"visual":"swimming pool","query":"swimming pool","kind":"image"}),
+        )
+        .await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].original, pool_hash);
         Ok(())
     }
 }

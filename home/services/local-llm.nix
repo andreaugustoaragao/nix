@@ -381,11 +381,16 @@ in
         "PATH=${
           lib.makeBinPath [
             pkgs.ffmpeg-headless
+            pkgs.imagemagick
             pkgs.whisper-cpp
           ]
         }"
         "INFERENCE_LISTEN=192.168.10.75:8088"
         "INFERENCE_TOKEN_FILE=/run/secrets/inference_token"
+        "INFERENCE_GPU_PCI=0000:03:00.0"
+        "INFERENCE_PHOTO_MAX_TEMP_C=88"
+        "INFERENCE_PHOTO_RESUME_TEMP_C=72"
+        "INFERENCE_PHOTO_COOLDOWN_SEC=30"
       ];
       ExecStart = "${pkgs.callPackage ../../pkgs/pua-inference { }}/bin/pua-inference serve";
       Restart = "on-failure";
