@@ -7,9 +7,9 @@
   useNoctalia ? false,
   hostName ? "",
   displays ? {
-    dp1 = "DP-5";
-    dp2 = "DP-3";
-    dp3 = "DP-4";
+    dp1 = "DP-4";
+    dp2 = "DP-5";
+    dp3 = "DP-3";
   },
   ...
 }:

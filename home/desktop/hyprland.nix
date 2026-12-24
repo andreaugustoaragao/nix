@@ -490,9 +490,9 @@ in
 
       # Monitor configuration (mirrors home/desktop/niri.nix output blocks).
       # On workstation via the TESmart DKS203-M24 KVM:
-      # - dp2 (DP-3): Dell S2725QC portrait on the left (transform=1 == niri "90")
-      # - dp1 (DP-5): 32M2V landscape in the center (transform=0)
-      # - dp3 (DP-4): Dell S2725QS portrait on the right (transform=3 == niri "270")
+      # - dp2 (DP-5): Dell S2725QC portrait on the left (transform=3 == niri "270")
+      # - dp1 (DP-4): 32M2V landscape in the center (transform=0)
+      # - dp3 (DP-3): Dell S2725QS portrait on the right (transform=3 == niri "270")
       # Logical sizes: dp2 1440×2560, dp1 3072×1728, dp3 1440×2560.
       # Wildcard preserves auto-detection for any other attached outputs.
       monitor =
@@ -502,7 +502,7 @@ in
             mode = "3840x2160@120";
             position = "0x0";
             scale = 1.5;
-            transform = 1;
+            transform = 3;
           }
           {
             output = displays.dp1;

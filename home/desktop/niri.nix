@@ -292,7 +292,7 @@ in
       output "${displays.dp2}" {
           mode "3840x2160@120.000"
           scale 1.5
-          transform "90"
+          transform "270"
           position x=0 y=0
       }
 
