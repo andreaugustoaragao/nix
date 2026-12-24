@@ -265,6 +265,105 @@ in sources
 	}
 }
 
+func TestBumpTernUpdatesVersionBuildIDAndHashes(t *testing.T) {
+	_, cloneDir := setupRemoteAndClone(t)
+	ternPath := filepath.Join(cloneDir, "pkgs", "tern.nix")
+	if err := os.MkdirAll(filepath.Dir(ternPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initialTern := `{ lib }:
+let
+  version = "1.0.2";
+  buildId = "20261220-000000-aaaaaaa";
+  sources = {
+    x86_64-linux = {
+      target = "linux-x86_64";
+      hash = "sha256-oldx64";
+    };
+    aarch64-linux = {
+      target = "linux-arm64";
+      hash = "sha256-oldarm";
+    };
+  };
+in
+{ inherit version buildId sources; }
+`
+	writeFile(t, ternPath, initialTern)
+	mustGit(t, cloneDir, "add", "pkgs/tern.nix")
+	mustGit(t, cloneDir, "commit", "-m", "add tern.nix")
+
+	hX64, sriX64 := expectedSRI(t, "tern-linux-x86_64")
+	hArm, sriArm := expectedSRI(t, "tern-linux-arm64")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/products/tern/latest/linux-x86_64":
+			_, _ = fmt.Fprintf(w, `{
+  "build": {
+    "id": "20261224-120000-bbbbbbb",
+    "version": "1.0.4",
+    "files": [
+      { "name": "Tern-1.0.4-linux-x86_64.tar.gz", "sha256": %q },
+      { "name": "Tern-1.0.4-linux-arm64.tar.gz", "sha256": %q }
+    ]
+  }
+}`, hX64, hArm)
+		case "/api/products/tern/versions/1.0.5/linux-x86_64":
+			_, _ = fmt.Fprintf(w, `{
+  "build": {
+    "id": "20261225-010203-ccccccc",
+    "version": "1.0.5",
+    "files": [
+      { "name": "Tern-1.0.5-linux-x86_64.tar.gz", "sha256": %q },
+      { "name": "Tern-1.0.5-linux-arm64.tar.gz", "sha256": %q }
+    ]
+  }
+}`, hX64, hArm)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	deps := bumpDeps{
+		httpClient:   srv.Client(),
+		ternBuildURL: srv.URL,
+	}
+	if err := runWithDeps([]string{"tern", "-repo", cloneDir}, deps, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("tern bump (latest) failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "tern: 1.0.2 -> 1.0.4 (20261224-120000-bbbbbbb)") {
+		t.Fatalf("unexpected stdout: %s", out.String())
+	}
+	updated, err := os.ReadFile(ternPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(updated)
+	for _, want := range []string{`version = "1.0.4";`, `buildId = "20261224-120000-bbbbbbb";`, sriX64, sriArm} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("updated tern.nix missing %q:\n%s", want, text)
+		}
+	}
+
+	// Explicit version bump with -no-sync
+	out.Reset()
+	if err := runWithDeps([]string{"tern", "-repo", cloneDir, "-no-sync", "1.0.5"}, deps, &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("tern bump (explicit version) failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "tern: 1.0.4 -> 1.0.5 (20261225-010203-ccccccc)") {
+		t.Fatalf("unexpected stdout for explicit version: %s", out.String())
+	}
+	updated, err = os.ReadFile(ternPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updated), `version = "1.0.5";`) || !strings.Contains(string(updated), `buildId = "20261225-010203-ccccccc";`) {
+		t.Fatalf("explicit version bump did not update tern.nix:\n%s", string(updated))
+	}
+}
+
 func TestBumpPiPreservesSiblingPinsAndUpdatesLockHash(t *testing.T) {
 	_, cloneDir := setupRemoteAndClone(t)
 	agentDir := filepath.Join(cloneDir, "pkgs", "agent-binaries")

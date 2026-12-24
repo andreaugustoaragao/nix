@@ -24,15 +24,17 @@ import (
 const (
 	defaultNPMRegistryURL = "https://registry.npmjs.org/@earendil-works/pi-coding-agent"
 	defaultGitHubAPIURL   = "https://api.github.com"
+	defaultTernBuildURL   = "https://build.stencil.so"
 	ompGitHubRepo         = "can1357/oh-my-pi"
 )
 
 var (
-	validInputNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-	validRefRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
-	validSemverRe    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?$`)
-	ompVersionLineRe = regexp.MustCompile(`(?m)^(\s*version\s*=\s*")([^"]+)(";)`)
-	fodGotHashRe     = regexp.MustCompile(`(?m)^\s*got:\s+(sha256-[A-Za-z0-9+/=]+)\s*$`)
+	validInputNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	validRefRe        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	validSemverRe     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9._-]+)?$`)
+	ompVersionLineRe  = regexp.MustCompile(`(?m)^(\s*version\s*=\s*")([^"]+)(";)`)
+	ternBuildIDLineRe = regexp.MustCompile(`(?m)^(\s*buildId\s*=\s*")([^"]+)(";)`)
+	fodGotHashRe      = regexp.MustCompile(`(?m)^\s*got:\s+(sha256-[A-Za-z0-9+/=]+)\s*$`)
 )
 
 type bumpOptions struct {
@@ -103,6 +105,7 @@ type bumpDeps struct {
 	httpClient      *http.Client
 	npmRegistryURL  string
 	githubAPIURL    string
+	ternBuildURL    string
 	hostSystem      string
 	updateFlake     func(repo string, inputs []string) error
 	npmLockOnly     func(dir string) error
@@ -154,6 +157,7 @@ func defaultDeps(stdout, stderr io.Writer) bumpDeps {
 		httpClient:     &http.Client{Timeout: 30 * time.Second},
 		npmRegistryURL: defaultNPMRegistryURL,
 		githubAPIURL:   defaultGitHubAPIURL,
+		ternBuildURL:   defaultTernBuildURL,
 		hostSystem:     detectLinuxSystem(),
 		updateFlake: func(repo string, inputs []string) error {
 			return runNixFlakeUpdate(repo, inputs, stdout, stderr)
@@ -798,7 +802,120 @@ func runReleaseSubcommand(kind string, args []string, deps bumpDeps, stdout, std
 	if kind == "pi" {
 		return runPiBump(opts, deps, stdout)
 	}
+	if kind == "tern" {
+		return runTernBump(opts, deps, stdout)
+	}
 	return runOmpBump(opts, deps, stdout)
+}
+
+type ternBuildFile struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+type ternBuildResponse struct {
+	Build struct {
+		ID      string          `json:"id"`
+		Version string          `json:"version"`
+		Files   []ternBuildFile `json:"files"`
+	} `json:"build"`
+}
+
+func updateTernNix(src, version, buildID string, hashes map[string]string) (string, string, error) {
+	updated, oldVer, err := replaceCapture(src, ompVersionLineRe, version, "version assignment")
+	if err != nil {
+		return "", "", err
+	}
+	updated, _, err = replaceCapture(updated, ternBuildIDLineRe, buildID, "buildId assignment")
+	if err != nil {
+		return "", "", err
+	}
+	for _, target := range []string{"linux-x86_64", "linux-arm64"} {
+		hash, ok := hashes[target]
+		if !ok {
+			return "", "", fmt.Errorf("missing computed hash for target %s", target)
+		}
+		re := regexp.MustCompile(`(?m)(target\s*=\s*"` + regexp.QuoteMeta(target) + `";\s*\n\s*hash\s*=\s*")([^"]+)(";)`)
+		updated, _, err = replaceCapture(updated, re, hash, "hash assignment for target "+target)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return updated, oldVer, nil
+}
+
+func runTernBump(opts releaseBumpOptions, deps bumpDeps, stdout io.Writer) error {
+	repo, syncedOID, err := locateAndSyncRepo(opts.repo, opts.remote, opts.branch, opts.noSync)
+	if err != nil {
+		return err
+	}
+
+	baseURL := strings.TrimRight(deps.ternBuildURL, "/")
+	apiURL := baseURL + "/api/products/tern/latest/linux-x86_64?channel=stable"
+	if opts.version != "" {
+		ver, err := normalizeVersion(opts.version)
+		if err != nil {
+			return err
+		}
+		apiURL = fmt.Sprintf("%s/api/products/tern/versions/%s/linux-x86_64", baseURL, ver)
+	}
+
+	headers := map[string]string{
+		"Accept":     "application/json",
+		"User-Agent": "flake-bump",
+	}
+	var resp ternBuildResponse
+	if err := fetchJSON(deps.httpClient, apiURL, headers, &resp); err != nil {
+		return fmt.Errorf("fetch Tern build metadata: %w", err)
+	}
+	targetVer := strings.TrimSpace(resp.Build.Version)
+	buildID := strings.TrimSpace(resp.Build.ID)
+	if targetVer == "" || buildID == "" {
+		return fmt.Errorf("Tern build metadata missing version or build id")
+	}
+
+	hashes := make(map[string]string, 2)
+	for _, target := range []string{"linux-x86_64", "linux-arm64"} {
+		wantName := fmt.Sprintf("Tern-%s-%s.tar.gz", targetVer, target)
+		var hexHash string
+		for _, f := range resp.Build.Files {
+			if f.Name == wantName {
+				hexHash = f.SHA256
+				break
+			}
+		}
+		if hexHash == "" {
+			return fmt.Errorf("Tern build %s missing archive %s", targetVer, wantName)
+		}
+		raw, err := hex.DecodeString(strings.TrimSpace(hexHash))
+		if err != nil || len(raw) != 32 {
+			return fmt.Errorf("invalid sha256 for %s: %q", wantName, hexHash)
+		}
+		hashes[target] = "sha256-" + base64.StdEncoding.EncodeToString(raw)
+	}
+
+	ternNixPath := filepath.Join(repo, "pkgs", "tern.nix")
+	nixBytes, err := os.ReadFile(ternNixPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", ternNixPath, err)
+	}
+	updated, oldVer, err := updateTernNix(string(nixBytes), targetVer, buildID, hashes)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(ternNixPath, []byte(updated), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", ternNixPath, err)
+	}
+
+	if oldVer == targetVer {
+		fmt.Fprintf(stdout, "tern: unchanged (%s)\n", targetVer)
+	} else {
+		fmt.Fprintf(stdout, "tern: %s -> %s (%s)\n", oldVer, targetVer, buildID)
+	}
+	if opts.check {
+		return verifyRemoteTipAndCheck(repo, opts.remote, opts.branch, syncedOID, deps.runFlakeCheck)
+	}
+	return nil
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -955,7 +1072,7 @@ func runLockSubcommand(args []string, _ bumpDeps, stdout, stderr io.Writer) erro
 func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
-		case "pi", "omp":
+		case "pi", "omp", "tern":
 			return runReleaseSubcommand(args[0], args[1:], deps, stdout, stderr)
 		case "fulcrum":
 			return runFulcrumSubcommand(args[1:], deps, stdout, stderr)
@@ -971,7 +1088,8 @@ func runWithDeps(args []string, deps bumpDeps, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stderr, "       flake-bump [flags] -all\n")
 		fmt.Fprintf(stderr, "       flake-bump fulcrum [flags]\n")
 		fmt.Fprintf(stderr, "       flake-bump pi [flags] [version]\n")
-		fmt.Fprintf(stderr, "       flake-bump omp [flags] [version]\n\n")
+		fmt.Fprintf(stderr, "       flake-bump omp [flags] [version]\n")
+		fmt.Fprintf(stderr, "       flake-bump tern [flags] [version]\n\n")
 		fmt.Fprintf(stderr, "Syncs a clean local branch with origin before bumping flake inputs or tool pins.\n\n")
 		fs.PrintDefaults()
 	}

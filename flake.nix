@@ -2566,6 +2566,22 @@
           herdr-focus = pkgs.callPackage ./pkgs/herdr-focus.nix { };
           silence-log-martians = pkgs.callPackage ./pkgs/silence-log-martians.nix { };
           tyler-oauth-login = pkgs.callPackage ./pkgs/tyler-oauth-login.nix { };
+          tern-desktop-entry =
+            let
+              ternPkg = self.packages.${system}.tern;
+              desktopFile = "${ternPkg}/share/applications/so.stencil.tern.desktop";
+              iconFile = "${ternPkg}/share/icons/hicolor/256x256/apps/so.stencil.tern.png";
+            in
+            pkgs.runCommand "check-tern-desktop-entry" { } ''
+              test -f ${desktopFile}
+              test -f ${iconFile}
+              grep -Fq 'Exec="${ternPkg}/bin/tern"' ${desktopFile}
+              if grep -Fq '.tern-wrapped' ${desktopFile}; then
+                echo "so.stencil.tern.desktop must invoke wrapped bin/tern, not .tern-wrapped" >&2
+                exit 1
+              fi
+              touch "$out"
+            '';
         }
       );
     };
