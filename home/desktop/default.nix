@@ -145,6 +145,7 @@ in
       (pkgs.callPackage ../../pkgs/herdr-core.nix { })
       (pkgs.callPackage ../../pkgs/vitals.nix { })
       (pkgs.callPackage ../../pkgs/grok-bot.nix { })
+      (pkgs.callPackage ../../pkgs/terminal-browser.nix { })
     ]
     ++ lib.optionals (hostName == "prl-dev-vm") [
       swayimg
