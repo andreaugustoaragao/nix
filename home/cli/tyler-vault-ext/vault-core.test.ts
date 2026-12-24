@@ -668,6 +668,78 @@ esac
 	});
 });
 
+test("unattended_unlocked screen-locked import forwards reauth_password and SSH import sends target_kind/origins/host_key", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-import-ssh-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const previewLog = join(dir, "preview.json");
+	const commitLog = join(dir, "commit.json");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status') echo "$STATE" ;;
+  *' call import_preview') cat > "${previewLog}"; echo "$PREVIEW" ;;
+  *' call import_commit') cat > "${commitLog}"; echo '{"imported":1}' ;;
+  *' call import_cancel') echo '{}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const opts = { profile: "automation-personal", vaultCtlBin: ctl } as const;
+
+	// Screen-locked unattended_unlocked import succeeds when reauth password is provided
+	process.env.STATE = JSON.stringify({
+		profile: "automation-personal",
+		exists: true,
+		locked: true,
+		screen_locked: true,
+		unattended_unlocked: true,
+		mode: "unattended",
+	});
+	process.env.PREVIEW = JSON.stringify({
+		preview: "tok-ssh-1",
+		rows: [{
+			alias: "OPNsense",
+			username: "root",
+			origins: ["ssh://192.168.100.2:22"],
+			fields: ["username", "password"],
+			duplicate: false,
+			unsupported: false,
+		}],
+	});
+	const lockedNoReauth = await runLoginWorkflow("import", { kind: "ssh", origin: "ssh://192.168.100.2:22" }, {
+		select: async () => "0",
+		form: async () => ({ password: "pw" }),
+	}, opts);
+	assert.equal(lockedNoReauth.ok, false);
+	assert.equal(lockedNoReauth.details.status, "locked");
+
+	const sshRes = await runLoginWorkflow("import", { kind: "ssh", origin: "ssh://192.168.100.2:22" }, {
+		select: async () => "0",
+		form: async (spec): Promise<Record<string, string>> => {
+			if (spec.title.startsWith("Import SSH item")) {
+				return { password: "everyday-master-secret" };
+			}
+			return { origins: "ssh://192.168.100.2:22", host_key: "SHA256:abc123" };
+		},
+	}, opts, "reauth-master");
+	assert.equal(sshRes.ok, true);
+	assert.equal(sshRes.details.status, "imported");
+	assert.deepEqual(JSON.parse(readFileSync(previewLog, "utf8")), {
+		format: "backend",
+		paired: true,
+		include_account: true,
+		target_kind: "ssh",
+		origin: "ssh://192.168.100.2:22",
+		password: "everyday-master-secret",
+		sync: false,
+		reauth_password: "reauth-master",
+	});
+	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
+		preview: "tok-ssh-1",
+		selected: [{ row: 0, origins: ["ssh://192.168.100.2:22"], host_key: "SHA256:abc123" }],
+		reauth_password: "reauth-master",
+	});
+});
+
 test("prepareLogin offers inline Create when vault does not exist and proceeds directly to login setup", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "tyler-prepare-create-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

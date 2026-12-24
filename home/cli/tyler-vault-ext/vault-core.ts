@@ -658,6 +658,10 @@ async function updateLogin(ui: DecisionUI, opts: VaultRunnerOptions, reauth?: st
 		: result("error", "Update not confirmed. Check the vault before retrying.");
 }
 
+function exactSshOrigin(value: unknown): value is string {
+	return typeof value === "string" && /^ssh:\/\/[^\s/:?#]+(?::[1-9][0-9]{0,4})?$/.test(value);
+}
+
 // Owner-controlled two-phase import from the strictly paired everyday Vault
 // (`work` -> `automation-work`, `personal` -> `automation-personal`). Works
 // across all Tyler everyday Vault backends (Bitwarden/Vaultwarden, KeePass,
@@ -681,27 +685,46 @@ export async function importFromEverydayVault(
 		return result("invalid_profile", "Everyday Vault import requires automation-work or automation-personal.");
 	}
 	const everydayName = profile === "automation-work" ? "work" : "personal";
-	if (Object.keys(defaults).some((k) => k !== "origin" && k !== "query")) {
-		return result("invalid_request", "Only optional defaults.origin or defaults.query is accepted for import.");
+	if (Object.keys(defaults).some((k) => k !== "origin" && k !== "query" && k !== "kind")) {
+		return result("invalid_request", "Only optional defaults.origin, defaults.query, or defaults.kind is accepted for import.");
 	}
+	const rawKind = defaults.kind;
+	if (rawKind !== undefined && rawKind !== "login" && rawKind !== "ssh") {
+		return result("invalid_request", 'defaults.kind must be "login" or "ssh".');
+	}
+	const targetKind: "login" | "ssh" = rawKind === "ssh" ? "ssh" : "login";
+	const isSsh = targetKind === "ssh";
 	let origin = defaults.origin;
 	let query = typeof defaults.query === "string" ? defaults.query.trim() : undefined;
-	if (origin !== undefined && !exactOrigin(origin)) {
-		return result("invalid_request", "Use an exact HTTPS origin for defaults.origin (or pass defaults.query).");
+	if (origin !== undefined && !(isSsh ? exactSshOrigin(origin) : exactOrigin(origin))) {
+		return result(
+			"invalid_request",
+			isSsh
+				? "Use a canonical ssh://<host>[:<port>] origin for defaults.origin (or pass defaults.query)."
+				: "Use an exact HTTPS origin for defaults.origin (or pass defaults.query).",
+		);
 	}
 	const status = await runVaultCtlRead("status", opts);
 	if (!status.ok || status.data?.profile !== profile || status.data.exists !== true) {
 		return result("unavailable", `Create and unlock the ${profile} Agent Vault first.`);
 	}
-	if (status.data.locked !== false) {
+	const unattendedReauthOk =
+		status.data.screen_locked === true
+		&& status.data.unattended_unlocked === true
+		&& typeof reauth === "string"
+		&& reauth.length > 0;
+	if (status.data.locked !== false && !unattendedReauthOk) {
 		return result("locked", `Unlock the ${profile} Agent Vault in the TUI first.`);
 	}
+	const auth = reauth === undefined ? {} : { reauth_password: reauth };
 	const needsFilter = origin === undefined && query === undefined;
 	const unlockForm = await ui.form({
-		title: `Import from ${everydayName} everyday Vault`,
+		title: isSsh
+			? `Import SSH item from ${everydayName} everyday Vault`
+			: `Import from ${everydayName} everyday Vault`,
 		description: origin
 			? `Match ${origin} in your ${everydayName} everyday Vault → ${profile}. Leave password blank for passwordless backends; everyday Vault locks immediately after preview.`
-			: `Copy a login from your ${everydayName} everyday Vault → ${profile}. Filter by name, domain, URL, or leave blank to browse; everyday Vault locks immediately after preview.`,
+			: `Copy ${isSsh ? "an SSH item" : "a login"} from your ${everydayName} everyday Vault → ${profile}. Filter by name, domain, URL, or leave blank to browse; everyday Vault locks immediately after preview.`,
 		fields: [
 			...(needsFilter ? [{ name: "query", label: "Search or site (optional)", required: false }] : []),
 			{ name: "password", label: "Everyday Vault password (blank if passwordless)", required: false, secret: true },
@@ -714,13 +737,16 @@ export async function importFromEverydayVault(
 		format: "backend",
 		paired: true,
 		include_account: true,
+		...(isSsh ? { target_kind: "ssh" } : {}),
 		...(origin !== undefined ? { origin } : { query: query ?? "" }),
 		password,
 		sync,
+		...auth,
 	}, opts);
 	const formatFactors = (fields: string[]): string => {
 		const badges: string[] = [];
 		if (fields.includes("passkey_credential_id")) badges.push("passkey");
+		if (fields.includes("private_key")) badges.push("ssh_key");
 		if (fields.includes("password")) badges.push("password");
 		if (fields.includes("totp")) badges.push("totp");
 		return badges.length ? badges.join(", ") : fields.join(", ");
@@ -733,7 +759,7 @@ export async function importFromEverydayVault(
 		}
 		const previewToken = previewRes.data.preview;
 		const cancelPreview = async () => {
-			await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
+			await runVaultCtlCall("import_cancel", { preview: previewToken, ...auth }, opts).catch(() => undefined);
 			return cancel();
 		};
 		const rawRows = previewRes.data.rows as Array<Record<string, unknown>>;
@@ -752,13 +778,13 @@ export async function importFromEverydayVault(
 						.map((e) => ({ id: e.id as string, alias: e.alias as string }))
 					: [],
 			}))
-			.filter((r) => !r.unsupported && r.alias && r.origins.length > 0);
+			.filter((r) => !r.unsupported && r.alias && (isSsh || r.origins.length > 0));
 		if (!candidates.length) {
-			await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
+			await runVaultCtlCall("import_cancel", { preview: previewToken, ...auth }, opts).catch(() => undefined);
 			if (!synced) {
 				const retry = await ui.select({
 					title: "No local matches found",
-					prompt: `No matches in local ${everydayName} everyday Vault cache for ${origin ?? (query || "all logins")}.`,
+					prompt: `No matches in local ${everydayName} everyday Vault cache for ${origin ?? (query || (isSsh ? "all SSH candidates" : "all logins"))}.`,
 					options: [
 						{ value: "sync", label: "Sync latest from everyday Vault & retry" },
 						{ value: "cancel", label: "Cancel" },
@@ -770,15 +796,17 @@ export async function importFromEverydayVault(
 				}
 				return cancel();
 			}
-			return result("empty", `No importable logins matched in the ${everydayName} everyday Vault.`);
+			return result("empty", `No importable ${isSsh ? "SSH items" : "logins"} matched in the ${everydayName} everyday Vault.`);
 		}
 		const chosenStr = await ui.select({
-			title: `Import into ${profile}`,
-			prompt: `Select a login to copy from ${everydayName} everyday Vault (standard agents in ${profile} can use it for blind login):`,
+			title: isSsh ? `Import SSH item into ${profile}` : `Import into ${profile}`,
+			prompt: isSsh
+				? `Select an item to promote to SSH from ${everydayName} everyday Vault:`
+				: `Select a login to copy from ${everydayName} everyday Vault (standard agents in ${profile} can use it for blind login):`,
 			options: [
 				...candidates.map((r) => {
 					const acct = r.username && r.username !== r.alias ? ` (${r.username})` : "";
-					const siteSuffix = origin === undefined ? ` · ${r.origins.join(", ")}` : "";
+					const siteSuffix = origin === undefined && r.origins.length > 0 ? ` · ${r.origins.join(", ")}` : "";
 					return {
 						value: String(r.index),
 						label: `${r.alias}${acct} [${formatFactors(r.fields)}]${siteSuffix}${r.duplicate ? " [dup]" : ""}`,
@@ -789,25 +817,42 @@ export async function importFromEverydayVault(
 			],
 		});
 		if (chosenStr === "sync" && !synced && !opts.signal?.aborted) {
-			await runVaultCtlCall("import_cancel", { preview: previewToken }, opts).catch(() => undefined);
+			await runVaultCtlCall("import_cancel", { preview: previewToken, ...auth }, opts).catch(() => undefined);
 			synced = true;
 			continue;
 		}
 		const chosen = candidates.find((r) => String(r.index) === chosenStr);
 		if (!chosen || opts.signal?.aborted) return cancelPreview();
+		let sshOrigins: string[] | undefined;
+		let sshHostKey: string | undefined;
+		if (isSsh) {
+			const sshForm = await ui.form({
+				title: "SSH item target & host key",
+				description: `Confirm approved ssh://<host>[:<port>] origins for "${chosen.alias}" and optionally pin a host key.`,
+				fields: [
+					{ name: "origins", label: "SSH origins (comma-sep ssh://host[:port])", required: true, defaultValue: chosen.origins.join(",") },
+					{ name: "host_key", label: "Pinned host key (optional SHA256:... or pubkey)", required: false },
+				],
+			});
+			if (!sshForm || opts.signal?.aborted) return cancelPreview();
+			sshOrigins = (sshForm.origins ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+			if (!sshOrigins.length) return cancelPreview();
+			const hk = (sshForm.host_key ?? "").trim();
+			if (hk) sshHostKey = hk;
+		}
 		let overrideAlias: string | undefined;
 		let replaceId: string | undefined;
 		if (chosen.duplicate) {
 			if (chosen.existing.length > 0) {
 				const dupChoice = await ui.select({
 					title: "Existing login found",
-					prompt: `An existing login in ${profile} already matches ${chosen.origins.join(", ")}. Replace it in place (keeps desktop preference) or save separately?`,
+					prompt: `An existing item in ${profile} already matches ${(sshOrigins ?? chosen.origins).join(", ")}. Replace it in place or save separately?`,
 					options: [
 						...chosen.existing.map((e) => ({
 							value: `replace:${e.id}`,
 							label: `Replace "${e.alias}" in place`,
 						})),
-						{ value: "separate", label: "Import as a separate login (enter new alias)" },
+						{ value: "separate", label: "Import as a separate item (enter new alias)" },
 						{ value: "cancel", label: "Cancel" },
 					],
 				});
@@ -820,7 +865,7 @@ export async function importFromEverydayVault(
 			}
 			if (!replaceId) {
 				const renamed = await ui.form({
-					title: "Duplicate login — choose distinct alias",
+					title: "Duplicate item — choose distinct alias",
 					description: `Enter a new alias distinct from "${chosen.alias}" and any existing alias in ${profile}.`,
 					fields: [{ name: "alias", label: "New alias", required: true }],
 				});
@@ -834,7 +879,8 @@ export async function importFromEverydayVault(
 		const selection: Record<string, unknown> = { row: chosen.index };
 		if (replaceId) selection.replace = replaceId;
 		else if (overrideAlias) selection.alias = overrideAlias;
-		const auth = reauth === undefined ? {} : { reauth_password: reauth };
+		if (sshOrigins) selection.origins = sshOrigins;
+		if (sshHostKey) selection.host_key = sshHostKey;
 		const committed = await runVaultCtlCall("import_commit", {
 			preview: previewToken,
 			selected: [selection],
@@ -846,8 +892,8 @@ export async function importFromEverydayVault(
 		return result(
 			"imported",
 			replaceId
-				? `Updated existing login from ${everydayName} everyday Vault in ${profile}. Website sign-in not tested.`
-				: `Imported ${committed.data.imported} login from ${everydayName} everyday Vault into ${profile}. Website sign-in not tested.`,
+				? `Updated existing ${isSsh ? "SSH item" : "login"} from ${everydayName} everyday Vault in ${profile}.${isSsh ? "" : " Website sign-in not tested."}`
+				: `Imported ${committed.data.imported} ${isSsh ? "SSH item" : "login"} from ${everydayName} everyday Vault into ${profile}.${isSsh ? "" : " Website sign-in not tested."}`,
 			{ imported: committed.data.imported, replaced: Boolean(replaceId) },
 		);
 	}

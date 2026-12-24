@@ -303,6 +303,51 @@ fi
 		);
 		assert.equal(saveRes.ok, true);
 
+		const keyFile = join(dir, "id_test");
+		writeFileSync(keyFile, "dummy-test-key-material\n");
+		const sshKeyRes = await runVaultAction(
+			makeTui([
+				{
+					alias: "opn",
+					origins: "ssh://192.168.100.2:22",
+					username: "root",
+					password: "",
+					private_key_path: keyFile,
+					passphrase: "kp",
+					sudo_password: "sp",
+					totp: "",
+					host_key: "SHA256:xyz",
+				},
+				Buffer.from("reauth-ssh"),
+			]),
+			{ action: "save_item", profile: "personal", defaults: { kind: "ssh" }, vaultCtlBin: ctl },
+		);
+		assert.equal(sshKeyRes.ok, true);
+		assert.equal(sshKeyRes.details.kind, "ssh");
+		const sshLog = readFileSync(log, "utf8");
+		assert.match(sshLog, /"kind":"ssh","alias":"opn","origins":\["ssh:\/\/192\.168\.100\.2:22"\]/);
+		assert.match(sshLog, /"passphrase":"kp","sudo_password":"sp","host_key":"SHA256:xyz"/);
+		assert.match(sshLog, /"reauth_password":"reauth-ssh"/);
+
+		const sshMissingSecret = await runVaultAction(
+			makeTui([
+				{
+					alias: "opn-bad",
+					origins: "ssh://192.168.100.2:22",
+					username: "root",
+					password: "",
+					private_key_path: "",
+					passphrase: "",
+					sudo_password: "",
+					totp: "",
+					host_key: "",
+				},
+			]),
+			{ action: "save_item", profile: "personal", defaults: { kind: "ssh" }, vaultCtlBin: ctl },
+		);
+		assert.equal(sshMissingSecret.ok, false);
+		assert.equal(sshMissingSecret.details.status, "invalid_request");
+
 		const badModeRes = await runVaultAction(
 			makeTui([{ alias: "gh", origins: "https://github.com", username: "u", password: "p", confirm_password: "p", totp: "", mode: "invalid" }]),
 			{ action: "save_item", profile: "personal", vaultCtlBin: ctl },

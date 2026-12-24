@@ -4,6 +4,7 @@
  * Collects secrets and approvals inside native masked OMP TUI overlays (never in LLM context or argv).
  */
 
+import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	assertNoSecretKeys,
@@ -381,6 +382,80 @@ export async function runVaultAction(
 		}
 		case "save_item": {
 			const screenLocked = await checkScreenLocked(opts);
+			const kind = defaults.kind === "ssh" ? "ssh" : "login";
+			if (defaults.kind !== undefined && defaults.kind !== "login" && defaults.kind !== "ssh") {
+				return { ok: false, text: 'Unsupported item kind (use "login" or "ssh").', details: { status: "invalid_kind", profile } };
+			}
+			if (kind === "ssh") {
+				const form = await ctx.ui.custom<Record<string, string> | null>(
+					(_ui, _theme, _kb, done) =>
+						createVaultFormOverlayView(
+							{
+								title: "Save SSH Item",
+								profile,
+								description: `Save an SSH host credential for vault-brokered access. Provide a password and/or private key file path. ${reason}`,
+								fields: [
+									{ name: "alias", label: "SSH alias", required: true, defaultValue: String(defaults.alias ?? "") },
+									{ name: "origins", label: "SSH origins (comma-sep ssh://host[:port])", required: true, defaultValue: Array.isArray(defaults.origins) ? defaults.origins.join(",") : String(defaults.origins ?? "") },
+									{ name: "username", label: "SSH username", required: true, defaultValue: String(defaults.username ?? "") },
+									{ name: "password", label: "SSH password (optional)", secret: true },
+									{ name: "private_key_path", label: "Private key file path (optional)" },
+									{ name: "passphrase", label: "Private key passphrase (optional)", secret: true },
+									{ name: "sudo_password", label: "Sudo/enable password (optional)", secret: true },
+									{ name: "totp", label: "TOTP seed (optional)", secret: true },
+									{ name: "host_key", label: "Pinned host key (optional SHA256:... or pubkey)", defaultValue: String(defaults.host_key ?? "") },
+								],
+							},
+							done,
+						),
+					{ overlay: true, signal: params.signal },
+				);
+				if (!form) return { ok: false, text: "Save SSH item cancelled.", details: { status: "cancelled", profile } };
+				const alias = (form.alias ?? "").trim();
+				const origins = (form.origins ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+				const username = (form.username ?? "").trim();
+				if (!alias || !origins.length || !username) {
+					return { ok: false, text: "Alias, at least one SSH origin, and username are required.", details: { status: "invalid_request", profile } };
+				}
+				const password = form.password ?? "";
+				const keyPath = (form.private_key_path ?? "").trim();
+				let privateKey = "";
+				if (keyPath) {
+					try {
+						privateKey = readFileSync(keyPath, "utf8");
+					} catch (err) {
+						return { ok: false, text: `Failed to read private key file: ${err instanceof Error ? err.message : String(err)}`, details: { status: "error", profile } };
+					}
+				}
+				if (!password && !privateKey) {
+					return { ok: false, text: "At least one of SSH password or private key file path is required.", details: { status: "invalid_request", profile } };
+				}
+				const fields: Record<string, string> = { username };
+				if (password) fields.password = password;
+				if (privateKey) {
+					fields.private_key = privateKey;
+					if (form.passphrase) fields.passphrase = form.passphrase;
+				}
+				if (form.sudo_password) fields.sudo_password = form.sudo_password;
+				if (form.totp) fields.totp = form.totp;
+				const hostKey = (form.host_key ?? "").trim();
+				if (hostKey) fields.host_key = hostKey;
+				const payload: Record<string, unknown> = { kind: "ssh", alias, origins, fields };
+				if (screenLocked) {
+					const reauth = await collectReauthPassword(
+						ctx,
+						profile,
+						`Screen is locked; enter your master password to save SSH item "${alias}".`,
+						params.signal,
+					);
+					if (!reauth) return { ok: false, text: "Save SSH item cancelled.", details: { status: "cancelled", profile } };
+					payload.reauth_password = reauth;
+				}
+				const res = await runVaultCtlCall("save", payload, opts);
+				return res.ok
+					? { ok: true, text: `Saved SSH item "${alias}" in ${profile}.`, details: { status: "saved", profile, kind: "ssh", alias, id: res.data?.id } }
+					: { ok: false, text: res.error ?? "Failed to save SSH item.", details: { status: "error", profile } };
+			}
 			const form = await ctx.ui.custom<Record<string, string> | null>(
 				(_ui, _theme, _kb, done) =>
 					createVaultFormOverlayView(
@@ -643,7 +718,7 @@ export default function (pi: ExtensionAPI) {
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
 		loadMode: "essential",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. import lets the owner copy one login from the paired everyday Vault via masked password preview/commit (optional defaults.origin only). save_item and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh') and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
 		parameters: z.object({
 			action: z.enum(VAULT_ACTIONS as unknown as [string, ...string[]]),
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),
@@ -699,7 +774,9 @@ export default function (pi: ExtensionAPI) {
 									{ value: "create", label: "Create vault" },
 									{ value: "mode", label: "Change unlock mode" },
 									{ value: "save_item", label: "Add login item" },
+									{ value: "save_ssh", label: "Add SSH item" },
 									{ value: "import", label: "Import login from everyday Vault" },
+									{ value: "import_ssh", label: "Import SSH item from everyday Vault" },
 									{ value: "update_login", label: "Update saved password or TOTP seed" },
 									{ value: "choose_login", label: "Choose or clear shared desktop account" },
 									{ value: "save_oauth", label: "Add OAuth sign-in" },
@@ -721,12 +798,15 @@ export default function (pi: ExtensionAPI) {
 			const aliasMap: Record<string, VaultAction> = {
 				items: "list",
 				add: "save_item",
+				save_ssh: "save_item",
+				import_ssh: "import",
 				enroll: "enroll_agent",
 				decide: "decide_request",
 				grants: "agents",
 			};
 			const resolvedAction = aliasMap[action] ?? (action as VaultAction);
-			const out = await runVaultAction(ctx, { action: resolvedAction, profile, allowInteractiveReauth: true });
+			const defaults = action === "save_ssh" || action === "import_ssh" ? { kind: "ssh" } : undefined;
+			const out = await runVaultAction(ctx, { action: resolvedAction, profile, defaults, allowInteractiveReauth: true });
 			ctx.ui.notify(out.text, out.ok ? "info" : "error");
 		},
 	});
