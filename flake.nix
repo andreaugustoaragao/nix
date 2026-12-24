@@ -545,6 +545,7 @@
             noctalia = self.packages.${system}.noctalia;
           };
           herdr-app = pkgs.callPackage ./pkgs/herdr-app.nix { };
+          tern = pkgs.callPackage ./pkgs/tern.nix { };
           orca-ide = pkgs.callPackage ./pkgs/orca-ide.nix { };
           pdfcraft = pkgs.callPackage ./pkgs/pdfcraft.nix { };
           terminal-browser = pkgs.callPackage ./pkgs/terminal-browser.nix { };
@@ -2410,6 +2411,7 @@
               wsNiriText = wsHome.xdg.configFile."niri/config.kdl".text;
               prlNiriText = prlHome.xdg.configFile."niri/config.kdl".text;
               wsNiriFile = pkgs.writeText "workstation-niri.kdl" wsNiriText;
+              wsNoctaliaFile = wsHome.xdg.configFile."noctalia/config.toml".source;
               rawLlmStart = wsHome.systemd.user.services.local-llm.Service.ExecStart;
               wsLlmStart = if builtins.isList rawLlmStart then builtins.head rawLlmStart else rawLlmStart;
               niriPkg = unstablePkgsBySystem.${system}.niri;
@@ -2462,12 +2464,17 @@
                 grep -Fq 'output "DP-3"' ${wsNiriFile}
                 grep -Fq 'output "DP-5"' ${wsNiriFile}
                 grep -Fq 'output "DP-4"' ${wsNiriFile}
+                awk '/output "DP-4" \{/{in_dp4=1} in_dp4 && /focus-at-startup/{found=1} in_dp4 && /\}/{in_dp4=0} END{exit !found}' ${wsNiriFile}
+                grep -Eq 'spawn-at-startup "[^"]*/bin/xrandr" "--output" "DP-4" "--primary"' ${wsNiriFile}
                 grep -Fq '["output"] = "DP-3"' ${wsHyprFile}
                 grep -Fq '["output"] = "DP-5"' ${wsHyprFile}
                 grep -Fq '["output"] = "DP-4"' ${wsHyprFile}
                 grep -Fq '["monitor"] = "DP-5"' ${wsHyprFile}
                 grep -Fq '["monitor"] = "DP-3"' ${wsHyprFile}
                 grep -Fq '["monitor"] = "DP-4"' ${wsHyprFile}
+                grep -Eq 'hl\.exec_cmd\("[^"]*/bin/xrandr --output DP-4 --primary"\)' ${wsHyprFile}
+                grep -Fq 'hl.dispatch(hl.dsp.focus({ monitor = "DP-4" }))' ${wsHyprFile}
+                awk '/^\[notification\]/{sec="notification"; next} /^\[osd\]/{sec="osd"; next} /^\[/{sec=""; next} sec=="notification" && /^monitors = \[.*"DP-4".*\]/{n=1} sec=="osd" && /^monitors = \[.*"DP-4".*\]/{o=1} END{exit !(n && o)}' ${wsNoctaliaFile}
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/niri-workspace.test.py
 
                 printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/llama-server'
