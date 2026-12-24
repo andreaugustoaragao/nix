@@ -1597,6 +1597,7 @@
           pua-inference = pkgs.callPackage ./pkgs/pua-inference { };
           tyler-vault-hook-guard = pkgs.callPackage ./pkgs/tyler-vault-hook-guard.nix { };
           tyler-vault-pair = pkgs.callPackage ./pkgs/tyler-vault-pair.nix { };
+          yt-summarize = pkgs.callPackage ./pkgs/yt-summarize { };
           browser-system-theme = pkgs.callPackage ./pkgs/browser-system-theme-bin.nix { };
           gruvbox-appearance =
             assert import ./home/appearance/startup.test.nix { inherit (nixpkgs) lib; };
