@@ -47,10 +47,12 @@ export default class Preview extends View {
     if (options.file) this.openFile(options.file, options.on, cx);
     if (this.sidebar) {
       this.pollOpen(cx);
-      cx.timer.every(1000, cx => this.pollOpen(cx));
+      cx.timer.every(1500, cx => {
+        if (window()?.visible) this.pollOpen(cx);
+      });
     }
-    cx.timer.every(1500, cx => {
-      if (this.source === "agent") this.refreshAgent(cx);
+    cx.timer.every(2500, cx => {
+      if (window()?.visible && this.source === "agent") this.refreshAgent(cx);
     });
   }
 

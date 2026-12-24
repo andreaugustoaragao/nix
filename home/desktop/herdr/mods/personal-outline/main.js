@@ -1,7 +1,7 @@
 import { View, div, image } from "gpui-kit";
 import * as gpuiBase from "gpui-base";
 import { h_flex, v_flex, TextView } from "gpui-base";
-import { agents, terminals, panes, focused, appHome, readTextFile, theme } from "herdr";
+import { agents, terminals, panes, focused, appHome, readTextFile, theme, window } from "herdr";
 
 function resolveFocusedAddress() {
   const focus = focused();
@@ -59,7 +59,13 @@ export default class PersonalOutline extends View {
     this.fullDataKey = "";
     this.fullDataBusy = false;
     this.handle = cx.focus_handle();
-    cx.timer.every(1500, (cx) => {
+    cx.timer.every(2000, (cx) => {
+      if (!window()?.visible) return;
+      const addr = resolveFocusedAddress();
+      const term = addr ? terminals().find((t) => t.address === addr || t.id === addr) : null;
+      const key = `${addr ?? ""}|${term?.labels?.["pi.outline"] ?? ""}`;
+      if (key === this.lastKey) return;
+      this.lastKey = key;
       cx.notify();
     });
   }

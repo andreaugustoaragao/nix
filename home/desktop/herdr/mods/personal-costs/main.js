@@ -4,7 +4,7 @@ import { spaces, agents, panes, terminals, focused, exec, theme, run, appHome, w
 
 const ACTIVE_POLL_MS = 3000;
 const IDLE_POLL_MS = 8000;
-const CHECK_MS = 1000;
+const CHECK_MS = 2000;
 
 function fmtUsd(v) {
   if (v == null || Number.isNaN(v)) return "—";

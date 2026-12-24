@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { exec, appHome, theme, settings, layout } from "herdr";
+import { exec, appHome, theme, settings, layout, window } from "herdr";
 import { readFile, writeFile, mkdir, unlink, readdir } from "fs/promises";
 import { reconcileTaskSelection, resolvePopOutAction, resolveSubmitTarget } from "./state.js";
 
@@ -99,6 +99,7 @@ export default class PersonalBrowser extends View {
     });
     this.refreshTasks(cx, true);
     cx.timer.every(1200, (cx) => {
+      if (!window()?.visible) return;
       const visible = isBrowserPanelVisible();
       const now = Date.now();
       if (!visible && now - this.lastPoll < 6000) return;

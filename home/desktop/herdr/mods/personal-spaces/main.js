@@ -83,8 +83,12 @@ export default class PersonalSpaces extends View {
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
     this.refreshMachines(cx);
-    cx.timer.every(15000, (cx) => this.refreshMachines(cx));
-    cx.timer.every(250, (cx) => this.checkNew(cx));
+    cx.timer.every(15000, (cx) => {
+      if (window()?.visible) this.refreshMachines(cx);
+    });
+    cx.timer.every(1000, (cx) => {
+      if (window()?.visible) this.checkNew(cx);
+    });
   }
 
   checkNew(cx) {
@@ -660,7 +664,9 @@ export default class PersonalSpaces extends View {
             .rounded(4 * s)
             .border_1()
             .border_color(eyeColor)
-            .loop("opacity", { from: 0.45, to: 1.0, period: working ? 1150 : 2500 + phaseOffset, easing: "ease-in-out" }),
+            .when(working, (el) =>
+              el.loop("opacity", { from: 0.45, to: 1.0, period: 1150, easing: "ease-in-out" }),
+            ),
           div()
             .id(`pod-iris-${w.id}`)
             .absolute()
@@ -668,7 +674,10 @@ export default class PersonalSpaces extends View {
             .size(3.2 * s)
             .rounded(2 * s)
             .bg(eyeColor)
-            .loop("left", { from: cx - 2.4 * s, to: cx - 0.8 * s, period, easing: "ease-in-out" }),
+            .left(cx - 1.6 * s)
+            .when(working, (el) =>
+              el.loop("left", { from: cx - 2.4 * s, to: cx - 0.8 * s, period, easing: "ease-in-out" }),
+            ),
           div()
             .id(`pod-glint-${w.id}`)
             .absolute()
@@ -676,12 +685,15 @@ export default class PersonalSpaces extends View {
             .size(1.3 * s)
             .rounded(1 * s)
             .bg("#ffffff")
-            .loop("left", { from: cx - 2.0 * s, to: cx - 0.4 * s, period, easing: "ease-in-out" }),
+            .left(cx - 1.2 * s)
+            .when(working, (el) =>
+              el.loop("left", { from: cx - 2.0 * s, to: cx - 0.4 * s, period, easing: "ease-in-out" }),
+            ),
         ];
       }
       if (chassis === "slab") {
         const cy = 12.25 * s;
-        const p = working ? 950 : 2200 + phaseOffset;
+        const p = 950;
         return [
           div()
             .id(`pod-eq1-${w.id}`)
@@ -690,8 +702,13 @@ export default class PersonalSpaces extends View {
             .w(2.1 * s)
             .rounded(1.1 * s)
             .bg(eyeColor)
-            .loop("height", { from: 3.0 * s, to: 6.2 * s, period: p, easing: "ease-in-out" })
-            .loop("top", { from: cy - 1.5 * s, to: cy - 3.1 * s, period: p, easing: "ease-in-out" }),
+            .h(4.2 * s)
+            .top(cy - 2.1 * s)
+            .when(working, (el) =>
+              el
+                .loop("height", { from: 3.0 * s, to: 6.2 * s, period: p, easing: "ease-in-out" })
+                .loop("top", { from: cy - 1.5 * s, to: cy - 3.1 * s, period: p, easing: "ease-in-out" }),
+            ),
           div()
             .id(`pod-eq2-${w.id}`)
             .absolute()
@@ -699,8 +716,13 @@ export default class PersonalSpaces extends View {
             .w(2.1 * s)
             .rounded(1.1 * s)
             .bg("#ffffff")
-            .loop("height", { from: 6.2 * s, to: 3.0 * s, period: p, easing: "ease-in-out" })
-            .loop("top", { from: cy - 3.1 * s, to: cy - 1.5 * s, period: p, easing: "ease-in-out" }),
+            .h(5.2 * s)
+            .top(cy - 2.6 * s)
+            .when(working, (el) =>
+              el
+                .loop("height", { from: 6.2 * s, to: 3.0 * s, period: p, easing: "ease-in-out" })
+                .loop("top", { from: cy - 3.1 * s, to: cy - 1.5 * s, period: p, easing: "ease-in-out" }),
+            ),
           div()
             .id(`pod-eq3-${w.id}`)
             .absolute()
@@ -708,8 +730,13 @@ export default class PersonalSpaces extends View {
             .w(2.1 * s)
             .rounded(1.1 * s)
             .bg(eyeColor)
-            .loop("height", { from: 3.4 * s, to: 5.8 * s, period: p + 220, easing: "ease-in-out" })
-            .loop("top", { from: cy - 1.7 * s, to: cy - 2.9 * s, period: p + 220, easing: "ease-in-out" }),
+            .h(4.2 * s)
+            .top(cy - 2.1 * s)
+            .when(working, (el) =>
+              el
+                .loop("height", { from: 3.4 * s, to: 5.8 * s, period: p + 220, easing: "ease-in-out" })
+                .loop("top", { from: cy - 1.7 * s, to: cy - 2.9 * s, period: p + 220, easing: "ease-in-out" }),
+            ),
         ];
       }
       return [
@@ -719,7 +746,10 @@ export default class PersonalSpaces extends View {
           .top(slitY - 1.25 * s)
           .gap(1.5 * s)
           .items_center()
-          .loop("left", { from: 7.8 * s, to: 11.4 * s, period, easing: "ease-in-out" })
+          .left(9.6 * s)
+          .when(working, (el) =>
+            el.loop("left", { from: 7.8 * s, to: 11.4 * s, period, easing: "ease-in-out" }),
+          )
           .child(div().w(5.2 * s).h(2.5 * s).rounded(1.25 * s).bg(eyeColor))
           .child(div().size(2.1 * s).rounded(1.1 * s).bg("#ffffff")),
       ];

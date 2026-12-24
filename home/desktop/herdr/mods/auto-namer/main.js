@@ -16,7 +16,7 @@ import {
 } from "herdr";
 import { AutoNamerController } from "./controller.js";
 
-const TICK_MS = 1500;
+const TICK_MS = 3000;
 
 export default class AutoNamer extends View {
   init(_props, cx) {
