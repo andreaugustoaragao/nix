@@ -463,6 +463,9 @@ let
     "${pkgs.uwsm}/bin/uwsm finalize"
     "uwsm app -- ${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent"
   ]
+  ++ lib.optionals (hostName == "workstation") [
+    "${pkgs.xrandr}/bin/xrandr --output ${displays.dp1} --primary"
+  ]
   ++ lib.optional config.programs.alacritty.enable "uwsm app -- alacritty --daemon";
 
   focusDirs = map (step: direction.${step}) [
@@ -498,18 +501,18 @@ in
       monitor =
         lib.optionals (hostName == "workstation") [
           {
-            output = displays.dp2;
-            mode = "3840x2160@120";
-            position = "0x0";
-            scale = 1.5;
-            transform = 3;
-          }
-          {
             output = displays.dp1;
             mode = "3840x2160@144";
             position = "1440x0";
             scale = 1.25;
             transform = 0;
+          }
+          {
+            output = displays.dp2;
+            mode = "3840x2160@120";
+            position = "0x0";
+            scale = 1.5;
+            transform = 3;
           }
           {
             output = displays.dp3;
@@ -548,7 +551,12 @@ in
           _args = [
             "hyprland.start"
             (mkLuaInline (
-              "function()\n" + lib.concatMapStrings (cmd: "  hl.exec_cmd(${toLua cmd})\n") startupCommands + "end"
+              "function()\n"
+              + lib.concatMapStrings (cmd: "  hl.exec_cmd(${toLua cmd})\n") startupCommands
+              + lib.optionalString (
+                hostName == "workstation"
+              ) "  hl.dispatch(hl.dsp.focus({ monitor = ${toLua displays.dp1} }))\n"
+              + "end"
             ))
           ];
         }

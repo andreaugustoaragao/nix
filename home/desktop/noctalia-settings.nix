@@ -106,6 +106,8 @@ lib.recursiveUpdate
     osd = {
       position = "bottom_center";
       position_vertical = "bottom_center";
+      monitors = [ displays.dp1 ];
+      follow_focused_output = false;
     };
     dock.reserve_space = false;
     wallpaper = {

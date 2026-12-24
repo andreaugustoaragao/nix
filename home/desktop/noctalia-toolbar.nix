@@ -91,7 +91,11 @@ in
     session_position = "auto";
     open_near_click_session = true;
   };
-  notification.position = "top_center";
+  notification = {
+    position = "top_center";
+    monitors = [ displays.dp1 ];
+    follow_focused_output = false;
+  };
   widget = {
     clock = {
       format = "{:%-I:%M %p}\n{:%a %-d %b}";

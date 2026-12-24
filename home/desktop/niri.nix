@@ -287,6 +287,15 @@ in
     }
 
     ${lib.optionalString isWorkstation ''
+      // ${displays.dp1}: Guangxi 32M2V, 32" 4K, landscape, right of ${displays.dp2}.
+      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2}.
+      output "${displays.dp1}" {
+          focus-at-startup
+          mode "3840x2160@144.000"
+          scale 1.25
+          position x=1440 y=0
+      }
+
       // ${displays.dp2}: Dell S2725QC, 27" 4K, mounted in portrait to the left of ${displays.dp1}.
       // Logical size after scale=1.5 + 90° rotation = 1440 wide x 2560 tall.
       output "${displays.dp2}" {
@@ -294,14 +303,6 @@ in
           scale 1.5
           transform "270"
           position x=0 y=0
-      }
-
-      // ${displays.dp1}: Guangxi 32M2V, 32" 4K, landscape, right of ${displays.dp2}.
-      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2}.
-      output "${displays.dp1}" {
-          mode "3840x2160@144.000"
-          scale 1.25
-          position x=1440 y=0
       }
 
       // ${displays.dp3}: Dell S2725QS, 27" 4K, portrait, right of ${displays.dp1} (x=1440+3072=4512).
@@ -342,6 +343,9 @@ in
     // and pulls it active for the duration of the niri session.
     // Import the Niri socket before starting services that use its IPC.
     spawn-at-startup "${startGraphicalSession}"
+    ${lib.optionalString isWorkstation ''
+      spawn-at-startup "${pkgs.xrandr}/bin/xrandr" "--output" "${displays.dp1}" "--primary"
+    ''}
     // hardware.parallels starts prlcc.service; another copy would hold its session lock.
 
 
