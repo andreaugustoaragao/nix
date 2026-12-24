@@ -282,7 +282,13 @@ let
     };
     aarch64-linux = {
       target = "linux-arm64";
+      ext = "tar.gz";
       hash = "sha256-oldarm";
+    };
+    aarch64-darwin = {
+      target = "macos-arm64";
+      ext = "zip";
+      hash = "sha256-oldmac";
     };
   };
 in
@@ -294,6 +300,7 @@ in
 
 	hX64, sriX64 := expectedSRI(t, "tern-linux-x86_64")
 	hArm, sriArm := expectedSRI(t, "tern-linux-arm64")
+	hMac, sriMac := expectedSRI(t, "tern-macos-arm64")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -304,10 +311,11 @@ in
     "version": "1.0.4",
     "files": [
       { "name": "Tern-1.0.4-linux-x86_64.tar.gz", "sha256": %q },
-      { "name": "Tern-1.0.4-linux-arm64.tar.gz", "sha256": %q }
+      { "name": "Tern-1.0.4-linux-arm64.tar.gz", "sha256": %q },
+      { "name": "Tern-1.0.4-macos-arm64.zip", "sha256": %q }
     ]
   }
-}`, hX64, hArm)
+}`, hX64, hArm, hMac)
 		case "/api/products/tern/versions/1.0.5/linux-x86_64":
 			_, _ = fmt.Fprintf(w, `{
   "build": {
@@ -315,10 +323,11 @@ in
     "version": "1.0.5",
     "files": [
       { "name": "Tern-1.0.5-linux-x86_64.tar.gz", "sha256": %q },
-      { "name": "Tern-1.0.5-linux-arm64.tar.gz", "sha256": %q }
+      { "name": "Tern-1.0.5-linux-arm64.tar.gz", "sha256": %q },
+      { "name": "Tern-1.0.5-macos-arm64.zip", "sha256": %q }
     ]
   }
-}`, hX64, hArm)
+}`, hX64, hArm, hMac)
 		default:
 			http.NotFound(w, r)
 		}
@@ -341,7 +350,7 @@ in
 		t.Fatal(err)
 	}
 	text := string(updated)
-	for _, want := range []string{`version = "1.0.4";`, `buildId = "20261224-120000-bbbbbbb";`, sriX64, sriArm} {
+	for _, want := range []string{`version = "1.0.4";`, `buildId = "20261224-120000-bbbbbbb";`, sriX64, sriArm, sriMac} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("updated tern.nix missing %q:\n%s", want, text)
 		}

@@ -107,6 +107,8 @@ in
     # Kitty config — same palette/font as Linux. The module skips the
     # nixpkgs kitty package on Darwin; the homebrew cask provides the app.
     ../desktop/kitty.nix
+    # Tern terminal app + CLI + outline plugin (syncs Tern.app into ~/Applications).
+    ../desktop/tern.nix
     # Wallpaper image derivation. Linux pulls this in via
     # home/desktop/default.nix; on macOS we need it for
     # ./macos-wallpaper.nix to reference.

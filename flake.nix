@@ -501,6 +501,7 @@
           omp = pkgs.callPackage ./pkgs/omp.nix { };
           herdr = pkgs.callPackage ./pkgs/herdr.nix { };
           herdr-core = pkgs.callPackage ./pkgs/herdr-core.nix { };
+          tern = pkgs.callPackage ./pkgs/tern.nix { };
           mr-boxington = pkgs.callPackage ./pkgs/mr-boxington.nix { };
           netwatch = pkgs.callPackage ./pkgs/netwatch.nix { };
           nix-flake-check = pkgs.callPackage ./pkgs/nix-flake-check.nix { };
@@ -545,7 +546,6 @@
             noctalia = self.packages.${system}.noctalia;
           };
           herdr-app = pkgs.callPackage ./pkgs/herdr-app.nix { };
-          tern = pkgs.callPackage ./pkgs/tern.nix { };
           orca-ide = pkgs.callPackage ./pkgs/orca-ide.nix { };
           pdfcraft = pkgs.callPackage ./pkgs/pdfcraft.nix { };
           terminal-browser = pkgs.callPackage ./pkgs/terminal-browser.nix { };

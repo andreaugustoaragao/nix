@@ -830,12 +830,12 @@ func updateTernNix(src, version, buildID string, hashes map[string]string) (stri
 	if err != nil {
 		return "", "", err
 	}
-	for _, target := range []string{"linux-x86_64", "linux-arm64"} {
+	for _, target := range []string{"linux-x86_64", "linux-arm64", "macos-arm64"} {
 		hash, ok := hashes[target]
 		if !ok {
 			return "", "", fmt.Errorf("missing computed hash for target %s", target)
 		}
-		re := regexp.MustCompile(`(?m)(target\s*=\s*"` + regexp.QuoteMeta(target) + `";\s*\n\s*hash\s*=\s*")([^"]+)(";)`)
+		re := regexp.MustCompile(`(?m)(target\s*=\s*"` + regexp.QuoteMeta(target) + `";(?:\s*\n\s*ext\s*=\s*"[^"]+";)?\s*\n\s*hash\s*=\s*")([^"]+)(";)`)
 		updated, _, err = replaceCapture(updated, re, hash, "hash assignment for target "+target)
 		if err != nil {
 			return "", "", err
@@ -874,9 +874,17 @@ func runTernBump(opts releaseBumpOptions, deps bumpDeps, stdout io.Writer) error
 		return fmt.Errorf("Tern build metadata missing version or build id")
 	}
 
-	hashes := make(map[string]string, 2)
-	for _, target := range []string{"linux-x86_64", "linux-arm64"} {
-		wantName := fmt.Sprintf("Tern-%s-%s.tar.gz", targetVer, target)
+	ternTargets := []struct {
+		target string
+		ext    string
+	}{
+		{target: "linux-x86_64", ext: "tar.gz"},
+		{target: "linux-arm64", ext: "tar.gz"},
+		{target: "macos-arm64", ext: "zip"},
+	}
+	hashes := make(map[string]string, len(ternTargets))
+	for _, spec := range ternTargets {
+		wantName := fmt.Sprintf("Tern-%s-%s.%s", targetVer, spec.target, spec.ext)
 		var hexHash string
 		for _, f := range resp.Build.Files {
 			if f.Name == wantName {
@@ -891,7 +899,7 @@ func runTernBump(opts releaseBumpOptions, deps bumpDeps, stdout io.Writer) error
 		if err != nil || len(raw) != 32 {
 			return fmt.Errorf("invalid sha256 for %s: %q", wantName, hexHash)
 		}
-		hashes[target] = "sha256-" + base64.StdEncoding.EncodeToString(raw)
+		hashes[spec.target] = "sha256-" + base64.StdEncoding.EncodeToString(raw)
 	}
 
 	ternNixPath := filepath.Join(repo, "pkgs", "tern.nix")
