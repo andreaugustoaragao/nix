@@ -1038,7 +1038,7 @@ test("skipReview cannot settle a stale check or accept checksRun claims", async 
 	assert.doesNotMatch(JSON.stringify(f.session.messages.at(-1)), /Orchestrator: not verified/);
 	const vEntries = f.session.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
 	assert.equal(vEntries.length, 1);
-	assert.match(JSON.stringify(vEntries[0]), /test -f note\.txt \(missing\)/);
+	assert.match(JSON.stringify(vEntries[0]), /test -f note\.txt \(stale\)/);
 	assert.ok(f.audits().some(e => e.kind === "verification" && e.final && e.status === "missing"));
 	assert.ok(f.audits().some(e => e.kind === "routing" && e.actual === "executor" && e.recommendation === "planner"));
 });

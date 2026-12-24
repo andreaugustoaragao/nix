@@ -317,11 +317,29 @@ export function registerTransitionMessageRenderer(pi: ExtensionAPI): void {
 	}));
 }
 
-function stateGlyph(state: EvidenceState): { glyph: string; tone: ThemeColor } {
+function stateGlyph(state: EvidenceState, stale?: boolean): { glyph: string; tone: ThemeColor } {
 	if (state === "passed") return { glyph: "✓", tone: "success" };
 	if (state === "failed") return { glyph: "✗", tone: "error" };
 	if (state === "blocked") return { glyph: "⊘", tone: "error" };
+	if (stale) return { glyph: "↻", tone: "warning" };
 	return { glyph: "○", tone: "warning" };
+}
+
+function verificationTitle(data: VerificationEntryData, tone: ThemeColor): string {
+	if (tone === "error") return "Verification failed";
+	const unpassed = data.checks.filter((c) => c.status !== "passed");
+	const gates = missingGateSummary(data);
+	if (unpassed.length > 0 && unpassed.every((c) => c.stale) && gates.length === 0 && !data.limit) {
+		return "Verification stale (re-run after edit)";
+	}
+	return "Unverified";
+}
+
+function unpassedRank(status: EvidenceState, stale?: boolean): number {
+	if (status === "failed") return 0;
+	if (status === "blocked") return 1;
+	if (stale) return 2;
+	return 3;
 }
 
 function verificationTone(data: VerificationEntryData): ThemeColor {
@@ -359,7 +377,9 @@ export function formatCollapsedVerification(
 	expandHint = "ctrl+o",
 ): string {
 	const tone = verificationTone(data);
-	const unpassed = data.checks.filter((c) => c.status !== "passed");
+	const unpassed = data.checks
+		.filter((c) => c.status !== "passed")
+		.sort((a, b) => unpassedRank(a.status, a.stale) - unpassedRank(b.status, b.stale));
 	const gates = missingGateSummary(data);
 
 	const summaryParts: string[] = [];
@@ -377,7 +397,7 @@ export function formatCollapsedVerification(
 		summaryParts.push(clip(data.reason, 64));
 	}
 
-	const label = tone === "error" ? "Verification failed" : "Unverified";
+	const label = verificationTitle(data, tone);
 	const suffix = summaryParts.length > 0 ? `· ${summaryParts.join(" · ")}` : "";
 	const hint = expandHint ? `(${expandHint})` : "";
 	return bulletLine(
@@ -397,10 +417,11 @@ export function buildVerificationLines(data: VerificationEntryData, width: numbe
 	if (data.checks.length > 0) {
 		lines.push(sectionRule(`Checks (${data.checks.length})`, width, theme, tone));
 		for (const check of data.checks) {
-			const { glyph, tone: itemTone } = stateGlyph(check.status);
+			const { glyph, tone: itemTone } = stateGlyph(check.status, check.stale);
 			const prefix = `${theme.fg(itemTone, glyph)} `;
 			const detail = check.expected ? `${check.label} => ${check.expected}` : check.label;
-			const statusTag = check.status === "passed" ? "" : `  ${theme.fg(itemTone, check.status)}`;
+			const statusLabel = check.stale ? "stale (re-run after edit)" : check.status;
+			const statusTag = check.status === "passed" ? "" : `  ${theme.fg(itemTone, statusLabel)}`;
 			const avail = Math.max(8, width - 2);
 			const wrapped = wrapTextWithAnsi(`${clean(detail)}${statusTag}`, avail);
 			for (let i = 0; i < wrapped.length; i++) {
@@ -475,7 +496,7 @@ export function registerVerificationEntryRenderer(pi: ExtensionAPI): void {
 				padding: 1,
 				rows: 12,
 				tone,
-				title: theme.fg(tone, tone === "error" ? "Verification failed" : "Unverified"),
+				title: theme.fg(tone, verificationTitle(data, tone)),
 				footer: `${hint} to collapse`,
 				body: (width) => buildVerificationLines(data, width, theme),
 			});

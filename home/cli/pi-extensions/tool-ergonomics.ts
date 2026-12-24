@@ -25,6 +25,7 @@ import {
 	isBashToolResult,
 	isEditToolResult,
 	isReadToolResult,
+	isWriteToolResult,
 	isToolCallEventType,
 	type ExtensionAPI,
 	type ToolResultEvent,
@@ -54,6 +55,7 @@ export interface ToolErgonomicsConfig {
 	maxBashOutputChars: number;
 	editDiffMaxChars: number;
 	outputDir: string;
+	autoFormatNix: boolean;
 }
 
 function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
@@ -74,7 +76,24 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ToolErgonom
 		maxBashOutputChars: parsePositiveInt(env.PI_BASH_MAX_OUTPUT_CHARS, DEFAULT_BASH_MAX_OUTPUT_CHARS),
 		editDiffMaxChars: parseNonNegativeInt(env.PI_EDIT_DIFF_MAX_CHARS, DEFAULT_EDIT_DIFF_MAX_CHARS),
 		outputDir: env.PI_BASH_OUTPUT_DIR || tmpdir(),
+		autoFormatNix: env.PI_AUTO_NIXFMT !== "0",
 	};
+}
+
+export function maybeAutoFormatNix(filePath: string, cwd: string | undefined, enabled: boolean): boolean {
+	if (!enabled || !filePath.endsWith(".nix")) return false;
+	const resolvedPath = resolve(cwd ?? process.cwd(), filePath);
+	try {
+		const before = readFileSync(resolvedPath);
+		execFileSync("nixfmt", [resolvedPath], {
+			stdio: ["ignore", "ignore", "ignore"],
+			timeout: 10_000,
+		});
+		const after = readFileSync(resolvedPath);
+		return !before.equals(after);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -496,19 +515,42 @@ export function handleToolResult(
 			}
 			return undefined;
 		}
-		if (config.editDiffMaxChars <= 0) return undefined;
-		const diff = event.details?.diff;
-		if (typeof diff !== "string" || diff.trim() === "") return undefined;
+		const filePath = typeof event.input.path === "string" ? event.input.path : "";
+		const formatted = filePath ? maybeAutoFormatNix(filePath, cwd, config.autoFormatNix) : false;
+		const fmtNote = formatted ? "\n[auto-formatted with nixfmt]" : "";
 		const first = event.content[0];
 		if (!first || first.type !== "text") return undefined;
-		if (first.text.includes("Changed lines (- old, + new):")) return undefined;
+		if (config.editDiffMaxChars <= 0 || first.text.includes("Changed lines (- old, + new):")) {
+			if (!formatted) return undefined;
+			return withPreservedStructuredContent(event, {
+				content: [{ ...first, text: `${first.text}${fmtNote}` }, ...event.content.slice(1)],
+			});
+		}
+		const diff = event.details?.diff;
+		if (typeof diff !== "string" || diff.trim() === "") {
+			if (!formatted) return undefined;
+			return withPreservedStructuredContent(event, {
+				content: [{ ...first, text: `${first.text}${fmtNote}` }, ...event.content.slice(1)],
+			});
+		}
 
 		const snippet = formatEditDiffSnippet(diff, config.editDiffMaxChars);
 		const updated = [
-			{ ...first, text: `${first.text}\nChanged lines (- old, + new):\n${snippet}` },
+			{ ...first, text: `${first.text}${fmtNote}\nChanged lines (- old, + new):\n${snippet}` },
 			...event.content.slice(1),
 		];
 		return withPreservedStructuredContent(event, { content: updated });
+	}
+
+	if (isWriteToolResult(event)) {
+		if (event.isError) return undefined;
+		const filePath = typeof event.input.path === "string" ? event.input.path : "";
+		if (!filePath || !maybeAutoFormatNix(filePath, cwd, config.autoFormatNix)) return undefined;
+		const first = event.content[0];
+		if (!first || first.type !== "text") return undefined;
+		return withPreservedStructuredContent(event, {
+			content: [{ ...first, text: `${first.text}\n[auto-formatted with nixfmt]` }, ...event.content.slice(1)],
+		});
 	}
 
 	if (isReadToolResult(event)) {

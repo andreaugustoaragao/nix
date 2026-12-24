@@ -6,7 +6,7 @@ type Brief = Extract<HandoffPayload, { action: "execute" }>;
 export type EvidenceState = "missing" | "passed" | "failed" | "blocked";
 type State = EvidenceState;
 export type CheckKind = "bash" | "read" | "runtime" | "manual";
-type Check = { kind: CheckKind; target: string; expected?: string; status: State };
+type Check = { kind: CheckKind; target: string; expected?: string; status: State; stale?: boolean };
 
 export interface EvidenceCheckSnapshot {
 	kind: CheckKind;
@@ -14,6 +14,7 @@ export interface EvidenceCheckSnapshot {
 	target: string;
 	expected?: string;
 	status: EvidenceState;
+	stale?: boolean;
 }
 
 export interface EvidenceSnapshot {
@@ -465,6 +466,7 @@ export class Evidence {
 				target: c.target,
 				...(c.expected !== undefined ? { expected: c.expected } : {}),
 				status: c.status,
+				...(c.stale ? { stale: true } : {}),
 			})),
 			extensionCheck: this.extensionCheck,
 			extensionStatus: this.extensionStatus,
@@ -475,7 +477,9 @@ export class Evidence {
 	}
 
 	get gaps(): string {
-		const pending = this.checks.flatMap((c) => c.status === "passed" ? [] : [`${formatCheckLabel(c, this.cwd)} (${c.status})`]);
+		const pending = this.checks.flatMap((c) =>
+			c.status === "passed" ? [] : [`${formatCheckLabel(c, this.cwd)} (${c.stale ? "stale" : c.status})`],
+		);
 		if (this.extensionCheck && this.extensionStatus !== "passed") pending.push(`pi-extensions TypeScript build ${this.extensionStatus}`);
 		if (this.deployStatus && this.deployStatus !== "passed") pending.push(`deployment ${this.deployStatus}`);
 		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) pending.push("runtime acceptance command required");
@@ -535,7 +539,10 @@ export class Evidence {
 			this.revision++;
 			this.reviewed = false;
 			this.extensionStatus = "missing";
-			for (const check of this.checks) check.status = "missing";
+			for (const check of this.checks) {
+				if (check.status === "passed") check.stale = true;
+				check.status = "missing";
+			}
 			if (path) this.changed.add(path);
 			if (/home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(path ?? cmd)) this.extensionCheck = true;
 		}
@@ -545,6 +552,7 @@ export class Evidence {
 		for (const check of matched) {
 			const accepted = check.kind !== "runtime" || output.split(/\r?\n/).some(line => line.trim() === check.expected);
 			check.status = ok && accepted ? "passed" : "failed";
+			check.stale = false;
 		}
 		if (review && ok) {
 			const paths = [...output.matchAll(/^(?:--- a|\+\+\+ b)\/(.+)$/gm)].map(m => m[1]!);
@@ -569,6 +577,7 @@ export class Evidence {
 		for (const check of this.checks) {
 			if (name === "read" && check.kind === "read" && check.target === resolve(this.cwd, String(args.path))) {
 				check.status = "blocked";
+				check.stale = false;
 			} else if (name === "bash" && check.kind !== "read") {
 				const singleMatch = sameCommand(command, check.target, this.cwd);
 				const chainMatch =
@@ -576,7 +585,10 @@ export class Evidence {
 					chainSegs !== undefined &&
 					standalone(check.target) &&
 					chainSegs.some(seg => sameCommandWords(seg, argv(check.target), this.cwd));
-				if (singleMatch || chainMatch) check.status = "blocked";
+				if (singleMatch || chainMatch) {
+					check.status = "blocked";
+					check.stale = false;
+				}
 			}
 		}
 	}
