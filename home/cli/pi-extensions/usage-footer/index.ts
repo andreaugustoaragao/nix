@@ -14,15 +14,18 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
 	allocateImageId,
+	deleteKittyImage,
 	getCapabilities,
 	getCellDimensions,
 	hyperlink,
 	renderImage,
+	setCapabilityOverrides,
 	setCellDimensions,
 	stripTerminalSequences,
 	truncateToWidth,
 	visibleWidth,
 	type CellDimensions,
+	type ImageProtocol,
 	type TUI,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
@@ -309,6 +312,9 @@ function snapshotCacheKey(
 
 export default function (pi: ExtensionAPI) {
 	let mode: FooterMode = "hud";
+	let forcedKittyCapabilities = false;
+	let renderedHudImageId: number | undefined;
+	let savedImageProtocol: { tui: TUI; value: ImageProtocol } | undefined;
 	let latestCtx: ExtensionContext | undefined;
 	let footerData: ReadonlyFooterDataProvider | undefined;
 	let activeTui: TUI | undefined;
@@ -368,6 +374,37 @@ export default function (pi: ExtensionAPI) {
 		const settings = pi.getSettings();
 		if (settings.terminal?.showImages === false || settings.images?.blockImages) return false;
 		return getCapabilities().images === "kitty";
+	}
+
+	function enableForcedKitty(): void {
+		if (getCapabilities().images === "kitty") return;
+		forcedKittyCapabilities = true;
+		setCapabilityOverrides({ images: "kitty" });
+	}
+
+	function deleteRenderedHudImage(tui: TUI | undefined = activeTui): void {
+		if (renderedHudImageId === undefined) return;
+		const id = renderedHudImageId;
+		renderedHudImageId = undefined;
+		const writer = tui?.terminal?.write;
+		if (typeof writer === "function") {
+			try {
+				writer.call(tui!.terminal, deleteKittyImage(id));
+			} catch {
+				// Ignore write errors if the terminal is already gone.
+			}
+		}
+	}
+
+	function clearForcedKitty(): void {
+		if (!forcedKittyCapabilities) return;
+		deleteRenderedHudImage();
+		if (savedImageProtocol && "imageProtocol" in savedImageProtocol.tui) {
+			(savedImageProtocol.tui as TUI & { imageProtocol?: ImageProtocol }).imageProtocol = savedImageProtocol.value;
+		}
+		savedImageProtocol = undefined;
+		forcedKittyCapabilities = false;
+		setCapabilityOverrides({});
 	}
 
 	let cachedWtCwd = "";
@@ -480,6 +517,13 @@ export default function (pi: ExtensionAPI) {
 			});
 
 			const hudImageId = allocateImageId();
+			if (forcedKittyCapabilities && "imageProtocol" in tui) {
+				const altTui = tui as TUI & { imageProtocol?: ImageProtocol };
+				if (!savedImageProtocol || savedImageProtocol.tui !== tui) {
+					savedImageProtocol = { tui, value: altTui.imageProtocol ?? null };
+				}
+				altTui.imageProtocol = "kitty";
+			}
 			let metricsCache:
 				| {
 						sessionId: string;
@@ -560,7 +604,11 @@ export default function (pi: ExtensionAPI) {
 				writer.call(tui.terminal, hasTermInput ? "\x1b[16t\x1b[14t" : "\x1b[16t");
 			};
 			process.stdout.on("resize", refreshCellSize);
-			queryWindowPixelSize();
+			if (forcedKittyCapabilities) {
+				refreshCellSize();
+			} else {
+				queryWindowPixelSize();
+			}
 
 			const getCachedMetrics = (currentCtx: ExtensionContext) => {
 				const session = currentCtx.sessionManager;
@@ -592,6 +640,7 @@ export default function (pi: ExtensionAPI) {
 					unsubBranch();
 					unsubTermInput?.();
 					process.stdout.off("resize", refreshCellSize);
+					if (renderedHudImageId === hudImageId) deleteRenderedHudImage(tui);
 					if (activeTui === tui) {
 						activeTui = undefined;
 						stopToolTimer();
@@ -627,7 +676,10 @@ export default function (pi: ExtensionAPI) {
 						renderTextHeaderLine(width, theme, currentCtx, workspace),
 						renderTextTelemetry(width, theme, snapshot),
 					];
-					if (mode !== "hud" || !canUseKittyImages() || width < 20) return textFallback();
+					if (mode !== "hud" || !canUseKittyImages() || width < 20) {
+						if (renderedHudImageId === hudImageId) deleteRenderedHudImage(tui);
+						return textFallback();
+					}
 
 					const termRows = tui.terminal?.rows ?? 0;
 					if (lastViewportWidth !== 0 && (width !== lastViewportWidth || termRows !== lastViewportRows)) {
@@ -668,7 +720,11 @@ export default function (pi: ExtensionAPI) {
 						};
 					}
 
-					if (!hudCache.sequence || hudCache.rows < 1) return textFallback();
+					if (!hudCache.sequence || hudCache.rows < 1) {
+						if (renderedHudImageId === hudImageId) deleteRenderedHudImage(tui);
+						return textFallback();
+					}
+					renderedHudImageId = hudImageId;
 					lastHits = hudCache.hits;
 					lastImageRows = hudCache.rows;
 					return [hudCache.sequence, ...Array<string>(lastImageRows - 1).fill("")];
@@ -720,6 +776,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		deleteRenderedHudImage();
+		clearForcedKitty();
 		stopToolTimer();
 		gitProbe.dispose();
 		activeTui = undefined;
@@ -842,23 +900,32 @@ export default function (pi: ExtensionAPI) {
 	const handleCommand = async (args: string, ctx: ExtensionContext) => {
 		latestCtx = ctx;
 		const next = args.trim().toLowerCase();
-		if (next === "hud" || next === "ribbon" || next === "open" || next === "auto" || next === "rich" || next === "compact" || next === "v2" || next === "2r") {
+		if (next === "auto") {
+			clearForcedKitty();
+			mode = "hud";
+			install(ctx);
+			return;
+		}
+		if (next === "hud" || next === "ribbon" || next === "open" || next === "rich" || next === "compact" || next === "v2" || next === "2r") {
+			enableForcedKitty();
 			mode = "hud";
 			install(ctx);
 			return;
 		}
 		if (next === "text" || next === "txt") {
+			clearForcedKitty();
 			mode = "text";
 			install(ctx);
 			return;
 		}
 		if (next === "native") {
+			clearForcedKitty();
 			mode = "native";
 			install(ctx);
 			return;
 		}
 		if (next && next !== "details") {
-			ctx.ui.notify("Use /status-bar [hud|text|native|details]", "info");
+			ctx.ui.notify("Use /status-bar [hud|auto|text|native|details]", "info");
 			return;
 		}
 

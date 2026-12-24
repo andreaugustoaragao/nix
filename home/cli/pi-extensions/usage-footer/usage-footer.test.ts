@@ -10,10 +10,12 @@ import type { HudSnapshot } from "./hud.ts";
 import "../lib/test-setup.ts";
 
 const {
+	getCapabilities,
 	getPngDimensions,
 	parseColor,
 	renderImage,
 	setCapabilities,
+	setCapabilityOverrides,
 	setCellDimensions,
 	visibleWidth,
 } = await import("@earendil-works/pi-tui");
@@ -1128,4 +1130,189 @@ test("measureSession counts >=20k cache misses (ignoring cold turn 1) and render
 		metrics: { ...metrics, cacheMisses: 0, cacheMissTokens: 0 },
 	})!;
 	assert.notEqual(withMiss.pngBase64, withoutMiss.pngBase64);
+});
+
+test("/status-bar hud forces Kitty HUD in non-Kitty sessions (e.g. herdr-mobile) and /status-bar auto|text clears override", async () => {
+	const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+	let installedFactory: ((tui: unknown, theme: Theme, data: unknown) => { render(w: number): string[]; dispose?(): void }) | undefined;
+	const pi = {
+		on: (event: string, fn: (event: unknown, ctx: unknown) => void) => handlers.set(event, fn),
+		registerCommand: (name: string, cmd: { handler: (args: string, ctx: unknown) => Promise<void> }) => commands.set(name, cmd),
+		getThinkingLevel: () => "medium",
+		getSettings: () => ({ compaction: { enabled: true }, terminal: { showImages: true }, images: { blockImages: false } }),
+		appendEntry: () => {},
+	};
+	extensionMod.default(pi as never);
+
+	const ctx = {
+		mode: "tui",
+		model: sampleModel,
+		getContextUsage: () => ({ tokens: 50_000, contextWindow: 200_000, percent: 25 }),
+		sessionManager: {
+			getCwd: () => process.cwd(),
+			getSessionId: () => "s-herdr-mobile",
+			getLeafId: () => "l-herdr-mobile",
+			getSessionName: () => undefined,
+			getEntries: () => [],
+		},
+		ui: {
+			setFooter: (factory: typeof installedFactory) => {
+				installedFactory = factory;
+			},
+			notify: () => {},
+			onTerminalInput: () => () => {},
+		},
+	};
+	const footerData = {
+		getGitBranch: () => "main",
+		onBranchChange: () => () => {},
+		getExtensionStatuses: () => new Map(),
+		getAvailableProviderCount: () => 1,
+	};
+
+	const savedEnv: Record<string, string | undefined> = {
+		TERM_PROGRAM: process.env.TERM_PROGRAM,
+		TERM: process.env.TERM,
+		PI_IMAGE_PROTOCOL: process.env.PI_IMAGE_PROTOCOL,
+		KITTY_WINDOW_ID: process.env.KITTY_WINDOW_ID,
+		GHOSTTY_RESOURCES_DIR: process.env.GHOSTTY_RESOURCES_DIR,
+		WEZTERM_PANE: process.env.WEZTERM_PANE,
+		ITERM_SESSION_ID: process.env.ITERM_SESSION_ID,
+	};
+	try {
+		process.env.TERM_PROGRAM = "herdr-mobile";
+		process.env.TERM = "xterm-256color";
+		delete process.env.PI_IMAGE_PROTOCOL;
+		delete process.env.KITTY_WINDOW_ID;
+		delete process.env.GHOSTTY_RESOURCES_DIR;
+		delete process.env.WEZTERM_PANE;
+		delete process.env.ITERM_SESSION_ID;
+		setCapabilityOverrides({});
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+
+		handlers.get("session_start")?.({}, ctx);
+		const writes: string[] = [];
+		const mockTui = {
+			imageProtocol: null as string | null,
+			requestRender() {},
+			terminal: { columns: 140, rows: 40, write: (s: string) => writes.push(s) },
+		};
+		const initial = installedFactory!(mockTui, makeTheme("gruvbox-dark"), footerData);
+		assert.doesNotMatch(initial.render(140)[0]!, /\x1b_G/);
+		assert.equal(writes.length, 0);
+		initial.dispose?.();
+
+		// Explicit /status-bar hud overrides images -> kitty, syncs TuiAltScreen.imageProtocol, and queries cell size.
+		await commands.get("status-bar")!.handler("hud", ctx);
+		assert.equal(getCapabilities().images, "kitty");
+		const forced = installedFactory!(mockTui, makeTheme("gruvbox-dark"), footerData);
+		assert.equal(mockTui.imageProtocol, "kitty");
+		assert.deepEqual(writes, ["\x1b[16t\x1b[14t"]);
+		const hudLines = forced.render(140);
+		assert.equal(hudLines.length, 2);
+		assert.match(hudLines[0]!, /\x1b_G/);
+
+		// /status-bar text deletes the forced Kitty placement, restores tui.imageProtocol, and clears the override.
+		writes.length = 0;
+		await commands.get("status-bar")!.handler("text", ctx);
+		assert.equal(mockTui.imageProtocol, null);
+		assert.ok(writes.some((w) => w.includes("\x1b_Ga=d")), `expected Kitty image deletion on exit: ${JSON.stringify(writes)}`);
+		assert.equal(getCapabilities().images, null);
+		forced.dispose?.();
+
+		// Re-forcing then switching back to /status-bar auto also restores auto-detected capabilities.
+		await commands.get("status-bar")!.handler("hud", ctx);
+		const forcedAgain = installedFactory!(mockTui, makeTheme("gruvbox-dark"), footerData);
+		assert.match(forcedAgain.render(140)[0]!, /\x1b_G/);
+		await commands.get("status-bar")!.handler("auto", ctx);
+		assert.equal(getCapabilities().images, null);
+		assert.equal(mockTui.imageProtocol, null);
+		forcedAgain.dispose?.();
+		const autoFooter = installedFactory!(mockTui, makeTheme("gruvbox-dark"), footerData);
+		assert.doesNotMatch(autoFooter.render(140)[0]!, /\x1b_G/);
+		autoFooter.dispose?.();
+	} finally {
+		for (const [key, val] of Object.entries(savedEnv)) {
+			if (val === undefined) delete process.env[key];
+			else process.env[key] = val;
+		}
+		setCapabilityOverrides({});
+	}
+});
+
+test("session_shutdown and dispose delete the rendered Kitty HUD image", () => {
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
+	let installedFactory: ((tui: unknown, theme: Theme, data: unknown) => { render(w: number): string[]; dispose?(): void }) | undefined;
+	const pi = {
+		on: (event: string, fn: (event: unknown, ctx: unknown) => void) => handlers.set(event, fn),
+		registerCommand: () => {},
+		getThinkingLevel: () => "medium",
+		getSettings: () => ({ compaction: { enabled: true }, terminal: { showImages: true }, images: { blockImages: false } }),
+		appendEntry: () => {},
+	};
+	extensionMod.default(pi as never);
+
+	const ctx = {
+		mode: "tui",
+		model: sampleModel,
+		getContextUsage: () => ({ tokens: 50_000, contextWindow: 200_000, percent: 25 }),
+		sessionManager: {
+			getCwd: () => process.cwd(),
+			getSessionId: () => "s-kitty-cleanup",
+			getLeafId: () => "l-kitty-cleanup",
+			getSessionName: () => undefined,
+			getEntries: () => [],
+		},
+		ui: {
+			setFooter: (factory: typeof installedFactory) => {
+				installedFactory = factory;
+			},
+			notify: () => {},
+			onTerminalInput: () => () => {},
+		},
+	};
+	const footerData = {
+		getGitBranch: () => "main",
+		onBranchChange: () => () => {},
+		getExtensionStatuses: () => new Map(),
+		getAvailableProviderCount: () => 1,
+	};
+
+	try {
+		setCapabilityOverrides({});
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: false });
+
+		handlers.get("session_start")?.({}, ctx);
+		const writes: string[] = [];
+		const mockTui = {
+			requestRender() {},
+			terminal: { columns: 140, rows: 40, write: (s: string) => writes.push(s) },
+		};
+
+		// 1. session_shutdown deletes the rendered Kitty HUD image even if dispose() wasn't called.
+		const footer1 = installedFactory!(mockTui, makeTheme("gruvbox-dark"), footerData);
+		const line1 = footer1.render(140)[0]!;
+		const id1 = /i=(\d+)/.exec(line1)?.[1];
+		assert.ok(id1, `expected Kitty image id in ${line1}`);
+		writes.length = 0;
+		handlers.get("session_shutdown")?.({}, ctx);
+		assert.deepEqual(writes, [`\x1b_Ga=d,d=I,i=${id1},q=2\x1b\\`]);
+		// Subsequent dispose() does not double-delete.
+		writes.length = 0;
+		footer1.dispose?.();
+		assert.deepEqual(writes, []);
+
+		// 2. dispose() deletes the rendered Kitty HUD image on footer replacement.
+		handlers.get("session_start")?.({}, ctx);
+		const footer2 = installedFactory!(mockTui, makeTheme("gruvbox-dark"), footerData);
+		const line2 = footer2.render(140)[0]!;
+		const id2 = /i=(\d+)/.exec(line2)?.[1];
+		assert.ok(id2, `expected Kitty image id in ${line2}`);
+		writes.length = 0;
+		footer2.dispose?.();
+		assert.deepEqual(writes, [`\x1b_Ga=d,d=I,i=${id2},q=2\x1b\\`]);
+	} finally {
+		setCapabilityOverrides({});
+	}
 });
