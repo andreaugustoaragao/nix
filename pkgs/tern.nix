@@ -75,8 +75,20 @@ stdenv.mkDerivation {
   '';
 
   postFixup = ''
+    autoPatchelf "$out/bin/tern"
     wrapProgram "$out/bin/tern" \
       --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${lib.makeLibraryPath libraries}"
+
+    reg_tmp="$TMPDIR/tern-register"
+    mkdir -p "$reg_tmp/share" "$reg_tmp/config"
+    HOME="$reg_tmp" XDG_CONFIG_HOME="$reg_tmp/config" XDG_DATA_HOME="$reg_tmp/share" \
+      "$out/bin/tern" register
+    mkdir -p "$out/share/applications" "$out/share/icons"
+    cp -r "$reg_tmp/share/icons/hicolor" "$out/share/icons/"
+    cp "$reg_tmp"/share/applications/so.stencil.tern*.desktop "$out/share/applications/"
+    for f in "$out"/share/applications/so.stencil.tern*.desktop; do
+      substituteInPlace "$f" --replace-fail "$out/bin/.tern-wrapped" "$out/bin/tern"
+    done
   '';
 
   meta = {
