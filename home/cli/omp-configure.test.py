@@ -130,6 +130,154 @@ class OmpConfigureTest(unittest.TestCase):
             self.assertIn("nixos", json.loads(mcp_file.read_text())["mcpServers"])
             self.assertEqual(cfg_file.stat().st_mode & 0o777, 0o600)
 
+    def test_translate_compat_maps_and_strips_pi_only_keys(self):
+        provider = {
+            "api": "openai-completions",
+            "apiKey": "!cat /run/secrets/litellm_api_key",
+            "baseUrl": "https://gateway.example.com",
+            "compat": {
+                "supportsDeveloperRole": False,
+                "promptCacheKeyMode": "enabled",
+                "sendSessionAffinityHeaders": True,
+                "whenThinking": {
+                    "promptCacheKeyMode": "disabled",
+                    "sendSessionAffinityHeaders": False,
+                },
+            },
+            "models": [
+                {
+                    "id": "m1",
+                    "compat": {
+                        "promptCacheKeyMode": "enabled",
+                        "supportsPromptCacheKey": False,
+                        "sendSessionAffinityHeaders": True,
+                    },
+                }
+            ],
+            "modelOverrides": {
+                "m2": {
+                    "compat": {
+                        "promptCacheKeyMode": "disabled",
+                        "sendSessionAffinityHeaders": True,
+                    }
+                }
+            },
+        }
+        out = MOD.translate_provider_for_omp(provider)
+        self.assertEqual(
+            out["compat"],
+            {
+                "supportsDeveloperRole": False,
+                "supportsPromptCacheKey": True,
+                "whenThinking": {"supportsPromptCacheKey": False},
+            },
+        )
+        # Explicit supportsPromptCacheKey wins over promptCacheKeyMode
+        self.assertEqual(out["models"][0]["compat"], {"supportsPromptCacheKey": False})
+        self.assertEqual(
+            out["modelOverrides"]["m2"]["compat"], {"supportsPromptCacheKey": False}
+        )
+        # Input was not mutated
+        self.assertEqual(provider["compat"]["promptCacheKeyMode"], "enabled")
+
+    def test_models_sync_replaces_legacy_symlink_and_preserves_omp_extras(self):
+        import subprocess, sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            receipt = root / "state/omp/models-managed-state.json"
+            pi_models.parent.mkdir(parents=True)
+            omp_models.parent.mkdir(parents=True)
+
+            pi_payload = {
+                "providers": {
+                    "litellm": {
+                        "api": "openai-completions",
+                        "apiKey": "!cat /run/secrets/litellm_api_key",
+                        "baseUrl": "https://gateway.example.com",
+                        "compat": {
+                            "supportsDeveloperRole": False,
+                            "promptCacheKeyMode": "enabled",
+                            "sendSessionAffinityHeaders": True,
+                        },
+                        "models": [{"id": "gemini-4-neon"}],
+                    },
+                    "llama-cpp": {
+                        "api": "openai-completions",
+                        "apiKey": "local",
+                        "baseUrl": "http://127.0.0.1:8080/v1",
+                        "compat": {"supportsDeveloperRole": False},
+                        "models": [{"id": "local-default"}],
+                    },
+                }
+            }
+            pi_models.write_text(json.dumps(pi_payload, indent=2) + "\n")
+            omp_models.symlink_to(pi_models)
+
+            cmd = [
+                sys.executable,
+                str(Path(__file__).with_name("omp-configure.py")),
+                "--pi-models-file", str(pi_models),
+                "--omp-models-file", str(omp_models),
+                "--models-receipt-file", str(receipt),
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(omp_models.is_symlink())
+            self.assertEqual(omp_models.stat().st_mode & 0o777, 0o600)
+
+            # Pi's models.json stays untouched with Pi-only keys
+            pi_after = json.loads(pi_models.read_text())
+            self.assertEqual(
+                pi_after["providers"]["litellm"]["compat"]["promptCacheKeyMode"], "enabled"
+            )
+
+            # OMP's models.yml has translated compat and valid YAML round-trip for !cat
+            omp_doc = yaml.safe_load(omp_models.read_text())
+            self.assertEqual(
+                omp_doc["providers"]["litellm"]["apiKey"],
+                "!cat /run/secrets/litellm_api_key",
+            )
+            self.assertEqual(
+                omp_doc["providers"]["litellm"]["compat"],
+                {
+                    "supportsDeveloperRole": False,
+                    "supportsPromptCacheKey": True,
+                },
+            )
+
+            # User adds OMP-only top-level keys and custom provider; re-sync preserves them
+            omp_doc["providerIcons"] = {"litellm": "provider:openai"}
+            omp_doc["providers"]["custom-omp"] = {"baseUrl": "http://127.0.0.1:9000/v1"}
+            omp_models.write_text(yaml.safe_dump(omp_doc, sort_keys=False))
+
+            # Retire llama-cpp from Pi models.json; sync prunes only retired managed provider
+            del pi_payload["providers"]["llama-cpp"]
+            pi_models.write_text(json.dumps(pi_payload, indent=2) + "\n")
+            res2 = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+
+            omp_doc2 = yaml.safe_load(omp_models.read_text())
+            self.assertEqual(omp_doc2["providerIcons"], {"litellm": "provider:openai"})
+            self.assertIn("custom-omp", omp_doc2["providers"])
+            self.assertNotIn("llama-cpp", omp_doc2["providers"])
+            self.assertIn("litellm", omp_doc2["providers"])
+
+    def test_models_sync_cleans_broken_legacy_symlink_when_pi_models_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            receipt = root / "state/omp/models-managed-state.json"
+            omp_models.parent.mkdir(parents=True)
+            omp_models.symlink_to(pi_models)
+
+            MOD.sync_models(pi_models, omp_models, receipt)
+            self.assertFalse(omp_models.exists())
+            self.assertFalse(omp_models.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -330,11 +330,17 @@ in
   home.activation = lib.mkIf enabled {
     ompModels = lib.hm.dag.entryAfter [ "piModels" ] ''
       models_dir="${config.home.homeDirectory}/.omp/agent"
-      mkdir -p "$models_dir"
-      chmod 0700 "$models_dir"
-      if [[ ! -e "$models_dir/models.yml" && ! -L "$models_dir/models.yml" \
-        && ! -e "$models_dir/models.yaml" && ! -L "$models_dir/models.yaml" ]]; then
-        ln -s "${config.home.homeDirectory}/.pi/agent/models.json" "$models_dir/models.yml"
+      if [[ ! -e "$models_dir/models.yaml" && ! -L "$models_dir/models.yaml" ]]; then
+        run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+          --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-models.sha256"} \
+          --store ${./omp-configure.py} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
+          -- ${lib.getExe python} ${./omp-configure.py} \
+          --pi-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
+          --omp-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
+          --models-receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"}
       fi
     '';
 

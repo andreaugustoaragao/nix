@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconcile Nix-managed OMP settings and MCP servers into writable config files."""
+"""Reconcile Nix-managed OMP settings, MCP servers, and models into writable config files."""
 
 import argparse
 import copy
@@ -140,6 +140,125 @@ def reconcile_mcp(desired_servers, existing_mcp, prev_mcp_receipt):
     return result, next_receipt
 
 
+def translate_compat_for_omp(compat):
+    """Translate Pi-only compat keys into OMP-supported compat keys."""
+    out = copy.deepcopy(compat)
+    mode = out.pop("promptCacheKeyMode", SENTINEL)
+    if "supportsPromptCacheKey" not in out:
+        if mode == "enabled":
+            out["supportsPromptCacheKey"] = True
+        elif mode == "disabled":
+            out["supportsPromptCacheKey"] = False
+    out.pop("sendSessionAffinityHeaders", None)
+    if isinstance(out.get("whenThinking"), dict):
+        out["whenThinking"] = translate_compat_for_omp(out["whenThinking"])
+    return out
+
+
+def translate_provider_for_omp(provider):
+    """Return a copy of a Pi provider entry with OMP-compatible compat keys."""
+    out = copy.deepcopy(provider)
+    if isinstance(out.get("compat"), dict):
+        out["compat"] = translate_compat_for_omp(out["compat"])
+    models = out.get("models")
+    if isinstance(models, list):
+        out["models"] = [
+            {**m, "compat": translate_compat_for_omp(m["compat"])}
+            if isinstance(m, dict) and isinstance(m.get("compat"), dict)
+            else m
+            for m in models
+        ]
+    overrides = out.get("modelOverrides")
+    if isinstance(overrides, dict):
+        out["modelOverrides"] = {
+            k: (
+                {**v, "compat": translate_compat_for_omp(v["compat"])}
+                if isinstance(v, dict) and isinstance(v.get("compat"), dict)
+                else v
+            )
+            for k, v in overrides.items()
+        }
+    return out
+
+
+def reconcile_models(pi_models, existing_omp_models, prev_providers_receipt):
+    """Three-way merge Pi-managed providers into writable OMP models.yml."""
+    raw_providers = pi_models.get("providers") if isinstance(pi_models, dict) else {}
+    if not isinstance(raw_providers, dict):
+        raw_providers = {}
+    desired_providers = {
+        name: translate_provider_for_omp(spec)
+        for name, spec in raw_providers.items()
+        if isinstance(spec, dict)
+    }
+
+    result = copy.deepcopy(existing_omp_models) if isinstance(existing_omp_models, dict) else {}
+    providers = result.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+        result["providers"] = providers
+
+    prev_providers = prev_providers_receipt or {}
+
+    for name, desired_entry in desired_providers.items():
+        prev_entry = prev_providers.get(name, SENTINEL)
+        cur_entry = providers.get(name, SENTINEL)
+        if cur_entry is SENTINEL or prev_entry is SENTINEL or desired_entry != prev_entry:
+            providers[name] = copy.deepcopy(desired_entry)
+
+    for name, prev_entry in prev_providers.items():
+        if name not in desired_providers and name in providers:
+            if providers[name] == prev_entry:
+                providers.pop(name, None)
+
+    next_receipt = copy.deepcopy(desired_providers)
+    return result, next_receipt
+
+
+def is_symlink_to(path, target):
+    if not path.is_symlink():
+        return False
+    try:
+        return path.resolve(strict=False) == target.resolve(strict=False)
+    except OSError:
+        return False
+
+
+def sync_models(pi_models_file, omp_models_file, receipt_file):
+    legacy_symlink = is_symlink_to(omp_models_file, pi_models_file)
+    receipt = load_json_mapping(receipt_file)
+    prev_providers = receipt.get("providers", {}) if isinstance(receipt.get("providers"), dict) else {}
+
+    if not pi_models_file.exists():
+        if legacy_symlink:
+            omp_models_file.unlink(missing_ok=True)
+        if not prev_providers:
+            return
+        pi_models = {}
+    else:
+        pi_models = load_json_mapping(pi_models_file)
+
+    existing_omp_models = {} if legacy_symlink else load_yaml_mapping(omp_models_file)
+    next_models, next_providers_receipt = reconcile_models(
+        pi_models, existing_omp_models, prev_providers
+    )
+    next_receipt = {
+        "version": 1,
+        "providers": next_providers_receipt,
+    }
+
+    if next_models.get("providers") == {} and set(next_models) <= {"providers"}:
+        omp_models_file.unlink(missing_ok=True)
+    elif legacy_symlink or omp_models_file.is_symlink() or next_models != existing_omp_models or not omp_models_file.exists():
+        rendered_yaml = yaml.safe_dump(
+            next_models, sort_keys=False, default_flow_style=False, allow_unicode=True
+        )
+        atomic_write_text(omp_models_file, rendered_yaml)
+
+    if receipt_file.is_symlink() or next_receipt != receipt or not receipt_file.exists():
+        atomic_write_text(receipt_file, json.dumps(next_receipt, indent=2) + "\n")
+
+
 def load_yaml_mapping(path):
     if not path.exists():
         return {}
@@ -184,45 +303,77 @@ def atomic_write_text(path, text, mode=0o600):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--desired-config", type=Path, required=True)
-    parser.add_argument("--desired-mcp", type=Path, required=True)
-    parser.add_argument("--config-file", type=Path, required=True)
-    parser.add_argument("--mcp-file", type=Path, required=True)
-    parser.add_argument("--receipt-file", type=Path, required=True)
+    parser.add_argument("--desired-config", type=Path)
+    parser.add_argument("--desired-mcp", type=Path)
+    parser.add_argument("--config-file", type=Path)
+    parser.add_argument("--mcp-file", type=Path)
+    parser.add_argument("--receipt-file", type=Path)
+    parser.add_argument("--pi-models-file", type=Path)
+    parser.add_argument("--omp-models-file", type=Path)
+    parser.add_argument("--models-receipt-file", type=Path)
     args = parser.parse_args()
 
-    desired_config = load_json_mapping(args.desired_config)
-    desired_mcp = load_json_mapping(args.desired_mcp)
-
-    existing_config = load_yaml_mapping(args.config_file)
-    existing_mcp = load_json_mapping(args.mcp_file)
-    receipt = load_json_mapping(args.receipt_file)
-
-    next_config, next_config_receipt = reconcile_config(
-        desired_config, existing_config, receipt.get("config", {})
+    config_args = (
+        args.desired_config,
+        args.desired_mcp,
+        args.config_file,
+        args.mcp_file,
+        args.receipt_file,
     )
-    next_mcp, next_mcp_receipt = reconcile_mcp(
-        desired_mcp, existing_mcp, receipt.get("mcpServers", {})
+    models_args = (
+        args.pi_models_file,
+        args.omp_models_file,
+        args.models_receipt_file,
     )
-    next_receipt = {
-        "version": 1,
-        "config": next_config_receipt,
-        "mcpServers": next_mcp_receipt,
-    }
+    has_config = any(a is not None for a in config_args)
+    has_models = any(a is not None for a in models_args)
 
-    if args.config_file.is_symlink() or next_config != existing_config or not args.config_file.exists():
-        rendered_yaml = yaml.safe_dump(
-            next_config, sort_keys=False, default_flow_style=False, allow_unicode=True
+    if not has_config and not has_models:
+        parser.error("supply config/mcp arguments or models sync arguments")
+    if has_config and not all(a is not None for a in config_args):
+        parser.error(
+            "--desired-config, --desired-mcp, --config-file, --mcp-file, and --receipt-file must be provided together"
         )
-        atomic_write_text(args.config_file, rendered_yaml)
+    if has_models and not all(a is not None for a in models_args):
+        parser.error(
+            "--pi-models-file, --omp-models-file, and --models-receipt-file must be provided together"
+        )
 
-    if args.mcp_file.is_symlink() or next_mcp != existing_mcp or not args.mcp_file.exists():
-        rendered_mcp = json.dumps(next_mcp, indent=2) + "\n"
-        atomic_write_text(args.mcp_file, rendered_mcp)
+    if has_config:
+        desired_config = load_json_mapping(args.desired_config)
+        desired_mcp = load_json_mapping(args.desired_mcp)
 
-    if args.receipt_file.is_symlink() or next_receipt != receipt or not args.receipt_file.exists():
-        atomic_write_text(args.receipt_file, json.dumps(next_receipt, indent=2) + "\n")
+        existing_config = load_yaml_mapping(args.config_file)
+        existing_mcp = load_json_mapping(args.mcp_file)
+        receipt = load_json_mapping(args.receipt_file)
 
+        next_config, next_config_receipt = reconcile_config(
+            desired_config, existing_config, receipt.get("config", {})
+        )
+        next_mcp, next_mcp_receipt = reconcile_mcp(
+            desired_mcp, existing_mcp, receipt.get("mcpServers", {})
+        )
+        next_receipt = {
+            "version": 1,
+            "config": next_config_receipt,
+            "mcpServers": next_mcp_receipt,
+        }
+
+        if args.config_file.is_symlink() or next_config != existing_config or not args.config_file.exists():
+            rendered_yaml = yaml.safe_dump(
+                next_config, sort_keys=False, default_flow_style=False, allow_unicode=True
+            )
+            atomic_write_text(args.config_file, rendered_yaml)
+
+        if args.mcp_file.is_symlink() or next_mcp != existing_mcp or not args.mcp_file.exists():
+            rendered_mcp = json.dumps(next_mcp, indent=2) + "\n"
+            atomic_write_text(args.mcp_file, rendered_mcp)
+
+        if args.receipt_file.is_symlink() or next_receipt != receipt or not args.receipt_file.exists():
+            atomic_write_text(args.receipt_file, json.dumps(next_receipt, indent=2) + "\n")
+
+    if has_models:
+        sync_models(args.pi_models_file, args.omp_models_file, args.models_receipt_file)
 
 if __name__ == "__main__":
     try:
