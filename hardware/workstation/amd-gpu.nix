@@ -39,10 +39,30 @@
     ];
   };
 
-  # ROCm HIP library symbolic link
-  systemd.tmpfiles.rules = [
-    "L+ /opt/rocm/hip - - - - ${pkgs.rocmPackages.clr}"
-  ];
+  # ROCm HIP library symbolic link and R9700 sustained power cap (220W within [210W, 330W]).
+  # Cuts decode junction spikes while keeping local VLM throughput high and fans quiet.
+  systemd = {
+    tmpfiles.rules = [
+      "L+ /opt/rocm/hip - - - - ${pkgs.rocmPackages.clr}"
+    ];
+    services.r9700-power-cap = {
+      description = "Set Radeon AI PRO R9700 (0000:03:00.0) power cap to 220W";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "multi-user.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "r9700-power-cap" ''
+          set -eu
+          for f in /sys/bus/pci/devices/0000:03:00.0/hwmon/hwmon*/power1_cap; do
+            if [ -w "$f" ]; then
+              echo 220000000 > "$f"
+            fi
+          done
+        '';
+      };
+    };
+  };
 
   # Environment variables for RDNA4 / ROCm optimization
   environment = {

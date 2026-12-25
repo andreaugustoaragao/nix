@@ -101,8 +101,8 @@ in
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnBootSec = "4min";
-        OnUnitInactiveSec = "45s";
-        AccuracySec = "15s";
+        OnUnitInactiveSec = "15s";
+        AccuracySec = "5s";
       };
     };
     systemd.services.pua-photo-captions = {
