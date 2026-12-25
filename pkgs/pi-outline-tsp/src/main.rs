@@ -16,6 +16,29 @@ use view::{AppState, Msg, render_plain};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+const CHROME_CSS: &str = r#"
+[data-role="outline.header"] {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 2;
+    padding: 8px 12px 10px 12px;
+    background: var(--topbar-bg, var(--bg-1, #181818));
+    border-bottom: 1px solid var(--l2, rgba(255, 255, 255, 0.08));
+    backdrop-filter: blur(12px);
+}
+[data-role="outline.body.minimal"] { padding-top: 56px; }
+[data-role="outline.body.e0"] { padding-top: 88px; }
+[data-role="outline.body.e1"] { padding-top: 110px; }
+[data-role="outline.body.e2"] { padding-top: 132px; }
+[data-role="outline.body.e3"] { padding-top: 154px; }
+[data-role="outline.body.e4"] { padding-top: 176px; }
+[data-role="outline.body.e5"] { padding-top: 198px; }
+[data-role="outline.body.e6"] { padding-top: 220px; }
+[data-role="outline.body.e7"] { padding-top: 242px; }
+"#;
+
 #[derive(Debug, Default)]
 struct CliArgs {
     pane: Option<String>,
@@ -251,6 +274,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .closable(true)
             .keep(false),
     )?;
+    session.stylesheet(sf, "chrome", Some(CHROME_CSS))?;
     session.render(sf, state.view())?;
 
     let mut next_poll = Instant::now() + POLL_INTERVAL;

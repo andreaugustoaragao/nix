@@ -123,7 +123,7 @@ impl AppState {
 
     pub fn selected_card_node_id(&self) -> Option<String> {
         self.selected_turn()
-            .map(|t| format!("main.stream.card_{}", t.row_id()))
+            .map(|t| format!("main.body.stream.card_{}", t.row_id()))
     }
 
     pub fn select_boundary(&mut self, first: bool) {
@@ -251,22 +251,33 @@ impl AppState {
     }
 
     pub fn view(&self) -> View<Msg> {
-        let mut main: Vec<Node<Msg>> = Vec::new();
-        let mut dock: Vec<Node<Msg>> = vec![self.head_row().into()];
+        let mut header = ui::col()
+            .key("header")
+            .role("outline.header")
+            .gap("xs")
+            .child(self.head_row());
+
+        let mut body_children: Vec<Node<Msg>> = Vec::new();
+        let body_role: String;
 
         if let Some(snap) = &self.snapshot {
-            if !snap.timing.is_empty() {
-                main.push(
-                    ui::text(ui::span(snap.timing.clone()).style("muted"))
-                        .key("timing_line")
-                        .into(),
+            let mut extra_lines: usize = 0;
+            let has_timing = !snap.timing.is_empty();
+            if has_timing {
+                header = header.child(
+                    ui::text(ui::span(snap.timing.clone()).style("muted")).key("timing_line"),
                 );
+                extra_lines += wrapped_lines(snap.timing.chars().count(), self.cols);
             }
-            if let Some(goal) = self.goal_strip(snap) {
-                main.push(goal);
+            if let Some((goal, goal_lines)) = self.goal_strip(snap) {
+                header = header.child(goal);
+                extra_lines += goal_lines;
             }
+            header = header.child(self.filter_tabs(snap));
+            body_role = format!("outline.body.e{}", extra_lines.min(7));
+
             if let Some(err) = &self.error {
-                main.push(
+                body_children.push(
                     ui::card()
                         .key("err")
                         .tone(Tone::Error)
@@ -275,10 +286,10 @@ impl AppState {
                         .into(),
                 );
             }
-            main.push(self.card_stream(snap));
-            dock.push(self.filter_tabs(snap).into());
+            body_children.push(self.card_stream(snap));
         } else if let Some(err) = &self.error {
-            main.push(
+            body_role = "outline.body.minimal".to_string();
+            body_children.push(
                 ui::card()
                     .key("err")
                     .tone(Tone::Error)
@@ -287,12 +298,13 @@ impl AppState {
                     .into(),
             );
         } else {
+            body_role = "outline.body.minimal".to_string();
             let waiting_msg = self
                 .target_path
                 .as_ref()
                 .map(|p| format!("Watching {}", p.display()))
                 .unwrap_or_else(|| "Looking for an active Pi outline snapshot…".to_string());
-            main.push(
+            body_children.push(
                 ui::card()
                     .key("loading")
                     .head("Waiting for Pi session")
@@ -301,8 +313,16 @@ impl AppState {
             );
         }
 
-        dock.push(self.dock_bar());
-        View::new().main(main).dock(dock)
+        let body = ui::col()
+            .key("body")
+            .role(body_role)
+            .gap("sm")
+            .children(body_children);
+
+        View::new()
+            .main([body])
+            .dock([self.dock_bar()])
+            .layer([header])
     }
 
     fn head_row(&self) -> ui::Row<Msg> {
@@ -349,7 +369,7 @@ impl AppState {
             .child(controls)
     }
 
-    fn goal_strip(&self, snap: &TernOutlineSnapshot) -> Option<Node<Msg>> {
+    fn goal_strip(&self, snap: &TernOutlineSnapshot) -> Option<(Node<Msg>, usize)> {
         let (goal_text, now, waiting) = if let Some(b) = &self.brief {
             let goal = if !b.goal.trim().is_empty() {
                 b.goal.trim().to_string()
@@ -375,7 +395,8 @@ impl AppState {
             (fallback, String::new(), None)
         };
 
-        let mut col = ui::col().key("goal_strip").gap("sm").child(
+        let mut lines = wrapped_lines("Goal: ".len() + goal_text.chars().count(), self.cols);
+        let mut col = ui::col().key("goal_strip").gap("xs").child(
             ui::text(spans![
                 ui::span("Goal: ").style("strong"),
                 ui::span(goal_text),
@@ -383,6 +404,7 @@ impl AppState {
             .key("goal_text"),
         );
         if let Some(w) = waiting {
+            lines += wrapped_lines("Waiting: ".len() + w.chars().count(), self.cols);
             col = col.child(
                 ui::text(spans![
                     ui::span("Waiting: ").style("strong"),
@@ -391,11 +413,12 @@ impl AppState {
                 .key("goal_waiting"),
             );
         } else if !now.is_empty() && !self.compact {
+            lines += wrapped_lines("Now: ".len() + now.chars().count(), self.cols);
             col = col.child(
                 ui::text(ui::span(format!("Now: {now}")).style("muted")).key("goal_now"),
             );
         }
-        Some(col.into())
+        Some((col.into(), lines))
     }
 
     fn filter_tabs(&self, snap: &TernOutlineSnapshot) -> ui::Tabs<Msg> {
@@ -685,6 +708,11 @@ fn dur_ratio(turn: &OutlineTurn, max_ms: f64) -> f64 {
     }
 }
 
+fn wrapped_lines(chars: usize, cols: usize) -> usize {
+    let width = cols.max(32);
+    chars.max(1).div_ceil(width).clamp(1, 3)
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -727,16 +755,32 @@ mod tests {
 
         let doc = Doc::from_view(state.view()).unwrap();
         let main = doc.regions()[0].as_ref().unwrap();
-        let stream = main
+        let body = main
             .children()
             .iter()
-            .find(|n| n.id() == "main.stream")
-            .expect("stream container in main");
+            .find(|n| n.id() == "main.body")
+            .expect("body container in main");
+        let stream = body
+            .children()
+            .iter()
+            .find(|n| n.id() == "main.body.stream")
+            .expect("stream container in main.body");
         assert_eq!(stream.props()["transition"], serde_json::json!("layout"));
         assert_eq!(stream.props()["transitionMs"], serde_json::json!(200.0));
 
+        let layer = doc.regions()[2].as_ref().unwrap();
+        let header = layer
+            .children()
+            .iter()
+            .find(|n| n.id() == "layer.header")
+            .expect("fixed header in layer");
+        assert_eq!(header.props()["role"], serde_json::json!("outline.header"));
+
         let card_ids: Vec<&str> = stream.children().iter().map(|n| n.id()).collect();
-        assert_eq!(card_ids, vec!["main.stream.card_u1", "main.stream.card_u2"]);
+        assert_eq!(
+            card_ids,
+            vec!["main.body.stream.card_u1", "main.body.stream.card_u2"]
+        );
         let motion_keys: Vec<&serde_json::Value> = stream
             .children()
             .iter()
@@ -748,7 +792,7 @@ mod tests {
         );
         assert_eq!(
             state.selected_card_node_id().as_deref(),
-            Some("main.stream.card_u2")
+            Some("main.body.stream.card_u2")
         );
 
         state.set_reduce_motion(true);
@@ -758,7 +802,11 @@ mod tests {
             .unwrap()
             .children()
             .iter()
-            .find(|n| n.id() == "main.stream")
+            .find(|n| n.id() == "main.body")
+            .unwrap()
+            .children()
+            .iter()
+            .find(|n| n.id() == "main.body.stream")
             .unwrap();
         assert_eq!(
             reduced_stream.props()["transitionMs"],
