@@ -245,6 +245,10 @@ export async function runVaultAction(
 				{ ...OVERLAY_OPTS, blocked: { kind: "auth", message: "Tyler Agent Vault" } },
 			) : undefined,
 			params.action === "choose_login",
+			interactive ? (spec) => ctx.ui.custom<Buffer | null>(
+				(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, spec, done),
+				OVERLAY_OPTS,
+			) : undefined,
 		);
 	}
 

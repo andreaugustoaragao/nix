@@ -232,6 +232,10 @@ export async function runVaultAction(
 				{ overlay: true, signal: params.signal },
 			) : undefined,
 			params.action === "choose_login",
+			interactive ? (spec) => ctx.ui.custom<Buffer | null>(
+				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
+				{ overlay: true, signal: params.signal },
+			) : undefined,
 		);
 	}
 

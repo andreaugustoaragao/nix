@@ -1174,6 +1174,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkNoctaliaLuauNoStateJson(root)...)
 	errs = append(errs, checkRuleTableConsistency(root)...)
 	errs = append(errs, checkInstructionConflicts(root)...)
+	errs = append(errs, checkTylerBrowserAgentParity(root)...)
 	return errs
 }
 
@@ -1195,6 +1196,45 @@ var (
 		{regexp.MustCompile(`\bpi\s+-p\b`), "built-in `subagent` tool"},
 	}
 )
+
+func checkTylerBrowserAgentParity(root string) []string {
+	var errs []string
+	checkTokens := func(rel string, tokens []string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return
+		}
+		text := string(data)
+		for _, tok := range tokens {
+			if !strings.Contains(text, tok) {
+				errs = append(errs, fmt.Sprintf(
+					"%s: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `%s`.",
+					rel, tok,
+				))
+			}
+		}
+	}
+	checkTokens("home/cli/tyler-browser.nix", []string{
+		"rules/AGENTS.md",
+		"import ./browser-instructions.nix",
+	})
+	checkTokens("home/cli/browser-instructions.nix", []string{
+		"vault_prompt_action",
+		"prepare_login",
+		"tty_required",
+		"--url-from-output",
+	})
+	checkTokens("home/cli/tyler-browser/SKILL.md", []string{
+		"tyler_vault_action",
+		"vault_prompt_action",
+		"prepare_login",
+		"tty_required",
+		"tyler-oauth-login",
+		"--url-from-output",
+	})
+	return errs
+}
 
 func checkRuleTableConsistency(root string) []string {
 	agentsPath := filepath.Join(root, "AGENTS.md")

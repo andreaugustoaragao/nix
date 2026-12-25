@@ -28,6 +28,8 @@ Use **Tyler** as the default browser engine for interactive web automation, fron
    - **Codex/Cursor/`agy`:** `tyler_call` → `vault_prompt_action` with `{"action":"prepare_login","profile":"automation-personal"|"automation-work","defaults":{"origin":"https://...","step":"..."}}`. When it returns `status: "tty_required"` (e.g., physical screen is locked so Zenity cannot display), launch the returned `tyler-vault-ctl --profile <p> --auto-spawn --tty prompt ...` command in a current-tab interactive terminal split (Herdr/Rex) and tell the user which pane is waiting — do not stop at "vault is locked".
    - Both paths offer create (when missing), masked unlock (when locked), **Import from everyday Vault (masked password)**, masked manual login/TOTP entry, or handoff.
 3. When ready, call standard `tyler_call` → `request_vault_login` with `{"tab_id":N,"step":"..."}`. Verify the resulting page with non-sensitive visible indicators — a fill/signature is not proof of sign-in.
+   - **Passkey-first:** When `available_steps` includes `passkey` and the page offers passkey sign-in, prefer passkey over password — click the page's passkey button first to trigger the WebAuthn challenge (if not auto-triggered), then call `request_vault_login` with `{"tab_id":N,"step":"passkey"}`.
+   - **Auth-rejection recovery:** On visible credential rejection (e.g. "incorrect username or password") in a standard desktop task, immediately offer `tyler_vault_action(action: "import", defaults: {"origin": "https://..."})` (Pi/OMP) or `vault_prompt_action` with `{"action":"import","profile":"...","defaults":{"origin":"https://..."}}` (Codex/Cursor/`agy`) to copy a fresh login from the paired everyday Vault before falling back to `desktop_task` → `{"op":"handoff","tab_id":N}`.
 4. For one-time SMS/email/app verification codes on an active `desktop_task` tab, use **`submit_challenge`** (never ask for codes in chat and prefer it over `handoff` so the user stays in the terminal):
    - **Pi/OMP:** `tyler_vault_action` → `action: "submit_challenge"`, `profile: "automation-personal"|"automation-work"`, `defaults: {"tab_id": N, "origin": "https://...", "prompt": "<non-secret site hint>"}` (collects code in masked TUI overlay and blind-fills directly into `tab_id`).
    - **Codex/Cursor/`agy`:** `tyler_call` → `vault_prompt_action` with `{"action":"submit_challenge","profile":"...","defaults":{"tab_id":N,"origin":"https://...","prompt":"..."}}`.
@@ -48,6 +50,13 @@ The standard `tyler` MCP server exposes 2 compact tools:
   4. Clean up with `close_leased_tab` (`{"tab_id":N}`)
 
 Shell fallback: `tyler-mcp schema`, `tyler-mcp --profile=automation --auto-spawn --background call create_ephemeral_tab '{"url":"..."}'`, or `tyler-mcp --dev --visible`.
+
+### `tyler_call` Parameter Cheat Sheet
+- `locator_action`: `{tab_id, locator: {role|name|label|testid|text|css|exact|nth|within}, op: "click"|"fill"|"check"|..., trusted?}`
+- `mouse_action`: `{tab_id, kind: "click"|"move"|"down"|"up"|"wheel", x, y}`
+- `batch_actions`: `{tab_id, steps: [{action: "click_hint"|"type_hint"|"press_key"|..., ...}]}`
+- `evaluate_js`: `{tab_id, expression: "..."}` — return small structured JSON rather than raw `document.body.innerText` to avoid truncation/spill loops.
+- Use `frame_index: 0` on iframe-heavy SPAs when targeting the main frame, and `trusted: true` for React-Select or custom modal widgets.
 
 ## Deterministic E2E & Load Testing
 

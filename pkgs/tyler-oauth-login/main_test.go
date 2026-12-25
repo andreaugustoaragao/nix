@@ -187,6 +187,11 @@ func TestDriveOAuthFailsClosedOnAppMismatchAndAmbiguousAccounts(t *testing.T) {
 	if code == 0 || res.Reason != "consent_app_mismatch" {
 		t.Fatalf("expected consent_app_mismatch, got (%+v, %d)", res, code)
 	}
+	if !strings.Contains(res.Detail, `expected_app="Google Cloud SDK"`) ||
+		!strings.Contains(res.Detail, "visible_text_empty=false") ||
+		!strings.Contains(res.Detail, `title="Sign in"`) {
+		t.Fatalf("expected safe diagnostic detail on consent_app_mismatch, got %q", res.Detail)
+	}
 	for _, c := range mcpMismatch.calls {
 		if c == "click_hint" {
 			t.Fatal("clicked hint despite consent app mismatch")
@@ -303,5 +308,108 @@ func TestDriveOAuthDetachedCallbackSuccess(t *testing.T) {
 	res, code := driveOAuth(context.Background(), cfg, mcp, 7, nil)
 	if code != 0 || res.Status != "authenticated" {
 		t.Fatalf("driveOAuth detached = (%+v, %d), want authenticated/0", res, code)
+	}
+}
+
+type scriptMCP struct {
+	obsIdx     int
+	obsPages   []string
+	calls      []string
+	clickedIDs []int
+	vaultFn    func(step string, callNum int) ([]byte, error)
+	vaultCalls int
+}
+
+func (s *scriptMCP) call(_ context.Context, tool string, args map[string]any) ([]byte, error) {
+	s.calls = append(s.calls, tool)
+	switch tool {
+	case "observe_page":
+		idx := s.obsIdx
+		if idx >= len(s.obsPages) {
+			idx = len(s.obsPages) - 1
+		}
+		s.obsIdx++
+		return json.Marshal(map[string]any{"observation": s.obsPages[idx], "tab_id": 7})
+	case "click_hint":
+		if id, ok := args["hint_id"].(int); ok {
+			s.clickedIDs = append(s.clickedIDs, id)
+		}
+		return []byte(`{"ok":true}`), nil
+	case "request_vault_login":
+		s.vaultCalls++
+		st, _ := args["step"].(string)
+		return s.vaultFn(st, s.vaultCalls)
+	default:
+		return []byte(`{"ok":true}`), nil
+	}
+}
+
+func TestDriveOAuthConsentHydrationAndNormalizedAppMatch(t *testing.T) {
+	// First two observations have empty visible_text / no consent button (SPA hydrating);
+	// third observation hydrates with hyphen/title/hint variation.
+	mcp := &scriptMCP{
+		obsPages: []string{
+			wrapObs("https://accounts.google.com/signin/oauth/v3/consent?authuser=0", "Loading", "", ""),
+			wrapObs("https://accounts.google.com/signin/oauth/v3/consent?authuser=0", "Sign in", `[11] <button> "Cancel"`, "Loading..."),
+			wrapObs(
+				"https://accounts.google.com/signin/oauth/v3/consent?authuser=0",
+				"Authorize Google-Cloud  SDK",
+				`[11] <button> "Cancel"`+"\n"+`[12] <button> "Allow"`,
+				"wants access to your Google Account\naragao@avaya.com",
+			),
+			wrapObs(
+				"https://docs.cloud.google.com/sdk/auth_success",
+				"Authenticated",
+				"",
+				"You are now authenticated",
+			),
+		},
+	}
+	cfg := config{profile: "work", account: "aragao@avaya.com", app: "google cloud-sdk", maxSteps: 8}
+	res, code := driveOAuth(context.Background(), cfg, mcp, 7, nil)
+	if code != 0 || res.Status != "authenticated" {
+		t.Fatalf("expected hydrated consent to succeed, got (%+v, %d)", res, code)
+	}
+	if len(mcp.clickedIDs) != 1 || mcp.clickedIDs[0] != 12 {
+		t.Fatalf("expected Allow button hint 12 clicked once, got %v", mcp.clickedIDs)
+	}
+}
+
+func TestDriveOAuthClicksPasskeyButtonBeforeRetrying(t *testing.T) {
+	mcp := &scriptMCP{
+		obsPages: []string{
+			wrapObs(
+				"https://accounts.google.com/v3/signin/challenge/pk?cid=1",
+				"Welcome",
+				`[4] <button> "Try another way"`+"\n"+`[5] <button> "Continue"`,
+				"Complete sign-in using your passkey",
+			),
+			wrapObs(
+				"https://docs.cloud.google.com/sdk/auth_success",
+				"Authenticated",
+				"",
+				"You are now authenticated",
+			),
+		},
+		vaultFn: func(step string, callNum int) ([]byte, error) {
+			if step != "passkey" {
+				t.Fatalf("unexpected vault step %q", step)
+			}
+			if callNum == 1 {
+				return nil, fmt.Errorf("request_vault_login failed: No available passkey request")
+			}
+			return []byte(`{"status":"passkey_signed","source":"agent_vault"}`), nil
+		},
+	}
+	cfg := config{profile: "work", maxSteps: 6}
+	res, code := driveOAuth(context.Background(), cfg, mcp, 7, nil)
+	if code != 0 || res.Status != "authenticated" {
+		t.Fatalf("expected passkey trigger click + retry to succeed, got (%+v, %d)", res, code)
+	}
+	if mcp.vaultCalls != 2 {
+		t.Fatalf("expected 2 request_vault_login calls, got %d", mcp.vaultCalls)
+	}
+	if len(mcp.clickedIDs) != 1 || mcp.clickedIDs[0] != 5 {
+		t.Fatalf("expected Continue button hint 5 clicked once, got %v", mcp.clickedIDs)
 	}
 }

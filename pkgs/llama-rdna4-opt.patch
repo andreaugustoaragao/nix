@@ -1,0 +1,92 @@
+--- a/ggml/src/ggml-cuda/mmq.cu
++++ b/ggml/src/ggml-cuda/mmq.cu
+@@ -552,9 +552,9 @@
+             }
+         }
+ 
+-        // For RDNA4 MMQ is consistently faster than dequantization + hipBLAS:
+-        // https://github.com/ggml-org/llama.cpp/pull/18537#issuecomment-3706422301
+-        return true;
++        // On ROCm 7.2+ with hipBLASLt active by default (145 TFLOPS FP16 on R9700),
++        // keep MMQ for decode/verify (small M) and use dequant + hipBLASLt for dense prefill.
++        return n_experts > 0 || ne11 < 256;
+     }
+ 
+     // gfx900 (Vega 10), gfx909, and gfx90c lack native dp4a, losing to dequant + hipBLAS
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -1129,32 +1129,55 @@
+     const int i0 = (4 - MMQ_FEW_WMMA_NE)*(threadIdx.x / 16);
+ #pragma unroll
+     for (int j = 0; j < 4; ++j) {
+-        int qs[8];
++        if constexpr (MMQ_FEW_WMMA_NE == 2 && type == GGML_TYPE_Q4_K) {
++            const int2 q0 = *(const int2 *) (bx->qs + 32*j + 4*i0);
++            const int2 q1 = *(const int2 *) (bx->qs + 32*j + 16 + 4*i0);
+ #pragma unroll
+-        for (int i = 0; i < 8; ++i) {
+-            qs[i] = get_int_b4(bx->qs + 32*j, i);
+-        }
++            for (int s = 2*j; s < 2*j + 2; ++s) {
++                const int sh = 4*(s % 2);
++                const int b0[2] = {(q0.x >> sh) & 0x0F0F0F0F, (q0.y >> sh) & 0x0F0F0F0F};
++                const int b1[2] = {(q1.x >> sh) & 0x0F0F0F0F, (q1.y >> sh) & 0x0F0F0F0F};
++                const int   ls = (sc[s/4] >> (8*(s % 4))) & 0xFF;
++                const float m  = (mn[s/4] >> (8*(s % 4))) & 0xFF;
++
++                const mmq_few_wmma_y yf = mmq_few_wmma_load_y<half>(y, s);
++                mmq_few_tile_c C;
++                mmq_few_wmma(C, yf.qs[0], b0);
++                mmq_few_wmma(C, yf.qs[1], b1);
+ #pragma unroll
+-        for (int s = 2*j; s < 2*j + 2; ++s) {
+-            int b[8];
++                for (int v = 0; v < mmq_few_wmma_nv<half>(); ++v) {
++                    sum_d[v] += mmq_few_wmma_get_d<MMQ_Q8_1_DS_LAYOUT_DS4>(yf, v) * float(C.x[v]*ls);
++                    sum_m[v] += m * mmq_few_wmma_get_sum(yf, v);
++                }
++            }
++        } else {
++            int qs[8];
+ #pragma unroll
+             for (int i = 0; i < 8; ++i) {
+-                b[i] = (qs[i] >> (4*(s % 2))) & 0x0F0F0F0F;
+-                if constexpr (type == GGML_TYPE_Q5_K) {
+-                    b[i] |= ((qh[i] >> s) & 0x01010101) << 4;
+-                }
++                qs[i] = get_int_b4(bx->qs + 32*j, i);
+             }
+-            const int   ls = (sc[s/4] >> (8*(s % 4))) & 0xFF;
+-            const float m  = (mn[s/4] >> (8*(s % 4))) & 0xFF;
++#pragma unroll
++            for (int s = 2*j; s < 2*j + 2; ++s) {
++                int b[8];
++#pragma unroll
++                for (int i = 0; i < 8; ++i) {
++                    b[i] = (qs[i] >> (4*(s % 2))) & 0x0F0F0F0F;
++                    if constexpr (type == GGML_TYPE_Q5_K) {
++                        b[i] |= ((qh[i] >> s) & 0x01010101) << 4;
++                    }
++                }
++                const int   ls = (sc[s/4] >> (8*(s % 4))) & 0xFF;
++                const float m  = (mn[s/4] >> (8*(s % 4))) & 0xFF;
+ 
+-            const mmq_few_wmma_y yf = mmq_few_wmma_load_y<half>(y, s);
+-            mmq_few_tile_c C;
+-            mmq_few_wmma(C, yf.qs[0], b + i0 + 0);
+-            mmq_few_wmma(C, yf.qs[1], b + i0 + 4);
++                const mmq_few_wmma_y yf = mmq_few_wmma_load_y<half>(y, s);
++                mmq_few_tile_c C;
++                mmq_few_wmma(C, yf.qs[0], b + i0 + 0);
++                mmq_few_wmma(C, yf.qs[1], b + i0 + 4);
+ #pragma unroll
+-            for (int v = 0; v < mmq_few_wmma_nv<half>(); ++v) {
+-                sum_d[v] += mmq_few_wmma_get_d<MMQ_Q8_1_DS_LAYOUT_DS4>(yf, v) * float(C.x[v]*ls);
+-                sum_m[v] += m * mmq_few_wmma_get_sum(yf, v);
++                for (int v = 0; v < mmq_few_wmma_nv<half>(); ++v) {
++                    sum_d[v] += mmq_few_wmma_get_d<MMQ_Q8_1_DS_LAYOUT_DS4>(yf, v) * float(C.x[v]*ls);
++                    sum_m[v] += m * mmq_few_wmma_get_sum(yf, v);
++                }
+             }
+         }
+     }

@@ -995,3 +995,89 @@ esac
 	assert.equal(originErr.ok, false);
 	assert.match(originErr.text, /Target tab origin changed/);
 });
+
+test("prepareLogin auto-chains unlock when locked and prompt is provided", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-prepare-unlock-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const unlockedFlag = join(dir, "unlocked");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status')
+    if [ -f "${unlockedFlag}" ]; then
+      echo "$AFTER_STATE"
+    else
+      echo "$BEFORE_STATE"
+    fi ;;
+  *' call unlock')
+    input=$(cat)
+    case "$input" in
+      *good-pw*) touch "${unlockedFlag}"; echo '{}' ;;
+      *) echo 'tyler-vault-ctl: Unlock failed or vault data is damaged' >&2; exit 1 ;;
+    esac ;;
+  *' list') echo "$ITEMS" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const profile = "automation-work";
+	const origin = "https://login.example.test";
+	const item = { id: "id-1", alias: "work-login", kind: "login", desktop_eligible: true, fields: ["username", "password"], origins: [origin] };
+	const baseEnv = {
+		...process.env,
+		BEFORE_STATE: JSON.stringify({ profile, exists: true, locked: true, screen_locked: false, mode: "manual" }),
+		AFTER_STATE: JSON.stringify({ profile, exists: true, locked: false, screen_locked: false, mode: "manual" }),
+		ITEMS: JSON.stringify({ items: [item], desktop_preferences: {} }),
+	};
+	const opts = { profile, vaultCtlBin: ctl, env: baseEnv } as const;
+
+	// 1. Locked + no prompt -> returns locked
+	const noPrompt = await prepareLogin({ origin, step: "login" }, undefined, opts);
+	assert.equal(noPrompt.ok, false);
+	assert.equal(noPrompt.details.status, "locked");
+
+	// 2. Locked + prompt cancelled -> returns cancelled
+	const cancelled = await prepareLogin(
+		{ origin, step: "login" },
+		undefined,
+		opts,
+		undefined,
+		false,
+		async (spec) => {
+			assert.match(spec.reason, /Unlock automation-work to prepare login for https:\/\/login\.example\.test/);
+			return null;
+		},
+	);
+	assert.equal(cancelled.ok, false);
+	assert.equal(cancelled.details.status, "cancelled");
+
+	// 3. Locked + prompt succeeds -> unlocks and proceeds to ready
+	const unlockedAndReady = await prepareLogin(
+		{ origin, step: "login" },
+		undefined,
+		opts,
+		undefined,
+		false,
+		async () => Buffer.from("good-pw"),
+	);
+	assert.equal(unlockedAndReady.ok, true);
+	assert.equal(unlockedAndReady.details.status, "ready");
+	assert.doesNotMatch(JSON.stringify(unlockedAndReady), /good-pw|work-login/);
+
+	// 4. Screen-locked unattended vault -> unlocks and proceeds to unattended
+	rmSync(unlockedFlag, { force: true });
+	const unattendedEnv = {
+		...baseEnv,
+		BEFORE_STATE: JSON.stringify({ profile, exists: true, locked: true, screen_locked: true, unattended_unlocked: false, mode: "unattended" }),
+		AFTER_STATE: JSON.stringify({ profile, exists: true, locked: true, screen_locked: true, unattended_unlocked: true, mode: "unattended" }),
+	};
+	const unattended = await prepareLogin(
+		{ origin, step: "login" },
+		undefined,
+		{ ...opts, env: unattendedEnv },
+		undefined,
+		false,
+		async () => Buffer.from("good-pw"),
+	);
+	assert.equal(unattended.ok, true);
+	assert.equal(unattended.details.status, "unattended");
+});

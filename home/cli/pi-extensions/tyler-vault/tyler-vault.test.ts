@@ -525,30 +525,69 @@ echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}
 			},
 		} as unknown as ExtensionContext;
 
-		const mkEvent = (reqId: number) => ({
-			toolName: "mcp__tyler__tyler_call",
-			structuredContent: {
+		const mkEvent = (reqId: number, effect = "removal", origin = "https://accounts.google.com") => {
+			const payloadText = JSON.stringify({
 				status: "approval_required",
 				request_id: reqId,
-				effect: "removal",
-				origin: "https://accounts.google.com",
+				effect,
+				origin,
 				summary: "Click `Remove an account`",
 				profile: "automation-personal",
-			},
-			content: [{ type: "text", text: "{}" }],
-		});
+			});
+			return {
+				toolName: "mcp__tyler__tyler_call",
+				// Pi's convertMcpResult always wraps MCP results in CallToolResult shape
+				structuredContent: {
+					content: [{ type: "text", text: payloadText }],
+					isError: false,
+				},
+				content: [{ type: "text", text: payloadText }],
+			};
+		};
 
-		// First call opens modal and user chooses [s] approve_session
+		// First call opens modal and user chooses [s] approve_session -> sends approve_for_task
 		const first = await toolResultHandler!(mkEvent(11), tuiCtx);
 		assert.equal(modalCalls, 1);
 		assert.equal(first?.isError, false);
 		assert.match(String((first?.content as Array<{ text: string }>)[0].text), /"clicked":true/);
+		assert.deepEqual(first?.structuredContent, {
+			content: [{ type: "text", text: '{"ok":true,"clicked":true}' }],
+			isError: false,
+		});
 		assert.ok(policy.sessionGrants.has("removal::https://accounts.google.com"));
 
 		// Second call with same (effect, origin) auto-approves without opening modal
 		const second = await toolResultHandler!(mkEvent(12), tuiCtx);
 		assert.equal(modalCalls, 1);
 		assert.equal(second?.isError, false);
+
+		// Financial effect never sends approve_for_task and never records a session grant even if [s] is pressed
+		const financial = await toolResultHandler!(mkEvent(13, "payment or transfer", "https://bank.example"), tuiCtx);
+		assert.equal(modalCalls, 2);
+		assert.equal(financial?.isError, false);
+		assert.ok(!policy.sessionGrants.has("payment or transfer::https://bank.example"));
+
+		// Also handles nested sc.structuredContent and plain firstText fallback
+		const nested = await toolResultHandler!(
+			{
+				toolName: "mcp__tyler__tyler_call",
+				structuredContent: {
+					structuredContent: {
+						status: "approval_required",
+						request_id: 14,
+						effect: "removal",
+						origin: "https://accounts.google.com",
+						profile: "automation-personal",
+					},
+					content: [{ type: "text", text: "ignored" }],
+					isError: false,
+				},
+				content: [{ type: "text", text: "ignored" }],
+			},
+			tuiCtx,
+		);
+		assert.equal(modalCalls, 2);
+		assert.equal(nested?.isError, false);
 
 		// /tyler-approval auto and reset commands update policy state
 		await commands.get("tyler-approval")!("auto", tuiCtx);
@@ -559,8 +598,10 @@ echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}
 
 		const logText = readFileSync(log, "utf8");
 		assert.match(logText, /call decide_action/);
-		assert.match(logText, /"request_id":11,"decision":"approve"/);
+		assert.match(logText, /"request_id":11,"decision":"approve_for_task"/);
 		assert.match(logText, /"request_id":12,"decision":"approve"/);
+		assert.match(logText, /"request_id":13,"decision":"approve"/);
+		assert.match(logText, /"request_id":14,"decision":"approve"/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

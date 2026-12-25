@@ -298,9 +298,10 @@ export async function prepareLogin(
 	opts: VaultRunnerOptions,
 	select?: DecisionUI["select"],
 	manage = false,
+	prompt?: (spec: { title: string; profile: VaultProfile; label: string; reason: string }) => Promise<Buffer | null>,
 ): Promise<VaultOutcome> {
 	try {
-		return await checkLogin(defaults, form, opts, select, manage, false);
+		return await checkLogin(defaults, form, opts, select, manage, false, prompt);
 	} catch {
 		const aborted = opts.signal?.aborted;
 		return {
@@ -319,6 +320,7 @@ async function checkLogin(
 	select: DecisionUI["select"] | undefined,
 	manage: boolean,
 	recheck: boolean,
+	prompt?: (spec: { title: string; profile: VaultProfile; label: string; reason: string }) => Promise<Buffer | null>,
 ): Promise<VaultOutcome> {
 	const { profile } = opts;
 	let { origin } = defaults;
@@ -491,7 +493,14 @@ async function checkLogin(
 	if (!manage && !recheck && status.data.screen_locked === true && status.data.unattended_unlocked === true) {
 		return outcome("unattended", "Unattended vault unlocked; metadata unavailable. Only use a previously authorized sign-in.", true);
 	}
-	if (status.data.locked !== false || status.data.screen_locked !== false) return outcome("locked", "Unlock this Agent Vault in the TUI first.");
+	if (status.data.locked !== false || status.data.screen_locked !== false) {
+		if (!recheck && !manage && prompt && status.data.locked !== false) {
+			const unlocked = await unlockVault(opts, `Unlock ${profile} to prepare login for ${site}.`, prompt);
+			if (!unlocked.ok) return unlocked;
+			return checkLogin({ origin: site, step }, form, opts, select, manage, false, undefined);
+		}
+		return outcome("locked", "Unlock this Agent Vault in the TUI first.");
+	}
 	const inventory = await runVaultCtlRead("list", opts);
 	const items = inventory.data?.items;
 	if (!inventory.ok || !Array.isArray(items)) return outcome("unavailable", "Could not check saved logins.");

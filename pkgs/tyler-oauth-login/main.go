@@ -486,6 +486,7 @@ func parseObservation(raw []byte) (parsedObservation, error) {
 func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, childDone <-chan error) (result, int) {
 	usedVaultStep := map[string]bool{}
 	consentClicked := false
+	consentHydrateRetries := 0
 	disambigClicked := false
 	chooserClicked := false
 
@@ -567,6 +568,7 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 			}
 			var status, reason, detail string
 			var ok bool
+			passkeyBtnClicked := false
 			for attempt := 0; attempt < 4; attempt++ {
 				status, reason, detail, ok = runVaultLoginStep(ctx, mcp, tabID, "passkey")
 				if ok {
@@ -576,6 +578,14 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 				if strings.Contains(low, "no_pending_webauthn_prompt") ||
 					strings.Contains(low, "no pending webauthn") ||
 					strings.Contains(low, "no available passkey request") {
+					if !passkeyBtnClicked && strings.Contains(low, "no available passkey request") {
+						if id, found := findPasskeyTriggerButton(obs.Hints, strings.Contains(lowerURL, "/challenge/pk")); found {
+							passkeyBtnClicked = true
+							if _, err := mcp.call(ctx, "click_hint", map[string]any{"tab_id": tabID, "hint_id": id}); err != nil {
+								return result{Status: "error", Profile: cfg.profile, Reason: "passkey_trigger_click_failed", Origin: obs.Origin, Steps: step}, 1
+							}
+						}
+					}
 					sleepStep(ctx, 500*time.Millisecond)
 					continue
 				}
@@ -595,15 +605,22 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 				sleepStep(ctx, 500*time.Millisecond)
 				continue
 			}
-			if cfg.app != "" && !strings.Contains(lowerText, strings.ToLower(cfg.app)) {
-				return result{Status: "needs_attention", Profile: cfg.profile, Reason: "consent_app_mismatch", Origin: obs.Origin, Steps: step}, 1
+			consentID, hasConsentBtn := findConsentButton(obs.Hints)
+			if (!hasConsentBtn || strings.TrimSpace(obs.VisibleText) == "") && consentHydrateRetries < 3 {
+				consentHydrateRetries++
+				sleepStep(ctx, 500*time.Millisecond)
+				continue
+			}
+			if cfg.app != "" && !matchesConsentApp(obs, cfg.app) {
+				detail := fmt.Sprintf("expected_app=%q visible_text_empty=%t title=%q", cfg.app, strings.TrimSpace(obs.VisibleText) == "", obs.Title)
+				return result{Status: "needs_attention", Profile: cfg.profile, Reason: "consent_app_mismatch", Origin: obs.Origin, Steps: step, Detail: detail}, 1
 			}
 			if cfg.account != "" && !strings.Contains(lowerText, strings.ToLower(cfg.account)) {
 				return result{Status: "needs_attention", Profile: cfg.profile, Reason: "consent_account_mismatch", Origin: obs.Origin, Steps: step}, 1
 			}
-			if id, ok := findConsentButton(obs.Hints); ok {
+			if hasConsentBtn {
 				consentClicked = true
-				if _, err := mcp.call(ctx, "click_hint", map[string]any{"tab_id": tabID, "hint_id": id}); err != nil {
+				if _, err := mcp.call(ctx, "click_hint", map[string]any{"tab_id": tabID, "hint_id": consentID}); err != nil {
 					return result{Status: "error", Profile: cfg.profile, Reason: "consent_click_failed", Origin: obs.Origin, Steps: step}, 1
 				}
 				sleepStep(ctx, 600*time.Millisecond)
@@ -669,14 +686,16 @@ func runVaultLoginStep(ctx context.Context, mcp mcpCaller, tabID int, step strin
 		return "error", "request_vault_login_failed", msg, false
 	}
 	var resp struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
+		Status  string `json:"status"`
+		Reason  string `json:"reason"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return "error", "invalid_vault_response", "", false
 	}
 	ok := resp.Status == "filled_and_submitted" || resp.Status == "passkey_signed" || resp.Status == "filled"
-	return resp.Status, resp.Reason, "", ok
+	return resp.Status, resp.Reason, firstNonEmpty(resp.Error, resp.Message), ok
 }
 
 func isAuthSuccessPage(lowerURL, lowerText string) bool {
@@ -699,6 +718,57 @@ func isOAuthConsentPage(lowerURL, lowerText string) bool {
 		strings.Contains(lowerText, "wants access to your google account") ||
 		strings.Contains(lowerText, "wants to access your") ||
 		strings.Contains(lowerText, "authorize application")
+}
+
+func normalizeMatchText(s string) string {
+	s = strings.ToLower(s)
+	s = strings.ReplaceAll(s, "-", " ")
+	s = strings.ReplaceAll(s, "_", " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func matchesConsentApp(obs parsedObservation, app string) bool {
+	needle := normalizeMatchText(app)
+	if needle == "" {
+		return true
+	}
+	parts := make([]string, 0, 2+len(obs.Hints))
+	parts = append(parts, obs.VisibleText, obs.Title)
+	for _, h := range obs.Hints {
+		if h.Label != "" {
+			parts = append(parts, h.Label)
+		}
+	}
+	return strings.Contains(normalizeMatchText(strings.Join(parts, " ")), needle)
+}
+
+func findPasskeyTriggerButton(hints []hint, isChallengePK bool) (int, bool) {
+	patterns := []string{
+		"use your passkey",
+		"sign in with a passkey",
+		"log in with a passkey",
+		"try again",
+	}
+	if isChallengePK {
+		patterns = append(patterns, "continue")
+	}
+	for _, want := range patterns {
+		for _, h := range hints {
+			tag := strings.ToLower(h.Tag)
+			if !strings.Contains(tag, "button") && !strings.Contains(tag, "role=button") {
+				continue
+			}
+			label := strings.ToLower(strings.TrimSpace(h.Label))
+			if want == "continue" {
+				if label == "continue" {
+					return h.ID, true
+				}
+			} else if strings.Contains(label, want) {
+				return h.ID, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func findConsentButton(hints []hint) (int, bool) {

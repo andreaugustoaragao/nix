@@ -176,9 +176,10 @@ export class TylerApprovalOverlay implements Component {
 		}
 		lines.push(line(t.fg("muted", `Request #${this.payload.request_id} · expires in ${this.payload.expires_in_secs ?? 120}s`)));
 		lines.push(line(""));
-		const grantHint = grantKey(this.payload.effect, this.payload.origin)
-			? "  [s] Allow effect+origin for session"
-			: "";
+		const grantHint =
+			grantKey(this.payload.effect, this.payload.origin) && !isFinancialEffect(this.payload.effect)
+				? "  [s] Allow effect+origin for session/task"
+				: "";
 		lines.push(line(t.fg("success", "[y] Approve") + t.fg("accent", grantHint) + t.fg("error", "  [n/Esc] Deny")));
 		lines.push(t.fg("border", "╰" + "─".repeat(Math.max(0, w - 2)) + "╯"));
 		return lines;
@@ -236,14 +237,19 @@ export async function resolveApprovalRequired(
 			},
 		);
 		decisionLabel = choice;
-		if (choice === "approve_session") {
+		if (choice === "approve_session" && !isFinancialEffect(payload.effect)) {
 			const key = grantKey(payload.effect, payload.origin);
 			if (key) deps.policy.sessionGrants.add(key);
 		}
 	}
 
 	const profile = normalizeProfile(payload.profile);
-	const wireDecision = choice === "deny" ? "deny" : "approve";
+	const wireDecision =
+		choice === "deny"
+			? "deny"
+			: choice === "approve_session" && !isFinancialEffect(payload.effect)
+				? "approve_for_task"
+				: "approve";
 	const res = await runVaultCtlCall(
 		"decide_action",
 		{ request_id: payload.request_id, decision: wireDecision },
@@ -309,7 +315,20 @@ export function registerTylerApprovalHooks(pi: ExtensionAPI, deps?: Partial<Appr
 	pi.on("tool_result", async (event, ctx) => {
 		if (event.toolName !== "mcp__tyler__tyler_call") return;
 		const firstText = event.content?.find((c): c is { type: "text"; text: string } => c.type === "text")?.text;
-		const payload = parseApprovalRequired(event.structuredContent ?? firstText);
+		const sc = event.structuredContent as Record<string, unknown> | undefined;
+		const scContent = Array.isArray(sc?.content) ? sc.content : undefined;
+		const scText = scContent?.find(
+			(c): c is { type: "text"; text: string } =>
+				Boolean(c) &&
+				typeof c === "object" &&
+				(c as Record<string, unknown>).type === "text" &&
+				typeof (c as Record<string, unknown>).text === "string",
+		)?.text;
+		const payload =
+			parseApprovalRequired(sc) ??
+			parseApprovalRequired(sc?.structuredContent) ??
+			parseApprovalRequired(scText) ??
+			parseApprovalRequired(firstText);
 		if (!payload) return;
 
 		const run = async () =>
@@ -326,7 +345,10 @@ export function registerTylerApprovalHooks(pi: ExtensionAPI, deps?: Partial<Appr
 
 		return {
 			content: [{ type: "text", text: outcome.text }],
-			structuredContent: outcome.structured,
+			structuredContent: {
+				content: [{ type: "text", text: outcome.text }],
+				isError: outcome.isError,
+			},
 			isError: outcome.isError,
 		};
 	});
