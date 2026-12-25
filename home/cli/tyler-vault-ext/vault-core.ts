@@ -718,21 +718,22 @@ export async function importFromEverydayVault(
 	}
 	const auth = reauth === undefined ? {} : { reauth_password: reauth };
 	const needsFilter = origin === undefined && query === undefined;
-	const unlockForm = await ui.form({
-		title: isSsh
-			? `Import SSH item from ${everydayName} everyday Vault`
-			: `Import from ${everydayName} everyday Vault`,
-		description: origin
-			? `Match ${origin} in your ${everydayName} everyday Vault → ${profile}. Leave password blank for passwordless backends; everyday Vault locks immediately after preview.`
-			: `Copy ${isSsh ? "an SSH item" : "a login"} from your ${everydayName} everyday Vault → ${profile}. Filter by name, domain, URL, or leave blank to browse; everyday Vault locks immediately after preview.`,
-		fields: [
-			...(needsFilter ? [{ name: "query", label: "Search or site (optional)", required: false }] : []),
-			{ name: "password", label: "Everyday Vault password (blank if passwordless)", required: false, secret: true },
-		],
-	});
-	if (!unlockForm || opts.signal?.aborted) return cancel();
-	if (needsFilter) query = (unlockForm.query ?? "").trim();
-	const password = unlockForm.password ?? "";
+	const baseDescription = origin
+		? `Match ${origin} in your ${everydayName} everyday Vault → ${profile}. Leave password blank for passwordless backends; everyday Vault locks immediately after preview.`
+		: `Copy ${isSsh ? "an SSH item" : "a login"} from your ${everydayName} everyday Vault → ${profile}. Filter by name, domain, URL, or leave blank to browse; everyday Vault locks immediately after preview.`;
+	const formatFactors = (fields: string[]): string => {
+		const badges: string[] = [];
+		if (fields.includes("passkey_credential_id")) badges.push("passkey");
+		if (fields.includes("private_key")) badges.push("ssh_key");
+		if (fields.includes("password")) badges.push("password");
+		if (fields.includes("totp")) badges.push("totp");
+		return badges.length ? badges.join(", ") : fields.join(", ");
+	};
+	const promptPasswordLimit = 3;
+	let password = "";
+	let synced = false;
+	let passwordAttempts = 0;
+	let promptErrorNote: string | undefined;
 	const fetchPreview = (sync: boolean) => runVaultCtlCall("import_preview", {
 		format: "backend",
 		paired: true,
@@ -743,17 +744,38 @@ export async function importFromEverydayVault(
 		sync,
 		...auth,
 	}, opts);
-	const formatFactors = (fields: string[]): string => {
-		const badges: string[] = [];
-		if (fields.includes("passkey_credential_id")) badges.push("passkey");
-		if (fields.includes("private_key")) badges.push("ssh_key");
-		if (fields.includes("password")) badges.push("password");
-		if (fields.includes("totp")) badges.push("totp");
-		return badges.length ? badges.join(", ") : fields.join(", ");
+	const collectUnlockForm = async (): Promise<boolean> => {
+		passwordAttempts += 1;
+		const unlockForm = await ui.form({
+			title: passwordAttempts === 1
+				? (isSsh
+					? `Import SSH item from ${everydayName} everyday Vault`
+					: `Import from ${everydayName} everyday Vault`)
+				: `Everyday Vault password rejected · attempt ${passwordAttempts}/${promptPasswordLimit}`,
+			description: promptErrorNote
+				? `${promptErrorNote} Try again or press Esc to cancel.`
+				: baseDescription,
+			fields: [
+				...(needsFilter ? [{ name: "query", label: "Search or site (optional)", required: false, ...(query ? { defaultValue: query } : {}) }] : []),
+				{ name: "password", label: "Everyday Vault password (blank if passwordless)", required: false, secret: true },
+			],
+		});
+		if (!unlockForm || opts.signal?.aborted) return false;
+		if (needsFilter) query = (unlockForm.query ?? "").trim();
+		password = unlockForm.password ?? "";
+		return true;
 	};
-	let synced = false;
+	if (!(await collectUnlockForm())) return cancel();
 	while (true) {
 		const previewRes = await fetchPreview(synced);
+		if (!previewRes.ok && previewRes.unlockRejected && !synced) {
+			if (passwordAttempts >= promptPasswordLimit) {
+				return result("error", `${previewRes.error ?? "Invalid everyday Vault master password."} Stopped after ${promptPasswordLimit} attempts.`);
+			}
+			promptErrorNote = previewRes.error ?? "Invalid everyday Vault master password.";
+			if (!(await collectUnlockForm())) return cancel();
+			continue;
+		}
 		if (!previewRes.ok || typeof previewRes.data?.preview !== "string" || !previewRes.data.preview || !Array.isArray(previewRes.data.rows)) {
 			return result("error", previewRes.error ?? "Could not unlock or preview the paired everyday Vault.");
 		}
@@ -1140,6 +1162,82 @@ export async function runVaultCtlRead<T = Record<string, unknown>>(
 	return parseJsonResult<T>(res, `tyler-vault-ctl ${op}`);
 }
 
+function sanitizeSafeCause(raw: string): string {
+	const firstLine = raw.split(/\r?\n/, 1)[0]?.trim() ?? "";
+	// Strip URL query strings so incidental query parameters are never surfaced.
+	const withoutQuery = firstLine.replace(/\?[^\s"'<>]+/g, "");
+	return withoutQuery.length > 180 ? `${withoutQuery.slice(0, 177)}...` : withoutQuery;
+}
+
+function classifyVaultCtlCallError(op: string, res: ExecResult): { error: string; unlockRejected?: boolean } {
+	const line = (res.stderr.split(/\r?\n/).find((l) => l.trim().length > 0) ?? "").trim();
+	const msg = line.startsWith("tyler-vault-ctl:") ? line.slice("tyler-vault-ctl:".length).trim() : "";
+	if (res.code === 1 && msg) {
+		if (op === "unlock" && msg === "Unlock failed or vault data is damaged") {
+			return {
+				unlockRejected: true,
+				error: "Unlock failed. Check your master password. The vault data may also be damaged.",
+			};
+		}
+		if (op === "import_preview") {
+			const invalidPw = /^Invalid everyday Vault \((work|personal)\) master password\.?$/.exec(msg);
+			if (invalidPw || msg === "Invalid Agent Vault request") {
+				const label = invalidPw ? ` (${invalidPw[1]})` : "";
+				return {
+					unlockRejected: true,
+					error: `Invalid everyday Vault${label} master password.`,
+				};
+			}
+			const notLoggedIn = /^Everyday Vault \((work|personal)\) (is not logged in|session expired)[^]*$/.exec(msg);
+			if (notLoggedIn) {
+				return {
+					error: `Everyday Vault (${notLoggedIn[1]}) ${notLoggedIn[2]}; sign in via Tyler first.`,
+				};
+			}
+			const syncFailed = /^Everyday Vault \((work|personal)\) sync failed:\s*(.+)$/.exec(msg);
+			if (syncFailed) {
+				return {
+					error: `Everyday Vault (${syncFailed[1]}) sync failed: ${sanitizeSafeCause(syncFailed[2]!)}`,
+				};
+			}
+			const unlockFailed = /^Everyday Vault \((work|personal)\) unlock failed:\s*(.+)$/.exec(msg);
+			if (unlockFailed) {
+				return {
+					error: `Everyday Vault (${unlockFailed[1]}) unlock failed: ${sanitizeSafeCause(unlockFailed[2]!)}`,
+				};
+			}
+			if (/^Everyday Vault \((work|personal)\) is not configured\.?$/.test(msg) || msg === "Everyday Vault is not configured.") {
+				return { error: msg };
+			}
+			if (/^Everyday Vault \((work|personal)\) (is locked|locked before sync completed)\.?$/.test(msg)) {
+				return { error: msg };
+			}
+			if (msg === "Agent Vault service unavailable") {
+				return {
+					error: "Everyday Vault sync/preview failed (Agent Vault service unavailable — restart Tyler daemon if running an older build).",
+				};
+			}
+		}
+		const pinnedKnownErrors: Record<string, string> = {
+			"Agent Vault is locked": "Agent Vault is locked. Unlock it before retrying.",
+			"Agent Vault is not created yet": "Agent Vault is not created yet.",
+			"Agent Vault service unavailable": "Agent Vault service unavailable.",
+			"Desktop secure storage is locked or unavailable": "Desktop secure storage is locked or unavailable.",
+			"Desktop and unattended modes require a working screen lock monitor":
+				"Desktop and unattended modes require a working screen lock monitor.",
+			"Agent Vault storage unavailable or in use": "Agent Vault storage unavailable or in use.",
+			"Unlock failed or vault data is damaged": "Unlock failed or vault data is damaged.",
+		};
+		if (pinnedKnownErrors[msg]) {
+			return { error: pinnedKnownErrors[msg]! };
+		}
+		if (msg.startsWith("vault-admin.sock is not running") || msg.startsWith("timed out waiting for vault-admin.sock")) {
+			return { error: "Tyler Agent Vault daemon is offline (vault-admin.sock unreachable)." };
+		}
+	}
+	return { error: `Vault operation ${op} failed.` };
+}
+
 export async function runVaultCtlCall<T = Record<string, unknown>>(
 	op: string,
 	params: Record<string, unknown>,
@@ -1156,12 +1254,9 @@ export async function runVaultCtlCall<T = Record<string, unknown>>(
 			timeoutMs: opts.timeoutMs,
 		});
 		if (res.code !== 0) {
-			// Do not relay CLI diagnostics from a secret-bearing call. Only the
-			// pinned CLI's authentication error should open another prompt.
-			if (op === "unlock" && res.code === 1 && res.stderr.trim() === "tyler-vault-ctl: Unlock failed or vault data is damaged") {
-				return { ok: false, unlockRejected: true, error: "Unlock failed. Check your master password. The vault data may also be damaged." };
-			}
-			return { ok: false, error: `Vault operation ${op} failed.` };
+			// Never relay arbitrary stderr from a secret-bearing call; only map
+			// pinned, non-secret diagnostic messages so the user gets clear feedback.
+			return { ok: false, ...classifyVaultCtlCallError(op, res) };
 		}
 		return parseJsonResult<T>(res, `tyler-vault-ctl call ${op}`);
 	} finally {

@@ -270,11 +270,11 @@
     },
     "nixpkgs-maui": {
       "locked": {
-        "lastModified": 1797808816,
-        "narHash": "sha256-vJFigjmXHH8iHNqF5rExgZeRZktXNgyxaGLo+jFnY28=",
+        "lastModified": 1797992934,
+        "narHash": "sha256-87L3IbZXHiTMm++tTFFuX8MmiGxnsxYRj16TOZ4z6iw=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "1fbe61b5b2777efca71359c92e61e1a638760997",
+        "rev": "a70507a5bf7d2cf17e49402ec3da4471a4d2867d",
         "type": "github"
       },
       "original": {
@@ -389,11 +389,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797986340,
-        "narHash": "sha256-D34oKIqKI/Zi0s1tBcptcqJG7paJ4RVmP95i19+7KTU=",
+        "lastModified": 1798161377,
+        "narHash": "sha256-pmLE2fbT8DJIk/ytczBT5gtXIVlozgGT+riTWwgI4/M=",
         "ref": "main",
-        "rev": "ae845b28973071fab8d386e653441f04cf816f35",
-        "revCount": 1152,
+        "rev": "d77252a5d4dfc605f3495062ede067e92d82314d",
+        "revCount": 1154,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },

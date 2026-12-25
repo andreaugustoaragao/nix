@@ -834,3 +834,86 @@ esac
 		password: "master-password-123",
 	});
 });
+
+test("import_preview surfaces safe sync/auth errors, retries rejected everyday-vault password, and never leaks arbitrary stderr", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-import-err-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const attemptsFile = join(dir, "attempts");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' status')
+    echo '{"profile":"automation-personal","exists":true,"locked":false,"screen_locked":false}' ;;
+  *' call import_preview')
+    cat >/dev/null
+    case "$MODE" in
+      retry_pw)
+        n=0
+        [ -f "${attemptsFile}" ] && n=$(cat "${attemptsFile}")
+        n=$((n + 1))
+        echo "$n" > "${attemptsFile}"
+        if [ "$n" -eq 1 ]; then
+          echo "tyler-vault-ctl: Invalid everyday Vault (personal) master password." >&2
+          exit 1
+        fi
+        echo '{"preview":"tok-ok","rows":[{"alias":"Fidelity","username":"u@example.test","origins":["https://digital.fidelity.com"],"fields":["username","password"],"duplicate":false,"unsupported":false}]}' ;;
+      sync_fail)
+        echo "tyler-vault-ctl: Everyday Vault (personal) sync failed: HTTP request failed: sync request failed: status 502?secret=nope" >&2
+        exit 1 ;;
+      expired)
+        echo "tyler-vault-ctl: Everyday Vault (personal) session expired; sign in via Tyler first." >&2
+        exit 1 ;;
+      unknown_secret)
+        echo "tyler-vault-ctl: unexpected panic with leaked-secret-value-999" >&2
+        exit 1 ;;
+    esac ;;
+  *' call import_commit') cat >/dev/null; echo '{"imported":1}' ;;
+  *' call import_cancel') cat >/dev/null; echo '{}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+	const baseOpts = { profile: "automation-personal", vaultCtlBin: ctl } as const;
+
+	// 1. Rejected everyday Vault password prompts again and succeeds on retry
+	let formCalls = 0;
+	const retried = await runLoginWorkflow("import", { query: "fidelity" }, {
+		select: async () => "0",
+		form: async (spec) => {
+			formCalls += 1;
+			if (formCalls === 2) {
+				assert.match(spec.title, /attempt 2\/3/);
+				assert.match(spec.description ?? "", /Invalid everyday Vault \(personal\) master password/);
+			}
+			return { password: formCalls === 1 ? "wrong-pw" : "right-pw" };
+		},
+	}, { ...baseOpts, env: { ...process.env, MODE: "retry_pw" } });
+	assert.equal(retried.ok, true);
+	assert.equal(formCalls, 2);
+
+	// 2. Sync failure surfaces clear cause and strips URL query parameters
+	const syncErr = await runLoginWorkflow("import", { query: "fidelity" }, {
+		select: async () => assert.fail("unexpected select"),
+		form: async () => ({ password: "pw" }),
+	}, { ...baseOpts, env: { ...process.env, MODE: "sync_fail" } });
+	assert.equal(syncErr.ok, false);
+	assert.match(syncErr.text, /Everyday Vault \(personal\) sync failed: HTTP request failed/);
+	assert.doesNotMatch(syncErr.text, /secret=nope/);
+
+	// 3. Session expired gives actionable guidance
+	const expiredErr = await runLoginWorkflow("import", { query: "fidelity" }, {
+		select: async () => assert.fail("unexpected select"),
+		form: async () => ({ password: "pw" }),
+	}, { ...baseOpts, env: { ...process.env, MODE: "expired" } });
+	assert.equal(expiredErr.ok, false);
+	assert.match(expiredErr.text, /session expired; sign in via Tyler first/);
+
+	// 4. Unrecognized stderr fails closed and never leaks raw text
+	const unknownErr = await runLoginWorkflow("import", { query: "fidelity" }, {
+		select: async () => assert.fail("unexpected select"),
+		form: async () => ({ password: "pw" }),
+	}, { ...baseOpts, env: { ...process.env, MODE: "unknown_secret" } });
+	assert.equal(unknownErr.ok, false);
+	assert.equal(unknownErr.text, "Vault operation import_preview failed.");
+	assert.doesNotMatch(unknownErr.text, /leaked-secret-value-999/);
+});
