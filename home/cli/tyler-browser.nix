@@ -151,7 +151,7 @@ let
         chmod -R u+w "$out"
         cp ${./tyler-vault-ext/vault-core.ts} "$out/vault-core.ts"
         chmod u+w "$out/vault-core.ts"
-        substituteInPlace "$out/index.ts" "$out/controller.ts" \
+        substituteInPlace "$out/index.ts" "$out/controller.ts" "$out/approval.ts" \
           --replace-fail "../../tyler-vault-ext/vault-core.ts" "./vault-core.ts"
         substituteInPlace "$out/vault-core.ts" \
           --replace-fail "__TYLER_VAULT_CTL_BIN__" "${tylerPkg}/bin/tyler-vault-ctl"

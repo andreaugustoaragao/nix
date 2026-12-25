@@ -37,6 +37,7 @@ import {
 	renderVaultToolCall,
 	renderVaultToolResult,
 } from "./overlay.tsx";
+import { registerTylerApprovalHooks } from "./approval.ts";
 
 export type { VaultOutcome };
 
@@ -820,4 +821,6 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(out.text, out.ok ? "info" : "error");
 		},
 	});
+
+	registerTylerApprovalHooks(pi);
 }

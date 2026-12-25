@@ -135,7 +135,11 @@ test("OMP desktop account picker cancels, selects the second login, and clears t
 		export const renderVaultToolCall = null, renderVaultToolResult = null;`;
 	const hooks = registerHooks({
 		resolve(name, context, next) {
-			if (name === "./overlay.tsx" && context.parentURL === new URL("./index.ts", import.meta.url).href) {
+			if (
+				name === "./overlay.tsx" &&
+				(context.parentURL === new URL("./index.ts", import.meta.url).href ||
+					context.parentURL === new URL("./approval.ts", import.meta.url).href)
+			) {
 				return { url: `data:text/javascript,${encodeURIComponent(views)}`, shortCircuit: true };
 			}
 			return next(name, context);
@@ -186,4 +190,93 @@ esac
 		assert.doesNotMatch(JSON.stringify(result), /private-/);
 		assert.deepEqual(JSON.parse(readFileSync(join(dir, "changed"), "utf8")), { origin, item });
 	}
+});
+
+test("OMP approval hook intercepts approval_required, sends approve_for_task, and auto-approves subsequent matching requests", async (t) => {
+	const views = `
+		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });`;
+	const hooks = registerHooks({
+		resolve(name, context, next) {
+			if (name === "./overlay.tsx" && context.parentURL === new URL("./approval.ts", import.meta.url).href) {
+				return { url: `data:text/javascript,${encodeURIComponent(views)}`, shortCircuit: true };
+			}
+			return next(name, context);
+		},
+	});
+	const { registerTylerApprovalHooks, createApprovalPolicyState } = await import("./approval.ts").finally(() => hooks.deregister());
+	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-approval-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "decisions.jsonl");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+ *' call decide_action')
+   body=$(cat)
+   echo "$body" >> "${log}"
+   echo '{"result":"{\\"ok\\":true,\\"deleted\\":1}","is_error":false}'
+   ;;
+ *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+	let toolResultHandler: ((event: Record<string, unknown>, ctx: ExtensionContext) => Promise<Record<string, unknown> | void>) | undefined;
+	const fakePi = {
+		registerCommand() {},
+		on(event: string, fn: typeof toolResultHandler) {
+			if (event === "tool_result") toolResultHandler = fn;
+		},
+	};
+	const policy = createApprovalPolicyState();
+	registerTylerApprovalHooks(fakePi as never, { policy, vaultCtlBin: ctl });
+	assert.ok(toolResultHandler, "expected tool_result handler registered");
+
+	let overlayCount = 0;
+	const ctx = {
+		cwd: dir,
+		mode: "tui",
+		hasUI: true,
+		ui: {
+			notify() {},
+			async custom(factory: (ui: unknown, theme: unknown, kb: unknown, done: (value: unknown) => void) => { done: (v: unknown) => void }) {
+				overlayCount += 1;
+				let answer: unknown;
+				const { done } = factory({}, {}, {}, (v) => { answer = v; });
+				done("approve_session");
+				return answer;
+			},
+		},
+	} as unknown as ExtensionContext;
+
+	const payload1 = JSON.stringify({
+		status: "approval_required",
+		request_id: 11,
+		tab_id: 3,
+		effect: "removal",
+		origin: "https://mail.google.com",
+		profile: "automation-personal",
+		summary: "Allow one click?",
+	});
+	const out1 = await toolResultHandler!({ toolName: "mcp__tyler_call", content: [{ type: "text", text: payload1 }] }, ctx);
+	assert.equal(overlayCount, 1);
+	assert.equal(out1?.isError, false);
+
+	// Second removal on same origin auto-approves without opening overlay
+	const payload2 = JSON.stringify({
+		status: "approval_required",
+		request_id: 12,
+		tab_id: 3,
+		effect: "removal",
+		origin: "https://mail.google.com",
+		profile: "automation-personal",
+		summary: "Allow one click?",
+	});
+	const out2 = await toolResultHandler!({ toolName: "mcp__tyler_tyler_call", content: [{ type: "text", text: payload2 }] }, ctx);
+	assert.equal(overlayCount, 1);
+	assert.equal(out2?.isError, false);
+
+	const decisions = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+	assert.deepEqual(decisions, [
+		{ request_id: 11, decision: "approve_for_task" },
+		{ request_id: 12, decision: "approve" },
+	]);
 });

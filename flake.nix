@@ -1480,6 +1480,22 @@
                       description: string;
                       handler(args: string, ctx: ExtensionContext): Promise<void>;
                     }): void;
+                    on?(
+                      event: "tool_result",
+                      handler: (
+                        event: {
+                          toolName: string;
+                          content?: Array<{ type: string; text?: string }>;
+                          structuredContent?: unknown;
+                          isError?: boolean;
+                        },
+                        ctx: ExtensionContext,
+                      ) => Promise<{
+                        content?: Array<{ type: string; text?: string }>;
+                        structuredContent?: unknown;
+                        isError?: boolean;
+                      } | void>,
+                    ): void;
                   }
                 }
                 EOF
@@ -1505,6 +1521,7 @@
                     "${self.outPath}/home/cli/tyler-vault-ext/vault-core.test.ts",
                     "${self.outPath}/home/cli/omp-extensions/tyler-vault/controller.ts",
                     "${self.outPath}/home/cli/omp-extensions/tyler-vault/overlay.tsx",
+                    "${self.outPath}/home/cli/omp-extensions/tyler-vault/approval.ts",
                     "${self.outPath}/home/cli/omp-extensions/tyler-vault/index.ts",
                     "${self.outPath}/home/cli/omp-extensions/tyler-vault/tyler-vault.test.ts"
                   ]

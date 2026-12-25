@@ -279,7 +279,7 @@ let
     tyler = {
       type = "stdio";
       command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
-      args = [ ];
+      args = [ "--async-approvals" ];
     };
   }
   // lib.optionalAttrs (!personalOnly) {
