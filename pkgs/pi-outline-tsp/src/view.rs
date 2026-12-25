@@ -4,7 +4,7 @@ use std::process::Command;
 
 use tern_sdk::{
     spans,
-    ui::{self, Bound, ButtonSize, DiffMode, Extent, Node, Size, Stick, TabsVariant, Text, Tone, View},
+    ui::{self, ButtonSize, DiffMode, Node, Size, TabsVariant, Text, Tone, View},
 };
 
 use crate::model::{FileChange, FilterTab, OutlineTurn, SessionBrief, TernOutlineSnapshot};
@@ -38,7 +38,6 @@ pub struct AppState {
     pub show_prompt: bool,
     pub status_note: Option<String>,
     pub cols: usize,
-    pub rows: usize,
 }
 
 impl AppState {
@@ -57,16 +56,12 @@ impl AppState {
             show_prompt: false,
             status_note: None,
             cols: 80,
-            rows: 40,
         }
     }
 
-    pub fn set_size(&mut self, cols: usize, rows: usize) {
+    pub fn set_cols(&mut self, cols: usize) {
         if cols > 0 {
             self.cols = cols;
-        }
-        if rows > 0 {
-            self.rows = rows;
         }
     }
 
@@ -117,6 +112,25 @@ impl AppState {
             turns.first().copied()
         } else {
             turns.last().copied()
+        }
+    }
+
+    pub fn selected_card_node_id(&self) -> Option<String> {
+        self.selected_turn()
+            .map(|t| format!("main.card_{}", t.row_id()))
+    }
+
+    pub fn select_boundary(&mut self, first: bool) {
+        let ids: Vec<String> = self.visible_turns().iter().map(|t| t.row_id()).collect();
+        let target = if first { ids.first() } else { ids.last() };
+        if let Some(id) = target {
+            if self.selected_id.as_deref() != Some(id.as_str()) {
+                self.selected_id = Some(id.clone());
+                self.selected_file = None;
+                if self.tab == FilterTab::Files {
+                    self.auto_select_first_file();
+                }
+            }
         }
     }
 
@@ -231,7 +245,8 @@ impl AppState {
     }
 
     pub fn view(&self) -> View<Msg> {
-        let mut main: Vec<Node<Msg>> = vec![self.head_row().into()];
+        let mut main: Vec<Node<Msg>> = Vec::new();
+        let mut dock: Vec<Node<Msg>> = vec![self.head_row().into()];
 
         if let Some(snap) = &self.snapshot {
             if !snap.timing.is_empty() {
@@ -244,7 +259,6 @@ impl AppState {
             if let Some(goal) = self.goal_strip(snap) {
                 main.push(goal);
             }
-            main.push(self.filter_tabs(snap).into());
             if let Some(err) = &self.error {
                 main.push(
                     ui::card()
@@ -255,7 +269,8 @@ impl AppState {
                         .into(),
                 );
             }
-            main.push(self.card_stream(snap));
+            self.append_card_stream(snap, &mut main);
+            dock.push(self.filter_tabs(snap).into());
         } else if let Some(err) = &self.error {
             main.push(
                 ui::card()
@@ -280,7 +295,8 @@ impl AppState {
             );
         }
 
-        View::new().main(main).dock([self.dock_bar()])
+        dock.push(self.dock_bar());
+        View::new().main(main).dock(dock)
     }
 
     fn head_row(&self) -> ui::Row<Msg> {
@@ -391,7 +407,7 @@ impl AppState {
             .on_select(|id| Msg::SelectTab(FilterTab::from_id(id).unwrap_or(FilterTab::All)))
     }
 
-    fn card_stream(&self, snap: &TernOutlineSnapshot) -> Node<Msg> {
+    fn append_card_stream(&self, snap: &TernOutlineSnapshot, out: &mut Vec<Node<Msg>>) {
         let turns = self.visible_turns();
         if turns.is_empty() {
             let msg = match self.tab {
@@ -399,11 +415,14 @@ impl AppState {
                 FilterTab::Errors => "No turns with errors.",
                 FilterTab::Files => "No turns touched files.",
             };
-            return ui::card()
-                .key("empty")
-                .head("Nothing here")
-                .child(ui::text(msg).key("m"))
-                .into();
+            out.push(
+                ui::card()
+                    .key("empty")
+                    .head("Nothing here")
+                    .child(ui::text(msg).key("m"))
+                    .into(),
+            );
+            return;
         }
 
         let max_ms = snap
@@ -414,27 +433,19 @@ impl AppState {
             .unwrap_or(0)
             .max(1000) as f64;
         let selected_id = self.selected_turn().map(|t| t.row_id());
-        let reserved = if self.compact { 12.0 } else { 16.0 };
-        let feed_lines = ((self.rows as f64) * 0.88 - reserved).max(10.0).floor();
-        let mut feed = ui::scroll()
-            .key("feed")
-            .gap("sm")
-            .max(Bound::h(Extent::Lines(feed_lines)));
-        if !self.newest_first {
-            feed = feed.stick(Stick::End).pinned(true);
-        }
 
         for turn in turns {
             let rid = turn.row_id();
             if !turn.gap.is_empty() {
-                feed = feed.child(
+                out.push(
                     ui::row()
                         .key(format!("gap_{rid}"))
                         .justify("center")
                         .child(
                             ui::text(ui::span(format!("── {} later ──", turn.gap)).style("muted"))
                                 .key("g"),
-                        ),
+                        )
+                        .into(),
                 );
             }
 
@@ -575,10 +586,8 @@ impl AppState {
                 }
             }
 
-            feed = feed.child(card);
+            out.push(card.into());
         }
-
-        feed.into()
     }
 
     fn dock_bar(&self) -> Node<Msg> {

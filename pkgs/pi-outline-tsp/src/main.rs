@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use tern_sdk::{Event, Font, Input, Options, Session, SurfaceOptions};
+use tern_sdk::{Event, Font, Input, Options, Session, SurfaceOptions, wire::RevealAt};
 
 use model::{
     FilterTab, find_newest_snapshot, find_session_file, load_session_brief,
@@ -145,7 +145,7 @@ fn apply_msg(
     last_stamp: &mut Option<FileStamp>,
     last_brief_stamp: &mut Option<FileStamp>,
     msg: Msg,
-) {
+) -> Option<RevealAt> {
     match msg {
         Msg::SelectTab(tab) => {
             state.tab = tab;
@@ -154,6 +154,7 @@ fn apply_msg(
             if tab == FilterTab::Files {
                 state.auto_select_first_file();
             }
+            Some(RevealAt::Nearest)
         }
         Msg::SelectTurn(id) => {
             if state.selected_id.as_deref() != Some(id.as_str()) {
@@ -163,47 +164,51 @@ fn apply_msg(
                     state.auto_select_first_file();
                 }
             }
+            None
         }
         Msg::SelectFile(turn_row_id, path) => {
             state.select_file(turn_row_id, path);
+            None
         }
         Msg::CycleDiff => {
             state.cycle_diff();
+            Some(RevealAt::Nearest)
         }
         Msg::OpenFile(path) => {
             state.open_file(&path);
+            None
         }
         Msg::ToggleCompact => {
             state.compact = !state.compact;
+            None
         }
         Msg::ToggleOrder => {
             state.newest_first = !state.newest_first;
+            state.select_boundary(state.newest_first);
             state.status_note = Some(if state.newest_first {
                 "Newest first".to_string()
             } else {
                 "Auto-scroll to latest".to_string()
             });
+            Some(if state.newest_first {
+                RevealAt::Start
+            } else {
+                RevealAt::End
+            })
         }
         Msg::TogglePrompt => {
             state.show_prompt = !state.show_prompt;
+            Some(RevealAt::Nearest)
         }
         Msg::FocusPi => {
             state.focus_pi();
+            None
         }
         Msg::Refresh => {
             reload_if_changed(args, state, last_stamp, last_brief_stamp, true);
+            None
         }
     }
-}
-
-fn tty_rows() -> usize {
-    let mut ws = std::mem::MaybeUninit::<libc::winsize>::zeroed();
-    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, ws.as_mut_ptr()) } == 0;
-    if !ok {
-        return 40;
-    }
-    let ws = unsafe { ws.assume_init() };
-    if ws.ws_row > 0 { ws.ws_row as usize } else { 40 }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -236,26 +241,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         80
     };
-    state.set_size(cols, tty_rows());
+    state.set_cols(cols);
 
     let sf = session.open(
-        SurfaceOptions::screen()
+        SurfaceOptions::inline()
             .title("Outline")
             .font(Font::Sans)
-            .closable(true),
+            .closable(true)
+            .keep(false),
     )?;
     session.render(sf, state.view())?;
 
     let mut next_poll = Instant::now() + POLL_INTERVAL;
     loop {
         let wait = next_poll.saturating_duration_since(Instant::now());
+        let mut reveal: Option<RevealAt> = None;
         let changed = match session.next(Some(wait))? {
             None => {
                 next_poll = Instant::now() + POLL_INTERVAL;
                 reload_if_changed(&args, &mut state, &mut last_stamp, &mut last_brief_stamp, false)
             }
             Some(Input::Msg(msg, _)) => {
-                apply_msg(&args, &mut state, &mut last_stamp, &mut last_brief_stamp, msg);
+                reveal = apply_msg(&args, &mut state, &mut last_stamp, &mut last_brief_stamp, msg);
                 true
             }
             Some(Input::Key(key)) => {
@@ -263,7 +270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     break;
                 } else if key.is("tab") || key.is("]") {
                     let next_tab = state.tab.turn(false);
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -273,7 +280,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     true
                 } else if key.is("shift+tab") || key.is("[") {
                     let prev_tab = state.tab.turn(true);
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -283,12 +290,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     true
                 } else if key.is("up") || key.is("k") {
                     state.move_selection(-1);
+                    reveal = Some(RevealAt::Nearest);
                     true
                 } else if key.is("down") || key.is("j") {
                     state.move_selection(1);
+                    reveal = Some(RevealAt::Nearest);
+                    true
+                } else if key.is("home") || key.is("g") {
+                    state.select_boundary(true);
+                    reveal = Some(RevealAt::Start);
+                    true
+                } else if key.is("end") || key.is("shift+g") {
+                    state.select_boundary(false);
+                    reveal = Some(RevealAt::End);
                     true
                 } else if key.is("c") {
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -297,7 +314,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     true
                 } else if key.is("s") {
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -306,7 +323,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     true
                 } else if key.is("d") {
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -316,7 +333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     true
                 } else if key.is("o") {
                     if let Some(path) = state.selected_file.clone() {
-                        apply_msg(
+                        reveal = apply_msg(
                             &args,
                             &mut state,
                             &mut last_stamp,
@@ -328,7 +345,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         false
                     }
                 } else if key.is("p") {
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -337,7 +354,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     true
                 } else if key.is("f") {
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -346,7 +363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     true
                 } else if key.is("r") {
-                    apply_msg(
+                    reveal = apply_msg(
                         &args,
                         &mut state,
                         &mut last_stamp,
@@ -359,13 +376,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Some(Input::Event(Event::Resize(r))) => {
-                state.set_size(r.cols as usize, tty_rows());
+                state.set_cols(r.cols as usize);
                 true
             }
             Some(Input::Event(_) | Input::Clipboard(_)) => false,
         };
         if changed {
             session.render(sf, state.view())?;
+            if let Some(at) = reveal {
+                if let Some(id) = state.selected_card_node_id() {
+                    let _ = session.reveal(sf, &id, at);
+                }
+            }
         }
     }
 
