@@ -21,6 +21,7 @@ import {
 	runVaultCtlPrompt,
 	runVaultCtlRead,
 	runVaultPair,
+	submitChallenge,
 	unlockVault,
 	VAULT_ACTIONS,
 	type PairClient,
@@ -251,6 +252,11 @@ export async function runVaultAction(
 				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
 				{ overlay: true, signal: params.signal },
 			));
+		case "submit_challenge":
+			return submitChallenge(defaults, (spec) => ctx.ui.custom<Buffer | null>(
+				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
+				{ overlay: true, signal: params.signal },
+			), opts);
 		case "create": {
 			const screenLocked = await checkScreenLocked(opts);
 			const preferredMode =
@@ -718,7 +724,7 @@ export default function (pi: ExtensionAPI) {
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
 		loadMode: "essential",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh') and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh') and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
 		parameters: z.object({
 			action: z.enum(VAULT_ACTIONS as unknown as [string, ...string[]]),
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),

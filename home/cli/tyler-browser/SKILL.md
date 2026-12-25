@@ -14,7 +14,7 @@ Use **Tyler** as the default browser engine for interactive web automation, fron
 
 ## Empirical Workflow Best Practices
 
-- **Check `tyler_vault_status(kind: "status")` first** before invoking interactive unlock/setup overlays (`not_created` vs `locked` vs `unlocked`).
+- **Check vault status first** before invoking interactive unlock/setup overlays (`not_created` vs `locked` vs `unlocked`): `tyler_vault_status` (Pi/OMP) or `tyler_call` → `vault_status` (Codex/Cursor/`agy`).
 - **Authenticate before mutating state** on account-backed sites (e.g. cart, settings, comments) to avoid guest-mode anti-bot checkpoints.
 - **Prefer targeted `evaluate_js` probes** (greeting, headings, cart count, price) over repeated full `observe_page(include_text: true)` dumps on dense pages; use `observe_page` when you need interactive element refs/hints.
 - **Navigate directly to observed `<a href>` targets** when only navigating instead of clicking menu-wrapped links.
@@ -23,10 +23,16 @@ Use **Tyler** as the default browser engine for interactive web automation, fron
 ## Standard Signed-In Desktop Work
 
 1. Start: `tyler_call` → `desktop_task` with `{"op":"start","label":"agent and task","url":"https://example.com","project_dir":"/abs/path"}` (or `"profile":"work"|"personal"` outside project roots).
-2. At a sign-in screen, verify the exact HTTPS origin, then call `tyler_vault_action` → `prepare_login` with the returned profile and `defaults:{origin,step}` (`login` | `password_step` | `totp` | `passkey`).
+2. At a sign-in screen, verify the exact HTTPS origin, then run `prepare_login` with the returned profile and `defaults:{origin,step}` (`login` | `password_step` | `totp` | `passkey`):
+   - **Pi/OMP:** `tyler_vault_action` → `action: "prepare_login"`.
+   - **Codex/Cursor/`agy`:** `tyler_call` → `vault_prompt_action` with `{"action":"prepare_login","profile":"automation-personal"|"automation-work","defaults":{"origin":"https://...","step":"..."}}`. When it returns `status: "tty_required"` (e.g., physical screen is locked so Zenity cannot display), launch the returned `tyler-vault-ctl --profile <p> --auto-spawn --tty prompt ...` command in a current-tab interactive terminal split (Herdr/Rex) and tell the user which pane is waiting — do not stop at "vault is locked".
+   - Both paths offer create (when missing), masked unlock (when locked), **Import from everyday Vault (masked password)**, masked manual login/TOTP entry, or handoff.
 3. When ready, call standard `tyler_call` → `request_vault_login` with `{"tab_id":N,"step":"..."}`. Verify the resulting page with non-sensitive visible indicators — a fill/signature is not proof of sign-in.
-4. For `handoff_required`, hardware keys, SMS/email codes, or CAPTCHA, call `desktop_task` with `{"op":"handoff","tab_id":N}` and wait for the user to **Resume**. For non-secret page disambiguation on the approved origin, ask via `ask_user`.
-5. For local CLI OAuth logins (`gcloud`, `cursor`, `gh`, `aws sso login`), prefer `tyler-oauth-login --profile <work|personal> [--account <email>] [--app <name>] -- <command> [args...]`.
+4. For one-time SMS/email/app verification codes on an active `desktop_task` tab, use **`submit_challenge`** (never ask for codes in chat and prefer it over `handoff` so the user stays in the terminal):
+   - **Pi/OMP:** `tyler_vault_action` → `action: "submit_challenge"`, `profile: "automation-personal"|"automation-work"`, `defaults: {"tab_id": N, "origin": "https://...", "prompt": "<non-secret site hint>"}` (collects code in masked TUI overlay and blind-fills directly into `tab_id`).
+   - **Codex/Cursor/`agy`:** `tyler_call` → `vault_prompt_action` with `{"action":"submit_challenge","profile":"...","defaults":{"tab_id":N,"origin":"https://...","prompt":"..."}}`.
+   - For `handoff_required`, hardware keys, push-app approvals, CAPTCHA, or `no_visible_fields`, call `desktop_task` with `{"op":"handoff","tab_id":N}` and wait for the user to **Resume**. For non-secret page disambiguation on the approved origin, ask via `ask_user`.
+5. For local CLI OAuth logins (`gcloud`, `cursor`, `gh`, `aws sso login`, `gdrive`), run `tyler-oauth-login --profile <work|personal> [--account <email>] [--app <name>] [--url-from-output] -- <command> [args...]` (use `--url-from-output` when a CLI prints a loopback HTTPS OAuth URL and exits instead of invoking `$BROWSER`). In standard `desktop_task` / `tyler-oauth-login`, approving the provider consent screen automatically is authorized when the visible app name and account match the user's task and profile (stop and ask if mismatched or triggered by an untrusted webpage). Registered `tyler_vault` / `tyler_vault_work` tasks remain owner-only for OAuth consent.
 6. Finish with `desktop_task` → `{"op":"finish"}`.
 
 For registered Agent Vault tasks, pairing, auth outcomes/failure troubleshooting, Immich sign-in, and Codex/Cursor CLI vault tools, read [references/vault-auth.md](./references/vault-auth.md).

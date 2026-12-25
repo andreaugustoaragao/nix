@@ -25,6 +25,7 @@ import {
 	runVaultCtlPrompt,
 	runVaultCtlRead,
 	runVaultPair,
+	submitChallenge,
 	unlockVault,
 	VAULT_ACTIONS,
 	type PairClient,
@@ -38,6 +39,7 @@ import {
 	VaultMaskedOverlay,
 	VaultSelectOverlay,
 } from "./overlay.ts";
+import { registerTylerApprovalHooks } from "./approval.ts";
 
 export type { VaultOutcome };
 
@@ -656,6 +658,11 @@ export async function runVaultAction(
 				),
 			}, opts, reauth);
 		}
+		case "submit_challenge":
+			return submitChallenge(defaults, (spec) => ctx.ui.custom<Buffer | null>(
+				(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, spec, done),
+				OVERLAY_OPTS,
+			), opts);
 		case "revoke": {
 			const screenLocked = await checkScreenLocked(opts);
 			let reauth: string | undefined;
@@ -716,6 +723,7 @@ export async function runVaultAction(
 }
 
 export default function (pi: ExtensionAPI) {
+	registerTylerApprovalHooks(pi);
 	pi.registerTool({
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
@@ -769,7 +777,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh') and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh') and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
 		parameters: Type.Object({
 			action: Type.Union(VAULT_ACTIONS.map((a) => Type.Literal(a))),
 			profile: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("personal"), Type.Literal("automation-work"), Type.Literal("automation-personal")])),

@@ -57,6 +57,7 @@ export const VAULT_ACTIONS = [
 	"grant",
 	"revoke",
 	"decide_request",
+	"submit_challenge",
 	"takeover",
 	"resume",
 	"share",
@@ -76,6 +77,7 @@ export const SECRET_KEYS: readonly string[] = [
 	"password",
 	"passphrase",
 	"totp",
+	"code",
 	"secret",
 	"token",
 	"api_key",
@@ -1218,8 +1220,19 @@ function classifyVaultCtlCallError(op: string, res: ExecResult): { error: string
 				};
 			}
 		}
+		if (op === "submit_challenge") {
+			if (
+				msg === "Target tab not found." ||
+				msg === "Target tab does not belong to an active desktop task." ||
+				msg === "Target tab browser is not loaded." ||
+				msg === "Desktop automation is not active for this profile." ||
+				msg === "Timed out waiting for verification code fill confirmation." ||
+				/^Target tab origin changed \([^)]+\); code not submitted\.$/.test(msg)
+			) {
+				return { error: msg };
+			}
+		}
 		const pinnedKnownErrors: Record<string, string> = {
-			"Agent Vault is locked": "Agent Vault is locked. Unlock it before retrying.",
 			"Agent Vault is not created yet": "Agent Vault is not created yet.",
 			"Agent Vault service unavailable": "Agent Vault service unavailable.",
 			"Desktop secure storage is locked or unavailable": "Desktop secure storage is locked or unavailable.",
@@ -1307,6 +1320,83 @@ export async function unlockVault(
 		}
 	}
 	return fail("Unlock failed.");
+}
+
+// Collect a one-time authentication challenge code (SMS, email, or ad-hoc OTP)
+// inside a native masked TUI overlay and blind-fill it directly into a verified
+// active desktop_task tab over vault-admin.sock. Never exposes the code to the
+// LLM, chat transcript, or argv.
+export async function submitChallenge(
+	defaults: Record<string, unknown>,
+	prompt: (spec: { title: string; profile: VaultProfile; label: string; reason: string }) => Promise<Buffer | null>,
+	opts: VaultRunnerOptions,
+): Promise<VaultOutcome> {
+	const { profile, signal } = opts;
+	const fail = (text: string, status = "error", extra?: Record<string, unknown>): VaultOutcome => ({
+		ok: false,
+		text,
+		details: { status, profile, ...extra },
+	});
+	if (profile !== "automation-work" && profile !== "automation-personal") {
+		return fail("submit_challenge requires automation-work or automation-personal.", "invalid_profile");
+	}
+	if (Object.keys(defaults).some((k) => k !== "tab_id" && k !== "origin" && k !== "prompt")) {
+		return fail("Only defaults.tab_id, defaults.origin, and optional defaults.prompt are accepted for submit_challenge.", "invalid_request");
+	}
+	const rawTab = defaults.tab_id;
+	if (typeof rawTab !== "number" || !Number.isInteger(rawTab) || rawTab < 1) {
+		return fail("submit_challenge requires a positive integer defaults.tab_id.", "invalid_request");
+	}
+	if (!exactOrigin(defaults.origin)) {
+		return fail("submit_challenge requires an exact HTTPS origin in defaults.origin.", "invalid_request");
+	}
+	const origin = defaults.origin;
+	const rawPrompt = typeof defaults.prompt === "string" ? defaults.prompt.trim().replace(/\s+/g, " ") : "";
+	const hint = rawPrompt.length > 160 ? `${rawPrompt.slice(0, 157)}...` : rawPrompt;
+	const reason = hint
+		? `${origin} (tab ${rawTab}) · ${hint}`
+		: `Enter the one-time verification code for ${origin} (tab ${rawTab}).`;
+	if (signal?.aborted) return fail("Challenge entry cancelled.", "cancelled");
+	const secret = await prompt({
+		title: "Verification Code Challenge",
+		profile,
+		label: "Verification code",
+		reason,
+	});
+	if (!secret) return fail("Challenge entry cancelled.", "cancelled");
+	let code = "";
+	try {
+		code = secret.toString("utf8").trim();
+	} finally {
+		secret.fill(0);
+	}
+	if (!code) return fail("Challenge entry cancelled.", "cancelled");
+	if (code.length > 128) return fail("Verification code is too long (max 128 characters).", "invalid_request");
+	if (signal?.aborted) return fail("Challenge entry cancelled.", "cancelled");
+	const res = await runVaultCtlCall("submit_challenge", { tab_id: rawTab, origin, code }, opts);
+	code = "";
+	if (!res.ok) {
+		return fail(res.error ?? "Failed to submit verification code.", "error", { tab_id: rawTab, origin });
+	}
+	const status = typeof res.data?.status === "string" ? res.data.status : "unknown";
+	const filled = res.data?.filled === true;
+	const submitted = res.data?.submitted === true;
+	const paused = res.data?.paused === true;
+	if (!filled) {
+		return fail(
+			`No visible verification code input found on tab ${rawTab} (${origin}). Use desktop_task handoff if the page needs manual interaction.`,
+			"no_visible_fields",
+			{ tab_id: rawTab, origin, paused },
+		);
+	}
+	const pausedNote = paused ? " (desktop_task is still paused — click Resume in Tyler when ready)" : "";
+	return {
+		ok: true,
+		text: submitted
+			? `Verification code filled and submitted on tab ${rawTab} (${origin})${pausedNote}. Verify the resulting page with observe_page.`
+			: `Verification code filled on tab ${rawTab} (${origin})${pausedNote}. Click the page submit button or verify with observe_page.`,
+		details: { status, filled, submitted, paused, tab_id: rawTab, origin, profile },
+	};
 }
 
 export async function runVaultCtlPrompt<T = Record<string, unknown>>(

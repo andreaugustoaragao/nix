@@ -16,6 +16,7 @@ import {
 	runVaultCtlPrompt,
 	runVaultCtlRead,
 	runVaultPair,
+	submitChallenge,
 	unlockVault,
 } from "./vault-core.ts";
 
@@ -916,4 +917,81 @@ esac
 	assert.equal(unknownErr.ok, false);
 	assert.equal(unknownErr.text, "Vault operation import_preview failed.");
 	assert.doesNotMatch(unknownErr.text, /leaked-secret-value-999/);
+});
+
+test("submitChallenge collects masked OTP, rejects secret defaults, and forwards to call submit_challenge", async (t) => {
+	// Rejects LLM passing code in defaults
+	assert.throws(() => assertNoSecretKeys({ tab_id: 12, origin: "https://identity.pennymac.com", code: "123456" }), /code/);
+
+	const dir = mkdtempSync(join(tmpdir(), "tyler-challenge-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const stdinLog = join(dir, "stdin.json");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *" call submit_challenge"*)
+    cat > "${stdinLog}"
+    case "$MODE" in
+      no_fields) echo '{"status":"no_visible_fields","filled":false,"submitted":false,"tab_id":12,"origin":"https://identity.pennymac.com","paused":false}'; exit 0 ;;
+      origin_changed) echo 'tyler-vault-ctl: Target tab origin changed (https://other.example != https://identity.pennymac.com); code not submitted.' >&2; exit 1 ;;
+      *) echo '{"status":"filled_and_submitted","filled":true,"submitted":true,"tab_id":12,"origin":"https://identity.pennymac.com","paused":false}'; exit 0 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+	const opts = { profile: "automation-personal" as const, vaultCtlBin: ctl, autoSpawn: false };
+
+	// Invalid defaults rejected before prompting
+	const badOrigin = await submitChallenge({ tab_id: 12, origin: "http://insecure.example" }, async () => assert.fail("unexpected prompt"), opts);
+	assert.equal(badOrigin.ok, false);
+	assert.equal(badOrigin.details?.status, "invalid_request");
+
+	const badTab = await submitChallenge({ tab_id: 0, origin: "https://identity.pennymac.com" }, async () => assert.fail("unexpected prompt"), opts);
+	assert.equal(badTab.ok, false);
+	assert.equal(badTab.details?.status, "invalid_request");
+
+	// Cancel returns cancelled without calling ctl
+	const cancelled = await submitChallenge({ tab_id: 12, origin: "https://identity.pennymac.com" }, async () => null, opts);
+	assert.equal(cancelled.ok, false);
+	assert.equal(cancelled.details?.status, "cancelled");
+
+	// Happy path pipes code via stdin and zeroes secret buffer
+	const secretBuf = Buffer.from(" 654321 ", "utf8");
+	const okRes = await submitChallenge(
+		{ tab_id: 12, origin: "https://identity.pennymac.com", prompt: "SMS to ••••••8144" },
+		async (spec) => {
+			assert.match(spec.reason, /identity\.pennymac\.com/);
+			assert.match(spec.reason, /8144/);
+			return secretBuf;
+		},
+		opts,
+	);
+	assert.equal(okRes.ok, true);
+	assert.match(okRes.text, /filled and submitted on tab 12/);
+	assert.doesNotMatch(okRes.text, /654321/);
+	assert.deepEqual([...secretBuf], new Array(secretBuf.length).fill(0), "secret buffer must be zeroed");
+	assert.deepEqual(JSON.parse(readFileSync(stdinLog, "utf8")), {
+		tab_id: 12,
+		origin: "https://identity.pennymac.com",
+		code: "654321",
+	});
+
+	// no_visible_fields returns actionable non-ok outcome
+	const noFields = await submitChallenge(
+		{ tab_id: 12, origin: "https://identity.pennymac.com" },
+		async () => Buffer.from("111222", "utf8"),
+		{ ...opts, env: { ...process.env, MODE: "no_fields" } },
+	);
+	assert.equal(noFields.ok, false);
+	assert.equal(noFields.details?.status, "no_visible_fields");
+
+	// origin_changed error surfaces cleanly
+	const originErr = await submitChallenge(
+		{ tab_id: 12, origin: "https://identity.pennymac.com" },
+		async () => Buffer.from("111222", "utf8"),
+		{ ...opts, env: { ...process.env, MODE: "origin_changed" } },
+	);
+	assert.equal(originErr.ok, false);
+	assert.match(originErr.text, /Target tab origin changed/);
 });
