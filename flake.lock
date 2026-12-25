@@ -300,6 +300,26 @@
         "type": "github"
       }
     },
+    "nixploit": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1794614530,
+        "narHash": "sha256-JwW9tmHvCXsi2SY4soAQoQLnjs2V70+r8q/oob/aFB8=",
+        "owner": "manic-systems",
+        "repo": "nixploit",
+        "rev": "bf0698f5981d0126655ee9f41d845c05706fc390",
+        "type": "github"
+      },
+      "original": {
+        "owner": "manic-systems",
+        "repo": "nixploit",
+        "type": "github"
+      }
+    },
     "rex": {
       "inputs": {
         "nixpkgs": [
@@ -334,6 +354,7 @@
         "nixpkgs-gnome48": "nixpkgs-gnome48",
         "nixpkgs-maui": "nixpkgs-maui",
         "nixpkgs-unstable": "nixpkgs-unstable",
+        "nixploit": "nixploit",
         "rex": "rex",
         "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix",

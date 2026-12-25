@@ -65,6 +65,8 @@ in
         nixfmt-rfc-style-command # Compatibility command for `nixfmt-rfc-style`
         statix # Nix linter (anti-pattern detection)
         deadnix # Nix dead-code detector
+        dix # Fast Rust Nix closure diff tool (nvd replacement)
+        rom # Rust Nix build output monitor (nom replacement)
         bash-language-server # Bash LSP
         marksman # Markdown LSP
         pyright # Python LSP

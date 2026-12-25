@@ -98,6 +98,11 @@
       flake = false;
     };
 
+    nixploit = {
+      url = "github:manic-systems/nixploit";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =
@@ -316,6 +321,7 @@
               [
                 ./system/maui
                 inputsSet.sops-nix.nixosModules.sops
+                inputsSet.nixploit.nixosModules.default
               ]
             else if host.profile == "kubernetes" then
               [ ./system/kubernetes ]

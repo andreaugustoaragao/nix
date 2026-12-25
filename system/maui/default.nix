@@ -130,6 +130,8 @@
     fd
     alejandra
     nil
+    dix
+    rom
     ripgrep
     jq
     shfmt

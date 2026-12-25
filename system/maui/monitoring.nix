@@ -1,11 +1,36 @@
 {
   config,
   pkgs,
+  lib,
+  inputs,
   ...
 }:
 let
   yaml = pkgs.formats.yaml { };
   textfileDir = "/var/lib/node_exporter/textfile";
+
+  nixploitMetricsDir = "/var/lib/nixploit/metrics";
+
+  nixploitMetricsSync = pkgs.writeShellApplication {
+    name = "nixploit-metrics-sync";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      set -euo pipefail
+      src="${nixploitMetricsDir}"
+      dst="${textfileDir}"
+      mkdir -p "$dst"
+      shopt -s nullglob
+      for file in "$src"/nixploit-*.prom; do
+        if [[ -r "$file" ]]; then
+          base="$(basename "$file")"
+          tmp="$(mktemp "$dst/.$base.XXXXXX")"
+          cp -L "$file" "$tmp"
+          chmod 0644 "$tmp"
+          mv -f "$tmp" "$dst/$base"
+        fi
+      done
+    '';
+  };
 
   # Expected source inventory independent of Prometheus scrape target discovery so
   # removing a target cannot make a fleet coverage panel turn green.
@@ -888,9 +913,44 @@ in
       "processes"
       "textfile"
     ];
-    extraFlags = [
+    # Force a single textfile directory so nixploit's module cannot append a
+    # duplicate --collector.textfile.directory flag; nixploit-metrics-sync
+    # mirrors /var/lib/nixploit/metrics/*.prom into textfileDir atomically.
+    extraFlags = lib.mkForce [
       "--collector.textfile.directory=${textfileDir}"
     ];
+  };
+
+  services.nixploit = {
+    enable = true;
+    # Run shortly after maui's 04:30 daily nixos-upgrade window so each scan
+    # covers the freshly activated generation.
+    calendar = "05:15:00";
+    providers = [
+      "nvd"
+      "osv"
+    ];
+    dashboard.enable = true;
+  };
+
+  systemd.services.nixploit-metrics-sync = {
+    description = "Sync nixploit Prometheus textfile metrics into maui node_exporter textfileDir";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-tmpfiles-setup.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      ExecStart = "${nixploitMetricsSync}/bin/nixploit-metrics-sync";
+    };
+  };
+
+  systemd.paths.nixploit-metrics-sync = {
+    description = "Watch nixploit metrics directory and mirror .prom files into node_exporter";
+    wantedBy = [ "multi-user.target" ];
+    pathConfig = {
+      PathChanged = nixploitMetricsDir;
+      Unit = "nixploit-metrics-sync.service";
+    };
   };
 
   services.prometheus.exporters.blackbox = {
@@ -1082,7 +1142,10 @@ in
         ];
       }
     ];
-    ruleFiles = [ prometheusRulesFile ];
+    ruleFiles = [
+      prometheusRulesFile
+      "${inputs.nixploit}/monitoring/alerts.yml"
+    ];
     scrapeConfigs = [
       {
         job_name = "node";
