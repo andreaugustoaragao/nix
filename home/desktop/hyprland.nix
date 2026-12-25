@@ -700,7 +700,7 @@ in
           disable_hyprland_logo = true;
           disable_splash_rendering = true;
           focus_on_activate = false;
-          vrr = 1; # Enable VRR if supported
+          vrr = 2; # Enable VRR only for fullscreen apps (avoids desktop flicker on 4K@120Hz)
         };
 
         # Hyprland 0.55 moved VFR from misc to debug. Parallels windowed resizes
