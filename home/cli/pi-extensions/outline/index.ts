@@ -16,8 +16,10 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import {
 	OutlineLiveServer,
 	buildHerdrOutlinePayload,
+	closeTernTspSplit,
 	detectOutlineHost,
 	openHostCard,
+	openTernTspSplit,
 	removeTernOutlineData,
 	renderOutlineHtml,
 	writeHerdrOutlineData,
@@ -83,6 +85,7 @@ export default function (pi: ExtensionAPI) {
 	let lastHerdrKey = "";
 	let lastTernKey = "";
 	let htmlCardActive = false;
+	let ternTspBlockId: string | undefined;
 	const liveServer = new OutlineLiveServer();
 
 	const syncHostOutputs = (ctx: ExtensionContext) => {
@@ -173,6 +176,7 @@ export default function (pi: ExtensionAPI) {
 		const host = detectOutlineHost();
 		const res = await openHostCard(host, target, process.env, filePath);
 		if (res.opened) {
+			if (res.blockId) ternTspBlockId = res.blockId;
 			ctx.ui.notify(`Outline card opened via ${res.method}`, "info");
 			return true;
 		}
@@ -365,6 +369,21 @@ export default function (pi: ExtensionAPI) {
 		cancelInFlight();
 		syncFromBranch(ctx);
 		syncHostOutputs(ctx);
+		const paneId = process.env.TERN_PANE?.trim();
+		if (
+			ctx.mode === "tui" &&
+			detectOutlineHost() === "tern" &&
+			paneId &&
+			process.env.PI_OUTLINE_TERN !== "0" &&
+			process.env.PI_OUTLINE_AUTO_OPEN !== "0" &&
+			!process.env.PI_SUBAGENT_DEPTH
+		) {
+			void openTernTspSplit(paneId, process.env).then((res) => {
+				if (res.opened && res.blockId) {
+					ternTspBlockId = res.blockId;
+				}
+			});
+		}
 	});
 	pi.on("session_tree", (_e, ctx) => {
 		cancelInFlight();
@@ -374,6 +393,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		cancelInFlight();
 		liveServer.close();
+		if (ternTspBlockId) {
+			const blockToClose = ternTspBlockId;
+			ternTspBlockId = undefined;
+			void closeTernTspSplit(blockToClose);
+		}
 		const paneId = process.env.TERN_PANE?.trim();
 		if (detectOutlineHost() === "tern" && paneId) {
 			removeTernOutlineData(paneId);

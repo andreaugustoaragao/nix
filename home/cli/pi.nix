@@ -20,6 +20,7 @@ let
   inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
   enableLiteLLM = !personalOnly && (!isServer || isCloudAgent);
   piRs = pkgs.callPackage ./pi-rs { };
+  piOutlineTsp = pkgs.callPackage ../../pkgs/pi-outline-tsp/package.nix { };
   piUsageAudit = pkgs.callPackage ../../pkgs/pi-usage-audit { };
   scorecardArgs = [
     (lib.getExe piUsageAudit)
@@ -726,6 +727,7 @@ let
       pi
       piTask
       piRs # PATH backend for the code-* extensions
+      piOutlineTsp # Live TSP outline split pane for Tern
       piUsageAudit
       piWt
     ]

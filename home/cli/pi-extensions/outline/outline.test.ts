@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,6 +16,7 @@ const {
 	detectOutlineHost,
 	extractTurns,
 	filterOutlineTurns,
+	findExistingTernTspBlock,
 	flattenToolErrors,
 	formatCost,
 	formatDuration,
@@ -25,6 +26,7 @@ const {
 	removeTernOutlineData,
 	renderOutlineHtml,
 	resolveOutlineTurns,
+	resolveTernTspBin,
 	selectOutlineModel,
 	sumSessionUsage,
 	summarizeTurnDeterministic,
@@ -482,4 +484,35 @@ test("writeTernOutlineData publishes atomic per-pane JSON snapshots and removeTe
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("resolveTernTspBin respects opt-outs and PI_OUTLINE_TSP_BIN override", () => {
+	assert.equal(resolveTernTspBin({ TERN_TSP: "0" }), undefined);
+	assert.equal(resolveTernTspBin({ PI_OUTLINE_TERN_TSP: "0" }), undefined);
+	const tmpBin = join(tmpdir(), "pi-outline-tsp-test-bin");
+	try {
+		writeFileSync(tmpBin, "#!/bin/sh\n", "utf8");
+		assert.equal(resolveTernTspBin({ PI_OUTLINE_TSP_BIN: tmpBin }), tmpBin);
+	} finally {
+		rmSync(tmpBin, { force: true });
+	}
+});
+
+test("findExistingTernTspBlock finds live pi-outline-tsp blocks for a pane", () => {
+	const json = JSON.stringify({
+		sessions: [
+			{
+				tabs: [
+					{
+						blocks: [
+							{ id: 10, live: false, command: "pi-outline-tsp --pane 27" },
+							{ id: 42, live: true, command: "/nix/store/x/bin/pi-outline-tsp --pane 27" },
+						],
+					},
+				],
+			},
+		],
+	});
+	assert.equal(findExistingTernTspBlock(json, "27"), "42");
+	assert.equal(findExistingTernTspBlock(json, "99"), undefined);
 });

@@ -41,6 +41,7 @@ export interface OpenCardResult {
 	opened: boolean;
 	method: string;
 	error?: string;
+	blockId?: string;
 }
 
 const MAX_HERDR_TURNS = 24;
@@ -846,16 +847,94 @@ export function removeTernOutlineData(
 	}
 }
 
-function runExec(cmd: string, args: string[], timeout = 5000): Promise<OpenCardResult> {
+function runExec(cmd: string, args: string[], timeout = 5000): Promise<OpenCardResult & { stdout?: string }> {
 	return new Promise((resolve) => {
-		execFile(cmd, args, { timeout }, (err) => {
+		execFile(cmd, args, { timeout }, (err, stdout) => {
 			if (err) {
 				resolve({ opened: false, method: cmd, error: err.message });
 			} else {
-				resolve({ opened: true, method: cmd });
+				resolve({ opened: true, method: cmd, stdout: typeof stdout === "string" ? stdout : "" });
 			}
 		});
 	});
+}
+
+export function resolveTernTspBin(env: Record<string, string | undefined> = process.env): string | undefined {
+	if (env.TERN_TSP === "0" || env.PI_OUTLINE_TERN_TSP === "0") return undefined;
+	const pathDirs = (env.PATH ?? "")
+		.split(":")
+		.map((d) => d.trim())
+		.filter(Boolean)
+		.map((d) => join(d, "pi-outline-tsp"));
+	const candidates = [
+		env.PI_OUTLINE_TSP_BIN?.trim(),
+		...pathDirs,
+		join(homedir(), ".local", "bin", "pi-outline-tsp"),
+		join(homedir(), "projects", "personal", "pi-outline-tsp", "target", "release", "pi-outline-tsp"),
+	].filter((p): p is string => Boolean(p));
+	for (const candidate of candidates) {
+		if (existsSync(candidate)) return candidate;
+	}
+	return undefined;
+}
+
+export function findExistingTernTspBlock(rawJson: string, paneId: string): string | undefined {
+	try {
+		const data = JSON.parse(rawJson) as unknown;
+		const needle = `--pane ${paneId}`;
+		const visit = (node: unknown): string | undefined => {
+			if (!node || typeof node !== "object") return undefined;
+			if (Array.isArray(node)) {
+				for (const item of node) {
+					const found = visit(item);
+					if (found) return found;
+				}
+				return undefined;
+			}
+			const obj = node as Record<string, unknown>;
+			const live = obj.live !== false && !obj.exited;
+			const cmd = typeof obj.command === "string" ? obj.command : "";
+			if (live && cmd.includes("pi-outline-tsp") && cmd.includes(needle) && obj.id !== undefined) {
+				return String(obj.id);
+			}
+			for (const value of Object.values(obj)) {
+				const found = visit(value);
+				if (found) return found;
+			}
+			return undefined;
+		};
+		return visit(data);
+	} catch {
+		return undefined;
+	}
+}
+
+export async function openTernTspSplit(
+	paneId: string,
+	env: Record<string, string | undefined> = process.env,
+): Promise<OpenCardResult> {
+	const bin = resolveTernTspBin(env);
+	if (!bin) {
+		return { opened: false, method: "tern-tsp", error: "pi-outline-tsp binary not found" };
+	}
+	const inspectRes = await runExec("tern", ["inspect", "--json"], 4000);
+	if (inspectRes.opened && inspectRes.stdout) {
+		const existingId = findExistingTernTspBlock(inspectRes.stdout, paneId);
+		if (existingId) {
+			return { opened: true, method: "tern-tsp", blockId: existingId };
+		}
+	}
+	const res = await runExec("tern", ["split", paneId, "right", "--", bin, "--pane", paneId], 6000);
+	if (!res.opened) {
+		return { opened: false, method: "tern-tsp", error: res.error };
+	}
+	const blockId = res.stdout?.trim() || undefined;
+	return { opened: true, method: "tern-tsp", ...(blockId ? { blockId } : {}) };
+}
+
+export async function closeTernTspSplit(blockId: string): Promise<void> {
+	if (!blockId.trim()) return;
+	await runExec("tern", ["close", blockId.trim()], 4000);
 }
 
 export async function openHostCard(
@@ -869,6 +948,8 @@ export async function openHostCard(
 	if (host === "tern") {
 		const pane = env.TERN_PANE?.trim();
 		if (pane) {
+			const tspRes = await openTernTspSplit(pane, env);
+			if (tspRes.opened) return tspRes;
 			const op = JSON.stringify({
 				op: "open",
 				owner: pane,
