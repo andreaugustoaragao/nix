@@ -8,7 +8,8 @@
  * - Redacts secret/proof/recovery fields from all returned payloads recursively.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -858,13 +859,23 @@ export async function importFromEverydayVault(
 		if (!chosen || opts.signal?.aborted) return cancelPreview();
 		let sshOrigins: string[] | undefined;
 		let sshHostKey: string | undefined;
+		let sshPrivateKey: string | undefined;
+		let sshPassphrase: string | undefined;
+		let sshSudoSame: boolean | undefined;
+		let sshSudoPassword: string | undefined;
 		if (isSsh) {
+			const defaultHostKey = suggestSshHostKey(chosen.origins);
+			const defaultKeyPath = suggestSshIdentityFile(chosen.origins);
 			const sshForm = await ui.form({
-				title: "SSH item target & host key",
-				description: `Confirm approved ssh://<host>[:<port>] origins for "${chosen.alias}" and optionally pin a host key.`,
+				title: "SSH item target, host key & auth",
+				description: `Confirm approved ssh://<host>[:<port>] origins for "${chosen.alias}". Host key and private key path are auto-suggested locally when found; private keys stay encrypted inside Agent Vault.`,
 				fields: [
 					{ name: "origins", label: "SSH origins (comma-sep ssh://host[:port])", required: true, defaultValue: chosen.origins.join(",") },
-					{ name: "host_key", label: "Pinned host key (optional SHA256:... or pubkey)", required: false },
+					{ name: "host_key", label: "Pinned host key (optional SHA256:... or pubkey)", required: false, ...(defaultHostKey ? { defaultValue: defaultHostKey } : {}) },
+					{ name: "private_key_path", label: "Private key file path (optional, e.g. ~/.ssh/id_ed25519)", required: false, ...(defaultKeyPath ? { defaultValue: defaultKeyPath } : {}) },
+					{ name: "passphrase", label: "Private key passphrase (optional)", required: false, secret: true },
+					{ name: "sudo_same_as_login", label: "Use login password for sudo (true/false)", required: false, defaultValue: "true" },
+					{ name: "sudo_password", label: "Separate sudo password (optional)", required: false, secret: true },
 				],
 			});
 			if (!sshForm || opts.signal?.aborted) return cancelPreview();
@@ -872,6 +883,29 @@ export async function importFromEverydayVault(
 			if (!sshOrigins.length) return cancelPreview();
 			const hk = (sshForm.host_key ?? "").trim();
 			if (hk) sshHostKey = hk;
+			const keyPathRaw = (sshForm.private_key_path ?? "").trim();
+			if (keyPathRaw) {
+				const keyPath = keyPathRaw.startsWith("~/") ? resolve(homedir(), keyPathRaw.slice(2)) : resolve(keyPathRaw);
+				try {
+					sshPrivateKey = readFileSync(keyPath, "utf8");
+				} catch {
+					await runVaultCtlCall("import_cancel", { preview: previewToken, ...auth }, opts).catch(() => undefined);
+					return result("error", `Could not read SSH private key file: ${keyPathRaw}`);
+				}
+				if (sshForm.passphrase) sshPassphrase = sshForm.passphrase;
+			}
+			const spw = sshForm.sudo_password ?? "";
+			if (spw) {
+				sshSudoPassword = spw;
+				sshSudoSame = false;
+			} else {
+				const rawSame = (sshForm.sudo_same_as_login ?? "true").trim().toLowerCase();
+				if (rawSame === "false" || rawSame === "no" || rawSame === "n") {
+					sshSudoSame = false;
+				} else {
+					sshSudoSame = true;
+				}
+			}
 		}
 		let overrideAlias: string | undefined;
 		let replaceId: string | undefined;
@@ -914,6 +948,10 @@ export async function importFromEverydayVault(
 		else if (overrideAlias) selection.alias = overrideAlias;
 		if (sshOrigins) selection.origins = sshOrigins;
 		if (sshHostKey) selection.host_key = sshHostKey;
+		if (sshPrivateKey) selection.private_key = sshPrivateKey;
+		if (sshPassphrase) selection.passphrase = sshPassphrase;
+		if (sshSudoSame !== undefined) selection.sudo_same_as_login = sshSudoSame;
+		if (sshSudoPassword) selection.sudo_password = sshSudoPassword;
 		const committed = await runVaultCtlCall("import_commit", {
 			preview: previewToken,
 			selected: [selection],
@@ -930,6 +968,69 @@ export async function importFromEverydayVault(
 			{ imported: committed.data.imported, replaced: Boolean(replaceId) },
 		);
 	}
+}
+
+function parseSshOriginHostPort(origin: string): { host: string; port: number } | null {
+	const trimmed = origin.trim();
+	if (!trimmed.startsWith("ssh://")) return null;
+	const rest = trimmed.slice("ssh://".length);
+	if (rest.startsWith("[")) {
+		const close = rest.indexOf("]");
+		if (close <= 1) return null;
+		const host = rest.slice(1, close);
+		const tail = rest.slice(close + 1);
+		const port = tail.startsWith(":") ? Number(tail.slice(1)) : 22;
+		return Number.isInteger(port) && port > 0 ? { host, port } : null;
+	}
+	const colon = rest.indexOf(":");
+	if (colon === -1) return rest ? { host: rest, port: 22 } : null;
+	const host = rest.slice(0, colon);
+	const port = Number(rest.slice(colon + 1));
+	return host && Number.isInteger(port) && port > 0 ? { host, port } : null;
+}
+
+function suggestSshHostKey(origins: string[]): string | undefined {
+	for (const origin of origins) {
+		const parsed = parseSshOriginHostPort(origin);
+		if (!parsed) continue;
+		const target = parsed.port === 22 ? parsed.host : `[${parsed.host}]:${parsed.port}`;
+		try {
+			const out = execFileSync("ssh-keygen", ["-F", target, "-l"], {
+				encoding: "utf8",
+				timeout: 2000,
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			for (const tok of out.split(/\s+/)) {
+				if (tok.startsWith("SHA256:")) return tok;
+			}
+		} catch {
+			// Best-effort local known_hosts lookup.
+		}
+	}
+	return undefined;
+}
+
+function suggestSshIdentityFile(origins: string[]): string | undefined {
+	for (const origin of origins) {
+		const parsed = parseSshOriginHostPort(origin);
+		if (!parsed) continue;
+		try {
+			const out = execFileSync("ssh", ["-G", parsed.host], {
+				encoding: "utf8",
+				timeout: 2000,
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+			for (const line of out.split("\n")) {
+				if (!line.startsWith("identityfile ")) continue;
+				const raw = line.slice("identityfile ".length).trim();
+				const expanded = raw.startsWith("~/") ? resolve(homedir(), raw.slice(2)) : resolve(raw);
+				if (existsSync(expanded)) return expanded;
+			}
+		} catch {
+			// Best-effort local ssh config lookup.
+		}
+	}
+	return undefined;
 }
 
 // Never return the form or CLI diagnostics to either harness. A pending save

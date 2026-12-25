@@ -736,7 +736,12 @@ esac
 	});
 	assert.deepEqual(JSON.parse(readFileSync(commitLog, "utf8")), {
 		preview: "tok-ssh-1",
-		selected: [{ row: 0, origins: ["ssh://192.168.100.2:22"], host_key: "SHA256:abc123" }],
+		selected: [{
+			row: 0,
+			origins: ["ssh://192.168.100.2:22"],
+			host_key: "SHA256:abc123",
+			sudo_same_as_login: true,
+		}],
 		reauth_password: "reauth-master",
 	});
 });
