@@ -974,12 +974,14 @@ pub async fn search_structured(db: &Connection, q: PhotoQuery) -> Result<(Vec<Hi
         }
     }
 
+    let returned_hits = hits.len();
     Ok((
         hits,
         json!({
             "eligible_photos": eligible,
-            "captioned_photos": captioned,
-            "structured_matches": caption_meta.len(),
+            "archive_captioned_total": captioned,
+            "returned_hits": returned_hits,
+            "structured_filter_matches": caption_meta.len(),
             "uncaptioned_fallback": uncaptioned_fallback,
             "signals_used": signals,
             "structured_filters": {
@@ -1307,7 +1309,9 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].original, h_three);
         assert!(hits[0].excerpt.contains("3 people"));
-        assert_eq!(meta["structured_matches"], 1);
+        assert_eq!(meta["structured_filter_matches"], 1);
+        assert_eq!(meta["archive_captioned_total"], 4);
+        assert_eq!(meta["returned_hits"], 1);
 
         // min_people=2, max_people=4
         let (hits, _) = search_structured(
