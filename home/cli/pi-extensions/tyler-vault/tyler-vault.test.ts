@@ -8,6 +8,13 @@ import "../lib/test-setup.ts";
 
 const { VaultMaskedOverlay, VaultFormOverlay, VaultSelectOverlay } = await import("./overlay.ts");
 const { runVaultAction } = await import("./index.ts");
+const {
+	createApprovalPolicyState,
+	parseApprovalRequired,
+	registerTylerApprovalHooks,
+	resolveApprovalRequired,
+	shouldAutoApprove,
+} = await import("./approval.ts");
 
 function makeTheme(): Theme {
 	return {
@@ -395,6 +402,165 @@ fi
 			logText.split("\n").filter((l) => l.startsWith("ARGV:")).join("\n"),
 			/reauth-save|reauth-enroll|reauth-read|reauth-decision|curpw|newpw/,
 		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("approval policy: per-(effect,origin) grants and auto mode excludes financial", async () => {
+	const policy = createApprovalPolicyState();
+	const removal = parseApprovalRequired(JSON.stringify({
+		status: "approval_required",
+		request_id: 7,
+		effect: "removal",
+		origin: "https://accounts.google.com",
+		summary: "Click `Remove an account`",
+		profile: "automation-personal",
+	}));
+	const payment = parseApprovalRequired({
+		status: "approval_required",
+		request_id: 8,
+		effect: "payment or transfer",
+		origin: "https://bank.example",
+		summary: "Click `Pay now`",
+	});
+	assert.ok(removal);
+	assert.ok(payment);
+	assert.equal(shouldAutoApprove(policy, removal!).auto, false);
+	assert.equal(shouldAutoApprove(policy, payment!).auto, false);
+
+	policy.mode = "auto";
+	assert.deepEqual(shouldAutoApprove(policy, removal!), { auto: true, via: "auto_mode" });
+	assert.equal(shouldAutoApprove(policy, payment!).auto, false);
+
+	policy.mode = "prompt";
+	policy.sessionGrants.add("removal::https://accounts.google.com");
+	assert.deepEqual(shouldAutoApprove(policy, removal!), { auto: true, via: "session_grant" });
+	assert.equal(shouldAutoApprove(policy, payment!).auto, false);
+
+	const dir = mkdtempSync(join(tmpdir(), "pi-tyler-approval-"));
+	const ctl = join(dir, "ctl");
+	try {
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+cat >/dev/null
+echo '{"decision":"approve","is_error":false,"result":"clicked"}'
+`,
+		);
+		chmodSync(ctl, 0o700);
+		const notes: string[] = [];
+		const ctx = {
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify(msg: string) { notes.push(msg); },
+				async custom() { return "approve"; },
+			},
+		} as unknown as ExtensionContext;
+
+		const out = await resolveApprovalRequired(ctx, removal!, { policy, vaultCtlBin: ctl });
+		assert.equal(out.handled, true);
+		assert.equal(out.decision, "auto");
+		assert.equal(out.ok, true);
+		assert.equal(out.text, "clicked");
+		assert.equal(notes.length, 1);
+
+		const nonTui = await resolveApprovalRequired(
+			{ mode: "print", hasUI: false } as unknown as ExtensionContext,
+			payment!,
+			{ policy, vaultCtlBin: ctl },
+		);
+		assert.equal(nonTui.handled, false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("registerTylerApprovalHooks intercepts tool_result, records [s] session grant, and handles /tyler-approval", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tyler-hook-"));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "log");
+	try {
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+echo "ARGV:$*" >> ${JSON.stringify(log)}
+cat >> ${JSON.stringify(log)}
+echo "" >> ${JSON.stringify(log)}
+echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}}'
+`,
+		);
+		chmodSync(ctl, 0o700);
+
+		const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
+		let toolResultHandler:
+			| ((event: Record<string, unknown>, ctx: ExtensionContext) => Promise<Record<string, unknown> | undefined>)
+			| undefined;
+		const fakePi = {
+			registerCommand(name: string, def: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) {
+				commands.set(name, def.handler);
+			},
+			on(event: string, fn: (ev: Record<string, unknown>, ctx: ExtensionContext) => Promise<Record<string, unknown> | undefined>) {
+				if (event === "tool_result") toolResultHandler = fn;
+			},
+		};
+
+		const policy = createApprovalPolicyState();
+		registerTylerApprovalHooks(fakePi as never, { policy, vaultCtlBin: ctl });
+		assert.ok(toolResultHandler);
+		assert.ok(commands.has("tyler-approval"));
+
+		let modalCalls = 0;
+		const notes: string[] = [];
+		const tuiCtx = {
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify(msg: string) { notes.push(msg); },
+				async custom() {
+					modalCalls++;
+					return "approve_session";
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		const mkEvent = (reqId: number) => ({
+			toolName: "mcp__tyler__tyler_call",
+			structuredContent: {
+				status: "approval_required",
+				request_id: reqId,
+				effect: "removal",
+				origin: "https://accounts.google.com",
+				summary: "Click `Remove an account`",
+				profile: "automation-personal",
+			},
+			content: [{ type: "text", text: "{}" }],
+		});
+
+		// First call opens modal and user chooses [s] approve_session
+		const first = await toolResultHandler!(mkEvent(11), tuiCtx);
+		assert.equal(modalCalls, 1);
+		assert.equal(first?.isError, false);
+		assert.match(String((first?.content as Array<{ text: string }>)[0].text), /"clicked":true/);
+		assert.ok(policy.sessionGrants.has("removal::https://accounts.google.com"));
+
+		// Second call with same (effect, origin) auto-approves without opening modal
+		const second = await toolResultHandler!(mkEvent(12), tuiCtx);
+		assert.equal(modalCalls, 1);
+		assert.equal(second?.isError, false);
+
+		// /tyler-approval auto and reset commands update policy state
+		await commands.get("tyler-approval")!("auto", tuiCtx);
+		assert.equal(policy.mode, "auto");
+		await commands.get("tyler-approval")!("reset", tuiCtx);
+		assert.equal(policy.mode, "prompt");
+		assert.equal(policy.sessionGrants.size, 0);
+
+		const logText = readFileSync(log, "utf8");
+		assert.match(logText, /call decide_action/);
+		assert.match(logText, /"request_id":11,"decision":"approve"/);
+		assert.match(logText, /"request_id":12,"decision":"approve"/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

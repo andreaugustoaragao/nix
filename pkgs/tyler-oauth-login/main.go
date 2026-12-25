@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -31,14 +32,15 @@ import (
 const captureSockEnv = "TYLER_OAUTH_CAPTURE_SOCKET"
 
 type config struct {
-	profile  string
-	account  string
-	app      string
-	label    string
-	timeout  time.Duration
-	mcpBin   string
-	maxSteps int
-	cmdArgs  []string
+	profile       string
+	account       string
+	app           string
+	label         string
+	timeout       time.Duration
+	mcpBin        string
+	maxSteps      int
+	urlFromOutput bool
+	cmdArgs       []string
 }
 
 type result struct {
@@ -149,12 +151,13 @@ func parseArgs(args []string, cwd, home string) (config, error) {
 	fs.DurationVar(&cfg.timeout, "timeout", 120*time.Second, "overall timeout")
 	fs.StringVar(&cfg.mcpBin, "mcp-bin", "tyler-mcp", "tyler-mcp binary path")
 	fs.IntVar(&cfg.maxSteps, "max-steps", 12, "maximum automated browser steps")
+	fs.BoolVar(&cfg.urlFromOutput, "url-from-output", false, "capture HTTPS loopback OAuth URL from command stdout/stderr when the CLI prints a link instead of invoking $BROWSER")
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
 	cfg.cmdArgs = fs.Args()
 	if len(cfg.cmdArgs) == 0 {
-		return cfg, errors.New("usage: tyler-oauth-login [--profile work|personal] [--account email] [--app name] -- <command> [args...]")
+		return cfg, errors.New("usage: tyler-oauth-login [--profile work|personal] [--account email] [--app name] [--url-from-output] -- <command> [args...]")
 	}
 	p, err := resolveProfile(cfg.profile, cwd, home)
 	if err != nil {
@@ -198,6 +201,64 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+type urlCapturingWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	capture bool
+	urlCh   chan<- string
+	sent    bool
+}
+
+func (w *urlCapturingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n, err := w.buf.Write(p)
+	if w.capture && !w.sent && w.urlCh != nil {
+		if u := extractLoopbackOAuthURL(w.buf.String()); u != "" {
+			w.sent = true
+			select {
+			case w.urlCh <- u:
+			default:
+			}
+		}
+	}
+	return n, err
+}
+
+func (w *urlCapturingWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Port() == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func extractLoopbackOAuthURL(output string) string {
+	for _, tok := range strings.Fields(output) {
+		idx := strings.Index(tok, "https://")
+		if idx < 0 {
+			continue
+		}
+		candidate := strings.TrimRight(tok[idx:], ")>.,\"';")
+		u, err := url.Parse(candidate)
+		if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(candidate, "\r\n") {
+			continue
+		}
+		redirect := u.Query().Get("redirect_uri")
+		if redirect != "" && isLoopbackURL(redirect) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func execute(ctx context.Context, cfg config) (result, int) {
@@ -248,9 +309,9 @@ func execute(ctx context.Context, cfg config) (result, int) {
 	}()
 
 	cmd := exec.CommandContext(ctx, cfg.cmdArgs[0], cfg.cmdArgs[1:]...)
-	var childOut bytes.Buffer
-	cmd.Stdout = &childOut
-	cmd.Stderr = &childOut
+	childOut := &urlCapturingWriter{capture: cfg.urlFromOutput, urlCh: urlCh}
+	cmd.Stdout = childOut
+	cmd.Stderr = childOut
 	cmd.Env = append(
 		filterEnv(os.Environ(), "BROWSER", "PATH", captureSockEnv),
 		"BROWSER="+selfExe,
@@ -270,14 +331,25 @@ func execute(ctx context.Context, cfg config) (result, int) {
 	}()
 
 	var oauthURL string
+	detachedCallback := false
 	select {
 	case err := <-childDone:
+		if cfg.urlFromOutput {
+			if u := extractLoopbackOAuthURL(childOut.String()); u != "" {
+				oauthURL = u
+				detachedCallback = true
+				break
+			}
+		}
 		if err == nil {
 			return result{Status: "authenticated", Profile: cfg.profile, Reason: "already_completed"}, 0
 		}
 		return result{Status: "failed", Profile: cfg.profile, Reason: "command_exited_before_oauth", Detail: redactOutput(childOut.String())}, 1
 	case u := <-urlCh:
 		oauthURL = u
+		if cfg.urlFromOutput {
+			detachedCallback = true
+		}
 	case <-time.After(25 * time.Second):
 		return result{Status: "timeout", Profile: cfg.profile, Reason: "oauth_url_not_captured", Detail: redactOutput(childOut.String())}, 1
 	case <-ctx.Done():
@@ -308,7 +380,11 @@ func execute(ctx context.Context, cfg config) (result, int) {
 		return result{Status: "error", Profile: cfg.profile, Reason: "invalid_desktop_task_response"}, 1
 	}
 
-	res, code := driveOAuth(ctx, cfg, mcp, started.TabID, childDone)
+	var waitChild <-chan error = childDone
+	if detachedCallback {
+		waitChild = nil
+	}
+	res, code := driveOAuth(ctx, cfg, mcp, started.TabID, waitChild)
 	if code != 0 && res.Detail == "" {
 		res.Detail = redactOutput(childOut.String())
 	}
@@ -445,8 +521,12 @@ func driveOAuth(ctx context.Context, cfg config, mcp mcpCaller, tabID int, child
 		lowerText := strings.ToLower(obs.VisibleText)
 		lowerURL := strings.ToLower(obs.URL)
 
-		// 1. Success landing page: wait for child CLI process to finish loopback exchange.
+		// 1. Success landing page: wait for child CLI process to finish loopback exchange
+		// (or return immediately when detachedCallback set childDone to nil).
 		if isAuthSuccessPage(lowerURL, lowerText) {
+			if childDone == nil {
+				return result{Status: "authenticated", Profile: cfg.profile, Origin: obs.Origin, Steps: step}, 0
+			}
 			select {
 			case err := <-childDone:
 				if err == nil {
@@ -600,10 +680,18 @@ func runVaultLoginStep(ctx context.Context, mcp mcpCaller, tabID int, step strin
 }
 
 func isAuthSuccessPage(lowerURL, lowerText string) bool {
-	return strings.Contains(lowerURL, "/auth_success") ||
+	if strings.Contains(lowerURL, "/auth_success") ||
 		strings.Contains(lowerText, "you are now authenticated") ||
 		strings.Contains(lowerText, "authentication successful") ||
-		strings.Contains(lowerText, "you may close this window")
+		strings.Contains(lowerText, "you may close this window") {
+		return true
+	}
+	return isLoopbackURL(lowerURL) && (strings.Contains(lowerText, "signed in") ||
+		strings.Contains(lowerText, "you can close") ||
+		strings.Contains(lowerText, "authentication complete") ||
+		strings.Contains(lowerText, "authorization complete") ||
+		strings.Contains(lowerText, "logged in") ||
+		strings.Contains(lowerText, "success"))
 }
 
 func isOAuthConsentPage(lowerURL, lowerText string) bool {

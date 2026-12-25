@@ -80,15 +80,16 @@ let
   agyTylerVaultPlugin =
     if isLinux then
       pkgs.runCommand "agy-tyler-vault-guard-plugin" { } ''
-        mkdir -p "$out"
+        mkdir -p "$out/rules"
         cat > "$out/plugin.json" <<'EOF'
         {
           "name": "tyler-vault-guard",
           "displayName": "Tyler Vault Guard",
-          "version": "0.1.0",
-          "description": "PreToolUse hook blocking secret fields in Tyler Agent Vault MCP tool arguments."
+          "version": "0.2.0",
+          "description": "PreToolUse hook blocking secret fields in Tyler Agent Vault MCP tool arguments, plus Tyler browser and Agent Vault routing rules."
         }
         EOF
+        cp ${pkgs.writeText "tyler-browser-rules.md" (import ./browser-instructions.nix)} "$out/rules/AGENTS.md"
         cat > "$out/hooks.json" <<EOF
         {
           "tyler-vault-secret-guard": {
@@ -135,7 +136,7 @@ let
         chmod -R u+w "$out"
         cp ${./tyler-vault-ext/vault-core.ts} "$out/vault-core.ts"
         chmod u+w "$out/vault-core.ts"
-        substituteInPlace "$out/index.ts" "$out/overlay.ts" \
+        substituteInPlace "$out/index.ts" "$out/overlay.ts" "$out/approval.ts" \
           --replace-fail "../../tyler-vault-ext/vault-core.ts" "./vault-core.ts"
         substituteInPlace "$out/vault-core.ts" \
           --replace-fail "__TYLER_VAULT_CTL_BIN__" "${tylerPkg}/bin/tyler-vault-ctl"
@@ -178,7 +179,7 @@ let
                   if client.kind == "pi" then
                     {
                       command = mcpCommand;
-                      args = [ ];
+                      args = [ "--async-approvals" ];
                       timeout = 180;
                     }
                   else

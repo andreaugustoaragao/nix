@@ -251,3 +251,57 @@ func TestParseArgsRequiresCommand(t *testing.T) {
 	}
 	_ = os.Getenv("HOME")
 }
+
+func TestParseArgsUrlFromOutput(t *testing.T) {
+	cfg, err := parseArgs([]string{"--profile", "personal", "--url-from-output", "--", "gdrive", "readonly", "ls"}, "/tmp", "/home/u")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.urlFromOutput || cfg.profile != "personal" {
+		t.Fatalf("unexpected cfg: %+v", cfg)
+	}
+}
+
+func TestExtractLoopbackOAuthURL(t *testing.T) {
+	gdriveOut := `gdrive: gdrive/google needs authentication (not signed in).
+Only if the card can't be shown, give them this sign-in link instead: https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&client_id=test&redirect_uri=http%3A%2F%2F127.0.0.1%3A30833%2Fcallback&response_type=code&state=xyz.`
+	got := extractLoopbackOAuthURL(gdriveOut)
+	if !strings.HasPrefix(got, "https://accounts.google.com/o/oauth2/v2/auth?") || strings.HasSuffix(got, ".") {
+		t.Fatalf("unexpected extracted URL: %q", got)
+	}
+	// Reject non-HTTPS, non-loopback redirect_uri, or ordinary links.
+	for _, bad := range []string{
+		"http://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A30833%2Fcallback",
+		"https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fevil.example%2Fcallback",
+		"https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback",
+		"https://example.com/docs",
+	} {
+		if u := extractLoopbackOAuthURL(bad); u != "" {
+			t.Fatalf("expected empty for %q, got %q", bad, u)
+		}
+	}
+}
+
+func TestDriveOAuthDetachedCallbackSuccess(t *testing.T) {
+	mcp := &fakeMCP{
+		pages: []string{
+			wrapObs(
+				"https://accounts.google.com/signin/oauth/v3/consent?authuser=0",
+				"Sign in",
+				`[11] <button> "Cancel"`+"\n"+`[12] <button> "Allow"`,
+				"Google Drive wants access to your Google Account\nme@gmail.com\nAllow",
+			),
+			wrapObs(
+				"http://127.0.0.1:30833/callback?code=redacted",
+				"Authenticated",
+				"",
+				"You are signed in. You can close this window.",
+			),
+		},
+	}
+	cfg := config{profile: "personal", account: "me@gmail.com", app: "Google Drive", maxSteps: 6}
+	res, code := driveOAuth(context.Background(), cfg, mcp, 7, nil)
+	if code != 0 || res.Status != "authenticated" {
+		t.Fatalf("driveOAuth detached = (%+v, %d), want authenticated/0", res, code)
+	}
+}
