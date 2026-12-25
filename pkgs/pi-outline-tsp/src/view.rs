@@ -4,7 +4,7 @@ use std::process::Command;
 
 use tern_sdk::{
     spans,
-    ui::{self, ButtonSize, DiffMode, Node, Size, TabsVariant, Text, Tone, View},
+    ui::{self, ButtonSize, DiffMode, Node, Size, TabsVariant, Text, Tone, Transition, View},
 };
 
 use crate::model::{FileChange, FilterTab, OutlineTurn, SessionBrief, TernOutlineSnapshot};
@@ -38,6 +38,7 @@ pub struct AppState {
     pub show_prompt: bool,
     pub status_note: Option<String>,
     pub cols: usize,
+    pub reduce_motion: bool,
 }
 
 impl AppState {
@@ -56,6 +57,7 @@ impl AppState {
             show_prompt: false,
             status_note: None,
             cols: 80,
+            reduce_motion: false,
         }
     }
 
@@ -63,6 +65,10 @@ impl AppState {
         if cols > 0 {
             self.cols = cols;
         }
+    }
+
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.reduce_motion = reduce;
     }
 
     pub fn set_snapshot(&mut self, snap: TernOutlineSnapshot) {
@@ -117,7 +123,7 @@ impl AppState {
 
     pub fn selected_card_node_id(&self) -> Option<String> {
         self.selected_turn()
-            .map(|t| format!("main.card_{}", t.row_id()))
+            .map(|t| format!("main.stream.card_{}", t.row_id()))
     }
 
     pub fn select_boundary(&mut self, first: bool) {
@@ -269,7 +275,7 @@ impl AppState {
                         .into(),
                 );
             }
-            self.append_card_stream(snap, &mut main);
+            main.push(self.card_stream(snap));
             dock.push(self.filter_tabs(snap).into());
         } else if let Some(err) = &self.error {
             main.push(
@@ -407,7 +413,14 @@ impl AppState {
             .on_select(|id| Msg::SelectTab(FilterTab::from_id(id).unwrap_or(FilterTab::All)))
     }
 
-    fn append_card_stream(&self, snap: &TernOutlineSnapshot, out: &mut Vec<Node<Msg>>) {
+    fn card_stream(&self, snap: &TernOutlineSnapshot) -> Node<Msg> {
+        let transition_ms = if self.reduce_motion { 0.0 } else { 200.0 };
+        let mut stream = ui::col()
+            .key("stream")
+            .gap("sm")
+            .transition(Transition::Layout)
+            .transition_ms(transition_ms);
+
         let turns = self.visible_turns();
         if turns.is_empty() {
             let msg = match self.tab {
@@ -415,14 +428,15 @@ impl AppState {
                 FilterTab::Errors => "No turns with errors.",
                 FilterTab::Files => "No turns touched files.",
             };
-            out.push(
-                ui::card()
-                    .key("empty")
-                    .head("Nothing here")
-                    .child(ui::text(msg).key("m"))
-                    .into(),
-            );
-            return;
+            return stream
+                .child(
+                    ui::card()
+                        .key("empty")
+                        .motion_key("empty")
+                        .head("Nothing here")
+                        .child(ui::text(msg).key("m")),
+                )
+                .into();
         }
 
         let max_ms = snap
@@ -437,15 +451,15 @@ impl AppState {
         for turn in turns {
             let rid = turn.row_id();
             if !turn.gap.is_empty() {
-                out.push(
+                stream = stream.child(
                     ui::row()
                         .key(format!("gap_{rid}"))
+                        .motion_key(format!("gap-{rid}"))
                         .justify("center")
                         .child(
                             ui::text(ui::span(format!("── {} later ──", turn.gap)).style("muted"))
                                 .key("g"),
-                        )
-                        .into(),
+                        ),
                 );
             }
 
@@ -459,6 +473,7 @@ impl AppState {
 
             let mut card = ui::card()
                 .key(format!("card_{rid}"))
+                .motion_key(format!("turn-{rid}"))
                 .head(format!("{}  {topic}", turn.i))
                 .end(
                     ui::button(if is_sel { "●" } else { "○" })
@@ -586,8 +601,10 @@ impl AppState {
                 }
             }
 
-            out.push(card.into());
+            stream = stream.child(card);
         }
+
+        stream.into()
     }
 
     fn dock_bar(&self) -> Node<Msg> {
@@ -679,4 +696,73 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 pub fn render_plain(state: &AppState, width: usize) -> String {
     state.view().plain(width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tern_sdk::reconcile::Doc;
+
+    fn sample_snapshot() -> TernOutlineSnapshot {
+        serde_json::from_str(
+            r#"{
+                "v": 1,
+                "pane": "27",
+                "sessionId": "s1",
+                "cwd": "/tmp",
+                "count": 2,
+                "turns": [
+                    { "i": 1, "id": "u1", "topic": "First", "bullets": [] },
+                    { "i": 2, "id": "u2", "topic": "Second", "bullets": [] }
+                ]
+            }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn card_stream_uses_layout_transition_motion_keys_and_respects_reduced_motion() {
+        let mut state = AppState::new(None);
+        state.set_snapshot(sample_snapshot());
+
+        let doc = Doc::from_view(state.view()).unwrap();
+        let main = doc.regions()[0].as_ref().unwrap();
+        let stream = main
+            .children()
+            .iter()
+            .find(|n| n.id() == "main.stream")
+            .expect("stream container in main");
+        assert_eq!(stream.props()["transition"], serde_json::json!("layout"));
+        assert_eq!(stream.props()["transitionMs"], serde_json::json!(200.0));
+
+        let card_ids: Vec<&str> = stream.children().iter().map(|n| n.id()).collect();
+        assert_eq!(card_ids, vec!["main.stream.card_u1", "main.stream.card_u2"]);
+        let motion_keys: Vec<&serde_json::Value> = stream
+            .children()
+            .iter()
+            .map(|n| &n.props()["motionKey"])
+            .collect();
+        assert_eq!(
+            motion_keys,
+            vec![&serde_json::json!("turn-u1"), &serde_json::json!("turn-u2")]
+        );
+        assert_eq!(
+            state.selected_card_node_id().as_deref(),
+            Some("main.stream.card_u2")
+        );
+
+        state.set_reduce_motion(true);
+        let reduced_doc = Doc::from_view(state.view()).unwrap();
+        let reduced_stream = reduced_doc.regions()[0]
+            .as_ref()
+            .unwrap()
+            .children()
+            .iter()
+            .find(|n| n.id() == "main.stream")
+            .unwrap();
+        assert_eq!(
+            reduced_stream.props()["transitionMs"],
+            serde_json::json!(0.0)
+        );
+    }
 }

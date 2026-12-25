@@ -242,6 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         80
     };
     state.set_cols(cols);
+    state.set_reduce_motion(session.caps().reduce_motion);
 
     let sf = session.open(
         SurfaceOptions::inline()
@@ -377,6 +378,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(Input::Event(Event::Resize(r))) => {
                 state.set_cols(r.cols as usize);
+                true
+            }
+            Some(Input::Event(Event::Motion(m))) => {
+                state.set_reduce_motion(m.reduce);
                 true
             }
             Some(Input::Event(_) | Input::Clipboard(_)) => false,
