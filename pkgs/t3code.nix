@@ -105,7 +105,9 @@ let
 
       makeWrapper "$out/libexec/t3code/t3" "$out/bin/t3" \
         --set-default T3CODE_CLOUDFLARED_PATH ${lib.escapeShellArg (lib.getExe cloudflared)} \
-        --set-default T3CODE_TELEMETRY_ENABLED false
+        --set-default T3CODE_TELEMETRY_ENABLED false \
+        --set-default T3CODE_TELEMETRY_TIER off \
+        --set-default DO_NOT_TRACK 1
 
       runHook postInstall
     '';
@@ -133,7 +135,9 @@ symlinkJoin {
     makeWrapper "${desktop}/bin/t3code-desktop" "$out/bin/t3code-desktop" \
       --add-flags "--password-store=gnome-libsecret" \
       --set-default T3CODE_CLOUDFLARED_PATH ${lib.escapeShellArg (lib.getExe cloudflared)} \
-      --set-default T3CODE_TELEMETRY_ENABLED false
+      --set-default T3CODE_TELEMETRY_ENABLED false \
+      --set-default T3CODE_TELEMETRY_TIER off \
+      --set-default DO_NOT_TRACK 1
   '';
 
   meta = {
