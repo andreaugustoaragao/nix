@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
 	assertNoSecretKeys,
 	chooseVaultDecision,
+	exactSudoOrigin,
 	formatVaultSummary,
 	isSecretKey,
 	prepareLogin,
@@ -18,7 +19,37 @@ import {
 	runVaultPair,
 	submitChallenge,
 	unlockVault,
+	VAULT_ACTIONS,
 } from "./vault-core.ts";
+
+test("exactSudoOrigin and VAULT_ACTIONS include local sudo actions", () => {
+	assert.equal(exactSudoOrigin("sudo://workstation"), true);
+	assert.equal(exactSudoOrigin("sudo://ws.home.lan"), true);
+	assert.equal(exactSudoOrigin("sudo://workstation:22"), false);
+	assert.equal(exactSudoOrigin("sudo://alice@workstation"), false);
+	assert.equal(exactSudoOrigin("sudo://workstation/path"), false);
+	assert.equal(exactSudoOrigin("https://workstation"), false);
+	assert.equal(VAULT_ACTIONS.includes("sudo_leases"), true);
+	assert.equal(VAULT_ACTIONS.includes("sudo_revoke"), true);
+});
+
+test("isSecretKey and redactSecrets preserve postal_code while redacting code and password", () => {
+	assert.equal(isSecretKey("postal_code"), false);
+	assert.equal(isSecretKey("code"), true);
+	assert.equal(isSecretKey("password"), true);
+	const out = redactSecrets({
+		first_name: "Andre",
+		postal_code: "80023",
+		code: "123",
+		password: "secret",
+	});
+	assert.deepEqual(out, {
+		first_name: "Andre",
+		postal_code: "80023",
+		code: "[REDACTED]",
+		password: "[REDACTED]",
+	});
+});
 
 test("unlock reprompts only after authentication failure, wipes each entry and verifies the profile", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "tyler-unlock-"));

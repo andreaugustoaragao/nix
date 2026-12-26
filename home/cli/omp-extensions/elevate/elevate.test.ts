@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertTmpMountUnchanged, parseBuiltClosure, verifyActivatedSystem } from "./nix-apply.ts";
-import { formatShellArgv, hasNoNewPrivs, parseCommandLine, resolveAskpassBinary, runElevated } from "./runner.ts";
+import {
+	canUseSystemdUserRun,
+	formatShellArgv,
+	hasNoNewPrivs,
+	parseCommandLine,
+	readSecretPasswordFile,
+	resolveAskpassBinary,
+	runElevated,
+} from "./runner.ts";
 /** Create a fake sudo + askpass fixture to deterministically test the full protocol without root. */
 function makeSudoFixture(dir: string, expectedPassword: string) {
 	const logPath = join(dir, "sudo.log");
@@ -237,6 +245,98 @@ test("resolveAskpassBinary enforces immutability and ignores env/PATH when pinne
 			() => resolveAskpassBinary({ PI_ELEVATE_ASKPASS: writableBin, PATH: "" }, "__PI_ELEVATE_" + "ASKPASS__"),
 			/Could not find immutable executable/,
 		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("readSecretPasswordFile validates mode, ownership, symlink, and trailing newline", () => {
+	const dir = mkdtempSync(join(tmpdir(), "ompe-pwfile-"));
+	try {
+		const goodLf = join(dir, "good-lf");
+		const goodCrlf = join(dir, "good-crlf");
+		const emptyFile = join(dir, "empty");
+		const wideFile = join(dir, "wide");
+		const linkFile = join(dir, "link");
+
+		writeFileSync(goodLf, "secret-value\n", { mode: 0o600 });
+		chmodSync(goodLf, 0o600);
+		writeFileSync(goodCrlf, "secret-crlf\r\n", { mode: 0o600 });
+		chmodSync(goodCrlf, 0o600);
+		writeFileSync(emptyFile, "\n", { mode: 0o600 });
+		chmodSync(emptyFile, 0o600);
+		writeFileSync(wideFile, "secret\n", { mode: 0o644 });
+		chmodSync(wideFile, 0o644);
+		symlinkSync(goodLf, linkFile);
+
+		assert.equal(readSecretPasswordFile(goodLf).toString("utf8"), "secret-value");
+		assert.equal(readSecretPasswordFile(goodCrlf).toString("utf8"), "secret-crlf");
+		assert.throws(() => readSecretPasswordFile("relative/path"), /absolute path/);
+		assert.throws(() => readSecretPasswordFile(emptyFile), /empty/);
+		assert.throws(() => readSecretPasswordFile(wideFile), /0600/);
+		assert.throws(() => readSecretPasswordFile(linkFile), /non-symlink/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("canUseSystemdUserRun and runElevated wrap sudo via systemd-run --user when enabled", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "ompe-sdrun-"));
+	try {
+		const { sudoPath, askpassPath, logPath } = makeSudoFixture(dir, "sd-secret");
+		const sdLogPath = join(dir, "sdrun.log");
+		const sdRunPath = join(dir, "fake-systemd-run");
+		writeFileSync(
+			sdRunPath,
+			`#!${process.execPath}
+const { spawn } = require("node:child_process");
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(sdLogPath)}, JSON.stringify(args) + "\\n");
+const sep = args.indexOf("--");
+if (sep === -1) process.exit(2);
+const env = { ...process.env };
+let cwd = process.cwd();
+for (const a of args.slice(0, sep)) {
+	if (a.startsWith("--working-directory=")) cwd = a.slice("--working-directory=".length);
+	if (a.startsWith("--setenv=")) {
+		const eq = a.indexOf("=");
+		const kv = a.slice(eq + 1);
+		const kEq = kv.indexOf("=");
+		env[kv.slice(0, kEq)] = kv.slice(kEq + 1);
+	}
+}
+const cmd = args[sep + 1];
+const rest = args.slice(sep + 2);
+const child = spawn(cmd, rest, { cwd, env, stdio: "inherit" });
+child.on("close", (code) => process.exit(code ?? 1));
+`,
+			{ mode: 0o755 },
+		);
+
+		assert.equal(canUseSystemdUserRun({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/fake" }, sdRunPath), true);
+		assert.equal(canUseSystemdUserRun({ DBUS_SESSION_BUS_ADDRESS: "" }, join(dir, "missing")), false);
+
+		const pw = Buffer.from("sd-secret", "utf8");
+		const res = await runElevated({
+			argv: [process.execPath, "-e", 'console.log("OMP_SDRUN_OK")'],
+			cwd: dir,
+			password: pw,
+			askpassBin: askpassPath,
+			sudoBin: sudoPath,
+			useSystemdRun: true,
+			systemdRunBin: sdRunPath,
+			runtimeBaseDir: dir,
+		});
+		assert.equal(res.exitCode, 0);
+		assert.match(res.output, /OMP_SDRUN_OK/);
+		const sdLines = readFileSync(sdLogPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+		assert.ok(sdLines.length >= 2);
+		assert.ok(sdLines[0]!.includes("--user"));
+		assert.ok(sdLines[0]!.includes("--pipe"));
+		assert.ok(sdLines[0]!.includes(sudoPath));
+		assert.ok(sdLines[sdLines.length - 1]!.includes("-K"));
+		assert.match(readFileSync(logPath, "utf8"), /INVALIDATE/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

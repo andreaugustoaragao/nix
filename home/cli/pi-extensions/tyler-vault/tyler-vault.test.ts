@@ -606,3 +606,80 @@ echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("tyler-vault sudo_leases, sudo_revoke, and save_item kind=sudo work cleanly", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-vault-sudo-"));
+	try {
+		const ctl = join(dir, "fake-ctl");
+		const log = join(dir, "calls.log");
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+case "$*" in
+  *"status"*) echo '{"exists":true,"locked":false,"screen_locked":false}' ;;
+  *"call sudo_leases"*) echo '{"tasks":[{"task":"t-1","agent":"pi","scopes":[{"origin":"sudo://ws","resource":"nixos-rebuild *"}]}],"grants":[],"pending":[]}' ;;
+  *"call sudo_revoke"*) cat >> ${JSON.stringify(log)}; echo '{"revoked_tasks":1,"revoked_grants":0,"revoked_requests":0}' ;;
+  *"call save"*) cat >> ${JSON.stringify(log)}; echo '{"id":"sudo-id-1"}' ;;
+  *) echo '{}' ;;
+esac
+`,
+			{ mode: 0o755 },
+		);
+		chmodSync(ctl, 0o755);
+
+		const ctx = {
+			cwd: dir,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+					let out: unknown;
+					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
+						out = v;
+					}) as { handleInput?: (d: string) => void };
+					if (comp && typeof comp.handleInput === "function") {
+						// For sudo_revoke select overlay -> pick first item ("all:").
+						if (out === undefined) comp.handleInput("\r");
+					}
+					return out;
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		const listed = await runVaultAction(ctx, { action: "sudo_leases", profile: "personal", vaultCtlBin: ctl });
+		assert.equal(listed.ok, true);
+		assert.match(listed.text, /nixos-rebuild \*/);
+
+		const revoked = await runVaultAction(ctx, { action: "sudo_revoke", profile: "personal", vaultCtlBin: ctl });
+		assert.equal(revoked.ok, true);
+		assert.match(revoked.text, /Revoked local sudo lease/);
+
+		// Save sudo item via mocked form overlay return.
+		const saveCtx = {
+			cwd: dir,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				custom: async () => ({
+					alias: "ws-sudo",
+					origin: "sudo://ws",
+					username: "alice",
+					password: "pw",
+					confirm_password: "pw",
+				}),
+			},
+		} as unknown as ExtensionContext;
+		const saved = await runVaultAction(saveCtx, {
+			action: "save_item",
+			profile: "personal",
+			defaults: { kind: "sudo" },
+			vaultCtlBin: ctl,
+		});
+		assert.equal(saved.ok, true);
+		assert.match(saved.text, /Saved local sudo item "ws-sudo"/);
+		assert.match(readFileSync(log, "utf8"), /"kind":"sudo"/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

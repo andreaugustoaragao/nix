@@ -48,6 +48,7 @@ export const VAULT_ACTIONS = [
 	"prepare_login",
 	"choose_login",
 	"save_item",
+	"create_login",
 	"update_login",
 	"save_oauth",
 	"delete_item",
@@ -59,6 +60,9 @@ export const VAULT_ACTIONS = [
 	"revoke",
 	"decide_request",
 	"submit_challenge",
+	"submit_card",
+	"list_identities",
+	"list_cards",
 	"takeover",
 	"resume",
 	"share",
@@ -70,6 +74,8 @@ export const VAULT_ACTIONS = [
 	"replace_recovery",
 	"lockdown",
 	"pair",
+	"sudo_leases",
+	"sudo_revoke",
 ] as const;
 
 export type VaultAction = (typeof VAULT_ACTIONS)[number];
@@ -136,6 +142,7 @@ export function resolveProfile(cwd: string, explicit?: string): VaultProfile {
 
 export function isSecretKey(key: string): boolean {
 	const lower = key.toLowerCase();
+	if (lower === "postal_code") return false;
 	return SECRET_KEYS.some((s) => lower === s || lower.endsWith(`_${s}`));
 }
 
@@ -672,6 +679,10 @@ async function updateLogin(ui: DecisionUI, opts: VaultRunnerOptions, reauth?: st
 
 function exactSshOrigin(value: unknown): value is string {
 	return typeof value === "string" && /^ssh:\/\/[^\s/:?#]+(?::[1-9][0-9]{0,4})?$/.test(value);
+}
+
+export function exactSudoOrigin(value: unknown): value is string {
+	return typeof value === "string" && /^sudo:\/\/[^\s/:?#@]+$/.test(value);
 }
 
 // Owner-controlled two-phase import from the strictly paired everyday Vault
@@ -1506,6 +1517,338 @@ export async function submitChallenge(
 			? `Verification code filled and submitted on tab ${rawTab} (${origin})${pausedNote}. Verify the resulting page with observe_page.`
 			: `Verification code filled on tab ${rawTab} (${origin})${pausedNote}. Click the page submit button or verify with observe_page.`,
 		details: { status, filled, submitted, paused, tab_id: rawTab, origin, profile },
+	};
+}
+
+export async function createLogin(
+	defaults: Record<string, unknown>,
+	ui: {
+		select: DecisionUI["select"];
+		prompt: (opts: { title: string; profile: string; label: string; reason: string }) => Promise<Buffer | null>;
+	},
+	opts: VaultRunnerOptions,
+	signal?: AbortSignal,
+): Promise<VaultOutcome> {
+	const profile = opts.profile;
+	const fail = (text: string, status = "error", extra?: Record<string, unknown>): VaultOutcome => ({
+		ok: false,
+		text,
+		details: { status, profile, ...extra },
+	});
+	if (profile !== "automation-work" && profile !== "automation-personal") {
+		return fail("create_login requires automation-work or automation-personal.", "invalid_profile");
+	}
+	if (!exactOrigin(defaults.origin)) {
+		return fail("create_login requires an exact HTTPS origin in defaults.origin.", "invalid_request");
+	}
+	const origin = defaults.origin;
+	const username = typeof defaults.username === "string" ? defaults.username.trim() : "";
+	if (!username) {
+		return fail("create_login requires a non-empty defaults.username.", "invalid_request");
+	}
+	const alias = typeof defaults.alias === "string" && defaults.alias.trim()
+		? defaults.alias.trim()
+		: origin;
+	const minLen = typeof defaults.min_len === "number" && Number.isInteger(defaults.min_len) ? defaults.min_len : undefined;
+	const maxLen = typeof defaults.max_len === "number" && Number.isInteger(defaults.max_len) ? defaults.max_len : undefined;
+	const policy = defaults.policy && typeof defaults.policy === "object" ? defaults.policy : undefined;
+	const everydayName = profile === "automation-work" ? "work" : "personal";
+	if (signal?.aborted) return fail("Create login cancelled.", "cancelled");
+
+	const bounds = minLen || maxLen ? ` (${minLen ?? 12}-${maxLen ?? 256} chars)` : "";
+	const choice = await ui.select({
+		title: `Create Login · ${alias}`,
+		prompt: `Generate a random password${bounds} for ${username} @ ${origin}. Where should it be saved?`,
+		options: [
+			{ value: "both", label: `Both ${everydayName} everyday Vault and ${profile} Agent Vault` },
+			{ value: "agent", label: `${profile} Agent Vault only` },
+			{ value: "everyday", label: `${everydayName} everyday Vault only` },
+			{ value: "cancel", label: "Cancel" },
+		],
+	});
+	if (!choice || choice === "cancel") return fail("Create login cancelled.", "cancelled");
+	const saveAgent = choice === "both" || choice === "agent";
+	const saveEveryday = choice === "both" || choice === "everyday";
+
+	let everydayPassword: string | undefined;
+	if (saveEveryday) {
+		if (signal?.aborted) return fail("Create login cancelled.", "cancelled");
+		const pwBuf = await ui.prompt({
+			title: `Unlock ${everydayName} Everyday Vault`,
+			profile,
+			label: "Master password",
+			reason: `Save the generated login for ${origin} (${username}) into your ${everydayName} everyday Vault.`,
+		});
+		if (!pwBuf) return fail("Create login cancelled.", "cancelled");
+		try {
+			everydayPassword = pwBuf.toString("utf8");
+		} finally {
+			pwBuf.fill(0);
+		}
+		if (!everydayPassword) return fail("Create login cancelled.", "cancelled");
+	}
+
+	const payload: Record<string, unknown> = {
+		origin,
+		username,
+		alias,
+		save_agent: saveAgent,
+		save_everyday: saveEveryday,
+	};
+	if (minLen !== undefined) payload.min_len = minLen;
+	if (maxLen !== undefined) payload.max_len = maxLen;
+	if (policy !== undefined) payload.policy = policy;
+	if (everydayPassword !== undefined) payload.everyday_password = everydayPassword;
+	if (typeof defaults.sync === "boolean") payload.sync = defaults.sync;
+	if (typeof defaults.notes === "string") payload.notes = defaults.notes;
+
+	const res = await runVaultCtlCall("create_login", payload, opts);
+	everydayPassword = undefined;
+	if (!res.ok) {
+		return fail(res.error ?? "Failed to create login.", "error", { origin, alias, username });
+	}
+	return {
+		ok: true,
+		text: `Created login for ${username} @ ${origin} (agent_saved=${Boolean(res.data?.agent_saved)}, everyday_saved=${Boolean(res.data?.everyday_saved)}).`,
+		details: {
+			status: "created",
+			profile,
+			origin,
+			alias,
+			username,
+			agent_saved: Boolean(res.data?.agent_saved),
+			agent_item_id: res.data?.agent_item_id ?? null,
+			everyday_saved: Boolean(res.data?.everyday_saved),
+			everyday_item_id: res.data?.everyday_item_id ?? null,
+		},
+	};
+}
+
+export async function listIdentities(
+	defaults: Record<string, unknown>,
+	prompt: (opts: { title: string; profile: string; label: string; reason: string }) => Promise<Buffer | null>,
+	opts: VaultRunnerOptions,
+	signal?: AbortSignal,
+): Promise<VaultOutcome> {
+	const profile = opts.profile;
+	const fail = (text: string, status = "error"): VaultOutcome => ({
+		ok: false,
+		text,
+		details: { status, profile },
+	});
+	if (profile !== "automation-work" && profile !== "automation-personal") {
+		return fail("list_identities requires automation-work or automation-personal.", "invalid_profile");
+	}
+	const everydayName = profile === "automation-work" ? "work" : "personal";
+	if (signal?.aborted) return fail("Cancelled.", "cancelled");
+	const pwBuf = await prompt({
+		title: `Unlock ${everydayName} Everyday Vault`,
+		profile,
+		label: "Master password",
+		reason: `Read non-secret Identity items from your ${everydayName} everyday Vault.`,
+	});
+	if (!pwBuf) return fail("Cancelled.", "cancelled");
+	let everydayPassword = "";
+	try {
+		everydayPassword = pwBuf.toString("utf8");
+	} finally {
+		pwBuf.fill(0);
+	}
+	const res = await runVaultCtlCall("list_everyday_identities", {
+		everyday_password: everydayPassword,
+		sync: defaults.sync === true,
+	}, opts);
+	everydayPassword = "";
+	if (!res.ok) return fail(res.error ?? "Failed to list identities.");
+	const identities = Array.isArray(res.data?.identities) ? res.data.identities : [];
+	return {
+		ok: true,
+		text: identities.length === 0
+			? `No Identity items found in ${everydayName} everyday Vault.`
+			: `Found ${identities.length} Identity item(s) in ${everydayName} everyday Vault:\n${JSON.stringify(identities, null, 2)}`,
+		details: { status: "ok", profile, identities },
+	};
+}
+
+export async function listCards(
+	defaults: Record<string, unknown>,
+	prompt: (opts: { title: string; profile: string; label: string; reason: string }) => Promise<Buffer | null>,
+	opts: VaultRunnerOptions,
+	signal?: AbortSignal,
+): Promise<VaultOutcome> {
+	const profile = opts.profile;
+	const fail = (text: string, status = "error"): VaultOutcome => ({
+		ok: false,
+		text,
+		details: { status, profile },
+	});
+	if (profile !== "automation-work" && profile !== "automation-personal") {
+		return fail("list_cards requires automation-work or automation-personal.", "invalid_profile");
+	}
+	const everydayName = profile === "automation-work" ? "work" : "personal";
+	if (signal?.aborted) return fail("Cancelled.", "cancelled");
+	const pwBuf = await prompt({
+		title: `Unlock ${everydayName} Everyday Vault`,
+		profile,
+		label: "Master password",
+		reason: `List non-secret Card metadata (brand/last4/expiry) from your ${everydayName} everyday Vault.`,
+	});
+	if (!pwBuf) return fail("Cancelled.", "cancelled");
+	let everydayPassword = "";
+	try {
+		everydayPassword = pwBuf.toString("utf8");
+	} finally {
+		pwBuf.fill(0);
+	}
+	const res = await runVaultCtlCall("list_everyday_cards", {
+		everyday_password: everydayPassword,
+		sync: defaults.sync === true,
+	}, opts);
+	everydayPassword = "";
+	if (!res.ok) return fail(res.error ?? "Failed to list cards.");
+	const cards = Array.isArray(res.data?.cards) ? res.data.cards : [];
+	return {
+		ok: true,
+		text: cards.length === 0
+			? `No Card items found in ${everydayName} everyday Vault.`
+			: `Found ${cards.length} Card item(s) in ${everydayName} everyday Vault:\n${JSON.stringify(cards, null, 2)}`,
+		details: { status: "ok", profile, cards },
+	};
+}
+
+export async function submitCard(
+	defaults: Record<string, unknown>,
+	ui: {
+		select: DecisionUI["select"];
+		form: DecisionUI["form"];
+		prompt: (opts: { title: string; profile: string; label: string; reason: string }) => Promise<Buffer | null>;
+	},
+	opts: VaultRunnerOptions,
+	signal?: AbortSignal,
+): Promise<VaultOutcome> {
+	const profile = opts.profile;
+	const fail = (text: string, status = "error", extra?: Record<string, unknown>): VaultOutcome => ({
+		ok: false,
+		text,
+		details: { status, profile, ...extra },
+	});
+	if (profile !== "automation-work" && profile !== "automation-personal") {
+		return fail("submit_card requires automation-work or automation-personal.", "invalid_profile");
+	}
+	const rawTab = defaults.tab_id;
+	if (typeof rawTab !== "number" || !Number.isInteger(rawTab) || rawTab < 1) {
+		return fail("submit_card requires a positive integer defaults.tab_id.", "invalid_request");
+	}
+	if (!exactOrigin(defaults.origin)) {
+		return fail("submit_card requires an exact HTTPS origin in defaults.origin.", "invalid_request");
+	}
+	const origin = defaults.origin;
+	const everydayName = profile === "automation-work" ? "work" : "personal";
+	if (signal?.aborted) return fail("Card entry cancelled.", "cancelled");
+
+	const mode = await ui.select({
+		title: "Payment Card Blind-Fill",
+		prompt: `Blind-fill payment card on tab ${rawTab} (${origin}) without auto-submitting the order.`,
+		options: [
+			{ value: "vault", label: `Use saved card from ${everydayName} everyday Vault` },
+			{ value: "manual", label: "Enter card details in masked form (one-shot)" },
+			{ value: "cancel", label: "Cancel" },
+		],
+	});
+	if (!mode || mode === "cancel") return fail("Card entry cancelled.", "cancelled");
+
+	let res: VaultResult<Record<string, unknown>>;
+	if (mode === "vault") {
+		const pwBuf = await ui.prompt({
+			title: `Unlock ${everydayName} Everyday Vault`,
+			profile,
+			label: "Master password",
+			reason: `Select a saved card to blind-fill into ${origin} (tab ${rawTab}).`,
+		});
+		if (!pwBuf) return fail("Card entry cancelled.", "cancelled");
+		let everydayPassword = "";
+		try {
+			everydayPassword = pwBuf.toString("utf8");
+		} finally {
+			pwBuf.fill(0);
+		}
+		const listed = await runVaultCtlCall("list_everyday_cards", {
+			everyday_password: everydayPassword,
+			sync: defaults.sync === true,
+		}, opts);
+		if (!listed.ok) {
+			everydayPassword = "";
+			return fail(listed.error ?? "Failed to list cards.");
+		}
+		const cards = (Array.isArray(listed.data?.cards) ? listed.data.cards : []) as Array<Record<string, unknown>>;
+		if (cards.length === 0) {
+			everydayPassword = "";
+			return fail(`No Card items found in ${everydayName} everyday Vault.`, "empty");
+		}
+		const chosenId = await ui.select({
+			title: "Select Payment Card",
+			prompt: `Choose card to blind-fill on ${origin} (order will NOT be submitted):`,
+			options: [
+				...cards.map((c) => {
+					const name = typeof c.name === "string" ? c.name : "Card";
+					const brand = typeof c.brand === "string" ? ` · ${c.brand}` : "";
+					const last4 = typeof c.last4 === "string" ? ` ••${c.last4}` : "";
+					const exp = typeof c.exp_month === "string" && typeof c.exp_year === "string" ? ` (${c.exp_month}/${c.exp_year})` : "";
+					return { value: String(c.id ?? ""), label: `${name}${brand}${last4}${exp}` };
+				}),
+				{ value: "cancel", label: "Cancel" },
+			],
+		});
+		if (!chosenId || chosenId === "cancel") {
+			everydayPassword = "";
+			return fail("Card entry cancelled.", "cancelled");
+		}
+		res = await runVaultCtlCall("submit_card", {
+			tab_id: rawTab,
+			origin,
+			card_id: chosenId,
+			everyday_password: everydayPassword,
+			sync: defaults.sync === true,
+		}, opts);
+		everydayPassword = "";
+	} else {
+		const values = await ui.form({
+			title: "Masked Payment Card Entry",
+			description: `One-shot blind-fill on ${origin} (tab ${rawTab}). Card is NOT stored and order is NOT submitted.`,
+			fields: [
+				{ name: "cardholder_name", label: "Cardholder name", required: true },
+				{ name: "number", label: "Card number", secret: true, required: true },
+				{ name: "exp_month", label: "Exp month (MM)", required: true },
+				{ name: "exp_year", label: "Exp year (YYYY)", required: true },
+				{ name: "code", label: "Security code (CVV)", secret: true, required: true },
+			],
+		});
+		if (!values) return fail("Card entry cancelled.", "cancelled");
+		res = await runVaultCtlCall("submit_card", {
+			tab_id: rawTab,
+			origin,
+			cardholder_name: values.cardholder_name,
+			number: values.number,
+			exp_month: values.exp_month,
+			exp_year: values.exp_year,
+			code: values.code,
+		}, opts);
+	}
+	if (!res.ok) {
+		return fail(res.error ?? "Failed to blind-fill payment card.", "error", { tab_id: rawTab, origin });
+	}
+	const filled = res.data?.filled === true;
+	if (!filled) {
+		return fail(
+			`No visible payment card inputs found on tab ${rawTab} (${origin}). Use desktop_task handoff if the card form is in a cross-origin iframe.`,
+			"no_visible_fields",
+			{ tab_id: rawTab, origin },
+		);
+	}
+	return {
+		ok: true,
+		text: `Payment card blind-filled on tab ${rawTab} (${origin}) without submitting the order. Verify totals and submit only after explicit confirmation.`,
+		details: { status: "filled", profile, tab_id: rawTab, origin, filled, count: res.data?.count ?? 0, submitted: false },
 	};
 }
 

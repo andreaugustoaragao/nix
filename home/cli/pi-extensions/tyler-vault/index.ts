@@ -7,16 +7,21 @@
  */
 
 import { readFileSync } from "node:fs";
+import { hostname as osHostname, userInfo } from "node:os";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
 	assertNoSecretKeys,
+	createLogin,
+	listCards,
+	listIdentities,
 	loginPasswordFields,
 	passwordConfirmed,
 	prepareLogin,
 	runLoginWorkflow,
+	submitCard,
 	type VaultOutcome,
 	formatVaultSummary,
 	PAIR_CLIENTS,
@@ -403,9 +408,75 @@ export async function runVaultAction(
 		}
 		case "save_item": {
 			const screenLocked = await checkScreenLocked(opts);
-			const kind = defaults.kind === "ssh" ? "ssh" : "login";
-			if (defaults.kind !== undefined && defaults.kind !== "login" && defaults.kind !== "ssh") {
-				return { ok: false, text: 'Unsupported item kind (use "login" or "ssh").', details: { status: "invalid_kind", profile } };
+			const kind = defaults.kind === "ssh" ? "ssh" : defaults.kind === "sudo" ? "sudo" : "login";
+			if (defaults.kind !== undefined && defaults.kind !== "login" && defaults.kind !== "ssh" && defaults.kind !== "sudo") {
+				return { ok: false, text: 'Unsupported item kind (use "login", "ssh", or "sudo").', details: { status: "invalid_kind", profile } };
+			}
+			if (kind === "sudo") {
+				const defaultOrigin =
+					typeof defaults.origin === "string" && defaults.origin.trim()
+						? defaults.origin.trim()
+						: Array.isArray(defaults.origins) && typeof defaults.origins[0] === "string"
+							? defaults.origins[0]
+							: `sudo://${osHostname()}`;
+				const defaultUser =
+					typeof defaults.username === "string" && defaults.username.trim()
+						? defaults.username.trim()
+						: userInfo().username;
+				const defaultAlias =
+					typeof defaults.alias === "string" && defaults.alias.trim()
+						? defaults.alias.trim()
+						: `${osHostname()}-sudo`;
+				const form = await ctx.ui.custom<Record<string, string> | null>(
+					(tui, theme, _kb, done) =>
+						new VaultFormOverlay(
+							tui,
+							theme,
+							{
+								title: "Save Local Sudo Item",
+								profile,
+								description: `Save this host's local sudo password in Tyler Agent Vault for bounded elevation leases. ${reason}`,
+								fields: [
+									{ name: "alias", label: "Sudo alias", required: true, defaultValue: defaultAlias },
+									{ name: "origin", label: "Host origin (sudo://<hostname>)", required: true, defaultValue: defaultOrigin },
+									{ name: "username", label: "Linux username", required: true, defaultValue: defaultUser },
+									...loginPasswordFields,
+								],
+							},
+							done,
+						),
+					OVERLAY_OPTS,
+				);
+				if (!form) return { ok: false, text: "Save local sudo item cancelled.", details: { status: "cancelled", profile } };
+				if (!passwordConfirmed(form)) {
+					return { ok: false, text: "Passwords did not match; sudo item was not saved.", details: { status: "invalid_request", profile } };
+				}
+				const alias = (form.alias ?? "").trim();
+				const origin = (form.origin ?? "").trim();
+				const username = (form.username ?? "").trim();
+				const password = form.password ?? "";
+				if (!alias || !/^sudo:\/\/[^\s/:?#@]+$/.test(origin) || !username || /\s/.test(username) || !password) {
+					return { ok: false, text: "Valid alias, canonical sudo://<hostname>, username (no spaces), and password are required.", details: { status: "invalid_request", profile } };
+				}
+				const payload: Record<string, unknown> = {
+					kind: "sudo",
+					alias,
+					origins: [origin],
+					fields: { username, password },
+				};
+				if (screenLocked) {
+					const reauth = await collectReauthPassword(
+						ctx,
+						profile,
+						`Screen is locked; enter your master password to save sudo item "${alias}".`,
+					);
+					if (!reauth) return { ok: false, text: "Save local sudo item cancelled.", details: { status: "cancelled", profile } };
+					payload.reauth_password = reauth;
+				}
+				const res = await runVaultCtlCall("save", payload, opts);
+				return res.ok
+					? { ok: true, text: `Saved local sudo item "${alias}" (${origin}) in ${profile}.`, details: { status: "saved", profile, kind: "sudo", alias, id: res.data?.id } }
+					: { ok: false, text: res.error ?? "Failed to save local sudo item.", details: { status: "error", profile } };
 			}
 			if (kind === "ssh") {
 				const form = await ctx.ui.custom<Record<string, string> | null>(
@@ -668,6 +739,124 @@ export async function runVaultAction(
 				(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, spec, done),
 				OVERLAY_OPTS,
 			), opts);
+		case "create_login":
+			return createLogin(
+				defaults,
+				{
+					select: async ({ title, prompt, options }) =>
+						ctx.ui.custom<string | null>(
+							(tui, theme, _kb, done) =>
+								new VaultSelectOverlay(tui, theme, { title, profile, prompt, options }, done),
+							OVERLAY_OPTS,
+						),
+					prompt: async (p) =>
+						ctx.ui.custom<Buffer | null>(
+							(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, p, done),
+							OVERLAY_OPTS,
+						),
+				},
+				opts,
+			);
+		case "list_identities":
+			return listIdentities(
+				defaults,
+				async (p) =>
+					ctx.ui.custom<Buffer | null>(
+						(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, p, done),
+						OVERLAY_OPTS,
+					),
+				opts,
+			);
+		case "list_cards":
+			return listCards(
+				defaults,
+				async (p) =>
+					ctx.ui.custom<Buffer | null>(
+						(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, p, done),
+						OVERLAY_OPTS,
+					),
+				opts,
+			);
+		case "submit_card":
+			return submitCard(
+				defaults,
+				{
+					select: async ({ title, prompt, options }) =>
+						ctx.ui.custom<string | null>(
+							(tui, theme, _kb, done) =>
+								new VaultSelectOverlay(tui, theme, { title, profile, prompt, options }, done),
+							OVERLAY_OPTS,
+						),
+					form: async (cfg) =>
+						ctx.ui.custom<Record<string, string> | null>(
+							(tui, theme, _kb, done) =>
+								new VaultFormOverlay(tui, theme, { title: cfg.title, profile, description: cfg.description, fields: cfg.fields }, done),
+							OVERLAY_OPTS,
+						),
+					prompt: async (p) =>
+						ctx.ui.custom<Buffer | null>(
+							(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, p, done),
+							OVERLAY_OPTS,
+						),
+				},
+				opts,
+			);
+		case "sudo_leases": {
+			const res = await runVaultCtlCall("sudo_leases", {}, opts);
+			if (!res.ok) return { ok: false, text: res.error ?? "Failed to list sudo leases.", details: { status: "error", profile } };
+			const tasks = Array.isArray(res.data?.tasks) ? (res.data.tasks as Array<Record<string, unknown>>) : [];
+			const grants = Array.isArray(res.data?.grants) ? (res.data.grants as Array<Record<string, unknown>>) : [];
+			const pending = Array.isArray(res.data?.pending) ? (res.data.pending as Array<Record<string, unknown>>) : [];
+			const lines: string[] = [];
+			for (const t of tasks) {
+				const scopes = Array.isArray(t.scopes)
+					? (t.scopes as Array<Record<string, unknown>>).map((s) => `${String(s.origin ?? "")} ${String(s.resource ?? "")}`).join(", ")
+					: "";
+				lines.push(`task ${String(t.task ?? "")} (${String(t.agent ?? "")}): ${scopes}`);
+			}
+			for (const g of grants) {
+				lines.push(`grant ${String(g.id ?? "")} [${String(g.rule ?? "")}] ${String(g.agent ?? "")}: ${String(g.origin ?? "")} ${String(g.resource ?? "")}`);
+			}
+			for (const p of pending) {
+				lines.push(`pending ${String(p.id ?? "")} (${String(p.agent ?? "")}): ${String(p.origin ?? "")} ${String(p.resource ?? "")}`);
+			}
+			return {
+				ok: true,
+				text: lines.length ? `Local sudo leases (${profile}):\n${lines.join("\n")}` : `No active local sudo leases in ${profile}.`,
+				details: { status: "ok", profile, tasks: tasks.length, grants: grants.length, pending: pending.length },
+			};
+		}
+		case "sudo_revoke": {
+			const screenLocked = await checkScreenLocked(opts);
+			let reauth: string | undefined;
+			if (screenLocked) {
+				const pw = await collectReauthPassword(ctx, profile, "Screen is locked; enter your master password to revoke local sudo leases.");
+				if (!pw) return { ok: false, text: "Sudo revoke cancelled.", details: { status: "cancelled", profile } };
+				reauth = pw;
+			}
+			const listPayload: Record<string, unknown> = reauth !== undefined ? { reauth_password: reauth } : {};
+			const listRes = await runVaultCtlCall("sudo_leases", listPayload, opts);
+			if (!listRes.ok) return { ok: false, text: listRes.error ?? "Failed to read sudo leases.", details: { status: "error", profile } };
+			const tasks = Array.isArray(listRes.data?.tasks) ? (listRes.data.tasks as Array<Record<string, unknown>>) : [];
+			const grants = Array.isArray(listRes.data?.grants) ? (listRes.data.grants as Array<Record<string, unknown>>) : [];
+			const options: Array<{ value: string; label: string }> = [
+				{ value: "all:", label: "Revoke ALL local sudo leases & grants" },
+				...tasks.map((t) => ({ value: `task:${String(t.task ?? "")}`, label: `Task ${String(t.task ?? "")} (${String(t.agent ?? "")})` })),
+				...grants.map((g) => ({ value: `grant:${String(g.id ?? "")}`, label: `Grant ${String(g.id ?? "")} [${String(g.rule ?? "")}] ${String(g.resource ?? "")}` })),
+			];
+			const picked = await ctx.ui.custom<string | null>(
+				(tui, theme, _kb, done) => new VaultSelectOverlay(tui, theme, { title: "Revoke Local Sudo Lease", profile, options }, done),
+				OVERLAY_OPTS,
+			);
+			if (!picked) return { ok: false, text: "Sudo revoke cancelled.", details: { status: "cancelled", profile } };
+			const payload: Record<string, unknown> = reauth !== undefined ? { reauth_password: reauth } : {};
+			if (picked.startsWith("task:")) payload.task = picked.slice(5);
+			else if (picked.startsWith("grant:")) payload.grant_id = picked.slice(6);
+			const res = await runVaultCtlCall("sudo_revoke", payload, opts);
+			return res.ok
+				? { ok: true, text: `Revoked local sudo lease(s) in ${profile}.`, details: { status: "revoked", profile, data: res.data } }
+				: { ok: false, text: res.error ?? "Failed to revoke sudo lease.", details: { status: "error", profile } };
+		}
 		case "revoke": {
 			const screenLocked = await checkScreenLocked(opts);
 			let reauth: string | undefined;
@@ -788,7 +977,7 @@ export default function (pi: ExtensionAPI) {
 			"Interactive Tyler Agent Vault actions (never pass secrets or decisions). " +
 			"prepare_login: {origin, step} on explicit profile; on handoff_required use desktop_task handoff. " +
 			"submit_challenge: {tab_id, origin, prompt?} blind-fills OTP in masked overlay. " +
-			"import/save_item support defaults.kind:'ssh'; update_login takes no defaults; decide_request: {request_id} then poll.",
+			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then poll.",
 		parameters: Type.Object({
 			action: StringEnum(VAULT_ACTIONS),
 			profile: Type.Optional(
@@ -856,6 +1045,9 @@ export default function (pi: ExtensionAPI) {
 									{ value: "mode", label: "Change unlock mode" },
 									{ value: "save_item", label: "Add login item" },
 									{ value: "save_ssh", label: "Add SSH item" },
+									{ value: "save_sudo", label: "Add local sudo item" },
+									{ value: "sudo_leases", label: "List active local sudo leases" },
+									{ value: "sudo_revoke", label: "Revoke local sudo leases" },
 									{ value: "import", label: "Import login from everyday Vault" },
 									{ value: "import_ssh", label: "Import SSH item from everyday Vault" },
 									{ value: "update_login", label: "Update saved password or TOTP seed" },
@@ -880,13 +1072,19 @@ export default function (pi: ExtensionAPI) {
 				items: "list",
 				add: "save_item",
 				save_ssh: "save_item",
+				save_sudo: "save_item",
 				import_ssh: "import",
 				enroll: "enroll_agent",
 				decide: "decide_request",
 				grants: "agents",
 			};
 			const resolvedAction = aliasMap[action] ?? (action as VaultAction);
-			const defaults = action === "save_ssh" || action === "import_ssh" ? { kind: "ssh" } : undefined;
+			const defaults =
+				action === "save_ssh" || action === "import_ssh"
+					? { kind: "ssh" }
+					: action === "save_sudo"
+						? { kind: "sudo" }
+						: undefined;
 			const out = await runVaultAction(ctx, { action: resolvedAction, profile, defaults, allowInteractiveReauth: true });
 			ctx.ui.notify(out.text, out.ok ? "info" : "error");
 		},

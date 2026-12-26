@@ -17,13 +17,21 @@ import { Type } from "typebox";
 import { buildHostClosure, verifyActivatedSystem } from "./nix-apply.ts";
 import { ElevateOverlay } from "./overlay.ts";
 import {
+	authorizeVaultSudo,
+	canUseSystemdUserRun,
+	decideVaultSudo,
 	formatShellArgv,
 	hasNoNewPrivs,
 	parseCommandLine,
+	readSecretPasswordFile,
 	resolveAskpassBinary,
+	resolveVaultAdminSocketPaths,
 	runElevated,
+	runElevatedWithVault,
 	type ElevatedRunResult,
 } from "./runner.ts";
+
+let activeVaultSudoTask: string | undefined;
 
 const MAX_AUTH_ATTEMPTS = 3;
 const DEFAULT_TIMEOUT_SEC = 120;
@@ -53,6 +61,13 @@ const elevateSchema = Type.Object({
 			description: "Execution timeout in seconds (default 120, max 600).",
 		}),
 	),
+	passwordFile: Type.Optional(
+		Type.String({
+			minLength: 1,
+			description:
+				"Absolute path to a 0600 file containing the PAM password (for non-TUI RPC sessions such as T3 Code request_secret with delivery: 'file'). Never pass a password literal.",
+		}),
+	),
 });
 
 export interface ElevationDetails {
@@ -78,11 +93,14 @@ export async function runInteractiveElevation(
 		reason: string;
 		cwd?: string;
 		timeoutSec?: number;
+		passwordFile?: string;
 		signal?: AbortSignal;
 		onStream?: (preview: string) => void;
 		sudoBin?: string;
+		systemdRunBin?: string;
 		runtimeBaseDir?: string;
 		procStatusPath?: string;
+		vaultAdminSockets?: readonly string[];
 	},
 ): Promise<ElevationOutcome> {
 	const argv = params.argv;
@@ -96,20 +114,29 @@ export async function runInteractiveElevation(
 		};
 	}
 
-	if (ctx.mode !== "tui") {
+	const isRpcWithFile = ctx.mode === "rpc" && Boolean(params.passwordFile);
+	if (ctx.mode !== "tui" && !isRpcWithFile) {
 		return {
 			ok: false,
-			text: "Privilege elevation requires an interactive Pi TUI session (refused in non-interactive mode).",
+			text:
+				ctx.mode === "rpc"
+					? "Privilege elevation in RPC mode requires passwordFile (e.g. from T3 Code request_secret with delivery: 'file')."
+					: "Privilege elevation requires an interactive Pi TUI session (refused in non-interactive mode).",
 			details: { status: "unavailable", argv, cwd },
 		};
 	}
 
+	let useSystemdRun = false;
 	if (hasNoNewPrivs(params.procStatusPath)) {
-		return {
-			ok: false,
-			text: "Privilege elevation unavailable: NoNewPrivs is enabled on this process, which blocks setuid sudo from gaining root.",
-			details: { status: "unavailable", argv, cwd },
-		};
+		if (canUseSystemdUserRun(process.env, params.systemdRunBin)) {
+			useSystemdRun = true;
+		} else {
+			return {
+				ok: false,
+				text: "Privilege elevation unavailable: NoNewPrivs is enabled on this process and systemd-run --user is unavailable.",
+				details: { status: "unavailable", argv, cwd },
+			};
+		}
 	}
 
 	if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
@@ -132,7 +159,213 @@ export async function runInteractiveElevation(
 	}
 
 	const timeoutMs = Math.min(MAX_TIMEOUT_SEC, Math.max(1, params.timeoutSec ?? DEFAULT_TIMEOUT_SEC)) * 1000;
+
+	const formatRunOutcome = (result: ElevatedRunResult): ElevationOutcome => {
+		const headerParts = [
+			result.timedOut
+				? `Timed out after ${Math.round(timeoutMs / 1000)}s`
+				: result.aborted
+					? "Cancelled by user"
+					: `exit ${result.exitCode ?? (result.signal ? `signal ${result.signal}` : "unknown")}`,
+			`${result.wallTimeSec.toFixed(2)}s`,
+		];
+		const body = result.output.trimEnd();
+		const truncNote = result.truncated
+			? `\n\n[Output truncated${result.fullOutputPath ? `; full log saved to ${result.fullOutputPath}` : ""}]`
+			: "";
+		const text = `[${headerParts.join(" · ")}]\n${body || "(no output)"}${truncNote}`;
+		const ok = result.exitCode === 0 && !result.timedOut && !result.aborted;
+		return {
+			ok,
+			text,
+			details: {
+				status: ok ? "ok" : "failed",
+				argv,
+				cwd,
+				exitCode: result.exitCode,
+				wallTimeSec: result.wallTimeSec,
+				truncated: result.truncated,
+				fullOutputPath: result.fullOutputPath,
+			},
+		};
+	};
+
+	if (isRpcWithFile) {
+		let password: Buffer;
+		try {
+			password = readSecretPasswordFile(params.passwordFile!);
+		} catch (err) {
+			return {
+				ok: false,
+				text: err instanceof Error ? err.message : String(err),
+				details: { status: "failed", argv, cwd },
+			};
+		}
+
+		let tail = "";
+		let result: ElevatedRunResult;
+		try {
+			result = await runElevated({
+				argv,
+				cwd,
+				password,
+				askpassBin,
+				sudoBin: params.sudoBin,
+				useSystemdRun,
+				systemdRunBin: params.systemdRunBin,
+				runtimeBaseDir: params.runtimeBaseDir,
+				timeoutMs,
+				signal: params.signal,
+				onOutput: (chunk) => {
+					tail = (tail + chunk).slice(-4000);
+					params.onStream?.(tail);
+				},
+			});
+		} catch (err) {
+			password.fill(0);
+			return {
+				ok: false,
+				text: `Failed to spawn sudo: ${err instanceof Error ? err.message : String(err)}`,
+				details: { status: "failed", argv, cwd },
+			};
+		}
+
+		if (result.authRejected) {
+			return {
+				ok: false,
+				text: "Authentication failed; command was not executed.",
+				details: { status: "auth_failed", argv, cwd },
+			};
+		}
+		return formatRunOutcome(result);
+	}
+
 	let errorMessage: string | undefined;
+
+	// Phase 1 Tyler Agent Vault local sudo lease flow:
+	// - Password bytes never enter Node.js memory (`pi-elevate-askpass` claims directly).
+	// - Falls back cleanly to the interactive PAM modal if Vault is locked, unreachable,
+	//   or has no `kind: "sudo"` item for this host.
+	const hostOrigin = `sudo://${osHostname()}`;
+	const vaultSockets = resolveVaultAdminSocketPaths(process.env, params.vaultAdminSockets);
+	for (const socketPath of vaultSockets) {
+		const auth = await authorizeVaultSudo({
+			socketPath,
+			origin: hostOrigin,
+			cwd,
+			argv,
+			agent: "pi",
+			task: activeVaultSudoTask,
+			reason: params.reason.trim(),
+		});
+		if (auth.status === "unavailable") continue;
+		if (auth.status === "denied") {
+			return {
+				ok: false,
+				text: "Privilege elevation denied by Tyler Agent Vault policy.",
+				details: { status: "denied", argv, cwd },
+			};
+		}
+
+		let approved = auth;
+		if (auth.status === "pending" && auth.requestId) {
+			const cmdDisplay = formatShellArgv(argv);
+			const prefixScope = argv[0] && !/[\s\x00-\x1f\x7f]/.test(argv[0]) ? `${argv[0]} *` : undefined;
+			const optOnce = "Allow once (Tyler Vault)";
+			const optPrefix = prefixScope ? `Allow '${prefixScope}' for this task (15m)` : undefined;
+			const optAll = "Allow any root command for this task (15m)";
+			const optDeny = "Deny";
+			const optFallback = "Use local PAM prompt instead";
+			const options = [optOnce, ...(optPrefix ? [optPrefix] : []), optAll, optDeny, optFallback];
+			const choice = await ctx.ui.select(
+				`Tyler Vault sudo: ${cmdDisplay}\ncwd: ${cwd}\nreason: ${params.reason.trim()}`,
+				options,
+			);
+			if (!choice || choice === optDeny) {
+				await decideVaultSudo({ socketPath, id: auth.requestId, decision: choice === optDeny ? "deny" : "cancel" });
+				return {
+					ok: false,
+					text: "Privilege elevation denied by user.",
+					details: { status: "denied", argv, cwd },
+				};
+			}
+			if (choice === optFallback) {
+				await decideVaultSudo({ socketPath, id: auth.requestId, decision: "cancel" });
+				break;
+			}
+			const decided =
+				choice === optOnce
+					? await decideVaultSudo({ socketPath, id: auth.requestId, decision: "once" })
+					: choice === optPrefix && prefixScope
+						? await decideVaultSudo({
+								socketPath,
+								id: auth.requestId,
+								decision: "task",
+								resource: prefixScope,
+								ttlSecs: 900,
+							})
+						: await decideVaultSudo({
+								socketPath,
+								id: auth.requestId,
+								decision: "task",
+								resource: "*",
+								ttlSecs: 900,
+							});
+			if (!decided.ok) break;
+			if (choice !== optOnce && auth.task) activeVaultSudoTask = auth.task;
+			approved = await authorizeVaultSudo({
+				socketPath,
+				origin: hostOrigin,
+				cwd,
+				argv,
+				agent: "pi",
+				task: auth.task ?? activeVaultSudoTask,
+				reason: params.reason.trim(),
+				requestId: auth.requestId,
+			});
+		}
+
+		if (approved.status === "approved" && approved.token && approved.digest) {
+			if (approved.permission === "task" && approved.task) {
+				activeVaultSudoTask = approved.task;
+			}
+			let tail = "";
+			let result: ElevatedRunResult;
+			try {
+				result = await runElevatedWithVault({
+					argv,
+					cwd,
+					socketPath,
+					token: approved.token,
+					digest: approved.digest,
+					askpassBin,
+					sudoBin: params.sudoBin,
+					useSystemdRun,
+					systemdRunBin: params.systemdRunBin,
+					runtimeBaseDir: params.runtimeBaseDir,
+					timeoutMs,
+					signal: params.signal,
+					onOutput: (chunk) => {
+						tail = (tail + chunk).slice(-4000);
+						params.onStream?.(tail);
+					},
+				});
+			} catch (err) {
+				return {
+					ok: false,
+					text: `Failed to spawn sudo: ${err instanceof Error ? err.message : String(err)}`,
+					details: { status: "failed", argv, cwd },
+				};
+			}
+			if (result.authRejected) {
+				activeVaultSudoTask = undefined;
+				errorMessage = "Tyler Vault sudo password was rejected by PAM — enter password manually.";
+				break;
+			}
+			return formatRunOutcome(result);
+		}
+		break;
+	}
 
 	for (let attempt = 1; attempt <= MAX_AUTH_ATTEMPTS; attempt++) {
 		const password = await ctx.ui.custom<Buffer | null>(
@@ -178,6 +411,8 @@ export async function runInteractiveElevation(
 				password,
 				askpassBin,
 				sudoBin: params.sudoBin,
+				useSystemdRun,
+				systemdRunBin: params.systemdRunBin,
 				runtimeBaseDir: params.runtimeBaseDir,
 				timeoutMs,
 				signal: params.signal,
@@ -208,33 +443,7 @@ export async function runInteractiveElevation(
 			};
 		}
 
-		const headerParts = [
-			result.timedOut
-				? `Timed out after ${Math.round(timeoutMs / 1000)}s`
-				: result.aborted
-					? "Cancelled by user"
-					: `exit ${result.exitCode ?? (result.signal ? `signal ${result.signal}` : "unknown")}`,
-			`${result.wallTimeSec.toFixed(2)}s`,
-		];
-		const body = result.output.trimEnd();
-		const truncNote = result.truncated
-			? `\n\n[Output truncated${result.fullOutputPath ? `; full log saved to ${result.fullOutputPath}` : ""}]`
-			: "";
-		const text = `[${headerParts.join(" · ")}]\n${body || "(no output)"}${truncNote}`;
-		const ok = result.exitCode === 0 && !result.timedOut && !result.aborted;
-		return {
-			ok,
-			text,
-			details: {
-				status: ok ? "ok" : "failed",
-				argv,
-				cwd,
-				exitCode: result.exitCode,
-				wallTimeSec: result.wallTimeSec,
-				truncated: result.truncated,
-				fullOutputPath: result.fullOutputPath,
-			},
-		};
+		return formatRunOutcome(result);
 	}
 
 	return {
@@ -264,6 +473,7 @@ export default function (pi: ExtensionAPI) {
 				reason: params.reason,
 				cwd: params.cwd,
 				timeoutSec: params.timeoutSec,
+				passwordFile: params.passwordFile,
 				signal,
 				onStream: (preview) => {
 					onUpdate?.({

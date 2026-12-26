@@ -8,7 +8,20 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import "../lib/test-setup.ts";
 
 const { visibleWidth } = await import("@earendil-works/pi-tui");
-const { formatShellArgv, hasNoNewPrivs, parseCommandLine, resolveAskpassBinary, runElevated } = await import("./runner.ts");
+const {
+	authorizeVaultSudo,
+	callVaultAdminSocket,
+	canUseSystemdUserRun,
+	decideVaultSudo,
+	formatShellArgv,
+	hasNoNewPrivs,
+	parseCommandLine,
+	readSecretPasswordFile,
+	resolveAskpassBinary,
+	resolveVaultAdminSocketPaths,
+	runElevated,
+	runElevatedWithVault,
+} = await import("./runner.ts");
 const { assertTmpMountUnchanged, parseBuiltClosure, verifyActivatedSystem } = await import("./nix-apply.ts");
 const { ElevateOverlay } = await import("./overlay.ts");
 const { runInteractiveElevation, default: registerElevate } = await import("./index.ts");
@@ -250,7 +263,14 @@ test("runInteractiveElevation retries deterministically on PAM failure, fails cl
 					},
 				},
 			} as never,
-			{ argv: ["true"], reason: "test", sudoBin: sudoPath, runtimeBaseDir: dir, procStatusPath: status1 },
+			{
+				argv: ["true"],
+				reason: "test",
+				sudoBin: sudoPath,
+				systemdRunBin: join(dir, "missing-systemd-run"),
+				runtimeBaseDir: dir,
+				procStatusPath: status1,
+			},
 		);
 		assert.equal(nnpPrompted, false);
 		assert.equal(nnpBlocked.ok, false);
@@ -452,6 +472,286 @@ test("hasNoNewPrivs and resolveAskpassBinary enforce sandbox and immutability in
 			() => resolveAskpassBinary({ PI_ELEVATE_ASKPASS: writableBin, PATH: "" }, "__PI_ELEVATE_" + "ASKPASS__"),
 			/Could not find immutable executable/,
 		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("readSecretPasswordFile validates mode, ownership, symlink, and trailing newline", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pie-pwfile-"));
+	try {
+		const goodLf = join(dir, "good-lf");
+		const goodCrlf = join(dir, "good-crlf");
+		const emptyFile = join(dir, "empty");
+		const wideFile = join(dir, "wide");
+		const linkFile = join(dir, "link");
+
+		writeFileSync(goodLf, "secret-value\n", { mode: 0o600 });
+		chmodSync(goodLf, 0o600);
+		writeFileSync(goodCrlf, "secret-crlf\r\n", { mode: 0o600 });
+		chmodSync(goodCrlf, 0o600);
+		writeFileSync(emptyFile, "\n", { mode: 0o600 });
+		chmodSync(emptyFile, 0o600);
+		writeFileSync(wideFile, "secret\n", { mode: 0o644 });
+		chmodSync(wideFile, 0o644);
+		symlinkSync(goodLf, linkFile);
+
+		assert.equal(readSecretPasswordFile(goodLf).toString("utf8"), "secret-value");
+		assert.equal(readSecretPasswordFile(goodCrlf).toString("utf8"), "secret-crlf");
+		assert.throws(() => readSecretPasswordFile("relative/path"), /absolute path/);
+		assert.throws(() => readSecretPasswordFile(emptyFile), /empty/);
+		assert.throws(() => readSecretPasswordFile(wideFile), /0600/);
+		assert.throws(() => readSecretPasswordFile(linkFile), /non-symlink/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("runElevated wraps sudo via systemd-run --user when useSystemdRun is enabled", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pie-sdrun-"));
+	try {
+		const { sudoPath, askpassPath, logPath } = makeSudoFixture(dir, "sd-secret");
+		const sdLogPath = join(dir, "sdrun.log");
+		const sdRunPath = join(dir, "fake-systemd-run");
+		writeFileSync(
+			sdRunPath,
+			`#!${process.execPath}
+const { spawn } = require("node:child_process");
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(sdLogPath)}, JSON.stringify(args) + "\\n");
+const sep = args.indexOf("--");
+if (sep === -1) process.exit(2);
+const env = { ...process.env };
+let cwd = process.cwd();
+for (const a of args.slice(0, sep)) {
+	if (a.startsWith("--working-directory=")) cwd = a.slice("--working-directory=".length);
+	if (a.startsWith("--setenv=")) {
+		const eq = a.indexOf("=");
+		const kv = a.slice(eq + 1);
+		const kEq = kv.indexOf("=");
+		env[kv.slice(0, kEq)] = kv.slice(kEq + 1);
+	}
+}
+const cmd = args[sep + 1];
+const rest = args.slice(sep + 2);
+const child = spawn(cmd, rest, { cwd, env, stdio: "inherit" });
+child.on("close", (code) => process.exit(code ?? 1));
+`,
+			{ mode: 0o755 },
+		);
+
+		assert.equal(canUseSystemdUserRun({ DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/fake" }, sdRunPath), true);
+		assert.equal(canUseSystemdUserRun({ DBUS_SESSION_BUS_ADDRESS: "" }, join(dir, "missing")), false);
+
+		const pw = Buffer.from("sd-secret", "utf8");
+		const res = await runElevated({
+			argv: [process.execPath, "-e", 'console.log("SDRUN_ROOT_OK")'],
+			cwd: dir,
+			password: pw,
+			askpassBin: askpassPath,
+			sudoBin: sudoPath,
+			useSystemdRun: true,
+			systemdRunBin: sdRunPath,
+			runtimeBaseDir: dir,
+		});
+		assert.equal(res.exitCode, 0);
+		assert.match(res.output, /SDRUN_ROOT_OK/);
+		const sdLines = readFileSync(sdLogPath, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+		assert.ok(sdLines.length >= 2);
+		assert.ok(sdLines[0]!.includes("--user"));
+		assert.ok(sdLines[0]!.includes("--pipe"));
+		assert.ok(sdLines[0]!.includes(sudoPath));
+		assert.ok(sdLines[sdLines.length - 1]!.includes("-K"));
+		assert.match(readFileSync(logPath, "utf8"), /INVALIDATE/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("runInteractiveElevation supports rpc mode only with passwordFile and explains requirement otherwise", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pie-rpc-"));
+	try {
+		const status0 = join(dir, "s0");
+		writeFileSync(status0, "NoNewPrivs:\t0\n");
+
+		const rpcCtx = {
+			mode: "rpc",
+			hasUI: false,
+			cwd: dir,
+		} as unknown as Parameters<typeof runInteractiveElevation>[0];
+
+		const missing = await runInteractiveElevation(rpcCtx, {
+			argv: ["true"],
+			reason: "test missing passwordFile",
+			procStatusPath: status0,
+		});
+		assert.equal(missing.ok, false);
+		assert.equal(missing.details.status, "unavailable");
+		assert.match(missing.text, /passwordFile/);
+
+		const { sudoPath, askpassPath } = makeSudoFixture(dir, "rpc-secret");
+		const pwFile = join(dir, "pw");
+		writeFileSync(pwFile, "rpc-secret\n", { mode: 0o600 });
+		chmodSync(pwFile, 0o600);
+
+		const prevAskpass = process.env.PI_ELEVATE_ASKPASS;
+		process.env.PI_ELEVATE_ASKPASS = askpassPath;
+		try {
+			const ok = await runInteractiveElevation(rpcCtx, {
+				argv: [process.execPath, "-e", 'console.log("RPC_OK")'],
+				reason: "test rpc elevation",
+				passwordFile: pwFile,
+				sudoBin: sudoPath,
+				runtimeBaseDir: dir,
+				procStatusPath: status0,
+			});
+			assert.equal(ok.ok, true);
+			assert.equal(ok.details.status, "ok");
+			assert.match(ok.text, /RPC_OK/);
+		} finally {
+			if (prevAskpass === undefined) delete process.env.PI_ELEVATE_ASKPASS;
+			else process.env.PI_ELEVATE_ASKPASS = prevAskpass;
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("vault sudo helpers enforce permissions, block sudo_claim in JS, and round-trip authorize/decide/run", async () => {
+	const { createServer } = await import("node:net");
+	const dir = mkdtempSync(join(tmpdir(), "pi-ev-"));
+	try {
+		const vaultDir = join(dir, "vault");
+		mkdirSync(vaultDir, { mode: 0o700 });
+		chmodSync(vaultDir, 0o700);
+		const sockPath = join(vaultDir, "vault-admin.sock");
+
+		const looseDir = join(dir, "loose");
+		mkdirSync(looseDir, { mode: 0o755 });
+		chmodSync(looseDir, 0o755);
+		const looseSock = join(looseDir, "vault-admin.sock");
+
+		const token = "a".repeat(64);
+		const digest = "b".repeat(64);
+		let claimed = false;
+
+		const server = createServer((conn) => {
+			let buf = "";
+			conn.on("data", (chunk) => {
+				buf += chunk.toString("utf8");
+				const nl = buf.indexOf("\n");
+				if (nl === -1) return;
+				const req = JSON.parse(buf.slice(0, nl)) as { op: string; params: Record<string, unknown> };
+				if (req.op === "sudo_authorize") {
+					if (req.params.request_id === "req-1") {
+						conn.end(`${JSON.stringify({ ok: true, data: { status: "approved", token, digest, permission: "once" } })}\n`);
+					} else {
+						conn.end(`${JSON.stringify({ ok: true, data: { status: "pending", request_id: "req-1", task: "task-1" } })}\n`);
+					}
+				} else if (req.op === "sudo_decide") {
+					conn.end(`${JSON.stringify({ ok: true, data: { status: "approved", id: "req-1" } })}\n`);
+				} else if (req.op === "sudo_claim") {
+					if (!claimed && req.params.token === token && req.params.digest === digest) {
+						claimed = true;
+						conn.end(`${JSON.stringify({ ok: true, data: { username: "alice", password: "vault-secret" } })}\n`);
+					} else {
+						conn.end(`${JSON.stringify({ ok: false, error: "burned" })}\n`);
+					}
+				} else {
+					conn.end(`${JSON.stringify({ ok: false, error: "unknown" })}\n`);
+				}
+			});
+		});
+		await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+		chmodSync(sockPath, 0o600);
+		const looseServer = createServer();
+		await new Promise<void>((resolve) => looseServer.listen(looseSock, resolve));
+		chmodSync(looseSock, 0o600);
+
+		try {
+			// Permissions filter keeps only 0700 dir + 0600 socket.
+			assert.deepEqual(resolveVaultAdminSocketPaths({}, [sockPath, looseSock]), [sockPath]);
+
+			// JS helper must never invoke sudo_claim directly.
+			await assert.rejects(
+				() => callVaultAdminSocket(sockPath, "sudo_claim", { token, digest }),
+				/restricted/,
+			);
+
+			const pending = await authorizeVaultSudo({
+				socketPath: sockPath,
+				origin: "sudo://test-host",
+				cwd: dir,
+				argv: ["id"],
+				agent: "pi",
+			});
+			assert.equal(pending.status, "pending");
+			assert.equal(pending.requestId, "req-1");
+
+			const decided = await decideVaultSudo({ socketPath: sockPath, id: "req-1", decision: "once" });
+			assert.equal(decided.ok, true);
+
+			const approved = await authorizeVaultSudo({
+				socketPath: sockPath,
+				origin: "sudo://test-host",
+				cwd: dir,
+				argv: ["id"],
+				agent: "pi",
+				requestId: "req-1",
+			});
+			assert.equal(approved.status, "approved");
+			assert.equal(approved.token, token);
+
+			// Fake askpass implementing pi-elevate-vault:<id> + fake sudo.
+			const askpassPath = join(dir, "vault-askpass");
+			writeFileSync(
+				askpassPath,
+				`#!${process.execPath}
+const fs = require("node:fs");
+const net = require("node:net");
+const path = require("node:path");
+const prompt = (process.argv[2] || "").trim();
+if (!prompt.startsWith("pi-elevate-vault:")) process.exit(1);
+const id = prompt.slice("pi-elevate-vault:".length);
+const sessionDir = path.join(process.env.XDG_RUNTIME_DIR, "pi-e-" + id);
+fs.writeFileSync(path.join(sessionDir, "c"), "", { flag: "wx", mode: 0o600 });
+const meta = JSON.parse(fs.readFileSync(path.join(sessionDir, "n"), "utf8"));
+const c = net.createConnection(meta.socket_path, () => {
+  c.write(JSON.stringify({ op: "sudo_claim", params: { token: meta.token, digest: meta.digest } }) + "\\n");
+});
+let buf = "";
+c.on("data", (d) => { buf += d.toString("utf8"); });
+c.on("end", () => {
+  const resp = JSON.parse(buf.trim());
+  if (!resp.ok) process.exit(1);
+  process.stdout.write(resp.data.password + "\\n");
+});
+c.on("error", () => process.exit(1));
+`,
+				{ mode: 0o555 },
+			);
+			chmodSync(askpassPath, 0o555);
+			const { sudoPath } = makeSudoFixture(dir, "vault-secret");
+
+			const runRes = await runElevatedWithVault({
+				argv: [process.execPath, "-e", 'console.log("VAULT_OK")'],
+				cwd: dir,
+				socketPath: sockPath,
+				token,
+				digest,
+				askpassBin: askpassPath,
+				sudoBin: sudoPath,
+				runtimeBaseDir: dir,
+			});
+			assert.equal(runRes.exitCode, 0);
+			assert.equal(runRes.authRejected, false);
+			assert.match(runRes.output, /VAULT_OK/);
+			assert.equal(claimed, true);
+		} finally {
+			server.close();
+			looseServer.close();
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
