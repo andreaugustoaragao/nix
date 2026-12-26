@@ -105,3 +105,62 @@ func TestScorecardPreviewAndArchiveBoundaries(t *testing.T) {
 		t.Error("accepted filtered archive")
 	}
 }
+
+func TestGuardBlocksGapBucketsAndScorecardSignals(t *testing.T) {
+	if got := gapBucket(1); got != "1-2" {
+		t.Fatalf("gapBucket(1) = %q, want 1-2", got)
+	}
+	if got := gapBucket(2); got != "1-2" {
+		t.Fatalf("gapBucket(2) = %q, want 1-2", got)
+	}
+	if got := gapBucket(4); got != "3-5" {
+		t.Fatalf("gapBucket(4) = %q, want 3-5", got)
+	}
+	if got := gapBucket(6); got != "6+" {
+		t.Fatalf("gapBucket(6) = %q, want 6+", got)
+	}
+
+	cases := []struct {
+		tool, content, want string
+	}{
+		{"elevate", "Orchestrator blocked deployment: #1 missing", "deploy_blocked"},
+		{"bash", "Planner review is read-only (do not retry mutating tools).", "review_readonly"},
+		{"bash", "Blocked raw `sudo` in bash; use the `elevate` tool.", "raw_sudo"},
+		{"bash", "Blocked raw `node --test` without PI_EXTENSION_NODE_MODULES", "raw_node_test"},
+		{"bash", "waiting for another Nix process to finish fetching input", "lock_contention"},
+		{"edit", "Could not find edits[0] in foo.ts", "edit_mismatch"},
+		{"bash", "Could not find edits[0] in foo.ts", ""},
+		{"bash", "ordinary test failure", ""},
+	}
+	for _, tc := range cases {
+		if got := classifyGuardBlock(tc.tool, tc.content); got != tc.want {
+			t.Errorf("classifyGuardBlock(%q, %q) = %q, want %q", tc.tool, tc.content, got, tc.want)
+		}
+	}
+
+	h := newHistory(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC))
+	o := &h[0].Report.Orchestrator
+	o.Sessions = 1
+	o.PlannerTurns, o.ExecutorTurns = 6, 18
+	o.PlannerRuns, o.ExecutorRuns = 3, 2
+	o.RecordedCostUSD = 10.0
+	o.Background = SpendByName{"next-step": {Calls: 5, CostUSD: 2.0, ZeroCacheCalls: 1, ZeroCacheCostUSD: 0.5}}
+	o.RepeatPlanToExecByGap = map[string]*TransitionSummary{
+		"1-2": {Count: 2, Input: 20, CacheRead: 980, CacheHitPct: 98.0},
+		"6+":  {Count: 3, Input: 900, CacheRead: 100, CacheHitPct: 10.0},
+	}
+	o.GuardBlocks = map[string]int{"deploy_blocked": 2, "raw_sudo": 1}
+
+	rendered := string(renderScorecard(h, false, ""))
+	for _, want := range []string{
+		"| Executor share of calls | 18/24 (75.0%) |",
+		"| Avg consecutive calls (Plan / Exec) | 2.0 / 9.0 |",
+		"Next-step: $2.00 (20.0% of recorded spend) for 5 predictions",
+		"Repeat Executor entry cache by Planner gap: 1-2 calls: 98.0% (n=2), 6+ calls: 10.0% (n=3).",
+		"Preventable/guard blocks: deploy_blocked:2, raw_sudo:1.",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing %q in scorecard:\n%s", want, rendered)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -78,6 +79,22 @@ func renderScorecard(h *scoreHistory, partial bool, alertText string) []byte {
 	})
 	row("Planner → Executor cache", func(x OrchestratorSummary) string { return cacheRate(x.PlanToExec) })
 	row("Executor → Planner cache", func(x OrchestratorSummary) string { return cacheRate(x.ExecToPlan) })
+	row("Executor share of calls", func(x OrchestratorSummary) string {
+		return fraction(x.ExecutorTurns, x.PlannerTurns+x.ExecutorTurns)
+	})
+	row("Avg consecutive calls (Plan / Exec)", func(x OrchestratorSummary) string {
+		if x.PlannerRuns == 0 && x.ExecutorRuns == 0 {
+			return "—"
+		}
+		pAvg, eAvg := "—", "—"
+		if x.PlannerRuns > 0 {
+			pAvg = fmt.Sprintf("%.1f", float64(x.PlannerTurns)/float64(x.PlannerRuns))
+		}
+		if x.ExecutorRuns > 0 {
+			eAvg = fmt.Sprintf("%.1f", float64(x.ExecutorTurns)/float64(x.ExecutorRuns))
+		}
+		return fmt.Sprintf("%s / %s", pAvg, eAvg)
+	})
 	row("Zero-cache Executor entries", func(x OrchestratorSummary) string { return fraction(x.PlanToExec.ZeroCacheCalls, x.PlanToExec.Count) })
 	row("Shadow disagreements", func(x OrchestratorSummary) string {
 		return fraction(differentRoutes(x.Routing), totalCounts(x.Routing))
@@ -103,7 +120,25 @@ func renderScorecard(h *scoreHistory, partial bool, alertText string) []byte {
 	p("- Shadow recommendation → actual: %s. Recommendations do not change routing.\n", countsText(o.Routing))
 	p("- Main spend: Planner $%.2f, Executor $%.2f. Briefs $%.2f, Executor entry calls $%.2f and explicit review calls $%.2f are overlapping subsets, not extras.\n", o.PlannerCostUSD, o.ExecutorCostUSD, o.ExecuteBriefCostUSD, o.PlanToExec.CostUSD, o.ReviewCostUSD)
 	if n := o.Background["next-step"]; n != nil {
-		p("- Next-step: $%.2f for %d predictions, including $%.2f for %d zero-cache calls.\n", n.CostUSD, n.Calls, n.ZeroCacheCostUSD, n.ZeroCacheCalls)
+		share := ""
+		if o.RecordedCostUSD > 0 {
+			share = fmt.Sprintf(" (%.1f%% of recorded spend)", 100*n.CostUSD/o.RecordedCostUSD)
+		}
+		p("- Next-step: $%.2f%s for %d predictions, including $%.2f for %d zero-cache calls.\n", n.CostUSD, share, n.Calls, n.ZeroCacheCostUSD, n.ZeroCacheCalls)
+	}
+	if len(o.RepeatPlanToExecByGap) > 0 {
+		var parts []string
+		for _, k := range []string{"1-2", "3-5", "6+"} {
+			if ts := o.RepeatPlanToExecByGap[k]; ts != nil && ts.Count > 0 {
+				parts = append(parts, fmt.Sprintf("%s calls: %s (n=%d)", k, cacheRate(*ts), ts.Count))
+			}
+		}
+		if len(parts) > 0 {
+			p("- Repeat Executor entry cache by Planner gap: %s.\n", strings.Join(parts, ", "))
+		}
+	}
+	if len(o.GuardBlocks) > 0 {
+		p("- Preventable/guard blocks: %s.\n", countsText(o.GuardBlocks))
 	}
 	if bad := totalCounts(o.FinalVerification) - o.FinalVerification["passed"]; bad > 0 || o.Reviews["insufficient"] > 0 {
 		p("- **Inspect evidence:** %d non-passing final results; %d insufficient reviews.\n", bad, o.Reviews["insufficient"])

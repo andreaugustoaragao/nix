@@ -133,42 +133,46 @@ type OrchestratorMetrics struct {
 	RecordedCostUSD          float64           `json:"recordedCostUsd"`
 	UserMessages             int               `json:"userMessages"`
 	DelegatedUserMessages    int               `json:"delegatedUserMessages"`
-	PlannerTurns             int               `json:"plannerTurns"`
-	ExecutorTurns            int               `json:"executorTurns"`
-	PlannerCostUSD           float64           `json:"plannerCostUsd"`
-	ExecutorCostUSD          float64           `json:"executorCostUsd"`
-	VirtualModels            SpendByName       `json:"virtualModels,omitempty"`
-	PhysicalModels           SpendByName       `json:"physicalModels,omitempty"`
-	AssistantErrors          int               `json:"assistantErrors"`
-	PlannerTools             ToolResults       `json:"plannerTools"`
-	ExecutorTools            ToolResults       `json:"executorTools"`
-	SwitchesAway             int               `json:"switchesAway"`
-	SwitchDestinations       map[string]int    `json:"switchDestinations,omitempty"`
-	InFlightTurns            int               `json:"inFlightTurns"`
-	PlanToExec               TransitionSummary `json:"planToExec"`
-	ExecToPlan               TransitionSummary `json:"execToPlan"`
-	ExecuteHandoffs          int               `json:"executeHandoffs"`
-	ExecuteBriefCostUSD      float64           `json:"executeBriefCostUsd"`
-	SkipReviewHandoffs       int               `json:"skipReviewHandoffs"`
-	ReviewHandoffs           int               `json:"reviewHandoffs"`
-	ReplanHandoffs           int               `json:"replanHandoffs"`
-	RejectedHandoffs         int               `json:"rejectedHandoffs"`
-	RejectedOutsideSelection int               `json:"rejectedOutsideSelection"`
-	RejectedReasons          map[string]int    `json:"rejectedReasons,omitempty"`
-	DirectStops              int               `json:"directStops"`
-	Interruptions            int               `json:"interruptions"`
-	InferredInterruptions    int               `json:"inferredInterruptions"`
-	ReviewTurns              int               `json:"reviewTurns"`
-	ReviewCostUSD            float64           `json:"reviewCostUsd"`
-	ReviewReexecutes         int               `json:"reviewReexecutes"`
-	ReviewRepairs            int               `json:"reviewRepairs"`
-	Reviews                  map[string]int    `json:"reviews,omitempty"`
-	Verification             map[string]int    `json:"verification,omitempty"`
-	FinalVerification        map[string]int    `json:"finalVerification,omitempty"`
-	Routing                  map[string]int    `json:"routing,omitempty"`
-	AutoReplans              int               `json:"autoReplans"`
-	FallbackReviews          int               `json:"fallbackReviews"`
-	ReadOnlyBlocks           int               `json:"readOnlyBlocks"`
+	PlannerTurns             int                           `json:"plannerTurns"`
+	ExecutorTurns            int                           `json:"executorTurns"`
+	PlannerRuns              int                           `json:"plannerRuns,omitempty"`
+	ExecutorRuns             int                           `json:"executorRuns,omitempty"`
+	PlannerCostUSD           float64                       `json:"plannerCostUsd"`
+	ExecutorCostUSD          float64                       `json:"executorCostUsd"`
+	VirtualModels            SpendByName                   `json:"virtualModels,omitempty"`
+	PhysicalModels           SpendByName                   `json:"physicalModels,omitempty"`
+	AssistantErrors          int                           `json:"assistantErrors"`
+	PlannerTools             ToolResults                   `json:"plannerTools"`
+	ExecutorTools            ToolResults                   `json:"executorTools"`
+	SwitchesAway             int                           `json:"switchesAway"`
+	SwitchDestinations       map[string]int                `json:"switchDestinations,omitempty"`
+	InFlightTurns            int                           `json:"inFlightTurns"`
+	PlanToExec               TransitionSummary             `json:"planToExec"`
+	ExecToPlan               TransitionSummary             `json:"execToPlan"`
+	RepeatPlanToExecByGap    map[string]*TransitionSummary `json:"repeatPlanToExecByGap,omitempty"`
+	ExecuteHandoffs          int                           `json:"executeHandoffs"`
+	ExecuteBriefCostUSD      float64                       `json:"executeBriefCostUsd"`
+	SkipReviewHandoffs       int                           `json:"skipReviewHandoffs"`
+	ReviewHandoffs           int                           `json:"reviewHandoffs"`
+	ReplanHandoffs           int                           `json:"replanHandoffs"`
+	RejectedHandoffs         int                           `json:"rejectedHandoffs"`
+	RejectedOutsideSelection int                           `json:"rejectedOutsideSelection"`
+	RejectedReasons          map[string]int                `json:"rejectedReasons,omitempty"`
+	DirectStops              int                           `json:"directStops"`
+	Interruptions            int                           `json:"interruptions"`
+	InferredInterruptions    int                           `json:"inferredInterruptions"`
+	ReviewTurns              int                           `json:"reviewTurns"`
+	ReviewCostUSD            float64                       `json:"reviewCostUsd"`
+	ReviewReexecutes         int                           `json:"reviewReexecutes"`
+	ReviewRepairs            int                           `json:"reviewRepairs"`
+	Reviews                  map[string]int                `json:"reviews,omitempty"`
+	Verification             map[string]int                `json:"verification,omitempty"`
+	FinalVerification        map[string]int                `json:"finalVerification,omitempty"`
+	Routing                  map[string]int                `json:"routing,omitempty"`
+	AutoReplans              int                           `json:"autoReplans"`
+	FallbackReviews          int                           `json:"fallbackReviews"`
+	ReadOnlyBlocks           int                           `json:"readOnlyBlocks"`
+	GuardBlocks              map[string]int                `json:"guardBlocks,omitempty"`
 	SideSpend
 }
 
@@ -200,7 +204,7 @@ func inc(counts *map[string]int, key string) {
 // A pre-window event can establish state but cannot add to the day's totals.
 type event struct {
 	kind, name, role, reason     string
-	selection                    string
+	selection, guardBlock        string
 	line                         int
 	at                           time.Time
 	started                      int64
@@ -454,10 +458,46 @@ type userBatch struct {
 	answered, delegated bool
 }
 
+func classifyGuardBlock(toolName, content string) string {
+	switch {
+	case strings.Contains(content, "Orchestrator blocked deployment"):
+		return "deploy_blocked"
+	case strings.Contains(content, "Planner review is read-only") || strings.Contains(content, "Planner phase is read-only"):
+		return "review_readonly"
+	case strings.Contains(content, "Blocked raw `sudo`"):
+		return "raw_sudo"
+	case strings.Contains(content, "Blocked raw `node --test`"):
+		return "raw_node_test"
+	case strings.Contains(content, "waiting for another Nix process") ||
+		strings.Contains(content, "index.lock") ||
+		strings.Contains(content, "file lock on package cache"):
+		return "lock_contention"
+	case toolName == "edit" && (strings.Contains(content, "Could not find") ||
+		strings.Contains(content, "No changes made") ||
+		strings.Contains(content, "occurrences of the text")):
+		return "edit_mismatch"
+	default:
+		return ""
+	}
+}
+
+func gapBucket(plannerCalls int) string {
+	switch {
+	case plannerCalls <= 2:
+		return "1-2"
+	case plannerCalls <= 5:
+		return "3-5"
+	default:
+		return "6+"
+	}
+}
+
 type runState struct {
 	prev, cause                                 string
 	handoffCost                                 float64
 	executing, reviewing, interrupted, inferred bool
+	seenExecutor                                bool
+	interveningPlannerCalls                     int
 	users                                       *userBatch
 	pair                                        modelPair
 }
@@ -603,9 +643,42 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 					t.add(e, first)
 					s.Transitions = append(s.Transitions, t)
 				}
+				if r.prev != e.role {
+					for _, m := range metrics {
+						if e.role == "planner" {
+							m.PlannerRuns++
+						} else {
+							m.ExecutorRuns++
+						}
+					}
+				}
+				if r.prev == "planner" && e.role == "executor" && r.seenExecutor {
+					bucket := gapBucket(r.interveningPlannerCalls)
+					for _, m := range metrics {
+						if m.RepeatPlanToExecByGap == nil {
+							m.RepeatPlanToExecByGap = make(map[string]*TransitionSummary)
+						}
+						ts := m.RepeatPlanToExecByGap[bucket]
+						if ts == nil {
+							ts = &TransitionSummary{}
+							m.RepeatPlanToExecByGap[bucket] = ts
+						}
+						ts.add(e, false)
+					}
+				}
 				for _, m := range metrics {
 					m.assistant(e, r.prev, first, inFlight, r.reviewing)
 				}
+			}
+			if e.role == "planner" {
+				if r.prev == "planner" {
+					r.interveningPlannerCalls++
+				} else {
+					r.interveningPlannerCalls = 1
+				}
+			} else if e.role == "executor" {
+				r.seenExecutor = true
+				r.interveningPlannerCalls = 0
 			}
 			r.prev, r.cause, r.handoffCost = e.role, "", 0
 			if e.role == "executor" {
@@ -647,6 +720,9 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 					}
 					if e.blocked {
 						m.ReadOnlyBlocks++
+					}
+					if e.guardBlock != "" {
+						inc(&m.GuardBlocks, e.guardBlock)
 					}
 				}
 			}

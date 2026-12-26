@@ -524,7 +524,10 @@ func runAudit(opts auditOptions) (*Report, error) {
 					// Daily cards only consume Orchestrator attribution and counts.
 					// Don't summarize arguments, collect tool bodies or probe shell rewrites.
 					if opts.Scorecard {
-						e.blocked = msg.IsError && bytes.Contains(msg.Content, []byte("Planner phase is read-only"))
+						e.blocked = msg.IsError && (bytes.Contains(msg.Content, []byte("Planner phase is read-only")) || bytes.Contains(msg.Content, []byte("Planner review is read-only")))
+						if msg.IsError {
+							e.guardBlock = classifyGuardBlock(tname, string(msg.Content))
+						}
 						break
 					}
 					ta := getTool(tname)
