@@ -727,7 +727,10 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 				(part): part is string => Boolean(part),
 			);
 			const systemPrompt = promptParts.length > 0 ? promptParts.join("\n\n") : undefined;
-			const timeoutSec = resolveDefaultTimeoutSec(model, profile?.timeoutSec, item.timeoutSec);
+			const timeoutSec = resolveDefaultTimeoutSec(model, profile?.timeoutSec, item.timeoutSec, {
+				worktree: item.worktree,
+				profileName: profile?.name,
+			});
 
 			const run: LiveSubagentRun = {
 				id: store.allocateId(),

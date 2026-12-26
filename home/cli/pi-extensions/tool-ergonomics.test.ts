@@ -383,6 +383,30 @@ test("tool_call blocks raw node --test on pi extensions without PI_EXTENSION_NOD
 	assert.equal(toolCall(withEnv), undefined);
 });
 
+test("tool_call blocks raw sudo and classifySerializedLock detects nix and git index ops", async () => {
+	const { classifySerializedLock } = await import("./tool-ergonomics.ts");
+	assert.equal(classifySerializedLock("nix build --no-link .#checks.x86_64-linux.fast"), "nix");
+	assert.equal(classifySerializedLock("nix run .#check -- fast"), "nix");
+	assert.equal(classifySerializedLock("git add foo.ts"), "git");
+	assert.equal(classifySerializedLock("git -C /tmp/repo commit -m msg"), "git");
+	assert.equal(classifySerializedLock("git status --short"), undefined);
+	assert.equal(classifySerializedLock("ls -la"), undefined);
+
+	const handlers = new Map<string, Array<(e: any) => any>>();
+	toolErgonomics({
+		on: (name: string, fn: (e: any) => any) => {
+			const list = handlers.get(name) ?? [];
+			list.push(fn);
+			handlers.set(name, list);
+		},
+	} as any);
+	const toolCall = handlers.get("tool_call")![0]!;
+	const res = await toolCall({ toolName: "bash", toolCallId: "s1", input: { command: "sudo ls /root" } });
+	assert.equal(res?.block, true);
+	assert.match(res?.reason ?? "", /elevate/);
+	assert.equal(await toolCall({ toolName: "bash", toolCallId: "s2", input: { command: "echo sudo is cool" } }), undefined);
+});
+
 test("formatEditMismatchContext anchors on most distinctive line and lists non-unique line numbers", () => {
 	const content = [
 		"{",

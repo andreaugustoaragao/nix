@@ -1102,6 +1102,9 @@ test("resolveDefaultTimeoutSec follows call > profile > slow-model 1800 > 600 pr
 
 	// Slow reasoning models -> 1800
 	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-carbon", undefined, undefined), 1800);
+	// Worker profile or worktree isolation -> 1200
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-neon", undefined, undefined, { profileName: "worker" }), 1200);
+	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-neon", undefined, undefined, { worktree: true }), 1200);
 	assert.equal(runnerMod.resolveDefaultTimeoutSec("litellm/gemini-4-carbon:high", undefined, undefined), 1800);
 	assert.equal(runnerMod.resolveDefaultTimeoutSec("openai/o1", undefined, undefined), 1800);
 	assert.equal(runnerMod.resolveDefaultTimeoutSec("openai/o3", undefined, undefined), 1800);

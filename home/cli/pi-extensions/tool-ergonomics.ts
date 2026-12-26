@@ -835,6 +835,16 @@ export function checkGitBashGuardrails(
 	return undefined;
 }
 
+export function classifySerializedLock(cmd: string): "nix" | "git" | undefined {
+	if (/(?:^|&&|\|\||;|\||\n)\s*(?:pi-rs\s+)?nix\s+(?:build|run|eval|flake|develop)\b/.test(cmd)) {
+		return "nix";
+	}
+	if (/(?:^|&&|\|\||;|\||\n)\s*(?:pi-rs\s+)?git\s+(?:-C\s+\S+\s+)?(?:add|commit|rebase|merge|checkout|switch|reset|stash|cherry-pick|apply|am|worktree|rm|mv)\b/.test(cmd)) {
+		return "git";
+	}
+	return undefined;
+}
+
 export default function toolErgonomics(pi: ExtensionAPI) {
 	const config = resolveConfig();
 
@@ -872,6 +882,36 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		}
 	});
 
+	const locks = new Map<string, Promise<void>>();
+	const heldLocks = new Map<string, { key: string; release: () => void }>();
+
+	const releaseToolLock = (toolCallId?: string) => {
+		if (!toolCallId) return;
+		const held = heldLocks.get(toolCallId);
+		if (!held) return;
+		heldLocks.delete(toolCallId);
+		held.release();
+	};
+
+	const acquireToolLock = async (toolCallId: string | undefined, key: string): Promise<void> => {
+		if (!toolCallId) return;
+		const prev = locks.get(key) ?? Promise.resolve();
+		let release!: () => void;
+		const current = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const next = prev.then(() => current);
+		locks.set(key, next);
+		await prev;
+		heldLocks.set(toolCallId, {
+			key,
+			release: () => {
+				release();
+				if (locks.get(key) === next) locks.delete(key);
+			},
+		});
+	};
+
 	pi.on("tool_call", (event, ctx) => {
 		const cwd = ctx?.cwd ?? process.cwd();
 		if (!isToolCallEventType("bash", event)) return;
@@ -879,6 +919,12 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 			event.input.timeout = config.defaultBashTimeoutS;
 		}
 		const cmd = event.input.command ?? "";
+		if (/(?:^|&&|\|\||;|\||\n)\s*(?:env\s+)?sudo\b/.test(cmd)) {
+			return {
+				block: true,
+				reason: "Blocked raw `sudo` in bash; use the `elevate` tool for privileged commands.",
+			};
+		}
 		const gitGuard = checkGitBashGuardrails(cmd, cwd);
 		if (gitGuard) return gitGuard;
 		const nixBuildInCmdPos = /(?:^|&&|\|\||;|\||\n)\s*(?:pi-rs\s+)?nix\s+build\b/.test(cmd);
@@ -904,7 +950,23 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 				reason: `Blocked raw \`node --test\` without PI_EXTENSION_NODE_MODULES; use \`nix run .#check -- pi-ext ${hint}\`.`,
 			};
 		}
+		const lockKind = classifySerializedLock(cmd);
+		if (lockKind) {
+			const lockKey = lockKind === "nix" ? "nix" : `git:${cwd}`;
+			return acquireToolLock(event.toolCallId, lockKey).then(() => undefined);
+		}
 	});
 
-	pi.on("tool_result", (event, ctx) => handleToolResult(event, config, ctx?.cwd));
+	pi.on("tool_execution_end", (event) => {
+		releaseToolLock(event?.toolCallId);
+	});
+
+	pi.on("session_shutdown", () => {
+		for (const id of [...heldLocks.keys()]) releaseToolLock(id);
+	});
+
+	pi.on("tool_result", (event, ctx) => {
+		releaseToolLock(event?.toolCallId);
+		return handleToolResult(event, config, ctx?.cwd);
+	});
 }

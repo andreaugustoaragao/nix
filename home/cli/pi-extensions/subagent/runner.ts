@@ -16,6 +16,7 @@ import {
 	DEPTH_ENV_VAR,
 	EXCLUDED_CHILD_TOOLS,
 	KILL_ESCALATION_MS,
+	WORKTREE_TIMEOUT_SEC,
 	MAX_PREVIEW_CHARS,
 	MAX_STDERR_BYTES,
 	MAX_TIMELINE_ITEMS,
@@ -196,15 +197,17 @@ export function isSlowReasoningModel(model: string | undefined): boolean {
 	);
 }
 
-/** Resolve effective timeout in seconds: call override > profile > slow reasoning model (1800s) > 600s. */
+/** Resolve effective timeout in seconds: call override > profile > slow reasoning model (1800s) > worker/worktree (1200s) > 600s. */
 export function resolveDefaultTimeoutSec(
 	model?: string,
 	profileTimeoutSec?: number,
 	callTimeoutSec?: number,
+	opts?: { worktree?: boolean; profileName?: string },
 ): number {
 	if (callTimeoutSec !== undefined) return callTimeoutSec;
 	if (profileTimeoutSec !== undefined) return profileTimeoutSec;
 	if (isSlowReasoningModel(model)) return SLOW_REASONING_TIMEOUT_SEC;
+	if (opts?.worktree || opts?.profileName === "worker") return WORKTREE_TIMEOUT_SEC;
 	return DEFAULT_TIMEOUT_SEC;
 }
 
