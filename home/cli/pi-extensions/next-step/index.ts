@@ -49,8 +49,27 @@ export const MAX_PREDICTION_CHOICES = 4;
 const MAX_PREDICTION_LENGTH = 500;
 /** Output cap matching OMP — leaves room for a short reasoning pass + choices. */
 export const COMPOSER_PREDICTION_MAX_TOKENS = 4096;
+/** Skip automatic predictions above this context depth to avoid zero-cache spikes. */
+export const DEFAULT_MAX_PREDICTION_CONTEXT_TOKENS = 100_000;
 const DEFAULT_PREDICTION_TIMEOUT_MS = 20_000;
 const MIN_PREDICTION_TIMEOUT_MS = 2_000;
+
+export function resolveMaxContextTokens(envValue?: string): number {
+	if (envValue === undefined || envValue.trim() === "") return DEFAULT_MAX_PREDICTION_CONTEXT_TOKENS;
+	const parsed = Number.parseInt(envValue.trim(), 10);
+	return Number.isFinite(parsed) ? parsed : DEFAULT_MAX_PREDICTION_CONTEXT_TOKENS;
+}
+
+export function latestContextTokens(branch: readonly { type: string; message?: { role?: string; usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number } } }[]): number {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
+		if (entry?.type !== "message" || entry.message?.role !== "assistant" || !entry.message.usage) continue;
+		const u = entry.message.usage;
+		const total = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.output ?? 0);
+		if (total > 0) return total;
+	}
+	return 0;
+}
 
 /** One pair of double quotes or backticks around a whole reply line. */
 const WRAPPING_QUOTES = /^(?:"([^"]*)"|“([^“”]*)”|`([^`]*)`)$/;
@@ -663,7 +682,7 @@ export default function (pi: ExtensionAPI) {
 		}, 0);
 	};
 
-	const runPrediction = async (ctx: ExtensionContext) => {
+	const runPrediction = async (ctx: ExtensionContext, opts?: { force?: boolean }) => {
 		cancelInFlight();
 		if (ctx.mode !== "tui") return;
 		ensureWrapped(ctx);
@@ -678,6 +697,14 @@ export default function (pi: ExtensionAPI) {
 
 		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
 		const branch = ctx.sessionManager.getBranch();
+		const maxContextTokens = resolveMaxContextTokens(process.env.PI_NEXT_STEP_MAX_CONTEXT_TOKENS);
+		if (!opts?.force && maxContextTokens > 0) {
+			const tokens = latestContextTokens(branch as Parameters<typeof latestContextTokens>[0]);
+			if (tokens > maxContextTokens) {
+				lastStatus = `skipped (context ${tokens} > ${maxContextTokens} tokens)`;
+				return;
+			}
+		}
 		const model = selectPredictionModel(available, ctx.model, modelOverride, branch);
 		if (!model || !ctx.modelRegistry?.streamSimple) {
 			lastStatus = modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
@@ -845,7 +872,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (trimmed.toLowerCase() === "refresh" || trimmed.toLowerCase() === "run") {
 				ctx.ui.notify("Refreshing next-step predictions…", "info");
-				void runPrediction(ctx);
+				void runPrediction(ctx, { force: true });
 				return;
 			}
 			if (/^model(?:\s+|$)/i.test(trimmed)) {

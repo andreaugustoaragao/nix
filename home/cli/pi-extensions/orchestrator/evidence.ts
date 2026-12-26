@@ -491,6 +491,17 @@ export class Evidence {
 			checks: this.checks.map(c => c.status), extensionBuild: this.extensionCheck ? this.extensionStatus : undefined, deployment: this.deployStatus };
 	}
 
+	matchesDeclaredBash(command: string): boolean {
+		const cmd = command.trim();
+		if (!cmd) return false;
+		const bashTargets = this.checks
+			.filter(c => c.kind === "bash" || c.kind === "runtime")
+			.map(c => argv(c.target));
+		if (bashTargets.length === 0) return false;
+		const segments = andChainSegments(cmd, this.cwd, bashTargets);
+		if (!segments) return false;
+		return segments.some(seg => bashTargets.some(target => sameCommandWords(seg, target, this.cwd)));
+	}
 	guard(name: string, args: Record<string, unknown>): string | undefined {
 		const kind = deployment(name, args);
 		if (!kind) return;

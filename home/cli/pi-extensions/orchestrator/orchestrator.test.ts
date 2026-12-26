@@ -1589,3 +1589,45 @@ test("evidence: safe &&-only chains satisfy bash checks and pi-extensions build,
 	e3.observe("bash", { command: "./isolated-test" }, true, true, false, "FRAME_OK\n");
 	assert.equal(e3.status, "passed");
 });
+
+test("Path B thinking parity, loopback GET-only curl, and matchesDeclaredBash", async () => {
+	const { target } = await import("./pair.ts");
+	// EXECUTOR_LEVEL parity: medium -> medium, high -> high, xhigh/max -> high
+	const mockCtx = {
+		modelRegistry: {
+			find: (provider: string, id: string) => ({ provider, id, api: "openai-completions" }),
+		},
+	} as unknown as Parameters<typeof target>[0];
+	assert.equal(target(mockCtx, "executor", "litellm/gemini-helium", "medium").thinkingLevel, "medium");
+	assert.equal(target(mockCtx, "executor", "litellm/gemini-helium", "high").thinkingLevel, "high");
+	assert.equal(target(mockCtx, "executor", "litellm/gemini-helium", "xhigh").thinkingLevel, "high");
+	assert.equal(target(mockCtx, "executor", "litellm/gemini-helium", "max").thinkingLevel, "high");
+
+	// Loopback GET-only curl probes are read-only
+	assert.equal(isReadOnlyBash("curl -fsS http://127.0.0.1:8080/props"), true);
+	assert.equal(isReadOnlyBash("curl -fsS http://localhost:3000/health"), true);
+	assert.equal(isReadOnlyBash("curl -fsS -X GET http://[::1]:8080/metrics"), true);
+	assert.equal(isReadOnlyBash("curl -fsS http://127.0.0.1:8080/props | jq '.model_alias'"), true);
+
+	// Mutating or non-loopback curl calls remain blocked
+	assert.equal(isReadOnlyBash("curl -fsS https://example.com/"), false);
+	assert.equal(isReadOnlyBash("curl -fsS -X POST http://127.0.0.1:8080/reset"), false);
+	assert.equal(isReadOnlyBash("curl -fsS -d '{}' http://127.0.0.1:8080/api"), false);
+	assert.equal(isReadOnlyBash("curl -fsS -o /tmp/out http://127.0.0.1:8080/props"), false);
+
+	// matchesDeclaredBash matches declared bash/runtime checks and rejects unrelated commands
+	const ev = new Evidence("/repo");
+	ev.add({
+		action: "execute",
+		summary: "verify",
+		steps: ["test"],
+		verification: [
+			"bash: go test -C pkgs/flake-bump ./...",
+			"runtime: ./target/release/tool --help => Usage:",
+		],
+	});
+	assert.equal(ev.matchesDeclaredBash("go test -C pkgs/flake-bump ./..."), true);
+	assert.equal(ev.matchesDeclaredBash("./target/release/tool --help"), true);
+	assert.equal(ev.matchesDeclaredBash("rm -rf /tmp/foo"), false);
+	assert.equal(ev.matchesDeclaredBash("./target/release/tool --help && rm -rf /tmp/foo"), false);
+});

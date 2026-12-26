@@ -511,3 +511,23 @@ test("next-step + orchestrator real AgentSession integration: agent_settled timi
 	const predEntry = branch.findLast((e) => e.type === "custom" && e.customType === "next-step:v1");
 	assert.ok(predEntry, "prediction should persist even when session-brief appends concurrently");
 });
+
+test("resolveMaxContextTokens and latestContextTokens helpers", async () => {
+	const { DEFAULT_MAX_PREDICTION_CONTEXT_TOKENS, latestContextTokens, resolveMaxContextTokens } = await import("./index.ts");
+	assert.equal(DEFAULT_MAX_PREDICTION_CONTEXT_TOKENS, 100_000);
+	assert.equal(resolveMaxContextTokens(undefined), 100_000);
+	assert.equal(resolveMaxContextTokens(""), 100_000);
+	assert.equal(resolveMaxContextTokens("0"), 0);
+	assert.equal(resolveMaxContextTokens("-1"), -1);
+	assert.equal(resolveMaxContextTokens("50000"), 50_000);
+	assert.equal(resolveMaxContextTokens("invalid"), 100_000);
+
+	assert.equal(latestContextTokens([]), 0);
+	assert.equal(
+		latestContextTokens([
+			{ type: "message", message: { role: "assistant", usage: { input: 40_000, cacheRead: 80_000, cacheWrite: 0, output: 1_000 } } },
+			{ type: "message", message: { role: "user" } },
+		]),
+		121_000,
+	);
+});

@@ -498,6 +498,15 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (!locked && phase !== "review") return;
 
 		if (readOnly(event.toolName, args, lookupAnnotations(event.toolName))) return;
+		if (
+			!locked &&
+			phase === "review" &&
+			event.toolName === "bash" &&
+			typeof args.command === "string" &&
+			(nonInvalidatingBash(args.command, ctx.cwd) || Boolean(run?.evidence?.matchesDeclaredBash(args.command)))
+		) {
+			return;
+		}
 
 		if (locked) {
 			return {

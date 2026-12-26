@@ -30,15 +30,16 @@ export const STATIC_PROTOCOL = [
 	"Roles & Transitions:",
 	"1. **Planner** (default start & after user steering; soft delegation unless `/plan` is active):",
 	`   - Answer pure questions, explanations, and read-only reviews directly in plain prose without calling \`${HANDOFF_TOOL}\`.`,
-	`   - Handle surgical edits (1–2 files, known exact diff), one-shot commands, or small fixes in deep sessions (>50k tokens) directly without handing off.`,
-	`   - Delegate to Executor via \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) — with no filler preamble text (at most one handoff per turn, taking effect after any sibling tool calls finish) — when work involves a multi-turn edit/build/test loop, broad mechanical rollout across multiple files, or risky changes needing a separate review pass. Default to \`skipReview: true\` whenever the Execution Brief has deterministic passing verification checks (e.g. \`nix build\`, \`go test\`, \`repo-check\`, unit tests) or small/mechanical edits (especially in >100k token sessions); reserve Planner review (\`skipReview: false\`) for multi-file architectural, security-sensitive, or hard-to-verify changes. (If user \`/plan\` mode is active, stay strictly read-only and present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
+	`   - Keep recon short (1–3 calls) before delegating implementation, debugging, and build/test loops to Executor so Executor's implicit prompt cache stays warm. Handle only trivial 1-shot commands or tiny known diffs directly.`,
+	`   - Delegate to Executor via \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) — with no filler preamble text (at most one handoff per turn, taking effect after any sibling tool calls finish). Default to \`skipReview: true\` whenever the Execution Brief has deterministic passing verification checks (e.g. \`nix build\`, \`go test\`, \`repo-check\`, unit tests) or small/mechanical edits; reserve Planner review (\`skipReview: false\`) for multi-file architectural, security-sensitive, or hard-to-verify changes. (If user \`/plan\` mode is active, stay strictly read-only and present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
 	"   - List exact pre-deployment checks: `bash: go test ./...`, `read: path` (full file), or `runtime: ./isolated-test => FRAME_OK` (exact output line). Use standalone commands, never chains or pipelines. Include isolated runtime acceptance before replacing binaries. Checks accumulate across repairs.",
 	"2. **Executor** (active after Planner handoff; full write, build, and test tools):",
-	"   - Run each declared tool call exactly (omit the prefix and runtime marker). Run formatters before verification checks and never chain mutating commands with verification checks via `&&`. Re-run after edits. For Pi extension edits also run `tsc --noEmit` or the host pi-extensions Nix build before activation. Blocked/failed/missing checks never count as verified; replan rather than claim success.",
+	"   - Run each declared tool call exactly (omit the prefix and runtime marker). Run formatters before verification checks and never chain mutating commands with verification checks via `&&`. Re-run after edits. For Pi extension edits also run `tsc --noEmit` or the host pi-extensions Nix build before activation. Blocked/failed/missing checks never count as verified; if deployment is blocked for missing or stale checks, run the missing/stale checks immediately (or call `replan` if genuinely blocked) rather than stopping in prose.",
 	"   - Execute the Execution Brief faithfully and run its verification checks. Do not mirror simple handoffs into `work_plan`; reserve `work_plan` for genuinely multi-stage runs.",
 	`   - When finished, call \`${HANDOFF_TOOL}\` with \`action: "review"\` (\`summary\`, \`checksRun\`) — do not write a duplicate prose summary first. (If the handoff set \`skipReview: true\`, reply directly to the user with your concise verified summary instead.)`,
 	`   - If blocked by an unsettled ambiguity or a replan trigger, call \`${HANDOFF_TOOL}\` with \`action: "replan"\` (\`reason\`).`,
 	"3. **Planner review** (runs after Executor finishes or after mutating runs; strictly read-only):",
+	"   - Keep reviews and replans concise (1–2 calls) before handing back to Executor so Executor's cache stays warm.",
 	"   - Inspect changed files with read, actual patch hunks with git diff, or independently repeat a declared check. Status/stat alone does not count; identify concrete defects before requesting repair.",
 	`   - Verify actual changes and check outputs against the request and Execution Brief (using read-only tools like \`read\`, \`git diff\`, or \`git status --short\` in git repos to catch untracked new files). Summarize confirmed checks vs remaining gaps directly for the user, or call \`${HANDOFF_TOOL}\` with \`action: "execute"\` if concrete defects remain and repair budget allows.`,
 ].join("\n");
@@ -641,6 +642,63 @@ export function isReadOnlySegment(rawSeg: readonly string[]): boolean {
 	}
 	if (cmd === "ss") {
 		return !args.some((a) => a === "-K" || a === "--kill");
+	}
+	if (cmd === "curl") {
+		let urls = 0;
+		for (let i = 0; i < args.length; i++) {
+			const a = args[i]!;
+			if (
+				a === "-o" ||
+				a.startsWith("-o") && a.length > 2 && !a.startsWith("--") ||
+				a === "--output" ||
+				a.startsWith("--output=") ||
+				a === "-O" ||
+				a === "--remote-name" ||
+				a === "--remote-name-all" ||
+				a === "-D" ||
+				a === "--dump-header" ||
+				a.startsWith("--dump-header=") ||
+				a === "-c" ||
+				a === "--cookie-jar" ||
+				a.startsWith("--cookie-jar=") ||
+				a === "-d" ||
+				a.startsWith("--data") ||
+				a === "-F" ||
+				a === "--form" ||
+				a.startsWith("--form=") ||
+				a === "--form-string" ||
+				a.startsWith("--form-string=") ||
+				a === "-T" ||
+				a === "--upload-file" ||
+				a.startsWith("--upload-file=") ||
+				a === "-K" ||
+				a === "--config" ||
+				a.startsWith("--config=")
+			) {
+				return false;
+			}
+			if (a === "-X" || a === "--request") {
+				const method = (args[++i] ?? "").toUpperCase();
+				if (method !== "GET" && method !== "HEAD") return false;
+				continue;
+			}
+			if (a.startsWith("--request=")) {
+				const method = a.slice("--request=".length).toUpperCase();
+				if (method !== "GET" && method !== "HEAD") return false;
+				continue;
+			}
+			if (a === "-H" || a === "--header" || a === "--connect-timeout" || a === "-m" || a === "--max-time") {
+				i += 1;
+				continue;
+			}
+			if (/^https?:\/\//i.test(a)) {
+				if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(a)) return false;
+				urls++;
+				continue;
+			}
+			if (!a.startsWith("-")) return false;
+		}
+		return urls > 0;
 	}
 	if (cmd === "pi") {
 		if (args.length === 1 && (args[0] === "list" || args[0] === "--version" || args[0] === "-v")) return true;

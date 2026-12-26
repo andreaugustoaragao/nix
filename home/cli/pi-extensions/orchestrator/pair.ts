@@ -14,8 +14,8 @@ const EXECUTOR_LEVEL: Record<ModelThinkingLevel, ModelThinkingLevel> = {
 	off: "off",
 	minimal: "minimal",
 	low: "low",
-	medium: "low",
-	high: "medium",
+	medium: "medium",
+	high: "high",
 	xhigh: "high",
 	max: "high",
 };
