@@ -15,6 +15,7 @@
   allowEmptyPassword ? false,
 }:
 let
+  uiFont = if appearance != null && appearance ? fonts then appearance.fonts.sans else "Inter";
   barScale = 0.825;
   portraitBarScale = barScale * 1.1;
   readoutInset = 10.0;
@@ -38,7 +39,7 @@ in
 lib.recursiveUpdate
   (lib.recursiveUpdate (builtins.fromTOML (builtins.readFile ./noctalia-personal.toml)) {
     shell = {
-      font_family = "Noto Sans";
+      font_family = uiFont;
       # The compositor's existing auth agent owns the graphical logind session.
       polkit_agent = false;
       launch_apps_as_systemd_services = !preview;
@@ -80,7 +81,7 @@ lib.recursiveUpdate
       };
     };
     bar.main = {
-      font_family = "Noto Sans";
+      font_family = uiFont;
       font_weight = 500;
       thickness = 40;
       radius = 16;

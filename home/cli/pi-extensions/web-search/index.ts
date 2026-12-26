@@ -19,6 +19,7 @@
  *   Kimi         KIMI_API_KEY
  *   Z.AI / GLM   ZAI_API_KEY
  */
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -199,32 +200,22 @@ export default function (pi: ExtensionAPI) {
       openWorldHint: true,
     },
     description:
-      "Search the web via a structured-first multi-provider fallback chain " +
-      "(SearXNG, Brave, Tavily, Kagi, Exa MCP, Jina, Synthetic, DuckDuckGo " +
-      "HTML+Lite, Perplexity, Anthropic, Kimi, Z.AI). Includes disk TTL caching, " +
-      "concurrent query deduplication, and per-provider pacing.",
+      "Search the web via structured multi-provider fallback chain (SearXNG, Exa MCP, DuckDuckGo, configured APIs) with TTL cache and dedup.",
     parameters: Type.Object({
       query: Type.String({ description: "Search query." }),
       provider: Type.Optional(
         Type.String({
-          description:
-            "Pin a specific provider (searxng, brave, tavily, kagi, exa, jina, " +
-            "synthetic, duckduckgo, perplexity, anthropic, kimi, zai). Falls back " +
-            "to the auto chain when the pinned provider is not configured. " +
-            "Omit or pass 'auto' to use the full chain.",
+          description: "Pin provider (or 'auto'). Falls back if unconfigured.",
         }),
       ),
       recency: Type.Optional(
-        Type.Union(
-          ["day", "week", "month", "year"].map((s) => Type.Literal(s)),
-          {
-            description: "Temporal filter applied by providers that support it.",
-          },
-        ),
+        StringEnum(["day", "week", "month", "year"] as const, {
+          description: "Recency filter.",
+        }),
       ),
       limit: Type.Optional(
         Type.Integer({
-          description: "Max sources to return.",
+          description: "Max sources.",
           minimum: 1,
           maximum: 50,
         }),

@@ -101,8 +101,8 @@ class HeadLayoutTests(unittest.TestCase):
 
         self.assertEqual(layout_module.desired_scale(outputs_for(2056)), 1.25)
         self.assertEqual(layout_module.desired_scale(outputs_for(2560)), 1.25)
-        self.assertEqual(layout_module.desired_scale(outputs_for(3360)), 1.5)
-        self.assertEqual(layout_module.desired_scale(outputs_for(3840)), 1.5)
+        self.assertEqual(layout_module.desired_scale(outputs_for(3360)), 1.25)
+        self.assertEqual(layout_module.desired_scale(outputs_for(3840)), 1.25)
         self.assertIsNone(layout_module.desired_scale({}))
 
     def test_hyprland_desired_scale_distinguishes_laptop_from_larger_display(self):
@@ -114,9 +114,9 @@ class HeadLayoutTests(unittest.TestCase):
         )
         self.assertEqual(
             layout_module.hyprland_desired_scale(
-                [{"name": "Virtual-1", "width": 3840, "height": 2160, "scale": 1.25, "transform": 0}]
+                [{"name": "Virtual-1", "width": 3840, "height": 2160, "scale": 1.5, "transform": 0}]
             ),
-            1.5,
+            1.25,
         )
 
     def test_hyprland_scale_preference_survives_docking(self):
@@ -138,21 +138,21 @@ class HeadLayoutTests(unittest.TestCase):
                         "current_mode": 0,
                         "modes": [{"width": 1920}],
                     },
-                    "Virtual-2": {"logical": {"width": 1440, "scale": 1.5}},
-                    "Virtual-3": {"logical": {"width": 1440, "scale": 1.5}},
+                    "Virtual-2": {"logical": {"width": 1728, "scale": 1.25}},
+                    "Virtual-3": {"logical": {"width": 1728, "scale": 1.25}},
                 }
             ),
-            1.5,
+            1.25,
         )
         self.assertEqual(
             layout_module.hyprland_desired_scale(
                 [
                     {"name": "Virtual-1", "width": 1920, "height": 1080, "scale": 1.25, "transform": 0},
-                    {"name": "Virtual-2", "width": 2160, "height": 3840, "scale": 1.5, "transform": 0},
-                    {"name": "Virtual-3", "width": 2160, "height": 3840, "scale": 1.5, "transform": 0},
+                    {"name": "Virtual-2", "width": 2160, "height": 3840, "scale": 1.25, "transform": 0},
+                    {"name": "Virtual-3", "width": 2160, "height": 3840, "scale": 1.25, "transform": 0},
                 ]
             ),
-            1.5,
+            1.25,
         )
 
     def test_apply_niri_layout_scales_single_laptop_display_without_three_heads(self):
@@ -186,7 +186,7 @@ class HeadLayoutTests(unittest.TestCase):
                 "modes": [{"width": 2160}],
             },
             "Virtual-1": {
-                "logical": {"x": 1440, "y": 0, "width": 3072, "scale": 1.25},
+                "logical": {"x": 1440, "y": 0, "width": 2560, "scale": 1.5},
                 "current_mode": 0,
                 "modes": [{"width": 3840}],
             },
@@ -211,11 +211,8 @@ class HeadLayoutTests(unittest.TestCase):
             calls,
             [
                 ["niri", "msg", "--json", "outputs"],
-                ["niri", "msg", "output", "Virtual-1", "scale", "1.5"],
+                ["niri", "msg", "output", "Virtual-1", "scale", "1.25"],
                 ["niri", "msg", "--json", "outputs"],
-                ["niri", "msg", "output", "Virtual-2", "position", "set", "0", "0"],
-                ["niri", "msg", "output", "Virtual-1", "position", "set", "1440", "0"],
-                ["niri", "msg", "output", "Virtual-3", "position", "set", "4000", "0"],
             ],
         )
 
@@ -317,7 +314,7 @@ class HeadLayoutTests(unittest.TestCase):
                 [
                     "hyprctl",
                     "eval",
-                    'hl.monitor({ output = "Virtual-1", mode = "3840x2160@60", position = "0x0", scale = 1.5 })',
+                    'hl.monitor({ output = "Virtual-1", mode = "3840x2160@60", position = "0x0", scale = 1.25 })',
                 ],
                 calls,
             )
@@ -392,8 +389,8 @@ class HeadLayoutTests(unittest.TestCase):
                 commands[0].splitlines(),
                 [
                     'hl.monitor({ output = "Virtual-3", mode = "2160x3840@60.00", position = "0x0", scale = 1.5 })',
-                    'hl.monitor({ output = "Virtual-1", mode = "3360x1890@60.00", position = "1440x0", scale = 1.5 })',
-                    'hl.monitor({ output = "Virtual-2", mode = "2160x3840@60.00", position = "3680x0", scale = 1.5 })',
+                    'hl.monitor({ output = "Virtual-1", mode = "3360x1890@60.00", position = "1440x0", scale = 1.25 })',
+                    'hl.monitor({ output = "Virtual-2", mode = "2160x3840@60.00", position = "4128x0", scale = 1.5 })',
                 ],
             )
 

@@ -44,16 +44,17 @@ let
     else
       "http://${remoteLlm}/v1";
 
-  # ===== Workstation-only: llama-cpp-rocm b13665 (R9700 gfx1201) + Muse Glimmer 1.5 =====
+  # ===== Workstation-only: llama-cpp-rocm b13710 (R9700 gfx1201) + Muse Glimmer 1.5 =====
 
   llamaCpp = pkgs.stdenv.mkDerivation {
     pname = "llama-cpp-rocm";
-    version = "b13665";
+    version = "b13710";
     src = pkgs.fetchurl {
-      url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13665";
-      name = "llama-b13665.tar.gz";
-      hash = "sha256-kCcSIlKtJ3bK4WkiMTsftTjl8a02Shc6FQjg7SChglQ=";
+      url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13710";
+      name = "llama-b13710.tar.gz";
+      hash = "sha256-4tmSFK6MWMtf9fEDJaV4fUuzFLx6Kf+g6ronivg4OI4=";
     };
+    patches = [ ../../pkgs/llama-rdna4-opt.patch ];
     nativeBuildInputs = [
       pkgs.cmake
       pkgs.ninja
@@ -78,7 +79,7 @@ let
       "-DLLAMA_BUILD_TESTS=OFF"
       "-DLLAMA_BUILD_EXAMPLES=OFF"
       "-DLLAMA_BUILD_SERVER=ON"
-      "-DLLAMA_CURL=ON"
+      "-DLLAMA_USE_PREBUILT_UI=OFF"
       "-DBUILD_SHARED_LIBS=ON"
       "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
       "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON"
@@ -450,6 +451,10 @@ in
         "99"
         "--ctx-size"
         (toString model.contextWindow)
+        "-ub"
+        "2048"
+        "-b"
+        "2048"
         "-fa"
         "on"
         "-ctk"

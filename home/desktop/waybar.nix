@@ -1,6 +1,7 @@
 {
   pkgs,
   lib,
+  appearance,
   useNoctalia ? false,
   isVm ? false,
   ...
@@ -441,7 +442,7 @@ in
         border: none;
         border-radius: 0;
         min-height: 0;
-        font-family: "Inter", "Noto Sans", "Symbols Nerd Font";
+        font-family: "${appearance.fonts.sans}", "Noto Sans", "Symbols Nerd Font";
         font-size: 13px;
       }
 

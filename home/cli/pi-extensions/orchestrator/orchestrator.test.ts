@@ -1178,6 +1178,73 @@ test("evidence: failed deployment recovers via alternate elevate without clearin
 	assert.equal(e2.status, "blocked");
 });
 
+test("evidence: replan replaces broken checks and clears blocked deployStatus while preserving passed checks, runtime/TS gates, and failed deployStatus", () => {
+	const activate = { argv: ["/run/current-system/sw/bin/nixos-rebuild", "switch", "--store-path", "/nix/store/aaa", "--no-reexec"] };
+
+	// 1. Replan replaces a broken/missing check and unblocks deployment once revised checks pass.
+	const e = new Evidence("/repo");
+	e.add({ action: "execute", summary: "v1", steps: ["test"], verification: ["bash: python3 -m unittest a/b.test.py", "bash: nix run .#check -- cross-eval"] });
+	e.observe("bash", { command: "python3 -m unittest a/b.test.py" }, false, false, false, "AttributeError");
+	e.observe("bash", { command: "nix run .#check -- cross-eval" }, true, false, false, "ok");
+	assert.match(e.guard("elevate", activate)!, /blocked deployment/);
+	assert.equal(e.status, "failed");
+
+	e.add({ action: "execute", summary: "v2", steps: ["test"], verification: ["bash: python3 a/b.test.py", "bash: nix run .#check -- cross-eval"] }, { replan: true });
+	assert.equal(e.checks.length, 2);
+	assert.equal(e.checks[0]!.status, "missing");
+	assert.equal(e.checks[1]!.status, "passed");
+	assert.equal(e.status, "missing");
+	e.observe("bash", { command: "python3 a/b.test.py" }, true, false, false, "OK");
+	assert.equal(e.status, "passed");
+	assert.equal(e.guard("elevate", activate), undefined);
+
+	// 2. Replan preserves runtimeRequired, extensionCheck, and failed deployStatus.
+	const e2 = new Evidence("/repo");
+	e2.observe("edit", { path: "home/cli/pi-extensions/orchestrator/evidence.ts" }, true, true, false, "");
+	e2.add({ action: "execute", summary: "v1", steps: ["test"], verification: ["bash: go test ./...", "runtime: ./probe => OK"] });
+	e2.observe("bash", { command: "go test ./..." }, true, false, false, "ok");
+	e2.observe("bash", { command: "./probe" }, true, false, false, "OK");
+	e2.observe("bash", { command: "nix build --builders '' --no-link .#checks.x86_64-linux.pi-extensions" }, true, false, false, "");
+	e2.observe("elevate", activate, false, true, false, "switch failed");
+	assert.equal(e2.status, "failed");
+
+	e2.add({ action: "execute", summary: "v2", steps: ["test"], verification: ["bash: go test ./..."] }, { replan: true });
+	assert.equal(e2.status, "failed");
+	assert.match(e2.gaps, /deployment failed/);
+	assert.match(e2.gaps, /runtime acceptance command required/);
+
+	// 3. Review/repair (without replan: true) still accumulates checks.
+	const e3 = new Evidence("/repo");
+	e3.add({ action: "execute", summary: "v1", steps: ["test"], verification: ["bash: go test ./..."] });
+	e3.add({ action: "execute", summary: "repair", steps: ["test"], verification: ["bash: vet ./..."] });
+	assert.equal(e3.checks.length, 2);
+});
+
+test("orchestrator replan flow replaces unpassed checks from superseded brief", async (t) => {
+	const f = await fixture(t);
+	await f.prompt(
+		"Apply",
+		handoffExecute("v1", ["run check"], ["bash: python3 -m unittest a/b.test.py"]),
+		writeNote("ok"),
+		handoffReplan("unittest rejects dotted filename"),
+		tool(HANDOFF_TOOL, {
+			action: "execute",
+			summary: "v2",
+			steps: ["run corrected check"],
+			verification: ["read: note.txt"],
+			skipReview: true,
+		}),
+		tool("read", { path: "note.txt" }),
+		reply("Done"),
+		tool("read", { path: "note.txt" }),
+		reply("Done"),
+	);
+	const verifs = f.audits().filter((a) => a.kind === "verification");
+	const last = verifs.at(-1);
+	assert.equal(last?.status, "passed", JSON.stringify(f.audits()));
+	assert.deepEqual(last?.checks, ["passed"]);
+});
+
 test("direct Planner deployment failure preserves explanation and skips unreachable read-only review loop", async (t) => {
 	const f = await fixture(t);
 	await f.prompt(

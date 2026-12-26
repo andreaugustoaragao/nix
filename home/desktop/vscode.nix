@@ -192,7 +192,7 @@ in
         "editor.cursorSurroundingLines" = 8;
         "editor.scrollBeyondLastLine" = false;
         "editor.wordWrap" = "on";
-        "editor.fontFamily" = "CaskaydiaMono Nerd Font, 'JetBrains Mono', monospace";
+        "editor.fontFamily" = "'${appearance.fonts.mono}', monospace";
         "editor.fontSize" = 14;
         "editor.fontLigatures" = true;
         "editor.renderWhitespace" = "boundary";
@@ -341,7 +341,7 @@ in
             "path" = "${pkgs.fish}/bin/fish";
           };
         };
-        "terminal.integrated.fontFamily" = "CaskaydiaMono Nerd Font, 'JetBrains Mono'";
+        "terminal.integrated.fontFamily" = appearance.fonts.mono;
         "terminal.integrated.scrollback" = 10000;
 
         # Error Lens

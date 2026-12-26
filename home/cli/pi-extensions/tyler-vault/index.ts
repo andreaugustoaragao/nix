@@ -7,6 +7,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -731,7 +732,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
-		description: "Read non-secret Tyler Agent Vault state (status, items, agents, requests, activity, accounts, invitations, generation) for automation-work or automation-personal.",
+		description: "Read non-secret Tyler Agent Vault state.",
 		annotations: {
 			readOnlyHint: true,
 			destructiveHint: false,
@@ -739,24 +740,26 @@ export default function (pi: ExtensionAPI) {
 			openWorldHint: false,
 		},
 		parameters: Type.Object({
-			profile: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("personal"), Type.Literal("automation-work"), Type.Literal("automation-personal")])),
+			profile: Type.Optional(
+				StringEnum(["work", "personal", "automation-work", "automation-personal"] as const),
+			),
 			kind: Type.Optional(
-				Type.Union([
-					Type.Literal("status"),
-					Type.Literal("items"),
-					Type.Literal("agents"),
-					Type.Literal("requests"),
-					Type.Literal("activity"),
-					Type.Literal("accounts"),
-					Type.Literal("invitations"),
-					Type.Literal("generation"),
-				]),
+				StringEnum([
+					"status",
+					"items",
+					"agents",
+					"requests",
+					"activity",
+					"accounts",
+					"invitations",
+					"generation",
+				] as const),
 			),
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const outcome = await runVaultAction(ctx, {
 				action: (params.kind ?? "status") as VaultAction,
-				profile: params.profile,
+				profile: params.profile as string | undefined,
 				signal,
 				allowInteractiveReauth: false,
 			});
@@ -781,17 +784,23 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh') and save_oauth collect input privately. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
+		description:
+			"Interactive Tyler Agent Vault actions (never pass secrets or decisions). " +
+			"prepare_login: {origin, step} on explicit profile; on handoff_required use desktop_task handoff. " +
+			"submit_challenge: {tab_id, origin, prompt?} blind-fills OTP in masked overlay. " +
+			"import/save_item support defaults.kind:'ssh'; update_login takes no defaults; decide_request: {request_id} then poll.",
 		parameters: Type.Object({
-			action: Type.Union(VAULT_ACTIONS.map((a) => Type.Literal(a))),
-			profile: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("personal"), Type.Literal("automation-work"), Type.Literal("automation-personal")])),
+			action: StringEnum(VAULT_ACTIONS),
+			profile: Type.Optional(
+				StringEnum(["work", "personal", "automation-work", "automation-personal"] as const),
+			),
 			reason: Type.Optional(Type.String({ maxLength: 240 })),
 			defaults: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const outcome = await runVaultAction(ctx, {
 				action: params.action as VaultAction,
-				profile: params.profile,
+				profile: params.profile as string | undefined,
 				reason: params.reason,
 				defaults: params.defaults as Record<string, unknown> | undefined,
 				signal,

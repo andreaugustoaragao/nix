@@ -42,7 +42,7 @@ in
       # Catppuccin-themed lock screen with screenshot background
       screenshots
       clock
-      font=CaskaydiaCove Nerd Font
+      font=${appearance.fonts.mono}
       font-size=14
 
       # Visual effects (screenshot + blur for modern look)

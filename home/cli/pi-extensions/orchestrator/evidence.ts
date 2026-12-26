@@ -430,10 +430,23 @@ export class Evidence {
 
 	constructor(cwd: string) { this.cwd = cwd; }
 
-	add(brief: Brief) {
-		for (const label of brief.verification) {
-			const check = requirement(label, this.cwd);
-			if (!this.checks.some(c => c.kind === check.kind && c.target === check.target && c.expected === check.expected)) this.checks.push(check);
+	add(brief: Brief, options?: { replan?: boolean }) {
+		if (options?.replan) {
+			const next: Check[] = [];
+			for (const label of brief.verification) {
+				const check = requirement(label, this.cwd);
+				const match = (c: Check) => c.kind === check.kind && c.target === check.target && c.expected === check.expected;
+				if (next.some(match)) continue;
+				const existing = this.checks.find(match);
+				next.push(existing ?? check);
+			}
+			this.checks = next;
+			if (this.deployStatus === "blocked") this.deployStatus = undefined;
+		} else {
+			for (const label of brief.verification) {
+				const check = requirement(label, this.cwd);
+				if (!this.checks.some(c => c.kind === check.kind && c.target === check.target && c.expected === check.expected)) this.checks.push(check);
+			}
 		}
 		this.runtimeRequired ||= this.checks.some(c => c.kind === "runtime");
 	}

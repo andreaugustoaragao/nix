@@ -639,9 +639,10 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (run.pendingTransition) {
 			const { brief, phase } = run.pendingTransition;
 			if (brief) {
+				const fromPlan = run.phase === "plan";
 				if (run.phase === "review") run.repairPending = false;
 				run.evidence ??= new Evidence(ctx.cwd);
-				run.evidence.add(brief);
+				run.evidence.add(brief, { replan: fromPlan && run.evidence.checks.length > 0 });
 				run.evidence.reviewed = false;
 				run.entryPending = true;
 				run.needsReview = !run.pendingTransition.skipReview;

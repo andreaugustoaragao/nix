@@ -772,7 +772,7 @@ Delegate via pi -p "review".
 func TestCheckTylerBrowserAgentParity(t *testing.T) {
 	okRoot := t.TempDir()
 	writeFixture(t, okRoot, "home/cli/tyler-browser.nix", `cp ${pkgs.writeText "r" (import ./browser-instructions.nix)} "$out/rules/AGENTS.md"`)
-	writeFixture(t, okRoot, "home/cli/browser-instructions.nix", `vault_prompt_action prepare_login tty_required --url-from-output`)
+	writeFixture(t, okRoot, "home/cli/browser-instructions.nix", `tyler-browser request_vault_login submit_challenge desktop_task`)
 	writeFixture(t, okRoot, "home/cli/tyler-browser/SKILL.md", `tyler_vault_action vault_prompt_action prepare_login tty_required tyler-oauth-login --url-from-output`)
 	if errs := checkTylerBrowserAgentParity(okRoot); len(errs) != 0 {
 		t.Fatalf("expected no parity errors, got: %v", errs)
@@ -780,12 +780,12 @@ func TestCheckTylerBrowserAgentParity(t *testing.T) {
 
 	badRoot := t.TempDir()
 	writeFixture(t, badRoot, "home/cli/tyler-browser.nix", `mkdir -p "$out"`)
-	writeFixture(t, badRoot, "home/cli/browser-instructions.nix", `vault_prompt_action`)
+	writeFixture(t, badRoot, "home/cli/browser-instructions.nix", `tyler-browser`)
 	writeFixture(t, badRoot, "home/cli/tyler-browser/SKILL.md", `tyler_vault_action`)
 	errs := strings.Join(checkTylerBrowserAgentParity(badRoot), "\n")
 	for _, want := range []string{
 		"home/cli/tyler-browser.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `rules/AGENTS.md`.",
-		"home/cli/browser-instructions.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `prepare_login`.",
+		"home/cli/browser-instructions.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `request_vault_login`.",
 		"home/cli/tyler-browser/SKILL.md: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `--url-from-output`.",
 	} {
 		if !strings.Contains(errs, want) {

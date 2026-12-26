@@ -76,9 +76,9 @@ in
     enable = true;
     settings = {
       main = {
-        font = "CaskaydiaMono Nerd Font:size=11";
-        font-bold = "CaskaydiaMono Nerd Font:style=Bold:size=11";
-        font-italic = "CaskaydiaMono Nerd Font:style=Italic:size=11";
+        font = "${appearance.fonts.mono}:size=11";
+        font-bold = "${appearance.fonts.mono}:style=Bold:size=11";
+        font-italic = "${appearance.fonts.mono}:slant=italic:size=11";
         dpi-aware = "no";
         pad = "5x5";
         shell = "fish";

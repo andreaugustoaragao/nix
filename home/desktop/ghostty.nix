@@ -51,7 +51,7 @@ in
   # Ghostty reads $XDG_CONFIG_HOME/ghostty/config on both Linux and
   # macOS, so a single declarative config covers both platforms.
   xdg.configFile."ghostty/config".text = ''
-    font-family = CaskaydiaMono Nerd Font
+    font-family = ${appearance.fonts.mono}
     font-size = 11
 
     ${lib.optionalString isLinux ''

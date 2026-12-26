@@ -17,15 +17,15 @@
 
       font = {
         normal = {
-          family = "CaskaydiaMono Nerd Font";
+          family = appearance.fonts.mono;
           style = "Regular";
         };
         bold = {
-          family = "CaskaydiaMono Nerd Font";
+          family = appearance.fonts.mono;
           style = "Bold";
         };
         italic = {
-          family = "CaskaydiaMono Nerd Font";
+          family = appearance.fonts.mono;
           style = "Italic";
         };
         size = 11;

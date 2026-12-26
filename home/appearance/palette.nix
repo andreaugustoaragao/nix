@@ -183,6 +183,14 @@ let
       lib.mapAttrs (_: mapColors) value
     else
       value;
+  fonts = {
+    sans = "Inter";
+    serif = "Noto Serif";
+    mono = "FiraCode Nerd Font";
+    # Strictly single-cell monospace face for fixed-cell consoles (kmscon).
+    monoStrict = "FiraCode Nerd Font Mono";
+    emoji = "Noto Color Emoji";
+  };
 in
 assert builtins.elem colorScheme [
   "catppuccin"
@@ -190,6 +198,11 @@ assert builtins.elem colorScheme [
 ];
 {
   name = colorScheme;
-  inherit isGruvbox render mapColors;
+  inherit
+    isGruvbox
+    render
+    mapColors
+    fonts
+    ;
   inherit (selected) dark light;
 }

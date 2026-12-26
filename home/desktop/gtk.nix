@@ -28,7 +28,7 @@ in
     enable = true;
     # Explicit UI font across all Linux desktop hosts (matches fontconfig/Qt).
     font = {
-      name = "Inter";
+      name = appearance.fonts.sans;
       size = 10;
       package = pkgs.inter;
     };

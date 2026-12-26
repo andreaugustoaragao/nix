@@ -167,7 +167,7 @@ in
 
       -- GUI font configuration for Neovide
       if vim.g.neovide then
-        vim.opt.guifont = "CaskaydiaMono Nerd Font:h12"
+        vim.opt.guifont = "${appearance.fonts.mono}:h12"
         -- Neovide-specific settings
         vim.g.neovide_scale_factor = 1.0
         vim.g.neovide_opacity = 0.0  -- For unified transparency

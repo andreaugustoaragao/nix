@@ -32,7 +32,7 @@
       "*.color7" = "#bac2de";
       "*.color15" = "#a6adc8";
 
-      "XTerm*font" = "xft:CaskaydiaMono Nerd Font:size=10";
+      "XTerm*font" = "xft:${appearance.fonts.mono}:size=10";
       "XTerm*saveLines" = "100000";
       "XTerm*scrollBar" = "false";
       "XTerm*termName" = "xterm-256color";

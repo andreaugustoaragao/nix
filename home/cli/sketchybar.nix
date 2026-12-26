@@ -39,7 +39,7 @@ let
   colorPeach = argb "ff" c.peach;
   colorRed = argb "ff" c.red;
 
-  fontFamily = "CaskaydiaMono Nerd Font";
+  fontFamily = appearance.fonts.mono;
   sketchybar = "${pkgs.sketchybar}/bin/sketchybar";
   awk = "${pkgs.gawk}/bin/awk";
   aerospace = "/opt/homebrew/bin/aerospace";

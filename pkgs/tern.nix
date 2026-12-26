@@ -17,6 +17,10 @@
   fontconfig,
   freetype,
   webkitgtk_4_1,
+  pipewire,
+  libpulseaudio,
+  alsa-lib,
+  linux-pam,
 }:
 
 let
@@ -55,6 +59,10 @@ let
     fontconfig
     freetype
     webkitgtk_4_1
+    pipewire
+    libpulseaudio
+    alsa-lib
+    linux-pam
   ];
 in
 stdenv.mkDerivation {

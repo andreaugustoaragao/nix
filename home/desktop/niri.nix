@@ -55,8 +55,8 @@ let
   inherit (config.my.displays) dp2Dimensions;
   useStaticVirtualPositions = hostName != "prl-dev-vm";
   # prl-dev-vm renders at twice the Mac's logical resolution (Retina).
-  # Use 150% scaling on the work VM with Retina enabled.
-  virtualOutputScale = if hostName == "prl-dev-vm" then "1.5" else "2.0";
+  # Match workstation's 1.25x scaling across all outputs.
+  virtualOutputScale = if hostName == "prl-dev-vm" then "1.25" else "2.0";
   startGraphicalSession = pkgs.writeShellScript "start-niri-graphical-session" ''
     set -euo pipefail
     systemctl="${pkgs.systemd}/bin/systemctl"
@@ -288,29 +288,29 @@ in
 
     ${lib.optionalString isWorkstation ''
       // ${displays.dp1}: Guangxi 32M2V, 32" 4K, landscape, right of ${displays.dp2}.
-      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2}.
+      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2} (x=1728).
       output "${displays.dp1}" {
           focus-at-startup
           mode "3840x2160@144.000"
           scale 1.25
-          position x=1440 y=0
+          position x=1728 y=0
       }
 
       // ${displays.dp2}: Dell S2725QC, 27" 4K, mounted in portrait to the left of ${displays.dp1}.
-      // Logical size after scale=1.5 + 90° rotation = 1440 wide x 2560 tall.
+      // Logical size after scale=1.25 + 90° rotation = 1728 wide x 3072 tall.
       output "${displays.dp2}" {
           mode "3840x2160@120.000"
-          scale 1.5
+          scale 1.25
           transform "270"
           position x=0 y=0
       }
 
-      // ${displays.dp3}: Dell S2725QS, 27" 4K, portrait, right of ${displays.dp1} (x=1440+3072=4512).
+      // ${displays.dp3}: Dell S2725QS, 27" 4K, portrait, right of ${displays.dp1} (x=1728+3072=4800).
       output "${displays.dp3}" {
           mode "3840x2160@120.000"
-          scale 1.5
+          scale 1.25
           transform "270"
-          position x=4512 y=0
+          position x=4800 y=0
       }
     ''}
 
@@ -354,6 +354,9 @@ in
         QT_QPA_PLATFORM "wayland"
         QT_QPA_PLATFORMTHEME "${if appearance.isGruvbox then "qt5ct" else "qt6ct"}"
         QT_WAYLAND_DISABLE_WINDOWDECORATION "1"
+        QT_SCALE_FACTOR_ROUNDING_POLICY "PassThrough"
+        QML_DISABLE_DISTANCEFIELD "1"
+        FREETYPE_PROPERTIES "cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0 autofitter:no-stem-darkening=0 cff:darkening-parameters=500,325,1000,250,1667,200,2333,0 autofitter:darkening-parameters=500,325,1000,250,1667,200,2333,0"
         GDK_BACKEND "wayland,x11"
         NIXOS_OZONE_WL "1"
         MOZ_ENABLE_WAYLAND "1"

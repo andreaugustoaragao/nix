@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  appearance,
   ...
 }:
 let
@@ -23,8 +24,12 @@ let
   # view state separately in `state.json`.
   ternSettings = {
     font_size = 22;
-    font_family = "FiraCode Nerd Font Mono";
+    font_family = appearance.fonts.mono;
+    code_font = appearance.fonts.mono;
+    ui_font = appearance.fonts.sans;
     opacity = 90;
+    start_folder = "~/projects";
+    new_tabs = "Home";
   };
   ternSettingsFile = jsonFormat.generate "tern-settings.json" ternSettings;
   outlinePlugin = {

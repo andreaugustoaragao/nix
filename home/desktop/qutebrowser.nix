@@ -268,14 +268,14 @@
 
       # Fonts (matching system theme with Catppuccin palette)
       fonts = {
-        default_family = "CaskaydiaCove Nerd Font";
+        default_family = appearance.fonts.mono;
         default_size = "11pt";
         web = {
           family = {
-            standard = "Inter";
-            serif = "Noto Serif";
-            sans_serif = "Inter";
-            fixed = "CaskaydiaCove Nerd Font";
+            standard = appearance.fonts.sans;
+            serif = appearance.fonts.serif;
+            sans_serif = appearance.fonts.sans;
+            fixed = appearance.fonts.mono;
           };
           size = {
             default = 16;

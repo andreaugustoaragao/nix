@@ -76,13 +76,16 @@ let
       standard_dialogs = "default";
     };
     Fonts = {
-      general = ''"Inter,10,-1,5,50,0,0,0,0,0"'';
-      fixed = ''"CaskaydiaMono Nerd Font,11,-1,5,50,0,0,0,0,0"'';
+      general = ''"${appearance.fonts.sans},10,-1,5,50,0,0,0,0,0"'';
+      fixed = ''"${appearance.fonts.mono},11,-1,5,50,0,0,0,0,0"'';
     };
   };
   baseManifest = pkgs.writeText "gruvbox-app-settings.json" (
     builtins.toJSON {
       "@CONFIG@/Cursor/User/settings.json" = json {
+        "editor.fontFamily" = "'${appearance.fonts.mono}', monospace";
+        "editor.fontLigatures" = true;
+        "terminal.integrated.fontFamily" = appearance.fonts.mono;
         "window.autoDetectColorScheme" = true;
         "workbench.colorTheme" = "Gruvbox Dark Medium";
         "workbench.preferredDarkColorTheme" = "Gruvbox Dark Medium";
@@ -95,10 +98,10 @@ let
         (json {
           zoom = 1.1;
           sounds.enabled = true;
-          font = "FiraCode Nerd Font";
+          font = appearance.fonts.mono;
           font_size = 14.5;
           font_ligatures = true;
-          ui_font = "Geist";
+          ui_font = appearance.fonts.sans;
           minimum_contrast = 1.6;
           pane_scrollbars = true;
           theme = {

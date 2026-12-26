@@ -1220,10 +1220,10 @@ func checkTylerBrowserAgentParity(root string) []string {
 		"import ./browser-instructions.nix",
 	})
 	checkTokens("home/cli/browser-instructions.nix", []string{
-		"vault_prompt_action",
-		"prepare_login",
-		"tty_required",
-		"--url-from-output",
+		"tyler-browser",
+		"request_vault_login",
+		"submit_challenge",
+		"desktop_task",
 	})
 	checkTokens("home/cli/tyler-browser/SKILL.md", []string{
 		"tyler_vault_action",
@@ -1237,21 +1237,30 @@ func checkTylerBrowserAgentParity(root string) []string {
 }
 
 func checkRuleTableConsistency(root string) []string {
-	agentsPath := filepath.Join(root, "AGENTS.md")
-	agentsData, err := os.ReadFile(agentsPath)
+	relPath := filepath.ToSlash(filepath.Join("docs", "agents", "rule-enforcement.md"))
+	tablePath := filepath.Join(root, "docs", "agents", "rule-enforcement.md")
+	tableData, err := os.ReadFile(tablePath)
 	if err != nil {
-		return nil
-	}
-	lines := strings.Split(string(agentsData), "\n")
-	startIdx := -1
-	for i, line := range lines {
-		if strings.TrimSpace(line) == "## Rule enforcement table" {
-			startIdx = i + 1
-			break
+		relPath = "AGENTS.md"
+		tablePath = filepath.Join(root, "AGENTS.md")
+		tableData, err = os.ReadFile(tablePath)
+		if err != nil {
+			return nil
 		}
 	}
-	if startIdx < 0 {
-		return nil
+	lines := strings.Split(string(tableData), "\n")
+	startIdx := 0
+	if relPath == "AGENTS.md" {
+		startIdx = -1
+		for i, line := range lines {
+			if strings.TrimSpace(line) == "## Rule enforcement table" {
+				startIdx = i + 1
+				break
+			}
+		}
+		if startIdx < 0 {
+			return nil
+		}
 	}
 	endIdx := len(lines)
 	for i := startIdx; i < len(lines); i++ {
@@ -1321,8 +1330,8 @@ func checkRuleTableConsistency(root string) []string {
 				ruleID := m[1]
 				if !knownRules[ruleID] {
 					errs = append(errs, fmt.Sprintf(
-						"AGENTS.md:%d: [rule-table-consistency] Rule enforcement table cites unknown nix-hygiene rule `[%s]`; fix the rule ID or implement it in `pkgs/nix-hygiene`.",
-						lineno, ruleID,
+						"%s:%d: [rule-table-consistency] Rule enforcement table cites unknown nix-hygiene rule `[%s]`; fix the rule ID or implement it in `pkgs/nix-hygiene`.",
+						relPath, lineno, ruleID,
 					))
 				}
 			}
@@ -1332,8 +1341,8 @@ func checkRuleTableConsistency(root string) []string {
 				chkName := m[1]
 				if !knownChecks[chkName] {
 					errs = append(errs, fmt.Sprintf(
-						"AGENTS.md:%d: [rule-table-consistency] Rule enforcement table cites unknown flake check `checks.<system>.%s`; fix the name or define it in `flake.nix`.",
-						lineno, chkName,
+						"%s:%d: [rule-table-consistency] Rule enforcement table cites unknown flake check `checks.<system>.%s`; fix the name or define it in `flake.nix`.",
+						relPath, lineno, chkName,
 					))
 				}
 			}

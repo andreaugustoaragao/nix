@@ -784,7 +784,7 @@ in {
             self.assertEqual(output["notification"], "top_center")
 
     @unittest.skipIf(os.environ.get("NOCTALIA_TOOLBAR_LUAU_ONLY") == "1", "Luau-only sandbox check")
-    def test_bar_font_is_noto_sans_medium(self):
+    def test_bar_font_is_inter_medium(self):
         settings = pathlib.Path(__file__).with_name("noctalia-settings.nix")
         lock = json.loads(settings.parents[2].joinpath("flake.lock").read_text())
         locked = lock["nodes"][lock["nodes"]["root"]["inputs"]["nixpkgs"]]["locked"]
@@ -922,10 +922,10 @@ in {
                 )
             },
             {
-                "fontFamily": "Noto Sans",
+                "fontFamily": "Inter",
                 "fontWeight": 500,
                 "fontScale": 1,
-                "shellFont": "Noto Sans",
+                "shellFont": "Inter",
                 "thickness": 40,
                 "radius": 16,
                 "scale": 0.825,

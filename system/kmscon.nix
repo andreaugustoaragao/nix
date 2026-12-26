@@ -1,13 +1,13 @@
-{ pkgs, ... }:
+{ pkgs, appearance, ... }:
 
 {
-  fonts.packages = [ pkgs.nerd-fonts.caskaydia-mono ];
+  fonts.packages = [ pkgs.nerd-fonts.fira-code ];
 
   services.kmscon = {
     enable = true;
     extraOptions = "";
     config = {
-      font-name = "CaskaydiaMono Nerd Font Mono";
+      font-name = appearance.fonts.monoStrict;
       font-size = 12;
       font-dpi = 144;
       hwaccel = false; # Disable hardware rendering to avoid DRM conflicts with X server

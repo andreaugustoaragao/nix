@@ -72,7 +72,7 @@ in
     enable = true;
     package = if isLinux then pkgs.kitty else null;
     font = {
-      name = "CaskaydiaMono Nerd Font";
+      name = appearance.fonts.mono;
       size = 11;
     };
     settings = {

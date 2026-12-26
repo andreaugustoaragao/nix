@@ -269,31 +269,24 @@ export default function (pi: ExtensionAPI) {
       openWorldHint: true,
     },
     description:
-      "Fetch a URL and return its contents as clean Markdown. Dispatches " +
-      "to 78 site-specific handlers (arxiv, github, npm, pypi, crates.io, " +
-      "docs.rs, mdn, stackoverflow, hackernews, wikipedia, youtube, …) for " +
-      "API-backed renderings; falls back to pi-rs html2md (Rust " +
-      "html-to-markdown-rs) for generic HTML. JSON pretty-printed. Plain " +
-      "text passed through. Forked from oh-my-pi.",
+      "Fetch a URL as clean Markdown (78 site handlers + pi-rs html2md; JSON pretty-printed, plain text passed through).",
     parameters: Type.Object({
-      url: Type.String({ description: "Absolute URL (http or https). Bare `www.foo` also accepted." }),
+      url: Type.String({ description: "Absolute http(s) URL (or bare www.foo)." }),
       raw: Type.Optional(
         Type.Boolean({
-          description:
-            "Skip site handlers and HTML→Markdown conversion; return the " +
-            "raw response body. Default false.",
+          description: "Return raw body (default false).",
         }),
       ),
       timeout_sec: Type.Optional(
         Type.Integer({
-          description: "Fetch timeout in seconds (default 20, max 60).",
+          description: "Timeout in seconds (default 20).",
           minimum: 1,
           maximum: 60,
         }),
       ),
       max_chars: Type.Optional(
         Type.Integer({
-          description: `Maximum characters to return (default ${DEFAULT_MAX_CHARS}, hard cap ${HARD_MAX_CHARS}).`,
+          description: `Max chars (default ${DEFAULT_MAX_CHARS}, max ${HARD_MAX_CHARS}).`,
           minimum: 100,
           maximum: HARD_MAX_CHARS,
         }),

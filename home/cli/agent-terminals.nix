@@ -9,8 +9,36 @@
 
 let
   instructions = builtins.readFile ./agent-host-instructions.md;
+  alwaysLoadedInstructions = ''
+    # Terminal host
+
+    Run `agent-host-context` before identifying or controlling the terminal host (`HC_TERMINAL_ID` detects herdr-core). Read the `terminal-host` / `herdr-core` skills before controlling spaces, tabs, or panes (naming rules and `hc-close-session` live there). Make persistent changes in Nix source.
+
+    Run Wayland compositor/session UX development in a separate Wayland session; leave the user's active session running.
+  '';
   herdrCore = pkgs.callPackage ../../pkgs/herdr-core.nix { };
   hcBin = "${herdrCore}/bin/hc";
+  hcFocus = pkgs.writeShellApplication {
+    name = "hc-focus";
+    runtimeInputs = [ pkgs.jq ];
+    text = ''
+      if [[ $# -ne 1 || -z "$1" ]]; then
+        echo "Usage: hc-focus <terminal-id>" >&2
+        exit 2
+      fi
+      term_id="$1"
+      space_info="$(herdr-app ls 2>/dev/null | jq -r --arg t "$term_id" '
+        first(.spaces[] | select(any(.tabs[]?.terminals[]?; .terminal == $t)) | "\(.id)\t\(.active)") // empty
+      ')" || true
+      if [[ -n "$space_info" ]]; then
+        IFS=$'\t' read -r space_id is_active <<< "$space_info"
+        if [[ -n "$space_id" && "$is_active" != "true" ]]; then
+          herdr-app "do" space.select --id "$space_id" >/dev/null
+        fi
+      fi
+      exec herdr-app "do" pane.focus --terminal "$term_id"
+    '';
+  };
   context = pkgs.callPackage ../../pkgs/agent-host-context.nix { };
   skillRoots = [
     ".agents/skills"
@@ -49,6 +77,7 @@ let
       Follow the task's delegation scope when using the manual's agent examples.
       To close finished sibling sessions cleanly (Desktop tab + lingering `keep:true` core terminals, refusing own `HC_TERMINAL_ID`), use `hc-close-session <term-id...>` or `hc-close-session --tab <tab-id>`.
       Only clean up terminals you created for this task.
+      When focusing a pane for interactive user action (credentials, confirmation, manual check), use `hc-focus <term-id>` so a non-active Herdr space is selected before focusing the pane.
 
       ## Naming & layout rules
 
@@ -75,6 +104,7 @@ in
   home.packages = [
     context
     herdrCore
+    hcFocus
     (pkgs.callPackage ../../pkgs/hc-close-session.nix { })
   ];
   home.file = lib.mkMerge [
@@ -88,10 +118,10 @@ in
       ) skillRoots
     ))
     {
-      ".codex/AGENTS.md".text = lib.mkAfter instructions;
-      ".pi/agent/AGENTS.md".text = lib.mkAfter instructions;
+      ".codex/AGENTS.md".text = lib.mkAfter alwaysLoadedInstructions;
+      ".pi/agent/AGENTS.md".text = lib.mkAfter alwaysLoadedInstructions;
       # OMP task subagents read RULES.md (not AGENTS.md), so append Wayland/terminal rules there.
-      ".omp/agent/RULES.md".text = lib.mkAfter instructions;
+      ".omp/agent/RULES.md".text = lib.mkAfter alwaysLoadedInstructions;
     }
   ];
 

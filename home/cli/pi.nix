@@ -880,22 +880,7 @@ let
 
       # Pi subagents
 
-      Use the built-in `subagent` tool instead of shelling out to `pi -p` via
-      `bash`. It streams live progress in the dock above the editor (press
-      `Alt+A` or run `/subagents` to inspect full tool timelines and cancel
-      individual runs) and supports single, parallel (`tasks`, up to 8 tasks /
-      4 concurrent), sequential (`chain` with `{previous}`), and async
-      (`background: true`, managed via `action: "status" | "wait" | "cancel"`)
-      modes:
-      - Named Agent Profiles: `scout` (read-only codebase recon), `reviewer`
-        (read-only diff/architecture review), `researcher` (web/docs/NixOS),
-        `worker` (full coding tools), or omit `agent` for an ad-hoc run.
-      - Standard models default to a 600s per-run timeout; slow reasoning
-        models such as `litellm/gemini-4-carbon` default to 1800s
-        (`SLOW_REASONING_TIMEOUT_SEC`, overridable via `timeoutSec`). For code
-        and plan reviews, keep `thinking: "high"` with `timeoutSec: 1800` and
-        split multi-file reviews into parallel subsystem-scoped `tasks` rather
-        than downgrading to `thinking: "low"`.
+      Use `subagent` (not `pi -p` via `bash`; `Alt+A` or `/subagents` inspects runs). For code and plan reviews, keep `thinking: "high"` with `timeoutSec: 1800` and split multi-file reviews into parallel subsystem-scoped `tasks`.
 
       ${sharedRules.codegraph}
     ''

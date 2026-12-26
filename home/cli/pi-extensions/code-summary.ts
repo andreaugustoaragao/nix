@@ -61,14 +61,10 @@ export default function (pi: ExtensionAPI) {
     name: "code_summary",
     label: "Code Summary",
     description:
-      "Tree-sitter structural summary of a source file. Returns the file's " +
-      "outline (imports, signatures, top-level statements, type decls) with " +
-      "function bodies and large literals elided as `...` (`LINE|TEXT` format). " +
-      "Supports 50+ languages (Rust, TypeScript, Go, Python, Nix, etc.). " +
-      "Use `read` with `offset`/`limit` for verbatim bodies.",
-    promptSnippet: "Tree-sitter structural file outline (elides function bodies)",
+      "Tree-sitter structural file outline (`LINE|TEXT`, bodies elided as `...`). Use `read` with `offset`/`limit` for bodies.",
+    promptSnippet: "Tree-sitter structural file outline (elides bodies)",
     promptGuidelines: [
-      "Use code_summary to inspect the outline of large unfamiliar source files before reading specific line ranges with read.",
+      "Use code_summary on large unfamiliar files before reading line ranges.",
     ],
     annotations: {
       readOnlyHint: true,
@@ -77,39 +73,35 @@ export default function (pi: ExtensionAPI) {
       openWorldHint: false,
     },
     parameters: Type.Object({
-      path: Type.String({ description: "Path to the source file." }),
+      path: Type.String({ description: "Source file path." }),
       lang: Type.Optional(
         Type.String({
-          description:
-            "Language alias override (e.g. 'rust', 'typescript', 'go'). " +
-            "Inferred from the file extension when omitted.",
+          description: "Language override.",
         }),
       ),
       min_body_lines: Type.Optional(
         Type.Integer({
-          description: "Minimum total lines for a body/literal node before elision (default 4).",
+          description: "Min body lines to elide (default 4).",
           minimum: 2,
           maximum: 50,
         }),
       ),
       min_comment_lines: Type.Optional(
         Type.Integer({
-          description: "Minimum total lines for a multiline comment before elision (default 6).",
+          description: "Min comment lines to elide (default 6).",
           minimum: 4,
           maximum: 50,
         }),
       ),
       unfold_until_lines: Type.Optional(
         Type.Integer({
-          description:
-            "Reveal nested structure toward this visible-line target. Default 40; 0 keeps signatures only.",
+          description: "Unfold target lines (default 40; 0 = signatures).",
           minimum: 0,
         }),
       ),
       unfold_limit_lines: Type.Optional(
         Type.Integer({
-          description:
-            "Unfold only while visible source lines stay within this limit. Defaults to twice the target.",
+          description: "Max visible lines while unfolding (default 2x target).",
           minimum: 0,
         }),
       ),

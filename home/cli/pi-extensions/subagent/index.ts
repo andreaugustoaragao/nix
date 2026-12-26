@@ -69,70 +69,69 @@ import {
 } from "./types.ts";
 
 const ThinkingSchema = StringEnum(VALID_THINKING_LEVELS, {
-	description: "Optional thinking level override (off, minimal, low, medium, high, xhigh, max).",
+	description: "Thinking level override.",
 });
 
 const RunOverridesFields = {
 	agent: Type.Optional(
 		Type.String({
-			description: "Agent Profile name (e.g. scout, reviewer, researcher, worker). Omit for an ad-hoc Subagent Run.",
+			description: "Profile (scout|reviewer|researcher|worker|.pi/agents) or omit for ad-hoc.",
 		}),
 	),
 	label: Type.Optional(
 		Type.String({
-			description: "Optional short display label shown in the live dock and inspector.",
+			description: "Short display label.",
 		}),
 	),
 	model: Type.Optional(
 		Type.String({
-			description: "Optional model override (provider/id or alias, with optional :thinking suffix). Defaults to profile or parent model.",
+			description: "Model override (optional :thinking suffix).",
 		}),
 	),
 	thinking: Type.Optional(ThinkingSchema),
 	tools: Type.Optional(
 		Type.Array(Type.String({ minLength: 1 }), {
-			description: "Optional tool allowlist override (e.g. ['read', 'code_search', 'lsp']).",
+			description: "Tool allowlist override.",
 		}),
 	),
 	systemPrompt: Type.Optional(
 		Type.String({
-			description: "Optional additional system instructions appended for this run.",
+			description: "Extra system instructions.",
 		}),
 	),
 	cwd: Type.Optional(
 		Type.String({
-			description: "Optional working directory (relative to session cwd or absolute).",
+			description: "Working directory.",
 		}),
 	),
 	worktree: Type.Optional(
 		Type.Boolean({
-			description:
-				"Run inside an isolated git worktree under <repo>/.worktrees/ on branch wt/subagent-...; auto-removed if clean, kept with diff summary if dirty or committed.",
+			description: "Isolated git worktree under .worktrees/ (auto-removed if clean).",
 		}),
 	),
 	worktreeBaseRef: Type.Optional(
 		Type.String({
 			minLength: 1,
 			maxLength: 120,
-			description: "Optional git ref/commit to branch the subagent worktree from (default HEAD).",
+			description: "Worktree base ref (default HEAD).",
 		}),
 	),
 	mcp: Type.Optional(
 		Type.Boolean({
-			description: "Enable MCP servers inside the subagent (default false / --no-mcp for fast startup).",
+			description: "Enable MCP (default false).",
 		}),
 	),
 	timeoutSec: Type.Optional(
 		Type.Integer({
 			minimum: MIN_TIMEOUT_SEC,
 			maximum: MAX_TIMEOUT_SEC,
-			description: `Per-run timeout in seconds (default ${DEFAULT_TIMEOUT_SEC}).`,
+			description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_SEC}).`,
 		}),
 	),
 };
 
 const TaskItemSchema = Type.Object({
-	task: Type.String({ minLength: 1, description: "Task prompt for this Subagent Run." }),
+	task: Type.String({ minLength: 1, description: "Task prompt." }),
 	...RunOverridesFields,
 });
 
@@ -140,7 +139,7 @@ const SubagentParamsSchema = Type.Object({
 	task: Type.Optional(
 		Type.String({
 			minLength: 1,
-			description: "Single mode: task prompt to delegate to one Subagent Run.",
+			description: "Single mode task prompt.",
 		}),
 	),
 	...RunOverridesFields,
@@ -148,41 +147,39 @@ const SubagentParamsSchema = Type.Object({
 		Type.Array(TaskItemSchema, {
 			minItems: 1,
 			maxItems: MAX_PARALLEL_TASKS,
-			description: `Parallel mode: run up to ${MAX_PARALLEL_TASKS} Subagent Runs concurrently (max ${MAX_CONCURRENCY} in flight).`,
+			description: `Parallel mode (max ${MAX_PARALLEL_TASKS}, ${MAX_CONCURRENCY} in flight).`,
 		}),
 	),
 	chain: Type.Optional(
 		Type.Array(TaskItemSchema, {
 			minItems: 1,
 			maxItems: MAX_PARALLEL_TASKS,
-			description: "Chain mode: run steps sequentially; `{previous}` in a step's task is replaced with the prior step's output.",
+			description: "Chain mode (`{previous}` injects prior output).",
 		}),
 	),
 	background: Type.Optional(
 		Type.Boolean({
-			description:
-				"Run asynchronously in the background and return run ID(s) immediately; completion results are delivered automatically as a follow-up message (or wait explicitly via `action: 'wait'`).",
+			description: "Return run IDs immediately; results arrive automatically.",
 		}),
 	),
 	action: Type.Optional(
 		StringEnum(["status", "wait", "cancel"] as const, {
-			description:
-				"Manage background Subagent Runs: 'status' lists runs, 'wait' blocks until target runIds (or all active background runs) finish, 'cancel' aborts target runIds (or all active runs).",
+			description: "Manage background runs.",
 		}),
 	),
 	runIds: Type.Optional(
 		Type.Array(Type.Integer({ minimum: 1 }), {
-			description: "Run IDs to target with `action` ('status' | 'wait' | 'cancel'). Omit to target all active background runs.",
+			description: "Target run IDs (omit for all active).",
 		}),
 	),
 	agentScope: Type.Optional(
 		StringEnum(["both", "user", "project"] as const, {
-			description: "Where to discover Agent Profiles: 'both' (default, user + trusted project), 'user', or 'project'.",
+			description: "Profile discovery scope (default both).",
 		}),
 	),
 	confirmProjectAgents: Type.Optional(
 		Type.Boolean({
-			description: "Prompt before running shadowing/MCP/untrusted project-local .pi/agents profiles (default true).",
+			description: "Confirm untrusted project profiles (default true).",
 		}),
 	),
 });
@@ -844,17 +841,12 @@ function createSubagentExtension(options: SubagentExtensionOptions = {}) {
 			name: "subagent",
 			label: "Subagent",
 			description:
-				"Delegate work to isolated Pi subagents (separate context windows) with live progress visualization. " +
-				"Supports three mutually exclusive modes: single (`task`), parallel fan-out (`tasks`, up to 8 tasks / 4 concurrent), " +
-				"and sequential chain (`chain`, replacing `{previous}` with the prior step's output), plus optional `background: true` " +
-				"(returns run IDs immediately and delivers results automatically as a follow-up message) and management via `action` ('status' | 'wait' | 'cancel'). " +
-				"Target a named Agent Profile (`scout`, `reviewer`, `researcher`, `worker`, or project `.pi/agents/*.md`) " +
-				"or omit `agent` for an ad-hoc Subagent Run with optional `model`, `thinking`, `tools`, `systemPrompt`, `cwd`, `mcp`, and `timeoutSec` overrides.",
+				"Delegate work to isolated Pi subagents (single `task`, parallel `tasks`, or sequential `chain`), optional `background: true`, or manage via `action` ('status'|'wait'|'cancel').",
 			promptSnippet:
-				"Delegate tasks to isolated subagents (single, parallel, chain; sync or background) with live progress dock & inspector (Alt+A)",
+				"Delegate to isolated subagents (single, parallel, chain; sync/background; Alt+A)",
 			promptGuidelines: [
-				"Use `subagent` instead of shelling out to `pi -p` via `bash`. Use `scout` for codebase recon, `reviewer` for diffs/reviews, `researcher` for web/docs/NixOS lookups, `worker` for isolated implementation, or omit `agent` for ad-hoc tasks.",
-				"Batch independent read-only investigations with `tasks` (parallel mode) to save wall-clock time. Use `background: true` when you want to continue other work while long reviews or research run, and `action: 'status' | 'wait' | 'cancel'` to manage them.",
+				"Use `subagent` instead of `pi -p` via `bash` (`scout` recon, `reviewer` reviews, `researcher` web/docs, `worker` edits).",
+				"Batch independent read-only checks with `tasks`; use `background: true` for long runs.",
 			],
 			annotations: {
 				readOnlyHint: false,

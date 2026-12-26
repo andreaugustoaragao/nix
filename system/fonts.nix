@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, appearance, ... }:
 
 {
   fonts = {
@@ -12,28 +12,29 @@
       liberation_ttf
       fira-code
       fira-code-symbols
+      nerd-fonts.fira-code
       yaru-theme
     ];
 
     fontconfig.defaultFonts = {
       sansSerif = [
-        "Inter"
+        appearance.fonts.sans
         "Noto Sans"
         "Noto Sans CJK JP"
-        "Noto Color Emoji"
+        appearance.fonts.emoji
       ];
       serif = [
-        "Noto Serif"
+        appearance.fonts.serif
         "Noto Serif CJK JP"
-        "Noto Color Emoji"
+        appearance.fonts.emoji
       ];
       monospace = [
-        "CaskaydiaMono Nerd Font"
+        appearance.fonts.mono
         "Noto Sans Mono"
         "Symbols Nerd Font Mono"
-        "Noto Color Emoji"
+        appearance.fonts.emoji
       ];
-      emoji = [ "Noto Color Emoji" ];
+      emoji = [ appearance.fonts.emoji ];
     };
   };
 }

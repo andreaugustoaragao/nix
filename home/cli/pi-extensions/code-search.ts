@@ -7,6 +7,7 @@
  * `outputSchema` + `structuredContent` for codemode scripts, respects `ctx.cwd`
  * and `@path` normalization, and signals failures with `isError: true`.
  */
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
@@ -107,17 +108,12 @@ export default function (pi: ExtensionAPI) {
     name: "code_search",
     label: "Code Search",
     description:
-      "Fast parallel regex or literal search across files/directories via pi-rs (ripgrep-backed). " +
-      "Skips `.git/` and respects `.gitignore` by default. Supports glob/type filters (`globs`, `types`), " +
-      "literal matching (`fixed_strings`), `smart_case`/`word`, relevance sorting (`sort`), boolean file " +
-      "intersection (`must_also_match`), and tree-sitter AST filtering (`definitions_only`, `exclude_comments`, " +
-      "`scope_context`). Matches render as `*LINE|TEXT`, context as ` LINE|TEXT`, grouped under `# path`.",
-    promptSnippet: "Fast parallel regex/literal/AST-aware code search with ranking, filters, and pagination",
+      "Fast parallel ripgrep search via pi-rs (skips .git/, respects .gitignore). " +
+      "Renders `*LINE|TEXT` matches and ` LINE|TEXT` context grouped under `# path`.",
+    promptSnippet: "Parallel regex/literal/AST code search via pi-rs",
     promptGuidelines: [
-      "Use code_search for repository text/regex searches (with globs, types, fixed_strings, definitions_only, exclude_comments, scope_context, or files_only) instead of shelling out to grep or rg via bash.",
-      "For symbol definition lookups, pass `definitions_only: true` instead of hand-writing `function|interface|class` regexes; use `exclude_comments: true` or `scope_context: true` when noise is high.",
-      "For repo-wide (`.`) or broad-directory searches, narrow with `types` or `globs` (e.g. `types: ['ts']`, `globs: ['!*.test.ts']`) and use `must_also_match` or `files_only: true` first to avoid truncated results.",
-      "For structural AST metavariable queries (matching syntax trees with $VAR / $$$ wildcards), load ast_grep via tool_search.",
+      "Use code_search instead of bash grep/rg; pass `definitions_only: true` for definitions and narrow broad searches with `types`/`globs`/`files_only`.",
+      "For AST metavariable queries ($VAR / $$$), load ast_grep via tool_search.",
     ],
     annotations: {
       readOnlyHint: true,
@@ -126,96 +122,94 @@ export default function (pi: ExtensionAPI) {
       openWorldHint: false,
     },
     parameters: Type.Object({
-      pattern: Type.String({ description: "Regex pattern (or literal when fixed_strings is true)." }),
+      pattern: Type.String({ description: "Regex (or literal with fixed_strings)." }),
       paths: Type.Array(Type.String(), {
-        description: "Files or directories to search (1+).",
+        description: "Paths to search (1+).",
         minItems: 1,
       }),
       globs: Type.Optional(
         Type.Array(Type.String(), {
-          description:
-            "Optional include/exclude glob filters (prefix `!` to exclude, e.g. `['*.ts', '!*.test.ts']`).",
+          description: "Include/exclude globs (`!pat` excludes).",
         }),
       ),
       types: Type.Optional(
         Type.Array(Type.String(), {
-          description:
-            "Optional file type filters (prefix `!` to exclude; canonical names like `ts`, `rust`, `go`, `py`, `nix`).",
+          description: "File types (`!type` excludes, e.g. ts, go, nix).",
         }),
       ),
       fixed_strings: Type.Optional(
-        Type.Boolean({ description: "Match `pattern` literally without regex parsing (default false)." }),
+        Type.Boolean({ description: "Literal match." }),
       ),
       files_only: Type.Optional(
-        Type.Boolean({ description: "Return only matching file paths and match counts (default false)." }),
+        Type.Boolean({ description: "Paths and counts only." }),
       ),
       ignore_case: Type.Optional(
-        Type.Boolean({ description: "Case-insensitive matching (default false)." }),
+        Type.Boolean({ description: "Case-insensitive." }),
       ),
       smart_case: Type.Optional(
-        Type.Boolean({ description: "Case-insensitive unless pattern has uppercase (default false)." }),
+        Type.Boolean({ description: "Case-insensitive unless uppercase." }),
       ),
       word: Type.Optional(
-        Type.Boolean({ description: "Match whole words only (default false)." }),
+        Type.Boolean({ description: "Whole words only." }),
       ),
       hidden: Type.Optional(
-        Type.Boolean({ description: "Include hidden dotfiles/directories; `.git` is always skipped (default false)." }),
+        Type.Boolean({ description: "Include dotfiles (skips .git)." }),
       ),
       no_gitignore: Type.Optional(
-        Type.Boolean({ description: "Disable `.gitignore` rules (default false)." }),
+        Type.Boolean({ description: "Ignore .gitignore." }),
       ),
       context_before: Type.Optional(
         Type.Integer({
-          description: "Lines of context before each match (default 1, max 50).",
+          description: "Lines before (default 1).",
           minimum: 0,
           maximum: 50,
         }),
       ),
       context_after: Type.Optional(
         Type.Integer({
-          description: "Lines of context after each match (default 3, max 50).",
+          description: "Lines after (default 3).",
           minimum: 0,
           maximum: 50,
         }),
       ),
       limit: Type.Optional(
         Type.Integer({
-          description: "Max matches (or files when files_only) to surface (default 100).",
+          description: "Max matches/files (default 100).",
           minimum: 1,
           maximum: 1000,
         }),
       ),
       skip: Type.Optional(
         Type.Integer({
-          description: "Pagination offset (default 0).",
+          description: "Pagination offset.",
           minimum: 0,
         }),
       ),
       per_file_cap: Type.Optional(
         Type.Integer({
-          description: "Matches per file per round-robin batch (default 20 multi-file, 200 single-file).",
+          description: "Per-file batch cap (default 20 multi, 200 single).",
           minimum: 1,
           maximum: 1000,
         }),
       ),
       sort: Type.Optional(
-        Type.Union([Type.Literal("relevance"), Type.Literal("mtime"), Type.Literal("path")], {
-          description: "File ordering mode: `relevance` (default), `mtime`, or `path`.",
+        StringEnum(["relevance", "mtime", "path"] as const, {
+          description: "Sort order (default relevance).",
         }),
       ),
       must_also_match: Type.Optional(
         Type.Array(Type.String(), {
-          description: "Additional regex patterns that must also match somewhere in the same file.",
+          description: "Extra regexes required in same file.",
         }),
       ),
       scope_context: Type.Optional(
-        Type.Boolean({ description: "Include enclosing AST scope headers above matched lines (default false)." }),
+        Type.Boolean({ description: "Include enclosing AST scope headers." }),
       ),
       exclude_comments: Type.Optional(
-        Type.Boolean({ description: "Exclude matches inside comments via tree-sitter AST (default false)." }),
+        Type.Boolean({ description: "Exclude AST comments." }),
       ),
       definitions_only: Type.Optional(
-        Type.Boolean({ description: "Keep only matches on symbol definitions via tree-sitter AST (default false)." }),
+        Type.Boolean({ description: "Symbol definitions only." }),
       ),
     }),
     outputSchema: CodeSearchOutputSchema,
@@ -290,7 +284,7 @@ export default function (pi: ExtensionAPI) {
       if (params.limit !== undefined) args.push("--limit", String(params.limit));
       if (params.skip !== undefined) args.push("--skip", String(params.skip));
       if (params.per_file_cap !== undefined) args.push("--per-file-cap", String(params.per_file_cap));
-      args.push("--sort", params.sort ?? "relevance");
+      args.push("--sort", String(params.sort ?? "relevance"));
       if (params.must_also_match) {
         for (const m of params.must_also_match) args.push(`--must-also-match=${m}`);
       }
