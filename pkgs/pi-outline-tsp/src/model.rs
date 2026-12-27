@@ -274,9 +274,35 @@ pub fn sessions_dir() -> PathBuf {
     PathBuf::from(home).join(".pi").join("agent").join("sessions")
 }
 
+pub fn omp_sessions_dir() -> PathBuf {
+    if let Ok(agent_dir) = std::env::var("PI_CODING_AGENT_DIR") {
+        if !agent_dir.is_empty() {
+            return PathBuf::from(agent_dir).join("sessions");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".omp").join("agent").join("sessions")
+}
+
 pub fn encode_session_cwd(cwd: &str) -> String {
     let trimmed = cwd.trim_start_matches('/');
     format!("--{}--", trimmed.replace('/', "-"))
+}
+
+pub fn encode_omp_session_cwd(cwd: &str, home: &str) -> String {
+    let norm_home = home.trim_end_matches('/');
+    if !norm_home.is_empty() {
+        if let Some(rel) = cwd.strip_prefix(norm_home).and_then(|r| r.strip_prefix('/')) {
+            return format!("-{}", rel.replace('/', "-"));
+        }
+    }
+    if let Some(rel) = cwd.strip_prefix("/tmp/") {
+        return format!("-tmp-{}", rel.replace('/', "-"));
+    }
+    if cwd == "/tmp" {
+        return "-tmp".to_string();
+    }
+    encode_session_cwd(cwd)
 }
 
 fn find_session_file_in_dir(dir: &Path, suffix: &str) -> Option<PathBuf> {
@@ -292,25 +318,52 @@ fn find_session_file_in_dir(dir: &Path, suffix: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn find_session_file(cwd: &str, session_id: &str) -> Option<PathBuf> {
+fn find_session_file_in_root(root: &Path, cwd: &str, suffix: &str, is_omp: bool) -> Option<PathBuf> {
+    if !cwd.is_empty() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let encoded = if is_omp {
+            encode_omp_session_cwd(cwd, &home)
+        } else {
+            encode_session_cwd(cwd)
+        };
+        let dir = root.join(encoded);
+        if let Some(found) = find_session_file_in_dir(&dir, suffix) {
+            return Some(found);
+        }
+        if is_omp {
+            let fallback_dir = root.join(encode_session_cwd(cwd));
+            if let Some(found) = find_session_file_in_dir(&fallback_dir, suffix) {
+                return Some(found);
+            }
+        }
+    }
+    let subdirs = fs::read_dir(root).ok()?;
+    for entry in subdirs.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_session_file_in_dir(&path, suffix) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub fn find_session_file_for_source(source: &str, cwd: &str, session_id: &str) -> Option<PathBuf> {
     if session_id.is_empty() {
         return None;
     }
     let suffix = format!("_{session_id}.jsonl");
-    let root = sessions_dir();
-    if !cwd.is_empty() {
-        let dir = root.join(encode_session_cwd(cwd));
-        if let Some(found) = find_session_file_in_dir(&dir, &suffix) {
+    let pi_root = sessions_dir();
+    let omp_root = omp_sessions_dir();
+    let roots: [(&Path, bool); 2] = if source == "omp" {
+        [(&omp_root, true), (&pi_root, false)]
+    } else {
+        [(&pi_root, false), (&omp_root, true)]
+    };
+    for (root, is_omp) in roots {
+        if let Some(found) = find_session_file_in_root(root, cwd, &suffix, is_omp) {
             return Some(found);
-        }
-    }
-    let subdirs = fs::read_dir(&root).ok()?;
-    for entry in subdirs.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_session_file_in_dir(&path, &suffix) {
-                return Some(found);
-            }
         }
     }
     None
@@ -442,6 +495,46 @@ fn record_file_change(
     }
 }
 
+fn convert_omp_numbered_diff(path: &str, raw: &str) -> Option<(String, usize, usize)> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let mut body = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            if !body.is_empty() {
+                body.push("@@ ... @@".to_string());
+            }
+            continue;
+        }
+        let Some((prefix, rest)) = line.split_once('|') else {
+            body.push(format!(" {line}"));
+            continue;
+        };
+        let trimmed_prefix = prefix.trim();
+        if trimmed_prefix.starts_with('+') {
+            added += 1;
+            body.push(format!("+{rest}"));
+        } else if trimmed_prefix.starts_with('-') {
+            removed += 1;
+            body.push(format!("-{rest}"));
+        } else {
+            body.push(format!(" {rest}"));
+        }
+    }
+    if added == 0 && removed == 0 {
+        return None;
+    }
+    let mut out = format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n");
+    for row in body {
+        out.push_str(&row);
+        out.push('\n');
+    }
+    Some((out, added, removed))
+}
+
 pub fn parse_session_turn_diffs(
     raw: &str,
     known_turn_ids: &HashSet<String>,
@@ -528,30 +621,50 @@ pub fn parse_session_turn_diffs(
                     .and_then(Value::as_str)
                     .and_then(|id| pending_calls.remove(id));
                 if tool_name == "edit" {
-                    let Some(patch) = msg
-                        .get("details")
-                        .and_then(|d| d.get("patch"))
-                        .and_then(Value::as_str)
-                    else {
-                        continue;
-                    };
-                    if patch.trim().is_empty() {
-                        continue;
+                    let details = msg.get("details");
+                    if let Some(patch) = details.and_then(|d| d.get("patch")).and_then(Value::as_str) {
+                        if !patch.trim().is_empty() {
+                            let path = call
+                                .and_then(|(_, p, _)| p)
+                                .or_else(|| extract_path_from_patch(patch))
+                                .unwrap_or_else(|| "unknown".to_string());
+                            let (added, removed) = count_patch_lines(patch);
+                            record_file_change(
+                                &mut result,
+                                turn_id,
+                                path,
+                                ChangeKind::Edit,
+                                patch.to_string(),
+                                added,
+                                removed,
+                            );
+                        }
+                    } else if let Some(per_file) = details
+                        .and_then(|d| d.get("perFileResults"))
+                        .and_then(Value::as_array)
+                    {
+                        for entry in per_file {
+                            let Some(path) = entry.get("path").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let Some(raw_diff) = entry.get("diff").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            if let Some((patch, added, removed)) =
+                                convert_omp_numbered_diff(path, raw_diff)
+                            {
+                                record_file_change(
+                                    &mut result,
+                                    turn_id,
+                                    path.to_string(),
+                                    ChangeKind::Edit,
+                                    patch,
+                                    added,
+                                    removed,
+                                );
+                            }
+                        }
                     }
-                    let path = call
-                        .and_then(|(_, p, _)| p)
-                        .or_else(|| extract_path_from_patch(patch))
-                        .unwrap_or_else(|| "unknown".to_string());
-                    let (added, removed) = count_patch_lines(patch);
-                    record_file_change(
-                        &mut result,
-                        turn_id,
-                        path,
-                        ChangeKind::Edit,
-                        patch.to_string(),
-                        added,
-                        removed,
-                    );
                 } else if tool_name == "write" {
                     let Some((_, Some(path), Some(content))) = call else {
                         continue;
@@ -705,5 +818,31 @@ mod tests {
         let list = diffs.get("u1").expect("u1 diffs");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "a.rs");
+    }
+
+    #[test]
+    fn parse_session_turn_diffs_extracts_omp_per_file_results_and_encodes_omp_cwd() {
+        assert_eq!(
+            encode_omp_session_cwd("/home/aragao/projects/personal/nix", "/home/aragao"),
+            "-projects-personal-nix"
+        );
+        assert_eq!(encode_omp_session_cwd("/tmp/work", "/home/aragao"), "-tmp-work");
+        assert_eq!(encode_omp_session_cwd("/etc/nixos", "/home/aragao"), "--etc-nixos--");
+
+        let jsonl = r#"{"type":"message","id":"u1","message":{"role":"user","content":"edit"}}
+{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"edit","arguments":{"input":"[src/lib.rs#ABCD]\nPUT 2.=2:\n+let x = 2;"}}]}}
+{"type":"message","id":"r1","message":{"role":"toolResult","toolName":"edit","toolCallId":"c1","isError":false,"details":{"perFileResults":[{"path":"/repo/src/lib.rs","diff":" 1|fn main() {\n-2|let x = 1;\n+2|let x = 2;\n+3|println!(\"{x}\");\n 4|}"}]}}}
+"#;
+        let mut known = HashSet::new();
+        known.insert("u1".to_string());
+        let diffs = parse_session_turn_diffs(jsonl, &known);
+        let list = diffs.get("u1").expect("u1 omp diffs");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "lib.rs");
+        assert_eq!(list[0].kind, ChangeKind::Edit);
+        assert_eq!(list[0].added, 2);
+        assert_eq!(list[0].removed, 1);
+        assert!(list[0].patch.contains("+let x = 2;"));
+        assert!(list[0].patch.contains("-let x = 1;"));
     }
 }

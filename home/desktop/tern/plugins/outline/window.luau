@@ -546,6 +546,7 @@ local function buildPayloadForPane(cx: WindowCx, targetPane: number?): { [string
 			cwd = if type(piSnap.cwd) == "string" and piSnap.cwd ~= "" then piSnap.cwd elseif info then info.cwd else nil,
 			updated = piSnap.updated,
 			count = piSnap.count,
+			toolErrorCount = piSnap.toolErrorCount,
 			timing = piSnap.timing,
 			turns = piSnap.turns or {},
 		}

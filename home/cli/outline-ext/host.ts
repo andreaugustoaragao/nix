@@ -1,12 +1,34 @@
+/**
+ * Shared host publishing, live SSE HTML card server, Herdr Desktop sync,
+ * and Tern `pi-outline-tsp` split management for both Pi and OMP outline extensions.
+ */
+
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { extname, join } from "node:path";
-import { formatCost, formatDuration, formatTokens, summarizeSessionTiming, type ResolvedOutlineTurn } from "./model.ts";
+import {
+	formatCost,
+	formatDuration,
+	formatTokens,
+	summarizeSessionTiming,
+	type ResolvedOutlineTurn,
+	type UsageStatisticsLike,
+} from "./model.ts";
 
 export type OutlineHostKind = "herdr" | "tern" | "rex" | "tui";
+export type OutlineHarnessSource = "pi" | "omp";
 
 export interface HerdrOutlineTurn {
 	i: number;
@@ -47,6 +69,13 @@ export interface OpenCardResult {
 const MAX_HERDR_TURNS = 24;
 const MAX_HERDR_JSON_BYTES = 8000;
 
+export function readOutlineEnv(
+	name: string,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
+	return env[`OMP_OUTLINE_${name}`] ?? env[`PI_OUTLINE_${name}`];
+}
+
 export function detectOutlineHost(env: Record<string, string | undefined> = process.env): OutlineHostKind {
 	if (env.HC_TERMINAL_ID?.trim()) return "herdr";
 	if (env.TERN_PANE?.trim() || env.TERN_WINDOW_KEY?.trim()) return "tern";
@@ -60,6 +89,7 @@ export function buildHerdrOutlinePayload(
 	allEntries?: readonly unknown[],
 	dataFile?: string,
 	mirroredImgs?: ReadonlyMap<string, string>,
+	usageStats?: UsageStatisticsLike,
 ): HerdrOutlinePayload {
 	const recent = items.slice(-MAX_HERDR_TURNS);
 	const turns: HerdrOutlineTurn[] = recent.map(({ turn, summary }) => {
@@ -93,7 +123,7 @@ export function buildHerdrOutlinePayload(
 		return entry;
 	});
 
-	const timing = summarizeSessionTiming(items, allEntries).label || undefined;
+	const timing = summarizeSessionTiming(items, allEntries, usageStats).label || undefined;
 	let toolErrorCount = 0;
 	for (const { turn } of items) toolErrorCount += turn.toolErrors?.length ?? 0;
 	let payload: HerdrOutlinePayload = {
@@ -106,10 +136,7 @@ export function buildHerdrOutlinePayload(
 		updatedAt,
 	};
 
-	while (
-		turns.length > 1 &&
-		Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_HERDR_JSON_BYTES
-	) {
+	while (turns.length > 1 && Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_HERDR_JSON_BYTES) {
 		turns.shift();
 		payload = {
 			v: 1,
@@ -147,6 +174,8 @@ export interface OutlineCardMeta {
 	updatedAt: number;
 	liveEventsUrl?: string;
 	allEntries?: readonly unknown[];
+	usageStats?: UsageStatisticsLike;
+	source?: OutlineHarnessSource;
 }
 
 export interface CardToolError {
@@ -190,6 +219,7 @@ function toCardPayload(
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt: number,
 	allEntries?: readonly unknown[],
+	usageStats?: UsageStatisticsLike,
 ): OutlineCardPayload {
 	let maxDurMs = 1000;
 	let toolErrorCount = 0;
@@ -197,7 +227,7 @@ function toCardPayload(
 		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
 		toolErrorCount += turn.toolErrors?.length ?? 0;
 	}
-	const timing = summarizeSessionTiming(items, allEntries).label;
+	const timing = summarizeSessionTiming(items, allEntries, usageStats).label;
 	return {
 		updated: formatTime(updatedAt),
 		count: items.length,
@@ -242,6 +272,7 @@ export function renderOutlineHtml(
 	items: readonly ResolvedOutlineTurn[],
 	meta: OutlineCardMeta,
 ): string {
+	const titlePrefix = meta.source === "omp" ? "OMP" : "Pi";
 	let maxDurMs = 1000;
 	for (const { turn } of items) {
 		if (turn.durationMs && turn.durationMs > maxDurMs) maxDurMs = turn.durationMs;
@@ -254,12 +285,11 @@ export function renderOutlineHtml(
 			const tok = formatTokens(turn.tokens);
 			const cache = turn.cacheHitPct !== undefined ? `${turn.cacheHitPct}%⚡` : "";
 			const cost = formatCost(turn.costUsd);
-			const pct = turn.durationMs && turn.durationMs > 0
-				? Math.max(4, Math.min(100, Math.round((turn.durationMs / maxDurMs) * 100)))
-				: 0;
-			const bullets = summary.bullets
-				.map((b) => `<li>${escapeHtml(b)}</li>`)
-				.join("");
+			const pct =
+				turn.durationMs && turn.durationMs > 0
+					? Math.max(4, Math.min(100, Math.round((turn.durationMs / maxDurMs) * 100)))
+					: 0;
+			const bullets = summary.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("");
 			const badges: string[] = [];
 			if (turn.toolErrors && turn.toolErrors.length > 0) {
 				badges.push(`<span class="badge err">✗${turn.toolErrors.length} err</span>`);
@@ -270,7 +300,9 @@ export function renderOutlineHtml(
 				badges.push(`<span class="badge">${turn.tools.length} tool${turn.tools.length === 1 ? "" : "s"}</span>`);
 			}
 			if (turn.touchedFiles.length > 0) {
-				badges.push(`<span class="badge">${turn.touchedFiles.length} file${turn.touchedFiles.length === 1 ? "" : "s"}</span>`);
+				badges.push(
+					`<span class="badge">${turn.touchedFiles.length} file${turn.touchedFiles.length === 1 ? "" : "s"}</span>`,
+				);
 			}
 			if (dur) badges.push(`<span class="badge dur">${escapeHtml(dur)}</span>`);
 			if (tok) badges.push(`<span class="badge">${escapeHtml(tok)}</span>`);
@@ -281,21 +313,24 @@ export function renderOutlineHtml(
 				`${summary.topic} ${summary.bullets.join(" ")} ${turn.userPrompt} ${turn.assistantText}`.toLowerCase(),
 			);
 			const gapDivider = gap ? `<div class="gap-divider"><span>${escapeHtml(gap)} later</span></div>` : "";
-			const durBar = pct > 0
-				? `<div class="dur-track"><div class="dur-fill${turn.hasError ? " is-error" : ""}" style="width:${pct}%"></div></div>`
-				: "";
-			const imgsHtml = turn.images.length > 0
-				? `<div class="imgs">${turn.images.map((p) => `<span class="img-chip">🖼 ${escapeHtml(p.split("/").pop() || p)}</span>`).join("")}</div>`
-				: "";
-			const toolErrorsHtml = turn.toolErrors && turn.toolErrors.length > 0
-				? `<div class="section-label err-label">Tool Errors (${turn.toolErrors.length})</div>` +
-					turn.toolErrors
-						.map((e) => {
-							const head = `${e.tool}${e.target ? ` · ${e.target}` : ""}`;
-							return `<div class="tool-err"><div class="tool-err-head">✗ ${escapeHtml(head)}</div><pre class="err-pre">${escapeHtml(e.output || e.snippet)}</pre></div>`;
-						})
-						.join("")
-				: "";
+			const durBar =
+				pct > 0
+					? `<div class="dur-track"><div class="dur-fill${turn.hasError ? " is-error" : ""}" style="width:${pct}%"></div></div>`
+					: "";
+			const imgsHtml =
+				turn.images.length > 0
+					? `<div class="imgs">${turn.images.map((p) => `<span class="img-chip">🖼 ${escapeHtml(p.split("/").pop() || p)}</span>`).join("")}</div>`
+					: "";
+			const toolErrorsHtml =
+				turn.toolErrors && turn.toolErrors.length > 0
+					? `<div class="section-label err-label">Tool Errors (${turn.toolErrors.length})</div>` +
+						turn.toolErrors
+							.map((e) => {
+								const head = `${e.tool}${e.target ? ` · ${e.target}` : ""}`;
+								return `<div class="tool-err"><div class="tool-err-head">✗ ${escapeHtml(head)}</div><pre class="err-pre">${escapeHtml(e.output || e.snippet)}</pre></div>`;
+							})
+							.join("")
+					: "";
 			const hasErr = turn.hasError || (turn.toolErrors && turn.toolErrors.length > 0);
 			return `${gapDivider}
 			<article class="card${hasErr ? " is-error" : ""}" data-id="${escapeHtml(turn.userEntryId)}" data-search="${searchText}" data-has-err="${hasErr ? "1" : "0"}">
@@ -320,15 +355,18 @@ export function renderOutlineHtml(
 		.join("\n");
 
 	const updated = formatTime(meta.updatedAt);
-	const timingLabel = summarizeSessionTiming(items, meta.allEntries).label;
-	const initialPayload = escapeJsonForScript(toCardPayload(items, meta.updatedAt, meta.allEntries));
+	const timingLabel = summarizeSessionTiming(items, meta.allEntries, meta.usageStats).label;
+	const initialPayload = escapeJsonForScript(
+		toCardPayload(items, meta.updatedAt, meta.allEntries, meta.usageStats),
+	);
 	const liveUrlJson = escapeJsonForScript(meta.liveEventsUrl ?? "");
+	const prefixJson = escapeJsonForScript(titlePrefix);
 	return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Pi Outline (${items.length} turns)</title>
+<title>${titlePrefix} Outline (${items.length} turns)</title>
 <style>
   :root {
     --bg: #1d2021;
@@ -509,6 +547,7 @@ export function renderOutlineHtml(
   const liveDot = document.getElementById("live-dot");
   const liveLabel = document.getElementById("live-label");
   const liveUrl = ${liveUrlJson};
+  const titlePrefix = ${prefixJson};
   let compact = false;
   let errorsOnly = false;
   let current = ${initialPayload};
@@ -550,7 +589,7 @@ export function renderOutlineHtml(
         .map((c) => c.dataset.id)
     );
     titleEl.textContent = "Outline (" + payload.count + " turn" + (payload.count === 1 ? "" : "s") + (payload.timing ? " · " + payload.timing : "") + ")";
-    document.title = "Pi " + titleEl.textContent;
+    document.title = titlePrefix + " " + titleEl.textContent;
     updatedEl.textContent = payload.updated ? "updated " + payload.updated : "";
     if (errorsBtn) errorsBtn.textContent = "Errors (" + (payload.toolErrorCount || 0) + ")";
     if (!payload.turns.length) {
@@ -560,9 +599,11 @@ export function renderOutlineHtml(
     const maxDur = Math.max(1000, payload.maxDurMs || 1000);
     list.innerHTML = payload.turns.map((t) => {
       const badges = [];
-      if (t.err) badges.push('<span class="badge err">error</span>');
+      const toolErrs = Array.isArray(t.toolErrors) ? t.toolErrors : [];
+      if (toolErrs.length > 0) badges.push('<span class="badge err">✗' + toolErrs.length + ' err</span>');
+      else if (t.err) badges.push('<span class="badge err">error</span>');
       if (t.tools > 0) badges.push('<span class="badge">' + t.tools + ' tool' + (t.tools === 1 ? '' : 's') + '</span>');
-      if (t.files > 0) badges.push('<span class="badge">' + t.files + ' file' + (t.files === 1 ? '' : 's') + '</span>');
+      if (Array.isArray(t.files) && t.files.length > 0) badges.push('<span class="badge">' + t.files.length + ' file' + (t.files.length === 1 ? '' : 's') + '</span>');
       if (t.dur) badges.push('<span class="badge dur">' + esc(t.dur) + '</span>');
       if (t.tok) badges.push('<span class="badge">' + esc(t.tok) + '</span>');
       if (t.cache) badges.push('<span class="badge">' + esc(t.cache) + '</span>');
@@ -573,7 +614,6 @@ export function renderOutlineHtml(
       const durBar = pct > 0 ? '<div class="dur-track"><div class="dur-fill' + (t.err ? ' is-error' : '') + '" style="width:' + pct + '%"></div></div>' : '';
       const bullets = t.bullets.length ? '<ul class="bullets">' + t.bullets.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>' : '';
       const imgsHtml = (t.imgs && t.imgs.length) ? '<div class="imgs">' + t.imgs.map((p) => '<span class="img-chip">🖼 ' + esc(p.split('/').pop() || p) + '</span>').join('') + '</div>' : '';
-      const toolErrs = Array.isArray(t.toolErrors) ? t.toolErrors : [];
       const hasErr = Boolean(t.err) || toolErrs.length > 0;
       const toolErrorsHtml = toolErrs.length
         ? '<div class="section-label err-label">Tool Errors (' + toolErrs.length + ')</div>' +
@@ -640,7 +680,10 @@ export class OutlineLiveServer {
 		return Boolean(this.server && this.url);
 	}
 
-	async start(items: readonly ResolvedOutlineTurn[], meta: Omit<OutlineCardMeta, "liveEventsUrl">): Promise<string> {
+	async start(
+		items: readonly ResolvedOutlineTurn[],
+		meta: Omit<OutlineCardMeta, "liveEventsUrl">,
+	): Promise<string> {
 		this.latestItems = items;
 		this.latestMeta = { ...meta, liveEventsUrl: "/events" };
 		if (this.server && this.url) return this.url;
@@ -652,7 +695,16 @@ export class OutlineLiveServer {
 					"Cache-Control": "no-cache",
 					Connection: "keep-alive",
 				});
-				res.write(`event: update\ndata: ${JSON.stringify(toCardPayload(this.latestItems, this.latestMeta.updatedAt, this.latestMeta.allEntries))}\n\n`);
+				res.write(
+					`event: update\ndata: ${JSON.stringify(
+						toCardPayload(
+							this.latestItems,
+							this.latestMeta.updatedAt,
+							this.latestMeta.allEntries,
+							this.latestMeta.usageStats,
+						),
+					)}\n\n`,
+				);
 				this.clients.add(res);
 				req.on("close", () => {
 					this.clients.delete(res);
@@ -667,10 +719,10 @@ export class OutlineLiveServer {
 			res.end(html);
 		});
 
-		await new Promise<void>((resolve, reject) => {
-			server.once("error", reject);
-			server.listen(0, "127.0.0.1", () => resolve());
-		});
+		const { promise: listenReady, resolve: resolveListen, reject: rejectListen } = Promise.withResolvers<void>();
+		server.once("error", rejectListen);
+		server.listen(0, "127.0.0.1", () => resolveListen());
+		await listenReady;
 		server.unref();
 		const addr = server.address();
 		if (!addr || typeof addr === "string") {
@@ -686,7 +738,9 @@ export class OutlineLiveServer {
 		this.latestItems = items;
 		this.latestMeta = { ...meta, liveEventsUrl: "/events" };
 		if (this.clients.size === 0) return;
-		const frame = `event: update\ndata: ${JSON.stringify(toCardPayload(items, meta.updatedAt, meta.allEntries))}\n\n`;
+		const frame = `event: update\ndata: ${JSON.stringify(
+			toCardPayload(items, meta.updatedAt, meta.allEntries, meta.usageStats),
+		)}\n\n`;
 		for (const client of this.clients) {
 			try {
 				client.write(frame);
@@ -717,34 +771,47 @@ export class OutlineLiveServer {
 	}
 }
 
-export function getOutlineHtmlPath(sessionId: string): string {
+export function getOutlineHtmlPath(
+	sessionId: string,
+	env: Record<string, string | undefined> = process.env,
+): string {
 	const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "session";
-	const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+	const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
 	return join(stateHome, "pi-outline", `${safeId}.html`);
 }
 
-export function writeOutlineHtml(sessionId: string, html: string): string {
-	const filePath = getOutlineHtmlPath(sessionId);
+export function writeOutlineHtml(
+	sessionId: string,
+	html: string,
+	env: Record<string, string | undefined> = process.env,
+): string {
+	const filePath = getOutlineHtmlPath(sessionId, env);
 	const dir = join(filePath, "..");
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(filePath, html, "utf8");
 	return filePath;
 }
 
-export function getHerdrOutlineDataDir(): string {
-	const configHome = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+export function getHerdrOutlineDataDir(env: Record<string, string | undefined> = process.env): string {
+	const configHome = env.XDG_CONFIG_HOME || join(homedir(), ".config");
 	return join(configHome, "herdr-app", "data", "personal-outline");
 }
 
-function mirrorImageForHerdr(absPath: string): string | undefined {
+function mirrorImageForHerdr(
+	absPath: string,
+	env: Record<string, string | undefined> = process.env,
+): string | undefined {
 	try {
 		if (!existsSync(absPath)) return undefined;
 		const st = statSync(absPath);
 		if (!st.isFile() || st.size > 10 * 1024 * 1024) return undefined;
 		const ext = extname(absPath).toLowerCase() || ".png";
-		const hash = createHash("sha1").update(`${absPath}:${st.mtimeMs}:${st.size}`).digest("hex").slice(0, 16);
+		const hash = createHash("sha1")
+			.update(`${absPath}:${st.mtimeMs}:${st.size}`)
+			.digest("hex")
+			.slice(0, 16);
 		const fileName = `img-${hash}${ext}`;
-		const dir = getHerdrOutlineDataDir();
+		const dir = getHerdrOutlineDataDir(env);
 		mkdirSync(dir, { recursive: true });
 		const dest = join(dir, fileName);
 		if (!existsSync(dest)) copyFileSync(absPath, dest);
@@ -759,20 +826,23 @@ export function writeHerdrOutlineData(
 	items: readonly ResolvedOutlineTurn[],
 	updatedAt: number,
 	allEntries?: readonly unknown[],
+	usageStats?: UsageStatisticsLike,
+	env: Record<string, string | undefined> = process.env,
+	source: OutlineHarnessSource = "pi",
 ): { dataFile: string; mirroredImgs: Map<string, string> } {
 	const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "session";
-	const dir = getHerdrOutlineDataDir();
+	const dir = getHerdrOutlineDataDir(env);
 	mkdirSync(dir, { recursive: true });
 	const mirroredImgs = new Map<string, string>();
 	for (const { turn } of items) {
 		for (const imgPath of turn.images) {
 			if (!mirroredImgs.has(imgPath)) {
-				const rel = mirrorImageForHerdr(imgPath);
+				const rel = mirrorImageForHerdr(imgPath, env);
 				if (rel) mirroredImgs.set(imgPath, rel);
 			}
 		}
 	}
-	const payload = toCardPayload(items, updatedAt, allEntries);
+	const payload = toCardPayload(items, updatedAt, allEntries, usageStats);
 	const enrichedTurns = payload.turns.map((t) => ({
 		...t,
 		imgs: t.imgs.map((p) => mirroredImgs.get(p) ?? p),
@@ -780,7 +850,7 @@ export function writeHerdrOutlineData(
 	const fileName = `${safeId}.json`;
 	writeFileSync(
 		join(dir, fileName),
-		JSON.stringify({ v: 1, sessionId, updatedAt, ...payload, turns: enrichedTurns }),
+		JSON.stringify({ v: 1, source, sessionId, updatedAt, ...payload, turns: enrichedTurns }),
 		"utf8",
 	);
 	return { dataFile: `data/personal-outline/${fileName}`, mirroredImgs };
@@ -788,7 +858,8 @@ export function writeHerdrOutlineData(
 
 export interface TernOutlineSnapshot extends OutlineCardPayload {
 	v: 1;
-	source: "pi";
+	source: OutlineHarnessSource;
+	pid?: number;
 	pane: string;
 	sessionId: string;
 	cwd: string;
@@ -816,20 +887,24 @@ export function writeTernOutlineData(
 	updatedAt: number,
 	allEntries?: readonly unknown[],
 	env: Record<string, string | undefined> = process.env,
+	usageStats?: UsageStatisticsLike,
+	source: OutlineHarnessSource = "pi",
+	pid: number = process.pid,
 ): string {
 	const filePath = getTernOutlinePanePath(paneId, env);
 	const dir = getTernOutlineDataDir(env);
 	mkdirSync(dir, { recursive: true });
 	const snapshot: TernOutlineSnapshot = {
 		v: 1,
-		source: "pi",
+		source,
+		pid,
 		pane: paneId,
 		sessionId,
 		cwd,
 		updatedAt,
-		...toCardPayload(items, updatedAt, allEntries),
+		...toCardPayload(items, updatedAt, allEntries, usageStats),
 	};
-	const tmpPath = `${filePath}.tmp-${process.pid}`;
+	const tmpPath = `${filePath}.tmp-${pid}`;
 	writeFileSync(tmpPath, JSON.stringify(snapshot), "utf8");
 	renameSync(tmpPath, filePath);
 	return filePath;
@@ -847,27 +922,46 @@ export function removeTernOutlineData(
 	}
 }
 
+export function removeTernOutlineDataIfOwned(
+	paneId: string,
+	pid: number = process.pid,
+	env: Record<string, string | undefined> = process.env,
+): boolean {
+	const filePath = getTernOutlinePanePath(paneId, env);
+	try {
+		const raw = readFileSync(filePath, "utf8");
+		const parsed = JSON.parse(raw) as { pid?: unknown };
+		if (typeof parsed.pid === "number" && parsed.pid !== pid) {
+			return false;
+		}
+		unlinkSync(filePath);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function runExec(cmd: string, args: string[], timeout = 5000): Promise<OpenCardResult & { stdout?: string }> {
-	return new Promise((resolve) => {
-		execFile(cmd, args, { timeout }, (err, stdout) => {
-			if (err) {
-				resolve({ opened: false, method: cmd, error: err.message });
-			} else {
-				resolve({ opened: true, method: cmd, stdout: typeof stdout === "string" ? stdout : "" });
-			}
-		});
+	const { promise, resolve } = Promise.withResolvers<OpenCardResult & { stdout?: string }>();
+	execFile(cmd, args, { timeout }, (err, stdout) => {
+		if (err) {
+			resolve({ opened: false, method: cmd, error: err.message });
+		} else {
+			resolve({ opened: true, method: cmd, stdout: typeof stdout === "string" ? stdout : "" });
+		}
 	});
+	return promise;
 }
 
 export function resolveTernTspBin(env: Record<string, string | undefined> = process.env): string | undefined {
-	if (env.TERN_TSP === "0" || env.PI_OUTLINE_TERN_TSP === "0") return undefined;
+	if (env.TERN_TSP === "0" || readOutlineEnv("TERN_TSP", env) === "0") return undefined;
 	const pathDirs = (env.PATH ?? "")
 		.split(":")
 		.map((d) => d.trim())
 		.filter(Boolean)
 		.map((d) => join(d, "pi-outline-tsp"));
 	const candidates = [
-		env.PI_OUTLINE_TSP_BIN?.trim(),
+		readOutlineEnv("TSP_BIN", env)?.trim(),
 		...pathDirs,
 		join(homedir(), ".local", "bin", "pi-outline-tsp"),
 		join(homedir(), "projects", "personal", "pi-outline-tsp", "target", "release", "pi-outline-tsp"),
@@ -962,7 +1056,11 @@ export async function openHostCard(
 		return runExec("tern", ["open", "--preview", fallbackFilePath ?? targetUrlOrPath], 6000);
 	}
 	if (host === "rex") {
-		return runExec("terminal-browser", ["open", targetUrlOrPath, "--split", "right", "--size", "0.35"], 8000);
+		return runExec(
+			"terminal-browser",
+			["open", targetUrlOrPath, "--split", "right", "--size", "0.35"],
+			8000,
+		);
 	}
 	return { opened: false, method: host, error: "no external card surface" };
 }

@@ -706,6 +706,14 @@ let
     substituteInPlace "$out/codemode-ui.ts" \
       --replace-fail __PI_PRETTIER_MODULE__ "${pkgs.prettier}/lib/node_modules/prettier/index.mjs"
     substituteInPlace "$out/lsp.ts" --replace-fail '"./pi-extensions/lib/lifecycle.ts"' '"./lib/lifecycle.ts"'
+    cp ${./outline-ext/model.ts} "$out/outline/model.ts"
+    cp ${./outline-ext/host.ts} "$out/outline/host.ts"
+    chmod u+w "$out/outline/model.ts" "$out/outline/host.ts"
+    substituteInPlace "$out/outline/index.ts" \
+      --replace-fail "../../outline-ext/model.ts" "./model.ts" \
+      --replace-fail "../../outline-ext/host.ts" "./host.ts"
+    substituteInPlace "$out/outline/ui.ts" \
+      --replace-fail "../../outline-ext/model.ts" "./model.ts"
   '';
   sharedRules = import ./shared-agent-rules.nix;
   settings = {

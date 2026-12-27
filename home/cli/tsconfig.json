@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
+    "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
@@ -24,7 +24,8 @@
     "*-extension.ts",
     "pi-extensions-lifecycle.test.ts",
     "pi-extensions/**/*.ts",
-    "tyler-vault-ext/**/*.ts"
+    "tyler-vault-ext/**/*.ts",
+    "outline-ext/**/*.ts"
   ],
   "exclude": [
     "pi-extensions/web-fetch/**",

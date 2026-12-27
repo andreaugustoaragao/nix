@@ -25,23 +25,24 @@ import {
 	writeHerdrOutlineData,
 	writeOutlineHtml,
 	writeTernOutlineData,
-} from "./host.ts";
+} from "../../outline-ext/host.ts";
 import {
 	OUTLINE_ENTRY_KEY,
 	OUTLINE_MAX_TOKENS,
 	buildOutlinePrompt,
 	extractTurns,
+	isLocalOutlineModel,
 	parseOutlineResponse,
 	resolveOutlineReasoning,
 	resolveOutlineTurns,
-	selectOutlineModel,
+	selectOutlineModels,
 	type PersistedOutlineState,
 	type TurnSummary,
-} from "./model.ts";
+} from "../../outline-ext/model.ts";
 import { OutlineOverlayComponent } from "./ui.ts";
 
-export * from "./model.ts";
-export * from "./host.ts";
+export * from "../../outline-ext/model.ts";
+export * from "../../outline-ext/host.ts";
 export * from "./ui.ts";
 
 const DEFAULT_OUTLINE_TIMEOUT_MS = 15_000;
@@ -212,6 +213,9 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	const LOCAL_UNREACHABLE_COOLDOWN_MS = 60_000;
+	let localCooldownUntil = 0;
+
 	const summarizeUnsummarized = async (ctx: ExtensionContext, force = false) => {
 		const turns = extractTurns(ctx.sessionManager.getBranch(), ctx.cwd);
 		const targets = force
@@ -224,14 +228,25 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-		const model = selectOutlineModel(available, ctx.model, modelOverride);
-		if (!model || !ctx.modelRegistry?.streamSimple) {
+		const rawCandidates = selectOutlineModels(available, ctx.model, modelOverride);
+		if (rawCandidates.length === 0 || !ctx.modelRegistry?.streamSimple) {
 			lastStatus =
 				modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
 					? "disabled"
 					: "skipped (no model)";
 			return;
 		}
+
+		const explicitOverride = Boolean(
+			modelOverride &&
+				modelOverride.trim() &&
+				!["auto", "fast"].includes(modelOverride.trim().toLowerCase()),
+		);
+		const candidates =
+			!explicitOverride && Date.now() < localCooldownUntil
+				? rawCandidates.filter((m) => !isLocalOutlineModel(m))
+				: rawCandidates;
+		const ordered = candidates.length > 0 ? candidates : rawCandidates;
 
 		cancelInFlight();
 		const controller = new AbortController();
@@ -241,56 +256,70 @@ export default function (pi: ExtensionAPI) {
 
 		const anchorSessionId = ctx.sessionManager.getSessionId();
 		const startedAt = Date.now();
+		const prompt = buildOutlinePrompt(targets);
+		let lastErr = "no candidate succeeded";
 		try {
-			const signal = AbortSignal.any([
-				controller.signal,
-				AbortSignal.timeout(DEFAULT_OUTLINE_TIMEOUT_MS),
-			]);
-			const prompt = buildOutlinePrompt(targets);
-			const reasoning = resolveOutlineReasoning(model);
-			const stream = ctx.modelRegistry.streamSimple(model, prompt, {
-				signal,
-				maxTokens: OUTLINE_MAX_TOKENS,
-				toolChoice: "none",
-				disableContinuation: true,
-				cacheRetention: "none",
-				...(reasoning ? { reasoning } : {}),
-			});
-			const reply = await stream.result();
-			const elapsed = Date.now() - startedAt;
-
-			if (inFlight !== controller || controller.signal.aborted) return;
-			if (ctx.sessionManager.getSessionId() !== anchorSessionId) return;
-
-			if (reply.usage) {
+			for (const model of ordered) {
+				if (inFlight !== controller || controller.signal.aborted) return;
+				if (ctx.sessionManager.getSessionId() !== anchorSessionId) return;
+				const perModelTimeout = isLocalOutlineModel(model) ? 6_000 : DEFAULT_OUTLINE_TIMEOUT_MS;
 				try {
-					pi.appendUsage?.({
-						kind: "outline",
-						provider: model.provider,
-						model: model.id,
-						usage: reply.usage,
+					const signal = AbortSignal.any([
+						controller.signal,
+						AbortSignal.timeout(perModelTimeout),
+					]);
+					const reasoning = resolveOutlineReasoning(model);
+					const stream = ctx.modelRegistry.streamSimple(model, prompt as never, {
+						signal,
+						maxTokens: OUTLINE_MAX_TOKENS,
+						toolChoice: "none",
+						disableContinuation: true,
+						cacheRetention: "none",
+						...(reasoning ? { reasoning } : {}),
 					});
-				} catch {
-					// Ignore if unsupported.
+					const reply = await stream.result();
+					const elapsed = Date.now() - startedAt;
+
+					if (inFlight !== controller || controller.signal.aborted) return;
+					if (ctx.sessionManager.getSessionId() !== anchorSessionId) return;
+
+					if (reply.usage) {
+						try {
+							pi.appendUsage?.({
+								kind: "outline",
+								provider: model.provider,
+								model: model.id,
+								usage: reply.usage,
+							});
+						} catch {
+							// Ignore if unsupported.
+						}
+					}
+
+					const parsed = parseOutlineResponse(extractReplyText(reply));
+					if (parsed.length === 0) {
+						lastErr = `unparseable (${model.provider}/${model.id}, ${elapsed}ms)`;
+						continue;
+					}
+					const updates: Record<string, TurnSummary> = {};
+					for (const item of parsed) {
+						updates[item.userEntryId] = item;
+					}
+					persistSummaries(updates);
+					syncHostOutputs(ctx);
+					lastStatus = `updated ${parsed.length} turn(s) via ${model.provider}/${model.id} (${elapsed}ms)`;
+					return;
+				} catch (err) {
+					if (inFlight !== controller || controller.signal.aborted) return;
+					const msg = err instanceof Error ? err.message : String(err);
+					lastErr = `${model.provider}/${model.id}: ${msg}`;
+					if (isLocalOutlineModel(model)) {
+						localCooldownUntil = Date.now() + LOCAL_UNREACHABLE_COOLDOWN_MS;
+					}
 				}
 			}
-
-			const parsed = parseOutlineResponse(extractReplyText(reply));
-			if (parsed.length === 0) {
-				lastStatus = `unparseable (${elapsed}ms)`;
-				return;
-			}
-			const updates: Record<string, TurnSummary> = {};
-			for (const item of parsed) {
-				updates[item.userEntryId] = item;
-			}
-			persistSummaries(updates);
-			syncHostOutputs(ctx);
-			lastStatus = `updated ${parsed.length} turn(s) (${elapsed}ms)`;
-		} catch (err) {
 			if (inFlight === controller && !controller.signal.aborted) {
-				const msg = err instanceof Error ? err.message : String(err);
-				lastStatus = `error: ${msg}`;
+				lastStatus = `error: ${lastErr}`;
 			}
 		} finally {
 			if (inFlight === controller) {

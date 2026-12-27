@@ -1427,6 +1427,96 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/tern-hud/tern-hud.test.ts
                 touch "$out"
               '';
+          omp-outline =
+            pkgs.runCommand "check-omp-outline"
+              {
+                nativeBuildInputs = [
+                  pkgs.nodejs_26
+                  pkgs.typescript
+                ];
+                PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
+              }
+              ''
+                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/outline/outline.test.ts
+                cat > omp-ambient.d.ts <<'EOF'
+                declare module "@oh-my-pi/pi-ai" {
+                  export function completeSimple(model: unknown, context: unknown, options?: Record<string, unknown>): Promise<unknown>;
+                }
+                declare module "@oh-my-pi/pi-tui" {
+                  export function onCleanup(fn: () => void): void;
+                  export function signal<T>(initial: T): { (): T; set(next: T): void };
+                  export namespace JSX {
+                    type Element = unknown;
+                    interface IntrinsicElements { [elemName: string]: Record<string, unknown>; }
+                  }
+                }
+                declare module "@oh-my-pi/pi-tui/jsx-runtime" {
+                  export function jsx(type: unknown, props: Record<string, unknown>, key?: unknown): unknown;
+                  export function jsxs(type: unknown, props: Record<string, unknown>, key?: unknown): unknown;
+                  export const Fragment: unique symbol;
+                  export namespace JSX {
+                    type Element = unknown;
+                    interface IntrinsicElements { [elemName: string]: Record<string, unknown>; }
+                  }
+                }
+                declare module "@oh-my-pi/pi-coding-agent" {
+                  export interface ExtensionUiHost {
+                    size?(): { columns: number; rows: number };
+                    requestRender?(): void;
+                  }
+                  export interface ExtensionContext {
+                    cwd: string;
+                    mode: string;
+                    hasUI: boolean;
+                    agent?: { kind: "main" | "sub"; id: string; name: string; depth: number; parentId?: string };
+                    isIdle(): boolean;
+                    ui: {
+                      custom<T>(factory: (uiHost: ExtensionUiHost, theme: unknown, kb: unknown, done: (v: T) => void) => unknown, opts?: Record<string, unknown>): Promise<T>;
+                      notify(msg: string, level?: string): void;
+                    };
+                  }
+                  export interface ExtensionCommandContext extends ExtensionContext {
+                    navigateTree(targetId: string, options?: { summarize?: boolean }): Promise<unknown>;
+                  }
+                  export interface ExtensionAPI {
+                    appendEntry(customType: string, data: unknown): void;
+                    registerShortcut(chord: string, spec: { description: string; handler(ctx: ExtensionContext): Promise<void> | void }): void;
+                    registerCommand(name: string, spec: { description: string; handler(args: string, ctx: ExtensionCommandContext): Promise<void> | void }): void;
+                    on(event: string, handler: (event: Record<string, unknown>, ctx: ExtensionContext) => unknown): void;
+                  }
+                }
+                EOF
+                cat > tsconfig.omp.json <<EOF
+                {
+                  "compilerOptions": {
+                    "target": "ES2024",
+                    "module": "ESNext",
+                    "moduleResolution": "bundler",
+                    "jsx": "react-jsx",
+                    "jsxImportSource": "@oh-my-pi/pi-tui",
+                    "allowImportingTsExtensions": true,
+                    "strict": true,
+                    "noImplicitAny": true,
+                    "noEmit": true,
+                    "skipLibCheck": true,
+                    "types": ["node"],
+                    "typeRoots": ["$PI_EXTENSION_NODE_MODULES/@types"]
+                  },
+                  "files": [
+                    "omp-ambient.d.ts",
+                    "${self.outPath}/home/cli/outline-ext/model.ts",
+                    "${self.outPath}/home/cli/outline-ext/host.ts",
+                    "${self.outPath}/home/cli/omp-extensions/outline/controller.ts",
+                    "${self.outPath}/home/cli/omp-extensions/outline/overlay.tsx",
+                    "${self.outPath}/home/cli/omp-extensions/outline/runtime.ts",
+                    "${self.outPath}/home/cli/omp-extensions/outline/index.ts",
+                    "${self.outPath}/home/cli/omp-extensions/outline/outline.test.ts"
+                  ]
+                }
+                EOF
+                tsc -p tsconfig.omp.json --noEmit
+                touch "$out"
+              '';
           tyler-vault-ext =
             pkgs.runCommand "check-tyler-vault-ext"
               {

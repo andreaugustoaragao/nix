@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tern_sdk::{Event, Font, Input, Options, Session, SurfaceOptions, wire::RevealAt};
 
 use model::{
-    FilterTab, find_newest_snapshot, find_session_file, load_session_brief,
+    FilterTab, find_newest_snapshot, find_session_file_for_source, load_session_brief,
     load_session_turn_diffs, load_snapshot, pane_snapshot_path, panes_dir,
 };
 use view::{AppState, Msg, render_plain};
@@ -143,7 +143,9 @@ fn reload_if_changed(
         changed = true;
     }
     if let Some(snap) = &state.snapshot {
-        if let Some(session_path) = find_session_file(&snap.cwd, &snap.session_id) {
+        if let Some(session_path) =
+            find_session_file_for_source(&snap.source, &snap.cwd, &snap.session_id)
+        {
             let bstamp = file_stamp(&session_path);
             if force || bstamp != *last_brief_stamp {
                 *last_brief_stamp = bstamp;

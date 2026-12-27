@@ -1,5 +1,9 @@
-import type { Context, Message, Model, ThinkingLevel } from "@earendil-works/pi-ai";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+/**
+ * Shared pure conversation-outline data model, turn extractor, deterministic
+ * summarizer, and local-LLM-first / Helium fallback model selector for both
+ * Pi and OMP outline extensions.
+ */
+
 import { existsSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 
@@ -9,6 +13,36 @@ export const OUTLINE_MAX_TOKENS = 1024;
 export const MAX_TOPIC_LEN = 52;
 export const MAX_BULLET_LEN = 88;
 export const MAX_BULLETS = 4;
+
+export interface OutlineModelLike {
+	provider: string;
+	id: string;
+	reasoning?: boolean;
+	cost?: {
+		input?: number;
+		output?: number;
+	};
+}
+
+export interface OutlinePromptMessage {
+	role: "user";
+	content: Array<{ type: "text"; text: string }>;
+	timestamp: number;
+}
+
+export interface OutlinePromptContext {
+	systemPrompt: string;
+	messages: OutlinePromptMessage[];
+}
+
+export interface UsageStatisticsLike {
+	input?: number;
+	output?: number;
+	cacheRead?: number;
+	cacheWrite?: number;
+	cost?: number;
+	subagentCost?: number;
+}
 
 export interface TurnToolSummary {
 	name: string;
@@ -51,145 +85,12 @@ export interface OutlineTurn {
 	errorText?: string;
 }
 
-export function formatTokens(tokens: number | undefined): string {
-	if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return "";
-	if (tokens < 1000) return `${Math.round(tokens)}`;
-	if (tokens < 1_000_000) {
-		const k = tokens / 1000;
-		return k >= 100 ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, "")}k`;
-	}
-	return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
-}
-
-export function formatCost(usd: number | undefined): string {
-	if (usd === undefined || !Number.isFinite(usd) || usd <= 0) return "";
-	if (usd < 0.005) return "<$0.01";
-	if (usd < 1) return `$${usd.toFixed(2)}`;
-	return `$${usd.toFixed(2)}`;
-}
-
-export function formatDuration(ms: number | undefined): string {
-	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
-	if (ms < 1000) return "<1s";
-	const totalSec = Math.round(ms / 1000);
-	if (totalSec < 60) return `${totalSec}s`;
-	const totalMin = Math.floor(totalSec / 60);
-	const remSec = totalSec % 60;
-	if (totalMin < 60) return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
-	const hours = Math.floor(totalMin / 60);
-	const remMin = totalMin % 60;
-	return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
-}
-
 export interface SessionTimingSummary {
 	activeMs: number;
 	spanMs: number;
 	totalTokens: number;
 	totalCostUsd: number;
 	label: string;
-}
-
-function extractUsageNumbers(raw: unknown): {
-	tokens: number;
-	prompt: number;
-	cacheRead: number;
-	cost: number;
-} {
-	if (!raw || typeof raw !== "object") {
-		return { tokens: 0, prompt: 0, cacheRead: 0, cost: 0 };
-	}
-	const u = raw as Record<string, unknown>;
-	const inp = typeof u.input === "number" && Number.isFinite(u.input) ? u.input : 0;
-	const out = typeof u.output === "number" && Number.isFinite(u.output) ? u.output : 0;
-	const cr = typeof u.cacheRead === "number" && Number.isFinite(u.cacheRead) ? u.cacheRead : 0;
-	const cw = typeof u.cacheWrite === "number" && Number.isFinite(u.cacheWrite) ? u.cacheWrite : 0;
-	const summed = inp + out + cr + cw;
-	const tokens = typeof u.totalTokens === "number" && Number.isFinite(u.totalTokens) && u.totalTokens > summed
-		? u.totalTokens
-		: summed;
-	let cost = 0;
-	if (u.cost && typeof u.cost === "object") {
-		const c = (u.cost as Record<string, unknown>).total;
-		if (typeof c === "number" && Number.isFinite(c) && c > 0) cost = c;
-	}
-	return { tokens, prompt: inp + cr + cw, cacheRead: cr, cost };
-}
-
-export function sumSessionUsage(entries: readonly unknown[]): {
-	totalTokens: number;
-	totalCostUsd: number;
-} {
-	let totalTokens = 0;
-	let totalCostUsd = 0;
-	for (const raw of entries) {
-		if (!raw || typeof raw !== "object") continue;
-		const entry = raw as Record<string, unknown>;
-		if (entry.type === "custom" && entry.customType === COST_ENTRY_TYPE && entry.data && typeof entry.data === "object") {
-			const data = entry.data as Record<string, unknown>;
-			const recorded = typeof data.cost === "number" && Number.isFinite(data.cost) && data.cost > 0 ? data.cost : undefined;
-			if (recorded !== undefined) {
-				const replaced = typeof data.replacedCost === "number" && Number.isFinite(data.replacedCost) && data.replacedCost > 0 ? data.replacedCost : 0;
-				totalCostUsd += recorded - replaced;
-			}
-			continue;
-		}
-		let usageObj: unknown;
-		if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") {
-			usageObj = entry.usage;
-		} else if (entry.type === "message" && entry.message && typeof entry.message === "object") {
-			const msg = entry.message as Record<string, unknown>;
-			if (msg.role === "assistant" || msg.role === "toolResult") {
-				usageObj = msg.usage;
-			}
-		}
-		if (!usageObj) continue;
-		const { tokens, cost } = extractUsageNumbers(usageObj);
-		totalTokens += tokens;
-		totalCostUsd += cost;
-	}
-	return { totalTokens, totalCostUsd: Math.max(0, totalCostUsd) };
-}
-
-export function summarizeSessionTiming(
-	items: readonly ResolvedOutlineTurn[],
-	allEntries?: readonly unknown[],
-): SessionTimingSummary {
-	let activeMs = 0;
-	let totalTokens = 0;
-	let totalCostUsd = 0;
-	let firstStart: number | undefined;
-	let lastEnd: number | undefined;
-	for (const { turn } of items) {
-		if (turn.durationMs && turn.durationMs > 0) activeMs += turn.durationMs;
-		totalTokens += turn.tokens;
-		totalCostUsd += turn.costUsd;
-		if (turn.timestamp !== undefined) {
-			if (firstStart === undefined || turn.timestamp < firstStart) firstStart = turn.timestamp;
-			const end = turn.endedAt ?? turn.timestamp;
-			if (lastEnd === undefined || end > lastEnd) lastEnd = end;
-		}
-	}
-	if (allEntries && allEntries.length > 0) {
-		const sessionTotals = sumSessionUsage(allEntries);
-		totalTokens = sessionTotals.totalTokens;
-		totalCostUsd = sessionTotals.totalCostUsd;
-	}
-	const spanMs = firstStart !== undefined && lastEnd !== undefined && lastEnd >= firstStart
-		? lastEnd - firstStart
-		: activeMs;
-	const activeStr = activeMs > 0 ? formatDuration(activeMs) : "";
-	const spanStr = spanMs > 0 ? formatDuration(spanMs) : "";
-	const parts: string[] = [];
-	if (activeStr && spanStr && spanMs > activeMs * 1.25 && spanMs - activeMs >= 60_000) {
-		parts.push(`${activeStr} active · ${spanStr} span`);
-	} else if (activeStr || spanStr) {
-		parts.push(activeStr || spanStr);
-	}
-	const tokStr = formatTokens(totalTokens);
-	const costStr = formatCost(totalCostUsd);
-	if (tokStr) parts.push(`${tokStr} tok`);
-	if (costStr) parts.push(costStr);
-	return { activeMs, spanMs, totalTokens, totalCostUsd, label: parts.join(" · ") };
 }
 
 export interface TurnSummary {
@@ -211,19 +112,192 @@ export interface ResolvedOutlineTurn {
 	summary: TurnSummary;
 }
 
+// Strips CSI, OSC, DCS/APC/PM/SOS, and 2-byte ESC terminal control sequences.
+// eslint-disable-next-line no-control-regex
+const TERMINAL_SEQ_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g;
+
+export function stripTerminalSequences(text: string): string {
+	return text.replace(TERMINAL_SEQ_RE, "");
+}
+
+export function formatTokens(tokens: number | undefined): string {
+	if (tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) return "";
+	if (tokens < 1000) return `${Math.round(tokens)}`;
+	if (tokens < 1_000_000) {
+		const k = tokens / 1000;
+		return k >= 100 ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, "")}k`;
+	}
+	return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
+export function formatCost(usd: number | undefined): string {
+	if (usd === undefined || !Number.isFinite(usd) || usd <= 0) return "";
+	if (usd < 0.005) return "<$0.01";
+	return `$${usd.toFixed(2)}`;
+}
+
+export function formatDuration(ms: number | undefined): string {
+	if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+	if (ms < 1000) return "<1s";
+	const totalSec = Math.round(ms / 1000);
+	if (totalSec < 60) return `${totalSec}s`;
+	const totalMin = Math.floor(totalSec / 60);
+	const remSec = totalSec % 60;
+	if (totalMin < 60) return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
+	const hours = Math.floor(totalMin / 60);
+	const remMin = totalMin % 60;
+	return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
+}
+
+function nonNeg(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function extractUsageNumbers(raw: unknown): {
+	tokens: number;
+	prompt: number;
+	cacheRead: number;
+	cost: number;
+} {
+	if (!raw || typeof raw !== "object") {
+		return { tokens: 0, prompt: 0, cacheRead: 0, cost: 0 };
+	}
+	const u = raw as Record<string, unknown>;
+	const inp = nonNeg(u.input);
+	const out = nonNeg(u.output);
+	const cr = nonNeg(u.cacheRead);
+	const cw = nonNeg(u.cacheWrite);
+	const summed = inp + out + cr + cw;
+	const tokens =
+		typeof u.totalTokens === "number" && Number.isFinite(u.totalTokens) && u.totalTokens > summed
+			? u.totalTokens
+			: summed;
+	let cost = 0;
+	if (u.cost && typeof u.cost === "object") {
+		cost = nonNeg((u.cost as Record<string, unknown>).total);
+	}
+	return { tokens, prompt: inp + cr + cw, cacheRead: cr, cost };
+}
+
+export function sumSessionUsage(entries: readonly unknown[]): {
+	totalTokens: number;
+	totalCostUsd: number;
+} {
+	let totalTokens = 0;
+	let totalCostUsd = 0;
+	for (const raw of entries) {
+		if (!raw || typeof raw !== "object") continue;
+		const entry = raw as Record<string, unknown>;
+		if (
+			entry.type === "custom" &&
+			entry.customType === COST_ENTRY_TYPE &&
+			entry.data &&
+			typeof entry.data === "object"
+		) {
+			const data = entry.data as Record<string, unknown>;
+			const recorded =
+				typeof data.cost === "number" && Number.isFinite(data.cost) && data.cost > 0 ? data.cost : undefined;
+			if (recorded !== undefined) {
+				const replaced = nonNeg(data.replacedCost);
+				totalCostUsd += recorded - replaced;
+			}
+			continue;
+		}
+		let usageObj: unknown;
+		if (
+			entry.type === "usage" ||
+			entry.type === "model_usage" ||
+			entry.type === "compaction" ||
+			entry.type === "branch_summary"
+		) {
+			usageObj = entry.usage;
+		} else if (entry.type === "message" && entry.message && typeof entry.message === "object") {
+			const msg = entry.message as Record<string, unknown>;
+			if (msg.role === "assistant" || msg.role === "toolResult") {
+				usageObj = msg.usage;
+			}
+		}
+		if (!usageObj) continue;
+		const { tokens, cost } = extractUsageNumbers(usageObj);
+		totalTokens += tokens;
+		totalCostUsd += cost;
+	}
+	return { totalTokens, totalCostUsd: Math.max(0, totalCostUsd) };
+}
+
+export function summarizeSessionTiming(
+	items: readonly ResolvedOutlineTurn[],
+	allEntries?: readonly unknown[],
+	usageStats?: UsageStatisticsLike,
+): SessionTimingSummary {
+	let activeMs = 0;
+	let totalTokens = 0;
+	let totalCostUsd = 0;
+	let firstStart: number | undefined;
+	let lastEnd: number | undefined;
+	for (const { turn } of items) {
+		if (turn.durationMs && turn.durationMs > 0) activeMs += turn.durationMs;
+		totalTokens += turn.tokens;
+		totalCostUsd += turn.costUsd;
+		if (turn.timestamp !== undefined) {
+			if (firstStart === undefined || turn.timestamp < firstStart) firstStart = turn.timestamp;
+			const end = turn.endedAt ?? turn.timestamp;
+			if (lastEnd === undefined || end > lastEnd) lastEnd = end;
+		}
+	}
+	if (allEntries && allEntries.length > 0) {
+		const sessionTotals = sumSessionUsage(allEntries);
+		totalTokens = sessionTotals.totalTokens;
+		totalCostUsd = sessionTotals.totalCostUsd;
+	}
+	if (usageStats) {
+		const statsTokens =
+			nonNeg(usageStats.input) +
+			nonNeg(usageStats.output) +
+			nonNeg(usageStats.cacheRead) +
+			nonNeg(usageStats.cacheWrite);
+		const statsCost = nonNeg(usageStats.cost) + nonNeg(usageStats.subagentCost);
+		if (statsTokens > totalTokens) totalTokens = statsTokens;
+		if (statsCost > totalCostUsd) totalCostUsd = statsCost;
+	}
+	const spanMs =
+		firstStart !== undefined && lastEnd !== undefined && lastEnd >= firstStart ? lastEnd - firstStart : activeMs;
+	const activeStr = activeMs > 0 ? formatDuration(activeMs) : "";
+	const spanStr = spanMs > 0 ? formatDuration(spanMs) : "";
+	const parts: string[] = [];
+	if (activeStr && spanStr && spanMs > activeMs * 1.25 && spanMs - activeMs >= 60_000) {
+		parts.push(`${activeStr} active · ${spanStr} span`);
+	} else if (activeStr || spanStr) {
+		parts.push(activeStr || spanStr);
+	}
+	const tokStr = formatTokens(totalTokens);
+	const costStr = formatCost(totalCostUsd);
+	if (tokStr) parts.push(`${tokStr} tok`);
+	if (costStr) parts.push(costStr);
+	return { activeMs, spanMs, totalTokens, totalCostUsd, label: parts.join(" · ") };
+}
+
 const FAST_MODEL_PATTERNS = [
+	"helium",
 	"flash-lite",
 	"haiku",
 	"flash",
-	"helium",
+	"luna",
+	"composer-2.5-fast",
 	"gemma",
 	"mini",
 	"nano",
 	"small",
 ];
 
-const FILE_MUTATING_TOOLS = new Set(["edit", "write", "ast_edit"]);
-const IMAGE_PATH_RE = /(?:^|[\s"'`(])((?:\/|\.{1,2}\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp|gif|svg|avif))(?=[\s"'`),:;!?]|$)/gi;
+const FILE_MUTATING_TOOLS: Record<string, true> = {
+	edit: true,
+	write: true,
+	ast_edit: true,
+	apply_patch: true,
+};
+const IMAGE_PATH_RE =
+	/(?:^|[\s"'`(])((?:\/|\.{1,2}\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp|gif|svg|avif))(?=[\s"'`),:;!?]|$)/gi;
 const MAX_TURN_IMAGES = 4;
 
 function extractImagePaths(
@@ -275,9 +349,50 @@ function extractMessageText(content: unknown): string {
 	return parts.join("\n").trim();
 }
 
-function formatTouchedPath(rawPath: string, cwd: string): string {
+/**
+ * Strips OMP `read` path selectors such as `:50`, `:50-200`, `:50+150`, `:-60`, `:raw`,
+ * or comma-joined range lists (`:5-16,960-973`) while leaving URLs intact.
+ */
+export function stripPathSelector(rawPath: string): string {
 	const trimmed = rawPath.trim();
+	if (!trimmed || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+	return trimmed.replace(/(?::raw|:(?:-?\d+(?:[-+]\d+)?(?:,\d+(?:[-+]\d+)?)*))+$/i, "");
+}
+
+/**
+ * Extracts file paths targeted by OMP's hashline `edit` tool input (`[path#TAG]` headers
+ * and `MV DEST` rename ops).
+ */
+export function extractHashlinePaths(input: string): string[] {
+	const out: string[] = [];
+	const push = (raw: string) => {
+		const cleaned = raw.trim().replace(/^["']|["']$/g, "");
+		if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+	};
+	for (const rawLine of input.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (line.startsWith("[") && line.endsWith("]")) {
+			const inner = line.slice(1, -1);
+			const hashIdx = inner.lastIndexOf("#");
+			const candidate =
+				hashIdx > 0 && /^[0-9A-Fa-f]{4,}$/.test(inner.slice(hashIdx + 1)) ? inner.slice(0, hashIdx) : inner;
+			if (candidate && !candidate.startsWith("+") && !candidate.startsWith("-")) {
+				push(candidate);
+			}
+			continue;
+		}
+		if (line.startsWith("MV ")) {
+			const dest = line.slice(3).trim();
+			if (dest) push(dest);
+		}
+	}
+	return out;
+}
+
+function formatTouchedPath(rawPath: string, cwd: string): string {
+	const trimmed = stripPathSelector(rawPath);
 	if (!trimmed) return "";
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return truncateText(trimmed, 44);
 	const abs = resolve(cwd, trimmed);
 	const rel = relative(cwd, abs);
 	if (rel && !rel.startsWith("..") && !rel.includes("node_modules")) {
@@ -292,13 +407,28 @@ function summarizeToolArgs(name: string, rawArgs: unknown, cwd: string): string 
 	if (name === "bash" && typeof args.command === "string") {
 		return truncateText(args.command.split(/\r?\n/, 1)[0] ?? "", 40);
 	}
+	if (name === "edit") {
+		if (typeof args.path === "string" && args.path.trim()) {
+			return formatTouchedPath(args.path, cwd);
+		}
+		if (typeof args.input === "string") {
+			const paths = extractHashlinePaths(args.input)
+				.map((p) => formatTouchedPath(p, cwd))
+				.filter(Boolean);
+			if (paths.length === 1) return paths[0];
+			if (paths.length > 1) return `${paths[0]} (+${paths.length - 1})`;
+		}
+		if (typeof args.i === "string" && args.i.trim()) {
+			return truncateText(args.i, 36);
+		}
+	}
 	if (
-		(name === "read" || name === "edit" || name === "write" || name === "ast_edit") &&
+		(name === "read" || name === "write" || name === "ast_edit" || name === "glob") &&
 		typeof args.path === "string"
 	) {
 		return formatTouchedPath(args.path, cwd);
 	}
-	if (name === "code_search" && typeof args.pattern === "string") {
+	if ((name === "grep" || name === "code_search") && typeof args.pattern === "string") {
 		return truncateText(`/${args.pattern}/`, 32);
 	}
 	if (name === "web_search" && typeof args.query === "string") {
@@ -306,6 +436,18 @@ function summarizeToolArgs(name: string, rawArgs: unknown, cwd: string): string 
 	}
 	if (name === "web_fetch" && typeof args.url === "string") {
 		return truncateText(args.url, 36);
+	}
+	if (name === "eval") {
+		if (typeof args.title === "string" && args.title.trim()) {
+			return truncateText(args.title, 36);
+		}
+		if (typeof args.language === "string") return args.language;
+	}
+	if (name === "task" && Array.isArray(args.tasks)) {
+		return `${args.tasks.length} task${args.tasks.length === 1 ? "" : "s"}`;
+	}
+	if (typeof args.i === "string" && args.i.trim()) {
+		return truncateText(args.i, 36);
 	}
 	return undefined;
 }
@@ -330,6 +472,15 @@ function extractToolErrorSnippet(text: string): string {
 	return truncateText(firstLine ?? "Tool failed", 96);
 }
 
+function parseTimestamp(raw: unknown): number | undefined {
+	if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+	if (typeof raw === "string" && raw.trim()) {
+		const parsed = Date.parse(raw);
+		if (Number.isFinite(parsed) && parsed > 0) return parsed;
+	}
+	return undefined;
+}
+
 export function extractTurns(
 	branch: readonly unknown[],
 	cwd: string,
@@ -337,7 +488,25 @@ export function extractTurns(
 ): OutlineTurn[] {
 	const turns: OutlineTurn[] = [];
 	const callsById = new Map<string, { tool: string; target?: string; argsText?: string }>();
+	const promptAcc = new WeakMap<OutlineTurn, { prompt: number; cacheRead: number }>();
 	let current: OutlineTurn | undefined;
+
+	const recordCacheStats = (turn: OutlineTurn, prompt: number, cacheRead: number) => {
+		const prev = promptAcc.get(turn) ?? { prompt: 0, cacheRead: 0 };
+		const nextPrompt = prev.prompt + prompt;
+		const nextCacheRead = prev.cacheRead + cacheRead;
+		promptAcc.set(turn, { prompt: nextPrompt, cacheRead: nextCacheRead });
+		if (nextPrompt > 0 && nextCacheRead > 0) {
+			turn.cacheHitPct = Math.round((100 * nextCacheRead) / nextPrompt);
+		}
+	};
+
+	const pushTouchedFile = (turn: OutlineTurn, rawPath: string) => {
+		const formatted = formatTouchedPath(rawPath, cwd);
+		if (formatted && !turn.touchedFiles.includes(formatted)) {
+			turn.touchedFiles.push(formatted);
+		}
+	};
 
 	for (const raw of branch) {
 		if (!raw || typeof raw !== "object") continue;
@@ -347,10 +516,9 @@ export function extractTurns(
 		}
 		const msg = entry.message as Record<string, unknown>;
 		const role = typeof msg.role === "string" ? msg.role : "";
-		const entryId = typeof entry.id === "string" && entry.id.trim()
-			? entry.id.trim()
-			: `turn-${turns.length + 1}`;
-		const timestamp = typeof msg.timestamp === "number" ? msg.timestamp : undefined;
+		const entryId =
+			typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `turn-${turns.length + 1}`;
+		const timestamp = parseTimestamp(msg.timestamp) ?? parseTimestamp(entry.timestamp);
 
 		if (role === "user") {
 			const prompt = extractMessageText(msg.content);
@@ -397,12 +565,11 @@ export function extractTurns(
 			const toolText = extractMessageText(msg.content);
 			if (toolText) extractImagePaths(toolText, cwd, current.images, checkExists);
 			if (msg.isError === true) {
-				const callId = typeof msg.toolCallId === "string" ? msg.toolCallId : `err-${current.toolErrors.length + 1}`;
+				const callId =
+					typeof msg.toolCallId === "string" ? msg.toolCallId : `err-${current.toolErrors.length + 1}`;
 				const callMeta = callsById.get(callId);
 				const toolName =
-					(typeof msg.toolName === "string" && msg.toolName.trim()) ||
-					callMeta?.tool ||
-					"tool";
+					(typeof msg.toolName === "string" && msg.toolName.trim()) || callMeta?.tool || "tool";
 				const output = stripTerminalSequences(toolText || "").slice(0, MAX_TOOL_ERROR_OUTPUT);
 				const snippet = extractToolErrorSnippet(output || `${toolName} failed`);
 				current.toolErrors.push({
@@ -417,20 +584,11 @@ export function extractTurns(
 				current.hasError = true;
 				if (!current.errorText) current.errorText = snippet;
 			}
-		}
-
-		if (role === "toolResult" && msg.usage) {
-			const { tokens, prompt, cacheRead, cost } = extractUsageNumbers(msg.usage);
-			if (tokens > 0) current.tokens += tokens;
-			if (cost > 0) current.costUsd += cost;
-			const prevPrompt = (current as OutlineTurn & { _prompt?: number })._prompt ?? 0;
-			const prevCacheRead = (current as OutlineTurn & { _cacheRead?: number })._cacheRead ?? 0;
-			const nextPrompt = prevPrompt + prompt;
-			const nextCacheRead = prevCacheRead + cacheRead;
-			(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._prompt = nextPrompt;
-			(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._cacheRead = nextCacheRead;
-			if (nextPrompt > 0 && nextCacheRead > 0) {
-				current.cacheHitPct = Math.round((100 * nextCacheRead) / nextPrompt);
+			if (msg.usage) {
+				const { tokens, prompt, cacheRead, cost } = extractUsageNumbers(msg.usage);
+				if (tokens > 0) current.tokens += tokens;
+				if (cost > 0) current.costUsd += cost;
+				recordCacheStats(current, prompt, cacheRead);
 			}
 			continue;
 		}
@@ -438,9 +596,7 @@ export function extractTurns(
 		if (role === "assistant") {
 			const text = extractMessageText(msg.content);
 			if (text) {
-				current.assistantText = current.assistantText
-					? `${current.assistantText}\n\n${text}`
-					: text;
+				current.assistantText = current.assistantText ? `${current.assistantText}\n\n${text}` : text;
 				extractImagePaths(text, cwd, current.images, checkExists);
 			}
 			if (Array.isArray(msg.content)) {
@@ -457,41 +613,24 @@ export function extractTurns(
 							argsText: formatToolArgsText(rec.arguments),
 						});
 					}
-					if (FILE_MUTATING_TOOLS.has(rec.name) && rec.arguments && typeof rec.arguments === "object") {
+					if (FILE_MUTATING_TOOLS[rec.name] === true && rec.arguments && typeof rec.arguments === "object") {
 						const args = rec.arguments as Record<string, unknown>;
 						if (typeof args.path === "string") {
-							const formatted = formatTouchedPath(args.path, cwd);
-							if (formatted && !current.touchedFiles.includes(formatted)) {
-								current.touchedFiles.push(formatted);
+							pushTouchedFile(current, args.path);
+						}
+						if (rec.name === "edit" && typeof args.input === "string") {
+							for (const p of extractHashlinePaths(args.input)) {
+								pushTouchedFile(current, p);
 							}
 						}
 					}
 				}
 			}
 			if (msg.usage && typeof msg.usage === "object") {
-				const u = msg.usage as Record<string, unknown>;
-				const inp = typeof u.input === "number" ? u.input : 0;
-				const out = typeof u.output === "number" ? u.output : 0;
-				const cr = typeof u.cacheRead === "number" ? u.cacheRead : 0;
-				const cw = typeof u.cacheWrite === "number" ? u.cacheWrite : 0;
-				const summed = inp + out + cr + cw;
-				const total = typeof u.totalTokens === "number" && u.totalTokens > summed ? u.totalTokens : summed;
-				if (total > 0) current.tokens += total;
-				const prevPrompt = (current as OutlineTurn & { _prompt?: number })._prompt ?? 0;
-				const prevCacheRead = (current as OutlineTurn & { _cacheRead?: number })._cacheRead ?? 0;
-				const nextPrompt = prevPrompt + inp + cr + cw;
-				const nextCacheRead = prevCacheRead + cr;
-				(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._prompt = nextPrompt;
-				(current as OutlineTurn & { _prompt?: number; _cacheRead?: number })._cacheRead = nextCacheRead;
-				if (nextPrompt > 0 && nextCacheRead > 0) {
-					current.cacheHitPct = Math.round((100 * nextCacheRead) / nextPrompt);
-				}
-				if (u.cost && typeof u.cost === "object") {
-					const c = (u.cost as Record<string, unknown>).total;
-					if (typeof c === "number" && Number.isFinite(c) && c > 0) {
-						current.costUsd += c;
-					}
-				}
+				const { tokens, prompt, cacheRead, cost } = extractUsageNumbers(msg.usage);
+				if (tokens > 0) current.tokens += tokens;
+				if (cost > 0) current.costUsd += cost;
+				recordCacheStats(current, prompt, cacheRead);
 			}
 			if (msg.stopReason === "error") {
 				current.hasError = true;
@@ -506,10 +645,9 @@ export function extractTurns(
 }
 
 export function summarizeTurnDeterministic(turn: OutlineTurn): TurnSummary {
-	const topic = truncateText(
-		turn.userPrompt.replace(/^(please\s+|can you\s+|could you\s+)/i, ""),
-		MAX_TOPIC_LEN,
-	) || `Turn ${turn.index}`;
+	const topic =
+		truncateText(turn.userPrompt.replace(/^(please\s+|can you\s+|could you\s+)/i, ""), MAX_TOPIC_LEN) ||
+		`Turn ${turn.index}`;
 
 	const bullets: string[] = [];
 	const pushBullet = (raw: string) => {
@@ -538,9 +676,7 @@ export function summarizeTurnDeterministic(turn: OutlineTurn): TurnSummary {
 			}
 		}
 		if (bullets.length === 0) {
-			const sentences = turn.assistantText
-				.replace(/\r?\n+/g, " ")
-				.split(/(?<=[.!?])\s+/);
+			const sentences = turn.assistantText.replace(/\r?\n+/g, " ").split(/(?<=[.!?])\s+/);
 			for (const s of sentences) {
 				if (bullets.length >= MAX_BULLETS) break;
 				pushBullet(s);
@@ -612,7 +748,9 @@ export function filterOutlineTurns(
 		if (summary.bullets.some((b) => b.toLowerCase().includes(q))) return true;
 		if (turn.userPrompt.toLowerCase().includes(q)) return true;
 		if (turn.assistantText.toLowerCase().includes(q)) return true;
-		if (turn.tools.some((t) => t.name.toLowerCase().includes(q) || (t.detail ?? "").toLowerCase().includes(q))) {
+		if (
+			turn.tools.some((t) => t.name.toLowerCase().includes(q) || (t.detail ?? "").toLowerCase().includes(q))
+		) {
 			return true;
 		}
 		if (
@@ -630,38 +768,156 @@ export function filterOutlineTurns(
 	});
 }
 
-export function selectOutlineModel(
-	available: readonly Model<any>[],
-	sessionModel: Model<any> | undefined,
-	override: string | undefined,
-): Model<any> | undefined {
-	const raw = override?.trim();
-	const lower = raw?.toLowerCase() ?? "";
-	if (lower === "off" || lower === "none") return undefined;
-	if (lower === "session") return sessionModel;
-
-	if (raw && lower !== "auto" && lower !== "fast") {
-		const exact = available.find((m) => `${m.provider}/${m.id}`.toLowerCase() === lower);
-		if (exact) return exact;
-		const byId = available.find((m) => m.id.toLowerCase() === lower);
-		if (byId) return byId;
-	}
-
-	for (const pattern of FAST_MODEL_PATTERNS) {
-		const match = available.find((m) => m.id.toLowerCase().includes(pattern));
-		if (match) return match;
-	}
-	return sessionModel ?? available[0];
+export function isLocalOutlineModel(model: OutlineModelLike): boolean {
+	const provider = model.provider.toLowerCase();
+	const id = model.id.toLowerCase();
+	return (
+		provider.startsWith("llama-cpp") ||
+		provider === "ollama" ||
+		provider === "local" ||
+		provider === "lmstudio" ||
+		provider === "vllm" ||
+		id === "local-default" ||
+		id.endsWith("-local")
+	);
 }
 
-export function resolveOutlineReasoning(
-	model: Model<any>,
-): ThinkingLevel | undefined {
+function isZeroCostModel(model: OutlineModelLike): boolean {
+	return (
+		model.cost !== undefined &&
+		typeof model.cost.input === "number" &&
+		typeof model.cost.output === "number" &&
+		model.cost.input === 0 &&
+		model.cost.output === 0
+	);
+}
+
+/**
+ * Returns an ordered fallback chain of models for outline summarization.
+ *
+ * Default auto preference minimizes incremental spend:
+ * 1. Local GPU/CPU LLMs (`llama-cpp/*`, `ollama/*`, `*-local`) — $0 cost
+ * 2. Gemini Helium (`cursor/gemini-helium` subscription first, then `litellm/gemini-helium`, then any `*helium*`)
+ * 3. Other zero-cost models (`cost.input === 0 && cost.output === 0`, e.g. `litellm/gemma-4-26b-a4b-it`)
+ * 4. Other fast models (`flash-lite`, `haiku`, `flash`, `luna`, `composer-2.5-fast`, ...)
+ * 5. Active session model / first available model
+ *
+ * Explicit overrides accept `"off"`, `"none"`, `"session"`, `"local"`, `"helium"`,
+ * a single `provider/id` or `id` or `@role`, or a comma-separated fallback list.
+ */
+export function selectOutlineModels<T extends OutlineModelLike>(
+	available: readonly T[],
+	sessionModel: T | undefined,
+	override: string | undefined,
+	resolveSpec?: (spec: string) => T | undefined,
+): T[] {
+	const raw = override?.trim();
+	const lower = raw?.toLowerCase() ?? "";
+	if (lower === "off" || lower === "none") return [];
+	if (lower === "session") return sessionModel ? [sessionModel] : [];
+
+	const seen = new Set<string>();
+	const out: T[] = [];
+	const push = (m: T | undefined) => {
+		if (!m) return;
+		const key = `${m.provider}/${m.id}`.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(m);
+	};
+
+	const pushLocalModels = () => {
+		// Prefer llama-cpp/local-default first when present, then any other local model.
+		push(available.find((m) => m.provider.toLowerCase() === "llama-cpp" && m.id.toLowerCase() === "local-default"));
+		for (const m of available) {
+			if (isLocalOutlineModel(m)) push(m);
+		}
+	};
+
+	const pushHeliumModels = () => {
+		// Prefer subscription-included Cursor Helium first, then LiteLLM Helium, then any other Helium.
+		push(available.find((m) => `${m.provider}/${m.id}`.toLowerCase() === "cursor/gemini-helium"));
+		push(available.find((m) => `${m.provider}/${m.id}`.toLowerCase() === "litellm/gemini-helium"));
+		for (const m of available) {
+			if (m.id.toLowerCase().includes("helium")) push(m);
+		}
+	};
+
+	if (raw && lower !== "auto" && lower !== "fast") {
+		const tokens = raw
+			.split(",")
+			.map((t) => t.trim())
+			.filter(Boolean);
+		for (const tok of tokens) {
+			const tl = tok.toLowerCase();
+			if (tl === "local") {
+				pushLocalModels();
+				continue;
+			}
+			if (tl === "helium") {
+				pushHeliumModels();
+				continue;
+			}
+			if (tl === "session") {
+				push(sessionModel);
+				continue;
+			}
+			if (resolveSpec) {
+				const resolved = resolveSpec(tok);
+				if (resolved) {
+					push(resolved);
+					continue;
+				}
+			}
+			const exact = available.find((m) => `${m.provider}/${m.id}`.toLowerCase() === tl);
+			if (exact) {
+				push(exact);
+				continue;
+			}
+			const byId = available.find((m) => m.id.toLowerCase() === tl);
+			if (byId) {
+				push(byId);
+			}
+		}
+		if (out.length > 0) return out;
+	}
+
+	// Default zero-cost / Helium priority chain.
+	pushLocalModels();
+	pushHeliumModels();
+	for (const m of available) {
+		if (!isLocalOutlineModel(m) && isZeroCostModel(m)) push(m);
+	}
+	if (resolveSpec) {
+		for (const role of ["@smol", "@tiny"]) {
+			push(resolveSpec(role));
+		}
+	}
+	for (const pattern of FAST_MODEL_PATTERNS) {
+		for (const m of available) {
+			if (m.id.toLowerCase().includes(pattern)) push(m);
+		}
+	}
+	push(sessionModel);
+	push(available[0]);
+	return out;
+}
+
+export function selectOutlineModel<T extends OutlineModelLike>(
+	available: readonly T[],
+	sessionModel: T | undefined,
+	override: string | undefined,
+	resolveSpec?: (spec: string) => T | undefined,
+): T | undefined {
+	return selectOutlineModels(available, sessionModel, override, resolveSpec)[0];
+}
+
+export function resolveOutlineReasoning(model: OutlineModelLike): "minimal" | undefined {
 	if (!model.reasoning) return undefined;
 	return "minimal";
 }
 
-export function buildOutlinePrompt(turns: readonly OutlineTurn[]): Context {
+export function buildOutlinePrompt(turns: readonly OutlineTurn[]): OutlinePromptContext {
 	const lines: string[] = [
 		"Summarize each conversation turn into a compact Markdown-outline TOC entry.",
 		"Return ONLY a JSON array (no prose, no markdown fences if possible) with one object per turn:",
@@ -690,7 +946,7 @@ export function buildOutlinePrompt(turns: readonly OutlineTurn[]): Context {
 		lines.push("");
 	}
 
-	const userMsg: Message = {
+	const userMsg: OutlinePromptMessage = {
 		role: "user",
 		content: [{ type: "text", text: lines.join("\n") }],
 		timestamp: Date.now(),

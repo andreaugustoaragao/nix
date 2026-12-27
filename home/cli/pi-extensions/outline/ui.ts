@@ -18,7 +18,7 @@ import {
 	summarizeSessionTiming,
 	type OutlineToolErrorEntry,
 	type ResolvedOutlineTurn,
-} from "./model.ts";
+} from "../../outline-ext/model.ts";
 
 export interface OutlineViewData {
 	items: ResolvedOutlineTurn[];

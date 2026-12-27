@@ -11,6 +11,7 @@ let
   enabled = config.my.agentHarness.omp.enable;
   omp = pkgs.callPackage ../../pkgs/omp.nix { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
+  piOutlineTsp = pkgs.callPackage ../../pkgs/pi-outline-tsp/package.nix { };
   ompElevateExtension = pkgs.runCommand "omp-elevate-extension" { } ''
     cp -r ${./omp-extensions/elevate} "$out"
     chmod -R u+w "$out"
@@ -28,6 +29,17 @@ let
       --replace-fail __PI_GPG_BIN__ "${pkgs.gnupg}/bin/gpg" \
       --replace-fail __PI_GPG_CONNECT_AGENT_BIN__ "${pkgs.gnupg}/bin/gpg-connect-agent" \
       --replace-fail __PI_GIT_BIN__ "${lib.getExe pkgs.git}"
+  '';
+  ompOutlineExtension = pkgs.runCommand "omp-outline-extension" { } ''
+    cp -r ${./omp-extensions/outline} "$out"
+    chmod -R u+w "$out"
+    cp ${./outline-ext/model.ts} "$out/model.ts"
+    cp ${./outline-ext/host.ts} "$out/host.ts"
+    chmod u+w "$out/model.ts" "$out/host.ts"
+    substituteInPlace "$out/controller.ts" "$out/overlay.tsx" "$out/runtime.ts" "$out/index.ts" \
+      --replace-fail "../../outline-ext/model.ts" "./model.ts"
+    substituteInPlace "$out/runtime.ts" "$out/index.ts" \
+      --replace-fail "../../outline-ext/host.ts" "./host.ts"
   '';
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
 
@@ -336,7 +348,13 @@ in
 {
   my.agentHarness.ompMcp = if enabled then desiredMcp else { };
 
-  home.packages = lib.optionals enabled ([ omp ] ++ lib.optional isLinux piElevateAskpass);
+  home.packages = lib.optionals enabled (
+    [
+      omp
+      piOutlineTsp
+    ]
+    ++ lib.optional isLinux piElevateAskpass
+  );
 
   home.file = lib.mkIf enabled (
     {
@@ -355,6 +373,7 @@ in
         + lib.optionalString isLinux (import ./browser-instructions.nix);
       ".omp/agent/extensions/gpg-unlock".source = ompGpgUnlockExtension;
       ".omp/agent/extensions/tern-hud".source = ./omp-extensions/tern-hud;
+      ".omp/agent/extensions/outline".source = ompOutlineExtension;
       ".omp/agent/rules".source = ./omp-rules;
       ".omp/agent/lsp.json".text = builtins.toJSON {
         servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";

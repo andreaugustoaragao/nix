@@ -53,7 +53,7 @@ impl AppState {
             tab: FilterTab::All,
             selected_id: None,
             compact: false,
-            newest_first: false,
+            newest_first: true,
             show_prompt: false,
             status_note: None,
             cols: 80,
@@ -779,7 +779,7 @@ mod tests {
         let card_ids: Vec<&str> = stream.children().iter().map(|n| n.id()).collect();
         assert_eq!(
             card_ids,
-            vec!["main.body.stream.card_u1", "main.body.stream.card_u2"]
+            vec!["main.body.stream.card_u2", "main.body.stream.card_u1"]
         );
         let motion_keys: Vec<&serde_json::Value> = stream
             .children()
@@ -788,7 +788,7 @@ mod tests {
             .collect();
         assert_eq!(
             motion_keys,
-            vec![&serde_json::json!("turn-u1"), &serde_json::json!("turn-u2")]
+            vec![&serde_json::json!("turn-u2"), &serde_json::json!("turn-u1")]
         );
         assert_eq!(
             state.selected_card_node_id().as_deref(),
