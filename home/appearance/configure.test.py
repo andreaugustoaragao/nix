@@ -7,12 +7,14 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import sqlite3
 import unittest
 from unittest.mock import patch
 
 import tomlkit
 
 sys.path.insert(0, str(Path(__file__).parent))
+import configure
 from configure import merge_file, retire_trial
 import sync
 
@@ -106,6 +108,27 @@ class AppearanceTests(unittest.TestCase):
         base = self.root / "base.json"
         base.write_text(json.dumps({"@CONFIG@/qt6ct/qt6ct.conf": {"format": "ini", "set": {"Appearance": {"style": "Fusion"}}}}))
         settings["baseManifest"] = str(base)
+        cursor = self.root / "cursor.json"
+        cursor.write_text(json.dumps({
+            "@CONFIG@/Cursor/User/settings.json": {"format": "json", "set": {"window.autoDetectColorScheme": True}},
+            "@CONFIG@/Cursor/User/globalStorage/state.vscdb": {
+                "format": "sqlite-kv",
+                "lockPidFile": "@CONFIG@/Cursor/code.lock",
+                "table": "ItemTable",
+                "set": {
+                    "glass.theme.detectColorScheme": "true",
+                    "glass.theme.customTintHue": "43",
+                    "glass.theme.customTintIntensity": "15",
+                },
+                "jsonMerge": {
+                    "glass.display.settings": {
+                        "uiFontFamily": "Inter",
+                        "codeFontFamily": "FiraCode Nerd Font",
+                    },
+                },
+            },
+        }))
+        settings["cursorManifest"] = str(cursor)
         settings["paletteFiles"], settings["modeManifests"], settings["wallpaperModes"] = {}, {}, {}
         for mode in ("dark", "light"):
             settings["paletteFiles"][mode] = {}
@@ -201,6 +224,105 @@ class AppearanceTests(unittest.TestCase):
                     sync.main()
         self.assertEqual(writes, ["gtk-theme", "icon-theme", "color-scheme"] * 5)
 
+
+    def test_sqlite_kv_merges_existing_db_preserves_unowned_fields_and_is_idempotent(self):
+        db_path = self.root / "Cursor/User/globalStorage/state.vscdb"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+        conn.execute("INSERT INTO ItemTable VALUES (?, ?)", ("glass.display.settings", '{"zoomPercent":120,"codeFontSizeCssPx":14}'))
+        conn.execute("INSERT INTO ItemTable VALUES (?, ?)", ("glass.theme.customTintHue", "174"))
+        conn.execute("INSERT INTO ItemTable VALUES (?, ?)", ("unrelated.key", "keep-me"))
+        conn.commit()
+        conn.close()
+
+        entry = {
+            "format": "sqlite-kv",
+            "table": "ItemTable",
+            "set": {
+                "glass.theme.customTintHue": "43",
+                "glass.theme.customTintIntensity": "15",
+            },
+            "jsonMerge": {
+                "glass.display.settings": {
+                    "uiFontFamily": "Inter",
+                    "codeFontFamily": "FiraCode Nerd Font",
+                },
+            },
+        }
+        merge_file(db_path, entry)
+        first_mtime = db_path.stat().st_mtime_ns
+        merge_file(db_path, entry)
+        self.assertEqual(db_path.stat().st_mtime_ns, first_mtime)
+
+        conn = sqlite3.connect(str(db_path))
+        rows = dict(conn.execute("SELECT key, value FROM ItemTable").fetchall())
+        conn.close()
+        self.assertEqual(rows["glass.theme.customTintHue"], "43")
+        self.assertEqual(rows["glass.theme.customTintIntensity"], "15")
+        self.assertEqual(rows["unrelated.key"], "keep-me")
+        self.assertEqual(
+            json.loads(rows["glass.display.settings"]),
+            {
+                "zoomPercent": 120,
+                "codeFontSizeCssPx": 14,
+                "uiFontFamily": "Inter",
+                "codeFontFamily": "FiraCode Nerd Font",
+            },
+        )
+
+    def test_sqlite_kv_bootstraps_missing_db_and_skips_when_lock_pid_is_live(self):
+        db_path = self.root / "Cursor/User/globalStorage/state.vscdb"
+        lock_path = self.root / "Cursor/code.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(str(os.getpid()))
+        entry = {
+            "format": "sqlite-kv",
+            "lockPidFile": str(lock_path),
+            "table": "ItemTable",
+            "set": {"glass.theme.customTintHue": "43"},
+        }
+        with patch("configure.lock_pid_alive", return_value=True):
+            merge_file(db_path, entry)
+        self.assertFalse(db_path.exists())
+
+        # Current Python test PID is alive but not Cursor, so real lock_pid_alive treats it as stale.
+        merge_file(db_path, entry)
+        self.assertTrue(db_path.exists())
+        conn = sqlite3.connect(str(db_path))
+        rows = dict(conn.execute("SELECT key, value FROM ItemTable").fetchall())
+        conn.close()
+        self.assertEqual(rows["glass.theme.customTintHue"], "43")
+
+    def test_cursor_action_applies_only_cursor_manifest_without_shell_ipc(self):
+        policy, config, _ = self.settings()
+        with patch.object(sync.subprocess, "run", side_effect=AssertionError("must not shell out")), \
+             patch.object(sys, "argv", ["sync.py", str(policy), "cursor"]):
+            sync.main()
+        settings_data = json.loads((config / "Cursor/User/settings.json").read_text())
+        self.assertTrue(settings_data["window.autoDetectColorScheme"])
+        db_path = config / "Cursor/User/globalStorage/state.vscdb"
+        conn = sqlite3.connect(str(db_path))
+        rows = dict(conn.execute("SELECT key, value FROM ItemTable").fetchall())
+        conn.close()
+        self.assertEqual(rows["glass.theme.customTintHue"], "43")
+        self.assertEqual(rows["glass.theme.customTintIntensity"], "15")
+        self.assertEqual(rows["glass.theme.detectColorScheme"], "true")
+        self.assertEqual(
+            json.loads(rows["glass.display.settings"]),
+            {"uiFontFamily": "Inter", "codeFontFamily": "FiraCode Nerd Font"},
+        )
+
+    def test_lock_pid_alive_checks_ps_command_on_darwin(self):
+        lock_path = self.root / "code.lock"
+        lock_path.write_text(str(os.getpid()))
+        fake_proc = Path("/nonexistent-proc-path")
+        with patch.object(configure.sys, "platform", "darwin"), \
+             patch.object(configure, "Path", side_effect=lambda p: fake_proc if str(p).startswith("/proc/") else Path(p)):
+            with patch.object(configure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/Applications/Grok Build.app/Contents/MacOS/Cursor\n", "")):
+                self.assertTrue(configure.lock_pid_alive(lock_path))
+            with patch.object(configure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/usr/bin/python3\n", "")):
+                self.assertFalse(configure.lock_pid_alive(lock_path))
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,17 +80,12 @@ let
       fixed = ''"${appearance.fonts.mono},11,-1,5,50,0,0,0,0,0"'';
     };
   };
+  cursorManifest = import ./cursor-manifest.nix {
+    inherit pkgs appearance;
+    cursorDataDir = "@CONFIG@/Cursor";
+  };
   baseManifest = pkgs.writeText "gruvbox-app-settings.json" (
     builtins.toJSON {
-      "@CONFIG@/Cursor/User/settings.json" = json {
-        "editor.fontFamily" = "'${appearance.fonts.mono}', monospace";
-        "editor.fontLigatures" = true;
-        "terminal.integrated.fontFamily" = appearance.fonts.mono;
-        "window.autoDetectColorScheme" = true;
-        "workbench.colorTheme" = "Gruvbox Dark Medium";
-        "workbench.preferredDarkColorTheme" = "Gruvbox Dark Medium";
-        "workbench.preferredLightColorTheme" = "Gruvbox Light Medium";
-      };
       "${config.home.homeDirectory}/.pi/agent/settings.json" = json {
         theme = "gruvbox-light/gruvbox-dark";
       };
@@ -153,6 +148,7 @@ let
       inherit
         paletteFiles
         baseManifest
+        cursorManifest
         modeManifests
         wallpaperModes
         ;

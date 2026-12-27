@@ -8,11 +8,35 @@
   ...
 }:
 let
-  editor =
+  baseEditor =
     if config.my.agentHarness.grokBuild.enable or false then
       unstable-pkgs.callPackage ../../pkgs/grok-build-desktop.nix { }
     else
       unstable-pkgs.code-cursor;
+  editor =
+    (pkgs.symlinkJoin {
+      name = "${baseEditor.pname}-${baseEditor.version}";
+      paths = [ baseEditor ];
+      nativeBuildInputs = [ pkgs.makeWrapper ];
+      postBuild = ''
+        for bin in cursor grok-build; do
+          if [ -e "$out/bin/$bin" ]; then
+            rm "$out/bin/$bin"
+            makeWrapper "${baseEditor}/bin/$bin" "$out/bin/$bin" \
+              --run '
+                if command -v desktop-colors >/dev/null 2>&1; then
+                  desktop-colors cursor >/dev/null 2>&1 || true
+                elif [ -x "/etc/profiles/per-user/${config.home.username}/bin/desktop-colors" ]; then
+                  "/etc/profiles/per-user/${config.home.username}/bin/desktop-colors" cursor >/dev/null 2>&1 || true
+                fi
+              '
+          fi
+        done
+      '';
+    }).overrideAttrs
+      {
+        inherit (baseEditor) pname version meta;
+      };
 in
 {
   imports = [

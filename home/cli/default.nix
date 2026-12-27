@@ -155,6 +155,8 @@ in
     ./gridshot-macos.nix
     # Native macOS Tinycast launcher supervised via LaunchAgent (`KeepAlive = true`).
     ./tinycast-macos.nix
+    # Reproducible Gruvbox appearance for Grok Build / Cursor on macOS.
+    ./cursor-darwin.nix
   ];
 
   # On macOS, the sops CLI defaults to looking for its age identity

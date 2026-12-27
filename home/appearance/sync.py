@@ -10,7 +10,7 @@ import tempfile
 
 import tomlkit
 
-from configure import merge_file
+from configure import expand_placeholders, merge_file
 
 
 def link(path, source):
@@ -30,8 +30,10 @@ def main():
 
     def merge_manifest(name):
         for target, entry in json.loads(Path(name).read_text()).items():
-            merge_file(Path(target.replace("@CONFIG@", str(config)).replace("@STATE@", str(state))), entry)
-
+            resolved = dict(entry)
+            if "lockPidFile" in resolved:
+                resolved["lockPidFile"] = expand_placeholders(resolved["lockPidFile"], config, state)
+            merge_file(Path(expand_placeholders(target, config, state)), resolved)
     def msg(*arguments, check=True):
         result = subprocess.run([settings["noctalia"], "msg", *arguments],
                               capture_output=True, text=True, check=check, timeout=15)
@@ -43,11 +45,18 @@ def main():
         result = msg("config-get", "theme.mode", check=False)
         return result.returncode == 0 and not result.stdout.startswith("error:")
 
+    if action == "cursor":
+        if "cursorManifest" in settings:
+            merge_manifest(settings["cursorManifest"])
+        return
+
     policy = {"source": "builtin", "builtin": "Gruvbox", "mode": "dark",
               "shell_mode": "follow", "sync_color_scheme": True,
               "templates": {"enable_builtin_templates": False, "enable_community_templates": False}}
     if action == "prepare":
         merge_manifest(settings["baseManifest"])
+        if "cursorManifest" in settings:
+            merge_manifest(settings["cursorManifest"])
         saved = state / "noctalia/settings.toml"
         previous = tomlkit.parse(saved.read_text()).get("theme", {}).get("mode", "dark") if saved.exists() else "dark"
         policy["mode"] = previous if previous in ("dark", "light") else "dark"
@@ -61,6 +70,8 @@ def main():
         mode = policy["mode"]
     elif action == "activate":
         merge_manifest(settings["baseManifest"])
+        if "cursorManifest" in settings:
+            merge_manifest(settings["cursorManifest"])
         if online():
             def configure(prefix, values):
                 for name, value in values.items():

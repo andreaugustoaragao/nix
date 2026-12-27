@@ -6,6 +6,9 @@ import configparser
 import json
 import os
 from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import tempfile
 
 import json5
@@ -35,8 +38,120 @@ def overlay(current, desired):
             current[key] = value
 
 
+def expand_placeholders(template, config, state):
+    return (
+        template.replace("@CONFIG@", str(config))
+        .replace("@STATE@", str(state))
+        .replace("@HOME@", str(Path.home()))
+    )
+
+
+def lock_pid_alive(lock_path, process_tokens=("cursor", "grok-build", "grok build")):
+    if not lock_path or not lock_path.exists():
+        return False
+    try:
+        pid = int(lock_path.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    cmdline_path = Path(f"/proc/{pid}/cmdline")
+    if cmdline_path.exists():
+        try:
+            cmdline = cmdline_path.read_bytes().decode("utf-8", errors="ignore").lower()
+        except OSError:
+            return True
+        return any(token in cmdline for token in process_tokens)
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "command="],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+        except OSError:
+            return True
+        if result.returncode != 0 or not result.stdout.strip():
+            return False
+        return any(token in result.stdout.lower() for token in process_tokens)
+    return True
+
+
+def merge_sqlite_kv(path, entry):
+    lock_file = entry.get("lockPidFile")
+    if lock_file and lock_pid_alive(Path(lock_file)):
+        return False
+    table = entry.get("table", "ItemTable")
+    if not table.isidentifier():
+        raise ValueError(f"Invalid SQLite table name: {table}")
+    set_values = entry.get("set", {})
+    json_merges = entry.get("jsonMerge", {})
+    keys = list(dict.fromkeys([*set_values.keys(), *json_merges.keys()]))
+    if not keys:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=5.0)
+    try:
+        existing_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone()
+        current = {}
+        if existing_table:
+            placeholders = ", ".join("?" for _ in keys)
+            rows = conn.execute(
+                f"SELECT key, value FROM {table} WHERE key IN ({placeholders})",
+                keys,
+            ).fetchall()
+            for key, raw in rows:
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="replace")
+                current[key] = raw
+        updates = []
+        for key, value in set_values.items():
+            desired = str(value)
+            if current.get(key) != desired:
+                updates.append((key, desired))
+        for key, desired_fields in json_merges.items():
+            raw = current.get(key)
+            parsed = {}
+            if isinstance(raw, str) and raw.strip():
+                try:
+                    loaded = json.loads(raw)
+                    if isinstance(loaded, dict):
+                        parsed = loaded
+                except json.JSONDecodeError:
+                    parsed = {}
+            merged = json.loads(json.dumps(parsed))
+            overlay(merged, desired_fields)
+            desired = json.dumps(merged, separators=(",", ":"))
+            if raw != desired:
+                updates.append((key, desired))
+        if not updates:
+            return False
+        if not existing_table:
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS {table} (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)"
+            )
+        conn.executemany(f"INSERT OR REPLACE INTO {table} (key, value) VALUES (?, ?)", updates)
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
 def merge_file(path, entry):
     kind = entry["format"]
+    if kind == "sqlite-kv":
+        merge_sqlite_kv(path, entry)
+        return
     text = path.read_text() if path.exists() else ""
     if kind == "json":
         current = json5.loads(text) if text.strip() else {}
@@ -125,9 +240,11 @@ def main():
         retire_trial(args.config, args.state)
     else:
         for name, entry in json.loads(args.manifest.read_text()).items():
-            target = Path(name.replace("@CONFIG@", str(args.config)).replace("@STATE@", str(args.state)).replace("@HOME@", str(Path.home())))
-            merge_file(target, entry)
-
+            target = Path(expand_placeholders(name, args.config, args.state))
+            resolved = dict(entry)
+            if "lockPidFile" in resolved:
+                resolved["lockPidFile"] = expand_placeholders(resolved["lockPidFile"], args.config, args.state)
+            merge_file(target, resolved)
 
 if __name__ == "__main__":
     main()
