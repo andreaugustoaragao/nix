@@ -85,6 +85,46 @@ export function parseApprovalRequired(raw: unknown): ApprovalRequiredPayload | n
 	};
 }
 
+export function parseApprovalActionDefaults(
+	defaults: Record<string, unknown>,
+	profile: VaultProfile,
+	fallbackReason?: string,
+): { ok: true; payload: ApprovalRequiredPayload } | { ok: false; error: string } {
+	if ("decision" in defaults && defaults.decision !== undefined) {
+		return { ok: false, error: 'Never pass "decision" in defaults; the owner chooses in the overlay.' };
+	}
+	const rawId = defaults.request_id;
+	const reqId =
+		typeof rawId === "number"
+			? rawId
+			: typeof rawId === "string" && /^\d+$/.test(rawId.trim())
+				? Number(rawId.trim())
+				: NaN;
+	if (!Number.isInteger(reqId) || reqId <= 0) {
+		return { ok: false, error: "decide_action requires a positive integer defaults.request_id." };
+	}
+	const tabId = typeof defaults.tab_id === "number" && Number.isInteger(defaults.tab_id) ? defaults.tab_id : undefined;
+	const expires =
+		typeof defaults.expires_in_secs === "number" && Number.isFinite(defaults.expires_in_secs)
+			? defaults.expires_in_secs
+			: undefined;
+	return {
+		ok: true,
+		payload: {
+			status: "approval_required",
+			request_id: reqId,
+			tab_id: tabId,
+			kind: typeof defaults.kind === "string" ? defaults.kind : undefined,
+			summary: typeof defaults.summary === "string" ? defaults.summary : undefined,
+			effect: typeof defaults.effect === "string" ? defaults.effect : undefined,
+			reason: typeof defaults.reason === "string" ? defaults.reason : fallbackReason,
+			origin: typeof defaults.origin === "string" ? defaults.origin : undefined,
+			profile,
+			expires_in_secs: expires,
+		},
+	};
+}
+
 function normalizeProfile(raw: string | undefined): VaultProfile {
 	if (raw === "automation-work" || raw === "work") return "automation-work";
 	return "automation-personal";

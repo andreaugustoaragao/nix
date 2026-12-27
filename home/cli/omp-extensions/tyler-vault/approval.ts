@@ -27,21 +27,9 @@ export interface ApprovalPolicyState {
 
 const FINANCIAL_EFFECTS = new Set(["payment or transfer", "payment", "transfer"]);
 const TYLER_CALL_TOOL_RE = /^mcp__tyler(?:_tyler|__tyler)?_call$/;
-const BASH_TYLER_CALL_RE =
-	/(?:^|[;&|(\n`]\s*|\$\(\s*)(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*)(?:(?:if|then|else|elif|do|!|time)\s+|timeout\s+\S+\s+)*mcp__tyler(?:_tyler|__tyler)?_call(?=\s|$)/;
 
 export function isTylerCallToolName(name: string | undefined): boolean {
 	return typeof name === "string" && (name === "mcp__tyler_call" || TYLER_CALL_TOOL_RE.test(name));
-}
-
-export function isTylerCallEvent(event: { toolName?: unknown; input?: unknown }): boolean {
-	const toolName = typeof event.toolName === "string" ? event.toolName : undefined;
-	if (isTylerCallToolName(toolName)) return true;
-	if (toolName !== "bash") return false;
-	const input = event.input;
-	if (!input || typeof input !== "object") return false;
-	const command = (input as Record<string, unknown>).command;
-	return typeof command === "string" && BASH_TYLER_CALL_RE.test(command);
 }
 
 export function createApprovalPolicyState(): ApprovalPolicyState {
@@ -74,7 +62,15 @@ export function shouldAutoApprove(
 	return { auto: false };
 }
 
-function parseApprovalRequiredObject(obj: unknown): ApprovalRequiredPayload | null {
+export function parseApprovalRequired(raw: unknown): ApprovalRequiredPayload | null {
+	let obj: unknown = raw;
+	if (typeof raw === "string") {
+		try {
+			obj = JSON.parse(raw);
+		} catch {
+			return null;
+		}
+	}
 	if (!obj || typeof obj !== "object") return null;
 	const rec = obj as Record<string, unknown>;
 	if (rec.status !== "approval_required") return null;
@@ -94,33 +90,44 @@ function parseApprovalRequiredObject(obj: unknown): ApprovalRequiredPayload | nu
 	};
 }
 
-function extractApprovalFromText(raw: string): { payload: ApprovalRequiredPayload; lineIndex?: number } | null {
-	try {
-		const parsed = parseApprovalRequiredObject(JSON.parse(raw));
-		if (parsed) return { payload: parsed };
-	} catch {
-		// Fall through to line-by-line scan for multi-line bash output.
+export function parseApprovalActionDefaults(
+	defaults: Record<string, unknown>,
+	profile: VaultProfile,
+	fallbackReason?: string,
+): { ok: true; payload: ApprovalRequiredPayload } | { ok: false; error: string } {
+	if ("decision" in defaults && defaults.decision !== undefined) {
+		return { ok: false, error: 'Never pass "decision" in defaults; the owner chooses in the overlay.' };
 	}
-	if (!raw.includes('"approval_required"')) return null;
-	const lines = raw.split(/\r?\n/);
-	for (let i = 0; i < lines.length; i += 1) {
-		const trimmed = lines[i]!.trim();
-		if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue;
-		try {
-			const parsed = parseApprovalRequiredObject(JSON.parse(trimmed));
-			if (parsed) return { payload: parsed, lineIndex: i };
-		} catch {
-			continue;
-		}
+	const rawId = defaults.request_id;
+	const reqId =
+		typeof rawId === "number"
+			? rawId
+			: typeof rawId === "string" && /^\d+$/.test(rawId.trim())
+				? Number(rawId.trim())
+				: NaN;
+	if (!Number.isInteger(reqId) || reqId <= 0) {
+		return { ok: false, error: "decide_action requires a positive integer defaults.request_id." };
 	}
-	return null;
-}
-
-export function parseApprovalRequired(raw: unknown): ApprovalRequiredPayload | null {
-	if (typeof raw === "string") {
-		return extractApprovalFromText(raw)?.payload ?? null;
-	}
-	return parseApprovalRequiredObject(raw);
+	const tabId = typeof defaults.tab_id === "number" && Number.isInteger(defaults.tab_id) ? defaults.tab_id : undefined;
+	const expires =
+		typeof defaults.expires_in_secs === "number" && Number.isFinite(defaults.expires_in_secs)
+			? defaults.expires_in_secs
+			: undefined;
+	return {
+		ok: true,
+		payload: {
+			status: "approval_required",
+			request_id: reqId,
+			tab_id: tabId,
+			kind: typeof defaults.kind === "string" ? defaults.kind : undefined,
+			summary: typeof defaults.summary === "string" ? defaults.summary : undefined,
+			effect: typeof defaults.effect === "string" ? defaults.effect : undefined,
+			reason: typeof defaults.reason === "string" ? defaults.reason : fallbackReason,
+			origin: typeof defaults.origin === "string" ? defaults.origin : undefined,
+			profile,
+			expires_in_secs: expires,
+		},
+	};
 }
 
 function normalizeProfile(raw: string | undefined): VaultProfile {
@@ -287,7 +294,7 @@ export function registerTylerApprovalHooks(pi: ExtensionAPI, deps?: Partial<Appr
 	});
 
 	pi.on?.("tool_result", async (event, ctx) => {
-		if (!isTylerCallEvent(event as { toolName?: unknown; input?: unknown })) return;
+		if (!isTylerCallToolName(event.toolName)) return;
 		const firstText = event.content?.find(
 			(c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string",
 		)?.text;
@@ -300,13 +307,11 @@ export function registerTylerApprovalHooks(pi: ExtensionAPI, deps?: Partial<Appr
 				(c as Record<string, unknown>).type === "text" &&
 				typeof (c as Record<string, unknown>).text === "string",
 		)?.text;
-		const textMatch = typeof firstText === "string" ? extractApprovalFromText(firstText) : null;
 		const payload =
 			parseApprovalRequired(sc) ??
 			parseApprovalRequired(sc?.structuredContent) ??
 			parseApprovalRequired(scText) ??
-			textMatch?.payload ??
-			null;
+			parseApprovalRequired(firstText);
 		if (!payload) return;
 
 		const run = async () =>
@@ -320,15 +325,8 @@ export function registerTylerApprovalHooks(pi: ExtensionAPI, deps?: Partial<Appr
 		const outcome = await resultPromise;
 		if (!outcome.handled) return;
 
-		let text = outcome.text;
-		if (event.toolName === "bash" && typeof firstText === "string" && textMatch?.lineIndex !== undefined) {
-			const lines = firstText.split(/\r?\n/);
-			lines[textMatch.lineIndex] = outcome.text;
-			text = lines.join("\n");
-		}
-
 		return {
-			content: [{ type: "text", text }],
+			content: [{ type: "text", text: outcome.text }],
 			isError: outcome.isError,
 		};
 	});

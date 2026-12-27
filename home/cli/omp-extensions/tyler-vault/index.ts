@@ -44,7 +44,13 @@ import {
 	renderVaultToolCall,
 	renderVaultToolResult,
 } from "./overlay.tsx";
-import { registerTylerApprovalHooks } from "./approval.ts";
+import {
+	createApprovalPolicyState,
+	parseApprovalActionDefaults,
+	registerTylerApprovalHooks,
+	resolveApprovalRequired,
+	type ApprovalPolicyState,
+} from "./approval.ts";
 
 export type { VaultOutcome };
 
@@ -171,6 +177,7 @@ export async function runVaultAction(
 		vaultPairBin?: string;
 		env?: NodeJS.ProcessEnv;
 		allowInteractiveReauth?: boolean;
+		approvalPolicy?: ApprovalPolicyState;
 	},
 ): Promise<VaultOutcome> {
 	if (params.defaults !== undefined) {
@@ -753,6 +760,39 @@ export async function runVaultAction(
 				),
 			}, opts, reauth);
 		}
+		case "decide_action": {
+			const parsed = parseApprovalActionDefaults(defaults, profile, params.reason);
+			if (!parsed.ok) {
+				return { ok: false, text: parsed.error, details: { status: "invalid_args", profile } };
+			}
+			const outcome = await resolveApprovalRequired(
+				ctx,
+				parsed.payload,
+				{
+					policy: params.approvalPolicy ?? createApprovalPolicyState(),
+					vaultCtlBin: params.vaultCtlBin,
+					env: params.env,
+				},
+				params.signal,
+			);
+			if (!outcome.handled) {
+				return {
+					ok: false,
+					text: "Interactive TUI required to decide Tyler browser action approval.",
+					details: { status: "ui_required", profile, request_id: parsed.payload.request_id },
+				};
+			}
+			return {
+				ok: outcome.ok,
+				text: outcome.text,
+				details: {
+					status: outcome.ok ? outcome.decision : "error",
+					profile,
+					request_id: parsed.payload.request_id,
+					decision: outcome.decision,
+				},
+			};
+		}
 		case "create_login":
 			return createLogin(
 				defaults,
@@ -920,7 +960,7 @@ export async function runVaultAction(
 
 export default function (pi: ExtensionAPI) {
 	const z = pi.zod;
-
+	const approvalPolicy = createApprovalPolicyState();
 	pi.registerTool({
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
@@ -951,7 +991,7 @@ export default function (pi: ExtensionAPI) {
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
 		loadMode: "essential",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh'|'sudo') and save_oauth collect input privately. sudo_leases and sudo_revoke inspect or revoke local sudo elevation leases. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending request use decide_request with defaults.request_id on the same profile, then poll the original tool. Never pass secrets or decisions.",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh'|'sudo') and save_oauth collect input privately. sudo_leases and sudo_revoke inspect or revoke local sudo elevation leases. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending vault request use decide_request with defaults.request_id on the same profile, then poll the original tool. For a pending browser approval_required result use decide_action with defaults {request_id, origin?, effect?, summary?, reason?} on the same profile. Never pass secrets or decisions.",
 		parameters: z.object({
 			action: z.enum(VAULT_ACTIONS as unknown as [string, ...string[]]),
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),
@@ -966,6 +1006,7 @@ export default function (pi: ExtensionAPI) {
 				defaults: params.defaults,
 				signal,
 				allowInteractiveReauth: true,
+				approvalPolicy,
 			});
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details, isError: !outcome.ok };
 		},
@@ -1053,5 +1094,5 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	registerTylerApprovalHooks(pi);
+	registerTylerApprovalHooks(pi, { policy: approvalPolicy });
 }

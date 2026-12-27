@@ -287,19 +287,30 @@ esac
 	]);
 });
 
-test("OMP approval hook intercepts bash-wrapped mcp__tyler_call output and ignores unrelated bash commands", async (t) => {
+test("OMP decide_action tool resolves browser approvals without bash double-fire and shares session grants", async (t) => {
+	// Node's type stripper cannot render OMP JSX. Substitute only the view boundary.
 	const views = `
-		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });`;
+		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });
+		export const createVaultFormOverlayView = (spec, done) => ({ spec, done });
+		export const createVaultConfirmOverlayView = null, createVaultMaskedOverlayView = null, createVaultChallengeOverlayView = null;
+		export const renderVaultToolCall = null, renderVaultToolResult = null;`;
 	const hooks = registerHooks({
 		resolve(name, context, next) {
-			if (name === "./overlay.tsx" && context.parentURL === new URL("./approval.ts", import.meta.url).href) {
+			if (
+				name === "./overlay.tsx" &&
+				(context.parentURL === new URL("./index.ts", import.meta.url).href ||
+					context.parentURL === new URL("./approval.ts", import.meta.url).href)
+			) {
 				return { url: `data:text/javascript,${encodeURIComponent(views)}`, shortCircuit: true };
 			}
 			return next(name, context);
 		},
 	});
-	const { registerTylerApprovalHooks, createApprovalPolicyState } = await import("./approval.ts").finally(() => hooks.deregister());
-	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-bash-approval-"));
+	const [{ runVaultAction }, { registerTylerApprovalHooks, createApprovalPolicyState }] = await Promise.all([
+		import("./index.ts"),
+		import("./approval.ts"),
+	]).finally(() => hooks.deregister());
+	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-decide-action-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const ctl = join(dir, "ctl");
 	const log = join(dir, "decisions.jsonl");
@@ -321,8 +332,8 @@ esac
 			if (event === "tool_result") toolResultHandler = fn;
 		},
 	};
-	const policy = createApprovalPolicyState();
-	registerTylerApprovalHooks(fakePi as never, { policy, vaultCtlBin: ctl });
+	const approvalPolicy = createApprovalPolicyState();
+	registerTylerApprovalHooks(fakePi as never, { policy: approvalPolicy, vaultCtlBin: ctl });
 	assert.ok(toolResultHandler, "expected tool_result handler registered");
 
 	let overlayCount = 0;
@@ -336,7 +347,7 @@ esac
 				overlayCount += 1;
 				let answer: unknown;
 				const { done } = factory({}, {}, {}, (v) => { answer = v; });
-				done("approve");
+				done("approve_session");
 				return answer;
 			},
 		},
@@ -352,45 +363,80 @@ esac
 		summary: "Allow one click?",
 	});
 
-	// Non-tyler bash commands (even if they print matching JSON) must be ignored.
-	const ignored = await toolResultHandler!(
+	// Outer bash tool_result must NOT fire (mcp__tyler_call already fires tool_result directly).
+	const bashIgnored = await toolResultHandler!(
 		{
 			toolName: "bash",
-			input: { command: `echo '${payloadLine}'` },
+			input: { command: "mcp__tyler_call locator_action --arguments '{\"tab_id\":13}'" },
 			content: [{ type: "text", text: payloadLine }],
 		},
 		ctx,
 	);
-	assert.equal(ignored, undefined);
+	assert.equal(bashIgnored, undefined);
 	assert.equal(overlayCount, 0);
 
-	// grep/rg mentioning mcp__tyler_call as an argument must also be ignored.
-	const ignoredGrep = await toolResultHandler!(
-		{
-			toolName: "bash",
-			input: { command: "rg mcp__tyler_call approval.ts" },
-			content: [{ type: "text", text: payloadLine }],
+	// Reject LLM-supplied decision or missing request_id.
+	const rejectedDecision = await runVaultAction(ctx, {
+		action: "decide_action",
+		profile: "work",
+		defaults: { request_id: 21, decision: "approve" },
+		vaultCtlBin: ctl,
+		approvalPolicy,
+	});
+	assert.equal(rejectedDecision.ok, false);
+	assert.match(rejectedDecision.text, /Never pass "decision"/);
+
+	const rejectedId = await runVaultAction(ctx, {
+		action: "decide_action",
+		profile: "work",
+		defaults: {},
+		vaultCtlBin: ctl,
+		approvalPolicy,
+	});
+	assert.equal(rejectedId.ok, false);
+	assert.match(rejectedId.text, /positive integer/);
+
+	// Valid decide_action opens native overlay and records session grant on shared policy.
+	const decided = await runVaultAction(ctx, {
+		action: "decide_action",
+		profile: "work",
+		defaults: {
+			request_id: "21",
+			origin: "https://github.com",
+			effect: "an access change",
+			summary: "Allow one click?",
 		},
-		ctx,
-	);
-	assert.equal(ignoredGrep, undefined);
-	assert.equal(overlayCount, 0);
+		vaultCtlBin: ctl,
+		approvalPolicy,
+	});
+	assert.equal(decided.ok, true);
+	assert.equal(overlayCount, 1);
 
-	// Bash Tool Command invocation with multi-line output / timing trailer triggers approval and replaces only the JSON line.
-	const out = await toolResultHandler!(
+	// Subsequent matching mcp__tyler_call tool_result reuses the session grant without reopening the overlay.
+	const autoOut = await toolResultHandler!(
 		{
-			toolName: "bash",
-			input: { command: "sleep 1 && mcp__tyler_call locator_action --arguments '{\"tab_id\":13}'" },
-			content: [{ type: "text", text: `${payloadLine}\n\n[took 30.01s]` }],
+			toolName: "mcp__tyler_call",
+			content: [{
+				type: "text",
+				text: JSON.stringify({
+					status: "approval_required",
+					request_id: 22,
+					effect: "an access change",
+					origin: "https://github.com",
+					profile: "automation-work",
+				}),
+			}],
 		},
 		ctx,
 	);
 	assert.equal(overlayCount, 1);
-	assert.equal(out?.isError, false);
-	assert.deepEqual(out?.content, [{ type: "text", text: '{"ok":true,"clicked":1}\n\n[took 30.01s]' }]);
+	assert.equal(autoOut?.isError, false);
 
 	const decisions = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-	assert.deepEqual(decisions, [{ request_id: 21, decision: "approve" }]);
+	assert.deepEqual(decisions, [
+		{ request_id: 21, decision: "approve_for_task" },
+		{ request_id: 22, decision: "approve" },
+	]);
 });
 
 test("withTernBlockedStatus emits OSC 7501 blocked/clear only inside Tern TTY", async () => {

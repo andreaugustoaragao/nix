@@ -59,6 +59,7 @@ export const VAULT_ACTIONS = [
 	"grant",
 	"revoke",
 	"decide_request",
+	"decide_action",
 	"submit_challenge",
 	"submit_card",
 	"list_identities",

@@ -45,7 +45,13 @@ import {
 	VaultMaskedOverlay,
 	VaultSelectOverlay,
 } from "./overlay.ts";
-import { registerTylerApprovalHooks } from "./approval.ts";
+import {
+	createApprovalPolicyState,
+	parseApprovalActionDefaults,
+	registerTylerApprovalHooks,
+	resolveApprovalRequired,
+	type ApprovalPolicyState,
+} from "./approval.ts";
 
 export type { VaultOutcome };
 
@@ -175,6 +181,7 @@ export async function runVaultAction(
 		vaultPairBin?: string;
 		env?: NodeJS.ProcessEnv;
 		allowInteractiveReauth?: boolean;
+		approvalPolicy?: ApprovalPolicyState;
 	},
 ): Promise<VaultOutcome> {
 	if (params.defaults !== undefined) {
@@ -734,6 +741,39 @@ export async function runVaultAction(
 				),
 			}, opts, reauth);
 		}
+		case "decide_action": {
+			const parsed = parseApprovalActionDefaults(defaults, profile, params.reason);
+			if (!parsed.ok) {
+				return { ok: false, text: parsed.error, details: { status: "invalid_args", profile } };
+			}
+			const outcome = await resolveApprovalRequired(
+				ctx,
+				parsed.payload,
+				{
+					policy: params.approvalPolicy ?? createApprovalPolicyState(),
+					vaultCtlBin: params.vaultCtlBin,
+					env: params.env,
+				},
+				params.signal,
+			);
+			if (!outcome.handled) {
+				return {
+					ok: false,
+					text: "Interactive TUI required to decide Tyler browser action approval.",
+					details: { status: "ui_required", profile, request_id: parsed.payload.request_id },
+				};
+			}
+			return {
+				ok: outcome.ok,
+				text: outcome.text,
+				details: {
+					status: outcome.ok ? outcome.decision : "error",
+					profile,
+					request_id: parsed.payload.request_id,
+					decision: outcome.decision,
+				},
+			};
+		}
 		case "submit_challenge":
 			return submitChallenge(defaults, (spec) => ctx.ui.custom<Buffer | null>(
 				(tui, theme, _kb, done) => new VaultMaskedOverlay(tui, theme, spec, done),
@@ -917,7 +957,8 @@ export async function runVaultAction(
 }
 
 export default function (pi: ExtensionAPI) {
-	registerTylerApprovalHooks(pi);
+	const approvalPolicy = createApprovalPolicyState();
+	registerTylerApprovalHooks(pi, { policy: approvalPolicy });
 	pi.registerTool({
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
@@ -977,7 +1018,7 @@ export default function (pi: ExtensionAPI) {
 			"Interactive Tyler Agent Vault actions (never pass secrets or decisions). " +
 			"prepare_login: {origin, step} on explicit profile; on handoff_required use desktop_task handoff. " +
 			"submit_challenge: {tab_id, origin, prompt?} blind-fills OTP in masked overlay. " +
-			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then poll.",
+			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then poll; decide_action: {request_id, origin?, effect?, summary?, reason?} for browser approval_required.",
 		parameters: Type.Object({
 			action: StringEnum(VAULT_ACTIONS),
 			profile: Type.Optional(
@@ -994,6 +1035,7 @@ export default function (pi: ExtensionAPI) {
 				defaults: params.defaults as Record<string, unknown> | undefined,
 				signal,
 				allowInteractiveReauth: true,
+				approvalPolicy,
 			});
 			return {
 				content: [{ type: "text", text: outcome.text }],
