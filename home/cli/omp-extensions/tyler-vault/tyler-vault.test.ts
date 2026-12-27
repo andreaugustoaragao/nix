@@ -287,6 +287,112 @@ esac
 	]);
 });
 
+test("OMP approval hook intercepts bash-wrapped mcp__tyler_call output and ignores unrelated bash commands", async (t) => {
+	const views = `
+		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });`;
+	const hooks = registerHooks({
+		resolve(name, context, next) {
+			if (name === "./overlay.tsx" && context.parentURL === new URL("./approval.ts", import.meta.url).href) {
+				return { url: `data:text/javascript,${encodeURIComponent(views)}`, shortCircuit: true };
+			}
+			return next(name, context);
+		},
+	});
+	const { registerTylerApprovalHooks, createApprovalPolicyState } = await import("./approval.ts").finally(() => hooks.deregister());
+	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-bash-approval-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "decisions.jsonl");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+ *' call decide_action')
+   body=$(cat)
+   echo "$body" >> "${log}"
+   echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false}'
+   ;;
+ *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+	let toolResultHandler: ((event: Record<string, unknown>, ctx: ExtensionContext) => Promise<Record<string, unknown> | void>) | undefined;
+	const fakePi = {
+		registerCommand() {},
+		on(event: string, fn: typeof toolResultHandler) {
+			if (event === "tool_result") toolResultHandler = fn;
+		},
+	};
+	const policy = createApprovalPolicyState();
+	registerTylerApprovalHooks(fakePi as never, { policy, vaultCtlBin: ctl });
+	assert.ok(toolResultHandler, "expected tool_result handler registered");
+
+	let overlayCount = 0;
+	const ctx = {
+		cwd: dir,
+		mode: "tui",
+		hasUI: true,
+		ui: {
+			notify() {},
+			async custom(factory: (ui: unknown, theme: unknown, kb: unknown, done: (value: unknown) => void) => { done: (v: unknown) => void }) {
+				overlayCount += 1;
+				let answer: unknown;
+				const { done } = factory({}, {}, {}, (v) => { answer = v; });
+				done("approve");
+				return answer;
+			},
+		},
+	} as unknown as ExtensionContext;
+
+	const payloadLine = JSON.stringify({
+		status: "approval_required",
+		request_id: 21,
+		tab_id: 13,
+		effect: "an access change",
+		origin: "https://github.com",
+		profile: "automation-work",
+		summary: "Allow one click?",
+	});
+
+	// Non-tyler bash commands (even if they print matching JSON) must be ignored.
+	const ignored = await toolResultHandler!(
+		{
+			toolName: "bash",
+			input: { command: `echo '${payloadLine}'` },
+			content: [{ type: "text", text: payloadLine }],
+		},
+		ctx,
+	);
+	assert.equal(ignored, undefined);
+	assert.equal(overlayCount, 0);
+
+	// grep/rg mentioning mcp__tyler_call as an argument must also be ignored.
+	const ignoredGrep = await toolResultHandler!(
+		{
+			toolName: "bash",
+			input: { command: "rg mcp__tyler_call approval.ts" },
+			content: [{ type: "text", text: payloadLine }],
+		},
+		ctx,
+	);
+	assert.equal(ignoredGrep, undefined);
+	assert.equal(overlayCount, 0);
+
+	// Bash Tool Command invocation with multi-line output / timing trailer triggers approval and replaces only the JSON line.
+	const out = await toolResultHandler!(
+		{
+			toolName: "bash",
+			input: { command: "sleep 1 && mcp__tyler_call locator_action --arguments '{\"tab_id\":13}'" },
+			content: [{ type: "text", text: `${payloadLine}\n\n[took 30.01s]` }],
+		},
+		ctx,
+	);
+	assert.equal(overlayCount, 1);
+	assert.equal(out?.isError, false);
+	assert.deepEqual(out?.content, [{ type: "text", text: '{"ok":true,"clicked":1}\n\n[took 30.01s]' }]);
+
+	const decisions = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+	assert.deepEqual(decisions, [{ request_id: 21, decision: "approve" }]);
+});
+
 test("withTernBlockedStatus emits OSC 7501 blocked/clear only inside Tern TTY", async () => {
 	const writes: string[] = [];
 	const res = await withTernBlockedStatus(
