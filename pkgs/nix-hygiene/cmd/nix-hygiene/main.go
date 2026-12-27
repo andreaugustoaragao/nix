@@ -1175,6 +1175,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkRuleTableConsistency(root)...)
 	errs = append(errs, checkInstructionConflicts(root)...)
 	errs = append(errs, checkTylerBrowserAgentParity(root)...)
+	errs = append(errs, checkPiToolCallNoBlockingAsync(root)...)
 	return errs
 }
 
@@ -2037,6 +2038,287 @@ func checkPiExtensionRegistry(root string) []string {
 				name,
 			))
 		}
+	}
+	return errs
+}
+
+var (
+	piToolCallHookRe        = regexp.MustCompile(`(?m)\.\s*on\s*\(\s*["']tool_call["']\s*,\s*(async\b)?`)
+	tsAsyncFuncDeclRe       = regexp.MustCompile(`\basync\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
+	tsAsyncVarDeclRe        = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*async\b`)
+	tsAllowAsyncToolCallRe  = regexp.MustCompile(`//\s*nix-hygiene:\s*allow-async-tool-call:\s*\S`)
+	tsManualPromiseWaitRe   = regexp.MustCompile(`\bnew\s+Promise\b|\bPromise\.withResolvers\b`)
+	tsSyncPromiseChainRe    = regexp.MustCompile(`\.\s*then\s*\(|\bnew\s+Promise\b|\bPromise\s*\.\s*(?:all|race|any|allSettled|resolve|reject|withResolvers)\b`)
+)
+
+func stripTSComments(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	inSingle, inDouble, inTemplate := false, false, false
+	escaped := false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if inSingle || inDouble || inTemplate {
+			b.WriteByte(c)
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if inSingle && c == '\'' {
+				inSingle = false
+			} else if inDouble && c == '"' {
+				inDouble = false
+			} else if inTemplate && c == '`' {
+				inTemplate = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			if i < len(src) {
+				b.WriteByte('\n')
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '*' {
+			i += 2
+			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '`':
+			inTemplate = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func extractTSDelimited(text string, openIdx int, openCh, closeCh byte) (string, bool) {
+	if openIdx < 0 || openIdx >= len(text) || text[openIdx] != openCh {
+		return "", false
+	}
+	depth := 0
+	inSingle, inDouble, inTemplate := false, false, false
+	escaped := false
+	for i := openIdx; i < len(text); i++ {
+		c := text[i]
+		if inSingle || inDouble || inTemplate {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if inSingle && c == '\'' {
+				inSingle = false
+			} else if inDouble && c == '"' {
+				inDouble = false
+			} else if inTemplate && c == '`' {
+				inTemplate = false
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(text) && text[i+1] == '/' {
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(text) && text[i+1] == '*' {
+			i += 2
+			for i+1 < len(text) && !(text[i] == '*' && text[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '`':
+			inTemplate = true
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+			if depth == 0 {
+				return text[openIdx : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func hasAllowAsyncToolCallComment(lines []string, lineno int) bool {
+	if lineno < 1 || lineno > len(lines) {
+		return false
+	}
+	if tsAllowAsyncToolCallRe.MatchString(lines[lineno-1]) {
+		return true
+	}
+	for i := lineno - 2; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "//") {
+			if tsAllowAsyncToolCallRe.MatchString(trimmed) {
+				return true
+			}
+			continue
+		}
+		break
+	}
+	return false
+}
+
+func checkPiToolCallNoBlockingAsync(root string) []string {
+	scanRoots := []string{
+		filepath.Join(root, "home", "cli", "pi-extensions"),
+		filepath.Join(root, "home", "cli", "pi-rs", "agent-hooks"),
+	}
+	var errs []string
+	for _, dir := range scanRoots {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		_ = filepath.WalkDir(dir, func(full string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == "node_modules" || d.Name() == "dist" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			name := d.Name()
+			if !strings.HasSuffix(name, ".ts") || strings.HasSuffix(name, ".test.ts") {
+				return nil
+			}
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return nil
+			}
+			raw := string(data)
+			if !strings.Contains(raw, "tool_call") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, full)
+			rel = filepath.ToSlash(rel)
+			lines := strings.Split(raw, "\n")
+
+			// Collect local async helper names and whether their bodies create a manual Promise.
+			asyncHelpers := map[string]bool{}
+			asyncHelperUsesManualPromise := map[string]bool{}
+			recordAsyncHelper := func(helperName string, afterDeclIdx int) {
+				asyncHelpers[helperName] = true
+				if braceRel := strings.IndexByte(raw[afterDeclIdx:], '{'); braceRel >= 0 {
+					if block, ok := extractTSDelimited(raw, afterDeclIdx+braceRel, '{', '}'); ok {
+						if tsManualPromiseWaitRe.MatchString(stripTSComments(block)) {
+							asyncHelperUsesManualPromise[helperName] = true
+						}
+					}
+				}
+			}
+			for _, m := range tsAsyncFuncDeclRe.FindAllStringSubmatchIndex(raw, -1) {
+				recordAsyncHelper(raw[m[2]:m[3]], m[1])
+			}
+			for _, m := range tsAsyncVarDeclRe.FindAllStringSubmatchIndex(raw, -1) {
+				recordAsyncHelper(raw[m[2]:m[3]], m[1])
+			}
+
+			for _, m := range piToolCallHookRe.FindAllStringSubmatchIndex(raw, -1) {
+				matchStart := m[0]
+				lineno := 1 + strings.Count(raw[:matchStart], "\n")
+				// Skip matches inside comments.
+				trimmedLine := strings.TrimSpace(lines[lineno-1])
+				if strings.HasPrefix(trimmedLine, "//") || strings.HasPrefix(trimmedLine, "*") {
+					continue
+				}
+				isAsync := m[2] >= 0 && m[3] > m[2]
+
+				openParenIdx := strings.IndexByte(raw[matchStart:], '(')
+				if openParenIdx < 0 {
+					continue
+				}
+				callBlock, ok := extractTSDelimited(raw, matchStart+openParenIdx, '(', ')')
+				if !ok {
+					continue
+				}
+				// Isolate the callback expression inside `.on("tool_call", <callback>)`.
+				commaIdx := strings.IndexByte(callBlock, ',')
+				if commaIdx < 0 {
+					continue
+				}
+				callbackSrc := callBlock[commaIdx+1 : len(callBlock)-1]
+				codeBody := stripTSComments(callbackSrc)
+
+				if isAsync {
+					if !hasAllowAsyncToolCallComment(lines, lineno) {
+						errs = append(errs, fmt.Sprintf(
+							"%s:%d: [pi-tool-call-no-blocking-async] Async `tool_call` handler without explicit justification (`// nix-hygiene: allow-async-tool-call: <reason>`). Pi runs all `tool_call` hooks before executing any parallel tool, so awaiting locks or tool completion deadlocks permanently.",
+							rel, lineno,
+						))
+					}
+					if tsManualPromiseWaitRe.MatchString(codeBody) {
+						errs = append(errs, fmt.Sprintf(
+							"%s:%d: [pi-tool-call-no-blocking-async] Async `tool_call` handler constructs a manual Promise (`new Promise` / `Promise.withResolvers`), risking a parallel-batch deadlock. Block synchronously or use a bounded non-lock await.",
+							rel, lineno,
+						))
+					}
+					for helper := range asyncHelperUsesManualPromise {
+						callRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(helper) + `\s*\(`)
+						if callRe.MatchString(codeBody) {
+							errs = append(errs, fmt.Sprintf(
+								"%s:%d: [pi-tool-call-no-blocking-async] `tool_call` handler calls async helper `%s` that constructs a manual Promise (`new Promise` / `Promise.withResolvers`), risking a parallel-batch deadlock.",
+								rel, lineno, helper,
+							))
+						}
+					}
+					continue
+				}
+
+				// Non-async `tool_call` handler: forbid returning/chaining Promises or calling local async helpers.
+				if tok := tsSyncPromiseChainRe.FindString(codeBody); tok != "" {
+					errs = append(errs, fmt.Sprintf(
+						"%s:%d: [pi-tool-call-no-blocking-async] Synchronous `tool_call` handler uses Promise chaining/construction (`%s`), which can deadlock parallel tool batches before any tool executes. Block synchronously instead.",
+						rel, lineno, strings.TrimSpace(tok),
+					))
+				}
+				for helper := range asyncHelpers {
+					callRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(helper) + `\s*\(`)
+					if callRe.MatchString(codeBody) {
+						errs = append(errs, fmt.Sprintf(
+							"%s:%d: [pi-tool-call-no-blocking-async] Synchronous `tool_call` handler calls async helper `%s(...)`; Pi prepares all parallel `tool_call` hooks before executing any tool, so returning an async lock Promise deadlocks permanently.",
+							rel, lineno, helper,
+						))
+					}
+				}
+			}
+			return nil
+		})
 	}
 	return errs
 }

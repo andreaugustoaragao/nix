@@ -9,9 +9,9 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 export const DEFAULT_VAULT_CTL_BIN = "__TYLER_VAULT_CTL_BIN__";
 export const DEFAULT_VAULT_PAIR_BIN = "tyler-vault-pair";
@@ -100,6 +100,8 @@ export interface VaultRunnerOptions {
 	targetProfile?: VaultProfile;
 	vaultCtlBin?: string;
 	vaultPairBin?: string;
+	ternBin?: string;
+	preferTernSplit?: boolean;
 	autoSpawn?: boolean;
 	env?: NodeJS.ProcessEnv;
 	signal?: AbortSignal;
@@ -1852,6 +1854,150 @@ export async function submitCard(
 	};
 }
 
+const TTY_REQUIRED_RE = /tty_required|cannot open display|zenity.*(display|failed|unavailable)|screen is locked/i;
+
+export function isTernPane(env: NodeJS.ProcessEnv = process.env): string | null {
+	const value = env.TERN_PANE?.trim();
+	return value ? value : null;
+}
+
+export function isTtyRequiredError(res: { ok: boolean; data?: Record<string, unknown>; error?: string }): boolean {
+	if (res.data?.status === "tty_required") {
+		return true;
+	}
+	return !res.ok && typeof res.error === "string" && TTY_REQUIRED_RE.test(res.error);
+}
+
+export function buildVaultCtlTtyArgs(
+	action: string,
+	defaults: Record<string, unknown> | undefined,
+	opts: VaultRunnerOptions,
+): string[] {
+	if (defaults !== undefined) {
+		assertNoSecretKeys(defaults);
+	}
+	const args = [...baseCtlArgs(opts), "--tty", "prompt", action];
+	if (defaults && Object.keys(defaults).length > 0) {
+		args.push("--defaults-json", JSON.stringify(defaults));
+	}
+	return args;
+}
+
+function shQuote(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function extractTernPaneId(stdout: string): string | null {
+	const trimmed = stdout.trim();
+	if (!trimmed) {
+		return null;
+	}
+	try {
+		const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+		const candidates = [
+			parsed.id,
+			parsed.pane_id,
+			parsed.block_id,
+			parsed.block,
+			parsed.pane,
+			parsed.paneId,
+			parsed.blockId,
+			(parsed.block as Record<string, unknown> | undefined)?.id,
+			(parsed.pane as Record<string, unknown> | undefined)?.id,
+		];
+		for (const candidate of candidates) {
+			if (typeof candidate === "string" && candidate.trim()) {
+				return candidate.trim();
+			}
+		}
+	} catch {
+		// Fall back to a plain single-token pane ID.
+	}
+	return /^\S+$/.test(trimmed) ? trimmed : null;
+}
+
+export async function runVaultCtlPromptViaTern<T = Record<string, unknown>>(
+	action: string,
+	defaults: Record<string, unknown> | undefined,
+	opts: VaultRunnerOptions,
+): Promise<VaultResult<T>> {
+	if (defaults !== undefined) {
+		assertNoSecretKeys(defaults);
+	}
+	const paneId = isTernPane(opts.env);
+	if (!paneId) {
+		return { ok: false, error: "TERN_PANE is not set; cannot open a Tern split for masked TTY input." };
+	}
+	const bin = resolveVaultCtlBin(opts.vaultCtlBin);
+	const ternBin = opts.ternBin?.trim() || "tern";
+	const args = buildVaultCtlTtyArgs(action, defaults, opts);
+	const timeoutMs = opts.timeoutMs ?? 120_000;
+	const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+
+	const dir = mkdtempSync(join(tmpdir(), "tyler-vault-tern-"));
+	try {
+		chmodSync(dir, 0o700);
+		const outFile = join(dir, "out.json");
+		const errFile = join(dir, "err.txt");
+		const codeFile = join(dir, "exit.txt");
+		const scriptPath = join(dir, "run.sh");
+		const cmd = [bin, ...args].map(shQuote).join(" ");
+		writeFileSync(
+			scriptPath,
+			`#!/bin/sh\n${cmd} > ${shQuote(outFile)} 2> ${shQuote(errFile)}\nstatus=$?\nprintf '%s' "$status" > ${shQuote(codeFile)}\nexit "$status"\n`,
+			{ mode: 0o700 },
+		);
+		chmodSync(scriptPath, 0o700);
+
+		const splitRes = await execCommand(
+			ternBin,
+			["split", paneId, "right", "--json", "--", scriptPath],
+			{ env: opts.env, signal: opts.signal, timeoutMs: 15_000 },
+		);
+		if (splitRes.code !== 0) {
+			const msg = splitRes.stderr.trim() || splitRes.stdout.trim() || `tern split exited with code ${splitRes.code}`;
+			return { ok: false, error: msg };
+		}
+
+		const newPaneId = extractTernPaneId(splitRes.stdout);
+		let fallbackCode = 1;
+		if (newPaneId) {
+			const waitRes = await execCommand(
+				ternBin,
+				["wait", newPaneId, "--until", "exit", "--timeout", String(timeoutSec)],
+				{ env: opts.env, signal: opts.signal, timeoutMs: (timeoutSec + 5) * 1000 },
+			);
+			fallbackCode = waitRes.code ?? 1;
+		} else {
+			const deadline = Date.now() + timeoutMs;
+			while (!existsSync(codeFile)) {
+				if (opts.signal?.aborted) {
+					return { ok: false, error: "Cancelled while waiting for Tern split." };
+				}
+				if (Date.now() >= deadline) {
+					return { ok: false, error: "Timed out waiting for Tern split." };
+				}
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, 100);
+				});
+			}
+		}
+
+		const stdout = existsSync(outFile) ? readFileSync(outFile, "utf8") : "";
+		const stderr = existsSync(errFile) ? readFileSync(errFile, "utf8") : "";
+		let code = fallbackCode;
+		if (existsSync(codeFile)) {
+			const parsedCode = Number.parseInt(readFileSync(codeFile, "utf8").trim(), 10);
+			if (Number.isFinite(parsedCode)) {
+				code = parsedCode;
+			}
+		}
+		return parseJsonResult<T>({ code, stdout, stderr }, `tyler-vault-ctl --tty prompt ${action}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
 export async function runVaultCtlPrompt<T = Record<string, unknown>>(
 	action: string,
 	defaults: Record<string, unknown> | undefined,
@@ -1859,6 +2005,9 @@ export async function runVaultCtlPrompt<T = Record<string, unknown>>(
 ): Promise<VaultResult<T>> {
 	if (defaults !== undefined) {
 		assertNoSecretKeys(defaults);
+	}
+	if (opts.preferTernSplit && isTernPane(opts.env)) {
+		return runVaultCtlPromptViaTern<T>(action, defaults, opts);
 	}
 	const bin = resolveVaultCtlBin(opts.vaultCtlBin);
 	const args = [...baseCtlArgs(opts), "prompt", action];
@@ -1870,7 +2019,11 @@ export async function runVaultCtlPrompt<T = Record<string, unknown>>(
 		signal: opts.signal,
 		timeoutMs: opts.timeoutMs ?? 120_000,
 	});
-	return parseJsonResult<T>(res, `tyler-vault-ctl prompt ${action}`);
+	const parsed = parseJsonResult<T>(res, `tyler-vault-ctl prompt ${action}`);
+	if (isTtyRequiredError(parsed as { ok: boolean; data?: Record<string, unknown>; error?: string }) && isTernPane(opts.env)) {
+		return runVaultCtlPromptViaTern<T>(action, defaults, opts);
+	}
+	return parsed;
 }
 
 export async function runVaultPair(

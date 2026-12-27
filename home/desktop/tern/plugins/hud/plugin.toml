@@ -1,0 +1,9 @@
+schema = 1
+id = "hud"
+name = "Agent HUD"
+version = "0.2.0"
+description = "Live context, prompt cache, token throughput, and session spend widgets for OMP panes (local, iPad, and remote hosts)."
+icon = "gauge"
+host = "host.luau"
+window = "window.luau"
+styles = ["styles.css"]

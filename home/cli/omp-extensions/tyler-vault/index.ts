@@ -34,7 +34,9 @@ import {
 	type VaultProfile,
 	type VaultRunnerOptions,
 } from "../../tyler-vault-ext/vault-core.ts";
+import { withTernBlockedStatus } from "./controller.ts";
 import {
+	createVaultChallengeOverlayView,
 	createVaultConfirmOverlayView,
 	createVaultFormOverlayView,
 	createVaultMaskedOverlayView,
@@ -78,19 +80,23 @@ async function collectReauthPassword(
 	reason: string,
 	signal?: AbortSignal,
 ): Promise<string | null> {
-	const secret = await ctx.ui.custom<Buffer | null>(
-		(ui, _theme, _kb, done) =>
-			createVaultMaskedOverlayView(
-				ui,
-				{
-					title: "Re-authenticate Agent Vault",
-					profile,
-					label: "Master password",
-					reason,
-				},
-				done,
+	const secret = await withTernBlockedStatus(
+		{ kind: "auth", title: "Tyler Vault", msg: "Re-authenticate vault" },
+		() =>
+			ctx.ui.custom<Buffer | null>(
+				(ui, _theme, _kb, done) =>
+					createVaultMaskedOverlayView(
+						ui,
+						{
+							title: "Re-authenticate Agent Vault",
+							profile,
+							label: "Master password",
+							reason,
+						},
+						done,
+					),
+				{ overlay: true, signal },
 			),
-		{ overlay: true, signal },
 	);
 	if (!secret) return null;
 	const password = secret.toString("utf8");
@@ -107,21 +113,25 @@ async function collectConfirmedPassword(
 ): Promise<string | null> {
 	let currentDescription = description;
 	while (true) {
-		const form = await ctx.ui.custom<Record<string, string> | null>(
-			(_ui, _theme, _kb, done) =>
-				createVaultFormOverlayView(
-					{
-						title,
-						profile,
-						description: currentDescription,
-						fields: [
-							{ name: "password", label: "Password", secret: true, required: true },
-							{ name: "confirm_password", label: "Confirm password", secret: true, required: true },
-						],
-					},
-					done,
+		const form = await withTernBlockedStatus(
+			{ kind: "auth", title: "Tyler Vault", msg: title },
+			() =>
+				ctx.ui.custom<Record<string, string> | null>(
+					(_ui, _theme, _kb, done) =>
+						createVaultFormOverlayView(
+							{
+								title,
+								profile,
+								description: currentDescription,
+								fields: [
+									{ name: "password", label: "Password", secret: true, required: true },
+									{ name: "confirm_password", label: "Confirm password", secret: true, required: true },
+								],
+							},
+							done,
+						),
+					{ overlay: true, signal },
 				),
-			{ overlay: true, signal },
 		);
 		if (!form) return null;
 		if (form.password === form.confirm_password) {
@@ -228,20 +238,35 @@ export async function runVaultAction(
 		const interactive = ctx.mode === "tui" && ctx.hasUI;
 		return prepareLogin(
 			params.defaults ?? {},
-			interactive ? (spec) => ctx.ui.custom<Record<string, string> | null>(
-				(_ui, _theme, _kb, done) => createVaultFormOverlayView({ ...spec, profile }, done),
-				{ overlay: true, signal: params.signal },
-			) : undefined,
+			interactive
+				? (spec) =>
+						withTernBlockedStatus({ kind: "auth", title: "Tyler Vault", msg: spec.title }, () =>
+							ctx.ui.custom<Record<string, string> | null>(
+								(_ui, _theme, _kb, done) => createVaultFormOverlayView({ ...spec, profile }, done),
+								{ overlay: true, signal: params.signal },
+							),
+						)
+				: undefined,
 			opts,
-			interactive ? (spec) => ctx.ui.custom<string | null>(
-				(_ui, _theme, _kb, done) => createVaultSelectOverlayView({ ...spec, profile }, done),
-				{ overlay: true, signal: params.signal },
-			) : undefined,
+			interactive
+				? (spec) =>
+						withTernBlockedStatus({ kind: "permission", title: "Tyler Vault", msg: spec.title }, () =>
+							ctx.ui.custom<string | null>(
+								(_ui, _theme, _kb, done) => createVaultSelectOverlayView({ ...spec, profile }, done),
+								{ overlay: true, signal: params.signal },
+							),
+						)
+				: undefined,
 			params.action === "choose_login",
-			interactive ? (spec) => ctx.ui.custom<Buffer | null>(
-				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
-				{ overlay: true, signal: params.signal },
-			) : undefined,
+			interactive
+				? (spec) =>
+						withTernBlockedStatus({ kind: "auth", title: "Tyler Vault", msg: spec.title }, () =>
+							ctx.ui.custom<Buffer | null>(
+								(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
+								{ overlay: true, signal: params.signal },
+							),
+						)
+				: undefined,
 		);
 	}
 
@@ -258,15 +283,30 @@ export async function runVaultAction(
 
 	switch (params.action) {
 		case "unlock":
-			return unlockVault(opts, reason, (spec) => ctx.ui.custom<Buffer | null>(
-				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
-				{ overlay: true, signal: params.signal },
-			));
+			return unlockVault(opts, reason, (spec) =>
+				withTernBlockedStatus(
+					{ kind: "auth", title: "Tyler Vault", msg: "Unlock vault" },
+					() =>
+						ctx.ui.custom<Buffer | null>(
+							(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
+							{ overlay: true, signal: params.signal },
+						),
+				),
+			);
 		case "submit_challenge":
-			return submitChallenge(defaults, (spec) => ctx.ui.custom<Buffer | null>(
-				(ui, _theme, _kb, done) => createVaultMaskedOverlayView(ui, spec, done),
-				{ overlay: true, signal: params.signal },
-			), opts);
+			return submitChallenge(
+				defaults,
+				(spec) =>
+					withTernBlockedStatus(
+						{ kind: "auth", title: "Tyler Vault", msg: "Enter verification code" },
+						() =>
+							ctx.ui.custom<Buffer | null>(
+								(ui, _theme, _kb, done) => createVaultChallengeOverlayView(ui, spec, done),
+								{ overlay: true, signal: params.signal },
+							),
+					),
+				opts,
+			);
 		case "create": {
 			const screenLocked = await checkScreenLocked(opts);
 			const preferredMode =

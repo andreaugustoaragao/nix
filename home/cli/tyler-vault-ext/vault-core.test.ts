@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
 	assertNoSecretKeys,
+	buildVaultCtlTtyArgs,
 	chooseVaultDecision,
 	exactSudoOrigin,
 	formatVaultSummary,
 	isSecretKey,
+	isTernPane,
+	isTtyRequiredError,
 	prepareLogin,
 	runLoginWorkflow,
 	redactSecrets,
 	resolveProfile,
 	runVaultCtlCall,
 	runVaultCtlPrompt,
+	runVaultCtlPromptViaTern,
 	runVaultCtlRead,
 	runVaultPair,
 	submitChallenge,
@@ -1116,4 +1120,155 @@ esac
 	);
 	assert.equal(unattended.ok, true);
 	assert.equal(unattended.details.status, "unattended");
+});
+
+test("isTernPane, isTtyRequiredError, and buildVaultCtlTtyArgs handle edge cases", () => {
+	assert.equal(isTernPane({}), null);
+	assert.equal(isTernPane({ TERN_PANE: "   " }), null);
+	assert.equal(isTernPane({ TERN_PANE: "  pane-42  " }), "pane-42");
+
+	assert.equal(isTtyRequiredError({ ok: true, data: { status: "tty_required" } }), true);
+	assert.equal(isTtyRequiredError({ ok: false, error: "Error: cannot open display :0" }), true);
+	assert.equal(isTtyRequiredError({ ok: false, error: "zenity dialog failed: unavailable" }), true);
+	assert.equal(isTtyRequiredError({ ok: false, error: "screen is locked" }), true);
+	assert.equal(isTtyRequiredError({ ok: true, data: { status: "ready" } }), false);
+	assert.equal(isTtyRequiredError({ ok: false, error: "permission denied" }), false);
+
+	const args = buildVaultCtlTtyArgs("prepare_login", { origin: "https://example.com" }, { profile: "automation-work" });
+	assert.deepEqual(args, [
+		"--profile",
+		"automation-work",
+		"--auto-spawn",
+		"--tty",
+		"prompt",
+		"prepare_login",
+		"--defaults-json",
+		'{"origin":"https://example.com"}',
+	]);
+	assert.throws(
+		() => buildVaultCtlTtyArgs("unlock", { password: "nope" }, { profile: "automation-work" }),
+		/Secret field "password"/,
+	);
+});
+
+test("runVaultCtlPrompt falls back to tern split + wait on tty_required/display errors and cleans up temp dir", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-vault-tern-test-"));
+	const ternLog = join(dir, "tern.log");
+	const scriptPathFile = join(dir, "script-path.txt");
+	const fakeCtl = join(dir, "fake-ctl");
+	const fakeTern = join(dir, "fake-tern");
+	try {
+		writeFileSync(
+			fakeCtl,
+			`#!/bin/sh
+case " $* " in
+  *" --tty "*)
+    echo '{"ok":true,"status":"ready","password":"must-redact"}'
+    exit 0
+    ;;
+  *)
+    if [ "\${FAKE_CTL_MODE:-tty}" = "display" ]; then
+      echo 'zenity failed: cannot open display' >&2
+      exit 1
+    fi
+    echo '{"ok":true,"status":"tty_required"}'
+    exit 0
+    ;;
+esac
+`,
+			{ mode: 0o700 },
+		);
+		chmodSync(fakeCtl, 0o700);
+
+		writeFileSync(
+			fakeTern,
+			`#!/bin/sh
+echo "TERN:$*" >> ${JSON.stringify(ternLog)}
+if [ "$1" = "split" ]; then
+  shift 4
+  if [ "$1" = "--json" ]; then shift; fi
+  if [ "$1" = "--" ]; then shift; fi
+  printf '%s' "$1" > ${JSON.stringify(scriptPathFile)}
+  "$1"
+  echo '{"block":"pane-new-9"}'
+  exit 0
+fi
+if [ "$1" = "wait" ]; then
+  exit 0
+fi
+exit 1
+`,
+			{ mode: 0o700 },
+		);
+		chmodSync(fakeTern, 0o700);
+
+		// 1. status: "tty_required" triggers Tern split fallback
+		const res1 = await runVaultCtlPrompt(
+			"prepare_login",
+			{ origin: "https://example.com" },
+			{
+				profile: "automation-personal",
+				vaultCtlBin: fakeCtl,
+				ternBin: fakeTern,
+				env: { ...process.env, TERN_PANE: "pane-1", FAKE_CTL_MODE: "tty" },
+			},
+		);
+		assert.equal(res1.ok, true);
+		assert.equal(res1.data?.status, "ready");
+		assert.equal(res1.data?.password, "[REDACTED]");
+		const log1 = readFileSync(ternLog, "utf8");
+		assert.match(log1, /TERN:split pane-1 right --json -- /);
+		assert.match(log1, /TERN:wait pane-new-9 --until exit --timeout /);
+		const recordedScript = readFileSync(scriptPathFile, "utf8");
+		assert.equal(existsSync(recordedScript), false);
+
+		// 2. display/zenity error also triggers Tern split fallback
+		const res2 = await runVaultCtlPrompt(
+			"prepare_login",
+			{ origin: "https://example.com" },
+			{
+				profile: "automation-personal",
+				vaultCtlBin: fakeCtl,
+				ternBin: fakeTern,
+				env: { ...process.env, TERN_PANE: "pane-1", FAKE_CTL_MODE: "display" },
+			},
+		);
+		assert.equal(res2.ok, true);
+		assert.equal(res2.data?.status, "ready");
+
+		// 3. Outside Tern (TERN_PANE unset), does NOT invoke tern
+		rmSync(ternLog, { force: true });
+		const res3 = await runVaultCtlPrompt(
+			"prepare_login",
+			{ origin: "https://example.com" },
+			{
+				profile: "automation-personal",
+				vaultCtlBin: fakeCtl,
+				ternBin: fakeTern,
+				env: { ...process.env, TERN_PANE: "", FAKE_CTL_MODE: "tty" },
+			},
+		);
+		assert.equal(res3.ok, true);
+		assert.equal(res3.data?.status, "tty_required");
+		assert.equal(existsSync(ternLog), false);
+
+		// 4. Secret keys rejected before spawning tern
+		await assert.rejects(
+			() =>
+				runVaultCtlPromptViaTern(
+					"unlock",
+					{ password: "secret" },
+					{
+						profile: "automation-personal",
+						vaultCtlBin: fakeCtl,
+						ternBin: fakeTern,
+						env: { ...process.env, TERN_PANE: "pane-1" },
+					},
+				),
+			/Secret field "password"/,
+		);
+		assert.equal(existsSync(ternLog), false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

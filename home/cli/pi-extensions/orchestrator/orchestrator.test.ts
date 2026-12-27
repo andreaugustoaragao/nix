@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -45,10 +46,13 @@ const {
 	formatCollapsedReceipt,
 	formatCollapsedVerification,
 	formatFallbackReceipt,
+	formatNestedReceipt,
+	NESTED_RECEIPT_TYPE,
 	registerVerificationEntryRenderer,
 	TRANSITION_RECEIPT_TYPE,
 	VERIFICATION_ENTRY_TYPE,
 } = await import("./ui.ts");
+const { formatNestedSummary, hasNestedIssues, summarizeNestedCalls } = await import("./policy.ts");
 hook.deregister();
 
 const planner = "gemini-4-neon";
@@ -69,6 +73,8 @@ const legacyPlanJson = JSON.stringify({
 const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 	reply(fauxToolCall(name, args), { stopReason: "toolUse" });
 const writeNote = (content: string) => tool("write", { path: "note.txt", content });
+// Use an inert fixture path: a regression must never run a real deployment.
+const fakeSwitch = "/fixture/does-not-exist/nixos-rebuild switch";
 
 type Step = AssistantMessage | (() => Promise<AssistantMessage>);
 
@@ -274,7 +280,10 @@ test("prefix-invariant tool schemas across phases; Planner soft-delegates, revie
 		f.sm.getBranch().filter((e) => e.type === "custom" && e.customType === name).length;
 	assert.equal(preserved("other.turn"), 24);
 	assert.equal(preserved("other.settle"), 1);
-	assert.equal(f.audits().filter(e => e.kind === "review" && e.repair).length, 1);
+	assert.equal(f.audits().filter(e => e.kind === "review" && e.repair).length, 3);
+	assert.deepEqual(f.audits().filter(e => e.kind === "repair").map(e => [e.cycle, e.status]), [
+		[1, "started"], [1, "passed"], [2, "started"], [2, "passed"], [3, "started"], [3, "passed"],
+	]);
 	const rejected = f.session.messages.find(m => m.role === "toolResult" && m.toolName === HANDOFF_TOOL && m.isError);
 	assert.ok(rejected);
 	assert.match(JSON.stringify(rejected), /cycle limit reached/i);
@@ -416,7 +425,7 @@ test("sibling tool calls with orchestrator_handoff succeed and defer phase flip 
 	assert.equal(toolResults[3]!.isError, true);
 });
 
-test("failure accounting: ignores exit-1 rg search misses, resets on passing mutation, escalates on 3 real failures, and emits fallback receipts", async (t) => {
+test("failure accounting: ignores exit-1 rg search misses, resets on passing mutation, escalates on 5 failing turns, and emits fallback receipts", async (t) => {
 	const f = await fixture(t);
 	await f.prompt(
 		"Check the build",
@@ -1006,7 +1015,7 @@ test("evidence: a renderer startup line is not a frame; failed or stale checks b
 test("inline images: Pi edits require the TS build before activation, even on direct Planner", async t => {
 	const f = await fixture(t);
 	await f.prompt("Add extension", tool("write", { path: "home/cli/pi-extensions/test.ts", content: "export {};" }),
-		tool("bash", { command: "echo nixos-rebuild switch" }), reply("Verified!"),
+		tool("bash", { command: fakeSwitch }), reply("Verified!"),
 		tool("read", { path: "home/cli/pi-extensions/test.ts" }), reply("Verified!"));
 	const last = f.session.messages.at(-1)!;
 	assert.ok(last.role === "assistant");
@@ -1034,7 +1043,7 @@ test("skipReview cannot settle a stale check or accept checksRun claims", async 
 	await f.prompt("Edit and check", tool(HANDOFF_TOOL, { action: "execute", summary: "update", steps: ["edit"], verification: ["bash: test -f note.txt"], skipReview: true }),
 		writeNote("v1"), tool("bash", { command: "test -f note.txt" }), writeNote("v2"), reply("All passed!"),
 		tool("read", { path: "note.txt" }), reply("All passed!"));
-	assert.equal(f.requests.at(-1)?.status, "Planner review (neon)");
+	assert.equal(f.requests.at(-1)?.status, "Executor (helium)");
 	assert.doesNotMatch(JSON.stringify(f.session.messages.at(-1)), /Orchestrator: not verified/);
 	const vEntries = f.session.sessionManager.getBranch().filter(e => e.type === "custom" && e.customType === VERIFICATION_ENTRY_TYPE);
 	assert.equal(vEntries.length, 1);
@@ -1084,8 +1093,8 @@ test("replan with skipReview cannot erase an outstanding review", async t => {
 test("deployment must not share a batch with mutation", async t => {
 	const f = await fixture(t);
 	await f.prompt("Batch", reply([fauxToolCall("write", { path: "note.txt", content: "new" }),
-		fauxToolCall("bash", { command: "echo nixos-rebuild switch" })], { stopReason: "toolUse" }),
-		reply("Done"), reply("No proof"), reply("No proof"));
+		fauxToolCall("bash", { command: fakeSwitch })], { stopReason: "toolUse" }),
+		reply("Done"));
 	assert.ok(f.session.messages.some(m => m.role === "toolResult" && m.isError && JSON.stringify(m.content).includes("Run deployment alone")));
 });
 
@@ -1151,7 +1160,7 @@ test("evidence preserves passed checks across safe nix-apply closure builds and 
 	}
 });
 
-test("evidence: failed deployment recovers via alternate elevate without clearing checks, but blocked deployment stays blocked", () => {
+test("evidence: failed deployment requires actual deployment recovery, but blocked deployment stays blocked", () => {
 	const e = new Evidence("/repo");
 	e.add({ action: "execute", summary: "Verify", steps: ["build"], verification: ["bash: go test ./..."] });
 	e.observe("bash", { command: "go test ./..." }, true, true, false, "");
@@ -1163,10 +1172,13 @@ test("evidence: failed deployment recovers via alternate elevate without clearin
 	assert.equal(e.status, "failed");
 	assert.equal(e.gaps, "deployment failed");
 
-	// Alternate privileged recovery (not matching activation() regex) clears deployStatus without invalidating checks.
+	// An unrelated privileged command cannot certify recovery.
 	e.observe("elevate", { argv: ["bash", "-lc", "custom-activate /nix/store/abc"] }, true, true, false, "ok");
+	assert.equal(e.status, "failed");
+	e.observe("bash", { command: "go test ./..." }, true, true, false, "");
+	assert.equal(e.guard("elevate", first), undefined);
+	e.observe("elevate", first, true, true, false, "ok");
 	assert.equal(e.status, "passed");
-	assert.equal(e.gaps, "");
 
 	// switch-to-configuration switch is also guarded as an activation command.
 	const e2 = new Evidence("/repo");
@@ -1249,7 +1261,7 @@ test("direct Planner deployment failure preserves explanation and skips unreacha
 	const f = await fixture(t);
 	await f.prompt(
 		"Deploy",
-		tool("bash", { command: "nixos-rebuild switch --flake .#missing && false" }),
+		tool("bash", { command: fakeSwitch }),
 		reply("Activation failed because the target flake output does not exist."),
 	);
 	assert.equal(f.requests.length, 2);
@@ -1561,6 +1573,183 @@ test("readable gaps, monotonic sameCommand matching, and non-invalidating inspec
 	assert.equal(isReadOnlyBash("pi mcp remove foo"), false);
 });
 
+// Optional cross-package contract test. Use a locally built auditor; never
+// read the operator's sessions or call a live provider.
+const auditBinary = process.env.PI_ORCHESTRATOR_TEST_AUDIT;
+test("task, repair, grade and check events survive an actual AgentSession → Go audit round trip", { skip: !auditBinary }, async t => {
+	const f = await fixture(t);
+	const read = () => tool("read", { path: "note.txt" });
+	await f.prompt("synthetic-private-request", handoffExecute(), writeNote("initial"), handoffReview(), read(),
+		handoffExecute(), writeNote("synthetic-private-output"), read(), handoffReview(), read(), reply("Reviewed"));
+	await f.session.prompt("/orchestrator accept");
+	await f.prompt("Unresolved", handoffExecute(), handoffReplan(), reply("Blocked"));
+	const jsonl = [f.sm.getHeader(), ...f.sm.getEntries()].map(e => JSON.stringify(e)).join("\n") + "\n";
+	await writeFile(join(f.cwd, "synthetic.jsonl"), jsonl, { mode: 0o600 });
+	const output = execFileSync(auditBinary!, ["--tasks", "--sessions-dir", f.cwd, "--days", "0", "--pi-rs-bin="], { encoding: "utf8" });
+	assert.doesNotMatch(output, /synthetic-private|note\.txt|pi-orchestrator-/);
+	const report = JSON.parse(output);
+	assert.equal(report.count, 2);
+	assert.equal(report.independentlyAccepted, 1);
+	assert.equal(report.coverage.linkedCalls, f.requests.length);
+	assert.equal(report.rows[0].repairs.outcomes.passed, 1);
+	assert.equal(report.rows[0].finalEvidence.declared.passed, 1);
+	assert.equal(report.rows[1].status, "blocked");
+	assert.equal(report.rows[1].grade, "unknown");
+});
+
+test("no work pauses without review, partial work retains review; each task has one attributable outcome", async t => {
+	const f = await fixture(t);
+	await f.prompt("Need a choice", handoffExecute(), handoffReplan(), reply("Which file?"));
+	assert.equal(f.audits().some(a => a.kind === "review"), false);
+	assert.equal(f.audits().find(a => a.final)?.status, "blocked");
+	await f.prompt("Edit", handoffExecute(), writeNote("partial"), handoffReplan(), reply("Need help"),
+		tool("read", { path: "note.txt" }), reply("Inspected partial work"));
+	const tasks = f.audits().filter(a => a.kind === "task");
+	assert.deepEqual(tasks.map(a => a.status), ["started", "blocked", "started", "settled"]);
+	assert.equal(new Set(tasks.map(a => a.taskId)).size, 2);
+	assert.ok(f.audits().every(a => typeof a.taskId === "string"));
+	assert.ok(!JSON.stringify(f.audits()).includes("note.txt"));
+	assert.equal(f.requests.at(-1)?.model, planner);
+});
+
+test("a resumed review requires its own inspection after steering", async t => {
+	const f = await fixture(t);
+	await f.prompt("Edit", handoffExecute(), writeNote("first"), handoffReview(), tool("read", { path: "note.txt" }),
+		async () => {
+			await f.session.steer("Reassess the result");
+			return reply("Interrupted");
+		}, reply("Reassessing"), reply("No inspection"), reply("Still no inspection"));
+	assert.equal(f.audits().find(a => a.kind === "review")?.status, "insufficient");
+	assert.equal(f.audits().find(a => a.final)?.status, "missing");
+});
+
+test("steering after inspection preserves failed evidence, follow-up archives it", async t => {
+	for (const steer of [true, false]) {
+		const f = await fixture(t);
+		await f.prompt("Edit", handoffExecute("check", ["write"], ["bash: test -f missing.txt"]), writeNote("partial"),
+			tool("bash", { command: "test -f missing.txt" }), handoffReview(), tool("read", { path: "note.txt" }),
+			async () => {
+				if (steer) await f.session.steer("Report the issue");
+				else await f.session.followUp("Separate question");
+				return reply("Reviewed");
+			}, reply("Reply"), ...(steer ? [tool("read", { path: "note.txt" }), reply("Still failing")] : []));
+		const audits = f.audits();
+		assert.equal(audits.some(a => a.final && a.status === "passed"), false);
+		assert.equal(audits.filter(a => a.kind === "task" && a.status === "started").length, steer ? 1 : 2);
+		if (steer) assert.equal(audits.find(a => a.final)?.status, "failed");
+		else assert.ok(audits.some(a => a.kind === "task" && a.status === "interrupted" && a.outcome === "failed"));
+	}
+});
+
+test("structured runtime checks force final review after repair even if repair requests skip", async t => {
+	const f = await fixture(t);
+	const probe = () => tool("bash", { command: "cat note.txt" });
+	await f.prompt("Verify", tool(HANDOFF_TOOL, { action: "execute", summary: "write", steps: ["edit"],
+		verification: [{ kind: "runtime", command: "cat note.txt", expected: "READY" }], skipReview: true }),
+		writeNote("READY"), probe(), handoffReview(), tool("read", { path: "note.txt" }),
+		tool(HANDOFF_TOOL, { action: "execute", summary: "repair", steps: ["edit"],
+			verification: [{ kind: "read", path: "note.txt" }], skipReview: true }),
+		writeNote("READY\n"), probe(), tool("read", { path: "note.txt" }), reply("Done"),
+		tool("read", { path: "note.txt" }), reply("Reviewed repaired version"));
+	assert.equal(f.requests.at(-1)?.status, "Planner review (neon)");
+	const handoffs = f.session.messages.flatMap(m => m.role === "toolResult" && m.toolName === HANDOFF_TOOL ? [m.details as unknown as HandoffToolDetails] : []);
+	assert.ok(handoffs.filter(h => h.action === "execute").every(h => h.mandatory && !h.skipReview));
+	assert.deepEqual(f.audits().find(a => a.final)?.checks, ["passed", "passed"]);
+});
+
+test("repair and replan have distinct budgets and outcomes", async t => {
+	const f = await fixture(t);
+	const read = () => tool("read", { path: "note.txt" });
+	await f.prompt("Repair", handoffExecute(), writeNote("old"), handoffReview(), read(),
+		handoffExecute(), handoffReplan(), handoffExecute(), writeNote("new"), read(), handoffReview(), read(), reply("Verified"));
+	assert.deepEqual(f.audits().filter(e => e.kind === "repair").map(e => [e.cycle, e.status]), [[1, "started"], [1, "interrupted"]]);
+	assert.equal(f.audits().find(e => e.final)?.status, "passed");
+});
+
+test("stale-only and failed checks request one targeted Executor continuation, never execute a declaration", async t => {
+	for (const stale of [false, true]) {
+		const f = await fixture(t);
+		const check = () => tool("bash", { command: "test -f note.txt" });
+		await f.prompt("Fix", tool(HANDOFF_TOOL, { action: "execute", summary: "verify", steps: ["edit"],
+			verification: [{ kind: "bash", command: "test -f note.txt" }], skipReview: true }),
+			...(stale ? [writeNote("one"), check(), writeNote("two")] : [check()]), reply("Done"),
+			...(stale ? [] : [writeNote("fixed")]), check(), reply("Verified"));
+		assert.equal(f.audits().find(e => e.final)?.status, "passed");
+		assert.deepEqual(f.audits().filter(e => e.kind === "recovery").map(e => e.status), [stale ? "recheck" : "repair"]);
+		assert.equal(f.requests.at(-1)?.model, executor);
+		assert.equal(f.session.messages.filter(m => m.role === "toolResult" && m.toolName === "bash").length, 2);
+	}
+});
+
+test("operator grading is explicit, not inferred from passing checks", async t => {
+	const f = await fixture(t);
+	const grades = () => f.sm.getBranch().flatMap(e => e.type === "custom" && e.customType === "orchestrator.acceptance.v1" ? [e.data] : []);
+	await f.session.prompt("/orchestrator accept");
+	await f.prompt("Question", reply("Answer"));
+	assert.deepEqual(grades(), []);
+	for (const cmd of ["accept", "reopen", "reject"]) await f.session.prompt("/orchestrator " + cmd);
+	const taskId = f.audits().find(e => e.kind === "task")?.taskId;
+	assert.deepEqual(grades(), ["accepted", "reopened", "rejected"].map(status => ({ taskId, status })));
+});
+
+test("adaptive policy keeps warm full context, isolates only independent work and never changes mandatory review", async () => {
+	const { chooseRoute, policy } = await import("./policy.ts");
+	const cold = { contextTokens: 250_000, hit: null, plannerGap: 8, steps: 3, checks: 2, initial: true, mandatory: false, selfContained: true };
+	assert.equal(policy("invalid"), "standard");
+	assert.equal(chooseRoute("standard", cold), "delegated");
+	assert.equal(chooseRoute("adaptive", cold), "isolated");
+	assert.equal(chooseRoute("adaptive", { ...cold, hit: 90, plannerGap: 2 }), "warm");
+	assert.equal(chooseRoute("adaptive", { ...cold, steps: 1, checks: 1 }), "direct");
+	for (const change of [{ initial: false }, { mandatory: true }, { selfContained: false }]) {
+		assert.equal(chooseRoute("isolated", { ...cold, ...change }), "delegated");
+	}
+});
+
+test("rechecking cannot redeploy or write, and does not loop on unchanged evidence", async t => {
+	const f = await fixture(t);
+	await f.prompt("Check", tool(HANDOFF_TOOL, { action: "execute", summary: "verify", steps: ["edit"],
+		verification: ["read: note.txt"], skipReview: true }), writeNote("one"), tool("read", { path: "note.txt" }),
+		writeNote("two"), reply("Done"), writeNote("forbidden"), tool("bash", { command: fakeSwitch }), reply("Still stale"));
+	assert.equal(await readFile(join(f.cwd, "note.txt"), "utf8"), "two");
+	assert.equal(f.audits().filter(a => a.kind === "recovery" && a.status === "recheck").length, 1);
+	assert.equal(f.audits().find(a => a.final)?.status, "missing");
+	assert.equal(f.session.messages.filter(m => m.role === "toolResult" && m.isError && JSON.stringify(m.content).includes("Rechecking evidence only")).length, 2);
+});
+
+test("post-deploy recovery repeats only observations and never the completed action", async t => {
+	const f = await fixture(t);
+	// A local inert script records invocations, not a service or system command.
+	await writeFile(join(f.cwd, "systemctl"), "#!/bin/sh\necho invoked >> calls\n", { mode: 0o700 });
+	const deploy = () => tool("bash", { command: "./systemctl restart demo" });
+	const check = () => tool("bash", { command: "test -f note.txt" });
+	await f.prompt("Apply", tool(HANDOFF_TOOL, { action: "execute", summary: "verify", steps: ["edit"],
+		verification: ["bash: test -f note.txt"], skipReview: true }), writeNote("done"), check(), deploy(), deploy(),
+		tool("bash", { command: "echo $(pwd)" }), reply("Done"), deploy(), check(), reply("Checked"));
+	assert.equal(await readFile(join(f.cwd, "calls"), "utf8"), "invoked\n");
+	assert.deepEqual(f.audits().filter(a => a.kind === "recovery").map(a => a.status), ["recheck"]);
+	const final = f.audits().find(a => a.final);
+	assert.equal(final?.status, "passed");
+	assert.equal(final?.deployment, "passed");
+});
+
+test("route trials preserve user constraints, tool pairs, and the stored branch", async t => {
+	for (const mode of ["standard", "direct", "isolated"] as const) {
+		const f = await fixture(t);
+		await f.prompt("Earlier task", reply("previous-unique-marker"));
+		await f.session.prompt("/orchestrator routing " + mode);
+		await f.prompt("current-unique-marker", tool(HANDOFF_TOOL, { action: "execute", summary: "verify", steps: ["check"],
+			verification: ["bash: test -d ."], selfContained: true, skipReview: true }),
+			tool("bash", { command: "test -d ." }), reply("Done"));
+		const req = f.requests.at(-1)!;
+		assert.equal(req.model, mode === "direct" ? planner : executor);
+		assert.equal(JSON.stringify(req.ctx.messages).includes("previous-unique-marker"), mode !== "isolated");
+		assert.match(JSON.stringify(req.ctx.messages), /current-unique-marker/);
+		assert.match(JSON.stringify(f.session.messages), /previous-unique-marker/);
+		assert.ok(req.tools.includes(HANDOFF_TOOL));
+		assert.equal(f.audits().filter(a => a.kind === "task").at(-1)?.route, mode === "standard" ? "delegated" : mode);
+	}
+});
+
 test("post-review user follow-up clears stale evidence without dropping unreviewed steering debt", async (t) => {
 	const f = await fixture(t);
 	// Case 1: followUp arriving after substantive review (reviewed=true) skips before_agent_start
@@ -1697,4 +1886,399 @@ test("Path B thinking parity, loopback GET-only curl, and matchesDeclaredBash", 
 	assert.equal(ev.matchesDeclaredBash("./target/release/tool --help"), true);
 	assert.equal(ev.matchesDeclaredBash("rm -rf /tmp/foo"), false);
 	assert.equal(ev.matchesDeclaredBash("./target/release/tool --help && rm -rf /tmp/foo"), false);
+});
+
+test("codemode nested summary: partial failure, recovered, all-success, privacy, and no false positives", async (t) => {
+	const theme = {
+		fg: (_tone: string, text: string) => text,
+		bold: (text: string) => text,
+		style: (text: string) => text,
+	} as unknown as Parameters<typeof formatNestedReceipt>[1];
+
+	// 1. Real-shaped details.calls [{id,name,args:clipped string,status,error:free text}]:
+	//    failed mcp__tyler__tyler_call wait + later ok observation stay UNRESOLVED (no same-name guessing!),
+	//    aliases normalize (tyler_call, tyler_help), and machine codes/patterns map to fixed buckets without leaks.
+	const partial = summarizeNestedCalls(false, {
+		calls: [
+			{
+				id: "c1",
+				name: "mcp__tyler__tyler_call",
+				args: "{\"action\":\"wait\",\"url\":\"https://secret.example/checkout?token=sk-123…",
+				status: "error",
+				error: "invalid argument: unknown wait mode secret-raw-wait",
+			},
+			{
+				id: "c2",
+				name: "mcp__tyler__tyler_call",
+				args: "{\"action\":\"observe\",\"selector\":\"#secret-card…",
+				status: "ok",
+			},
+			{
+				id: "c3",
+				name: "mcp__tyler__tyler_help",
+				args: "{\"topic\":\"secret-topic…",
+				status: "error",
+				error: "policy denied: approval required for /home/user/.ssh/id_rsa",
+			},
+			{
+				id: "c4",
+				name: "bash",
+				args: "{\"command\":\"cat /secret/file…",
+				status: "error",
+				error: "ENOENT: no such file /secret/file",
+			},
+			{
+				id: "c5",
+				name: "edit",
+				args: "{\"path\":\"/secret/a.ts…",
+				status: "error",
+				error: "action_failed: command exited with code 2 password=pw",
+			},
+		],
+	})!;
+	assert.equal(partial.total, 5);
+	assert.equal(partial.succeeded, 1);
+	assert.equal(partial.failed, 4);
+	assert.equal(partial.unresolved, 4); // c1 MUST stay unresolved despite c2 same tool name!
+	assert.equal(partial.recovered, 0);
+	assert.equal(partial.outerIsError, false);
+	assert.deepEqual(partial.byTool, { tyler_call: 2, tyler_help: 1, bash: 1, edit: 1 });
+	assert.deepEqual(partial.byErrorKind, { invalid_argument: 1, policy_denied: 1, io_error: 1, action_failed: 1 });
+	const partialMsg = formatNestedSummary(partial);
+	assert.match(partialMsg, /codemode nested partial failure/);
+	assert.match(partialMsg, /1\/5 ok, 4 unresolved/);
+	assert.match(partialMsg, /invalid_argument:1/);
+	assert.match(partialMsg, /policy_denied:1/);
+	assert.match(partialMsg, /io_error:1/);
+	assert.match(partialMsg, /action_failed:1/);
+	assert.match(partialMsg, /never auto-retry side effects/);
+	for (const leak of ["sk-123", "secret.example", "secret-raw-wait", "secret-card", "secret-topic", "id_rsa", "/secret/", "password=pw", "mcp__tyler__"]) {
+		assert.equal(partialMsg.includes(leak), false, `secret leaked in summary: ${leak}`);
+		assert.equal(JSON.stringify(partial).includes(leak), false, `secret leaked in details: ${leak}`);
+	}
+	assert.match(formatNestedReceipt({ kind: "nested-summary", message: partialMsg, summary: partial }, theme), /Codemode partial failure/);
+
+	// 2. Explicit recovery ONLY (recovered:true / status:"recovered"); outer isError=true NEVER reports recovered.
+	const recovered = summarizeNestedCalls(false, {
+		calls: [
+			{ id: "r1", name: "read", status: "error", recovered: true, error: "ENOENT: /secret/x" },
+			{ id: "r2", name: "read", status: "ok" },
+			{ id: "r3", name: "bash", status: "passed" },
+		],
+	})!;
+	assert.equal(recovered.total, 3);
+	assert.equal(recovered.succeeded, 2);
+	assert.equal(recovered.failed, 1);
+	assert.equal(recovered.recovered, 1);
+	assert.equal(recovered.unresolved, 0);
+	const recoveredMsg = formatNestedSummary(recovered);
+	assert.match(recoveredMsg, /codemode nested recovered/);
+	assert.doesNotMatch(recoveredMsg, /partial failure/);
+	assert.match(recoveredMsg, /2\/3 ok, 1 recovered/);
+	assert.match(formatNestedReceipt({ kind: "nested-summary", message: recoveredMsg, summary: recovered }, theme), /Codemode nested recovered/);
+
+	const outerFailedWithRecovered = summarizeNestedCalls(true, {
+		calls: [
+			{ id: "r1", name: "read", status: "recovered", errorKind: "io_error" },
+			{ id: "r2", name: "read", status: "ok" },
+		],
+	})!;
+	assert.equal(outerFailedWithRecovered.recovered, 0);
+	assert.equal(outerFailedWithRecovered.unresolved, 1);
+	const outerFailedMsg = formatNestedSummary(outerFailedWithRecovered);
+	assert.match(outerFailedMsg, /codemode nested failed/);
+	assert.doesNotMatch(outerFailedMsg, /recovered/);
+	assert.match(formatNestedReceipt({ kind: "nested-summary", message: outerFailedMsg, summary: outerFailedWithRecovered }, theme), /Codemode nested failure/);
+
+	// 3. All-successful nested calls produce no issues.
+	const allOk = summarizeNestedCalls(false, {
+		calls: [
+			{ id: "o1", name: "read", status: "ok" },
+			{ id: "o2", name: "bash", status: "success" },
+		],
+	})!;
+	assert.equal(hasNestedIssues(allOk), false);
+	assert.equal(allOk.succeeded, 2);
+	assert.equal(allOk.failed, 0);
+	assert.equal(allOk.unknown, 0);
+
+	// 4. Privacy & unknown status: unknown status without isError counts as unknown (NOT succeeded!),
+	//    arbitrary tool names / error kinds are bounded, and same-tool errors without explicit proof stay unresolved.
+	const hostile = summarizeNestedCalls(false, {
+		calls: [
+			{ id: "h1", name: "tool with secret/path?token=abc", status: "error: secret detail", isError: true, error: "SQL_ERR_secret_value" },
+			{ id: "h2", name: "private-custom-tool-a", status: "error", errorKind: "timeout" },
+			{ id: "h3", name: "private-custom-tool-b", status: "ok" },
+			{ id: "h4", name: "read", status: "weird_status_secret" },
+		],
+	})!;
+	assert.equal(hostile.byTool.other, 3);
+	assert.equal(hostile.byTool["private-custom-tool-a"], undefined);
+	assert.equal(hostile.byTool["private-custom-tool-b"], undefined);
+	assert.equal(hostile.byErrorKind.error, 1);
+	assert.equal(hostile.byErrorKind.timeout, 1);
+	assert.equal(hostile.unresolved, 2);
+	assert.equal(hostile.recovered, 0);
+	assert.equal(hostile.succeeded, 1); // ONLY h3 is ok
+	assert.equal(hostile.unknown, 1); // h4 weird_status_secret is unknown, NOT success!
+	const hostileJson = JSON.stringify(hostile);
+	assert.doesNotMatch(hostileJson, /secret|SQL_ERR|weird_status|token=abc|private-custom-tool/);
+
+	// 5. Malformed or empty details produce undefined (no false positives).
+	assert.equal(summarizeNestedCalls(false, undefined), undefined);
+	assert.equal(summarizeNestedCalls(false, { calls: [] }), undefined);
+	assert.equal(summarizeNestedCalls(false, { calls: "not-an-array" }), undefined);
+	assert.equal(summarizeNestedCalls(false, { calls: [null, 42, "bad"] }), undefined);
+
+	// 6. Live extension runner callbacks: emit sanitized receipt on turn_end without modifying user content,
+	//    merge observed child dispositions (benign, blocked) with details.calls by ID (counted once),
+	//    avoid double-counting child + outer, and suppress all-ok/benign wrappers.
+	const f = await fixture(t);
+	const runner = f.session.extensionRunner;
+	assert.ok(runner);
+	const emittedReceipts: { customType?: string; content?: string; details?: unknown }[] = [];
+	const toolResults: Record<string, unknown>[] = [];
+	const customAudits: Record<string, unknown>[] = [];
+	const rawHandlers = new Map<string, ((event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown)[]>();
+	const fakePi = {
+		registerVirtualModel() {},
+		unregisterVirtualModel() {},
+		registerTool() {},
+		registerCommand() {},
+		registerMessageRenderer() {},
+		registerEntryRenderer() {},
+		getActiveTools: () => ["read", "bash", "codemode"],
+		setActiveTools() {},
+		getAllTools: () => [],
+		appendEntry(type: string, data: Record<string, unknown>) {
+			if (type === AUDIT) customAudits.push(data);
+		},
+		events: createEventBus(),
+		on(name: string, fn: (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown) {
+			const list = rawHandlers.get(name) ?? [];
+			list.push(fn);
+			rawHandlers.set(name, list);
+		},
+	};
+	registerOrchestrator(fakePi as never, {});
+	const ctx = {
+		cwd: f.cwd,
+		hasUI: true,
+		mode: "tui",
+		model: { provider: "pi", id: "orchestrator" },
+		isIdle: () => true,
+		ui: { setStatus() {}, notify() {} },
+		sessionManager: { getBranch: () => [] },
+		modelRegistry: { find: (provider: string, id: string) => ({ provider, id, api: "openai-completions" }) },
+	};
+	const emit = async (name: string, event: Record<string, unknown>) => {
+		let last: unknown;
+		for (const fn of rawHandlers.get(name) ?? []) {
+			last = await fn(event, ctx);
+		}
+		return last;
+	};
+	await emit("before_agent_start", { systemPromptOptions: { sections: {} } });
+	const emitToolResult = async (event: Record<string, unknown>) => {
+		const res = await emit("tool_result", { content: [{ type: "text", text: "ok" }], ...event });
+		if (res !== undefined) toolResults.push(res as Record<string, unknown>);
+		return res;
+	};
+
+	// Partial failure via real-shaped details.calls[] inside outer isError=false,
+	// with live observed child benign probe merged by ID (must count once and benign must NOT fail!).
+	await emitToolResult({
+		toolCallId: "cm-partial-b1",
+		parentToolCallId: "cm-partial",
+		toolName: "bash",
+		isError: true,
+		input: { command: "grep secret-needle src/" },
+		content: [{ type: "text", text: "Command exited with code 1\n" }],
+	});
+	await emitToolResult({
+		toolCallId: "cm-partial",
+		toolName: "codemode",
+		isError: false,
+		input: { code: "secret-code-123" },
+		details: {
+			calls: [
+				{ id: "cm-partial-b1", name: "bash", args: "{\"command\":\"grep secret-needle…", status: "error", error: "Command exited with code 1" },
+				{ id: "cm-partial-t1", name: "mcp__tyler__tyler_call", args: "{\"action\":\"wait…", status: "error", error: "timed out after 5s" },
+			],
+		},
+	});
+	// All-ok wrapper should NOT produce a nested audit or receipt.
+	await emitToolResult({
+		toolCallId: "cm-ok",
+		toolName: "codemode",
+		isError: false,
+		input: {},
+		details: { calls: [{ id: "ok1", name: "read", status: "ok" }] },
+	});
+	// Outer isError=true with child event already recorded: should record once, no double-count in failedCalls.
+	await emitToolResult({
+		toolCallId: "cm-child-1",
+		parentToolCallId: "cm-outer-err",
+		toolName: "bash",
+		isError: true,
+		input: { command: "failing-secret-cmd" },
+		content: [{ type: "text", text: "raw-bash-err" }],
+	});
+	await emitToolResult({
+		toolCallId: "cm-outer-err",
+		toolName: "codemode",
+		isError: true,
+		input: {},
+		content: [{ type: "text", text: "wrapper-err" }],
+	});
+
+	assert.equal(toolResults.length, 0, "tool_result must not mutate user/tool content");
+	const nestedAudits = customAudits.filter((a) => a.kind === "nested");
+	assert.equal(nestedAudits.length, 2, "expected nested audit only for partial and failed wrappers");
+	assert.equal(nestedAudits[0]!.outerIsError, false);
+	assert.equal(nestedAudits[0]!.total, 2); // merged by ID, not double-counted as 3!
+	assert.equal(nestedAudits[0]!.benign, 1); // preserved from live child disposition
+	assert.equal(nestedAudits[0]!.unresolved, 1);
+	assert.equal(nestedAudits[0]!.toolCallId, "cm-partial");
+	assert.equal(nestedAudits[1]!.outerIsError, true);
+	assert.equal(nestedAudits[1]!.unresolved, 1);
+	assert.equal(nestedAudits[1]!.toolCallId, "cm-outer-err");
+	const nestedJson = JSON.stringify(nestedAudits);
+	assert.doesNotMatch(nestedJson, /secret-code-123|secret-needle|raw-timeout-secret|failing-secret-cmd|raw-bash-err|wrapper-err|mcp__tyler__/);
+
+	// Ensure turn_end emits custom_message receipts for the two problematic wrappers only.
+	const turnEndResult = (await emit("turn_end", {
+		outcome: "completed",
+		message: { role: "assistant", content: [] },
+		entries: [],
+		context: { pendingMessages: [] },
+	})) as { entries?: { type: string; customType?: string; content?: string; details?: unknown }[] } | undefined;
+	for (const e of turnEndResult?.entries ?? []) {
+		if (e.customType === NESTED_RECEIPT_TYPE) emittedReceipts.push(e);
+	}
+	assert.equal(emittedReceipts.length, 2);
+	const receiptText = JSON.stringify(emittedReceipts);
+	assert.doesNotMatch(receiptText, /secret-code-123|secret-needle|failing-secret-cmd|raw-bash-err|wrapper-err|mcp__tyler__/);
+	assert.match(emittedReceipts[0]!.content ?? "", /partial failure/);
+	assert.match(emittedReceipts[0]!.content ?? "", /1 benign/);
+	assert.match(emittedReceipts[1]!.content ?? "", /nested failed/);
+
+	// 7. Execute-phase: benign probes inside codemode NEVER emit partial failure or trigger auto-replan;
+	//    exact-args retry recovery does NOT trigger auto-replan; different-args same-name stays unresolved.
+	//    Blocked nested child in tool_execution_end surfaces with policy_denied bucket.
+	const execHandlers = new Map<string, ((event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown)[]>();
+	let registeredHandoff: { execute: (id: string, args: Record<string, unknown>, sig: unknown, upd: unknown, ctx: Record<string, unknown>) => Promise<unknown> } | undefined;
+	const execAudits: Record<string, unknown>[] = [];
+	const execPi = {
+		registerVirtualModel() {},
+		unregisterVirtualModel() {},
+		registerTool(def: typeof registeredHandoff) {
+			registeredHandoff = def;
+		},
+		registerCommand() {},
+		registerMessageRenderer() {},
+		registerEntryRenderer() {},
+		getActiveTools: () => ["read", "bash", "codemode"],
+		setActiveTools() {},
+		getAllTools: () => [],
+		appendEntry(type: string, data: Record<string, unknown>) {
+			if (type === AUDIT) execAudits.push(data);
+		},
+		events: createEventBus(),
+		on(name: string, fn: (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown) {
+			const list = execHandlers.get(name) ?? [];
+			list.push(fn);
+			execHandlers.set(name, list);
+		},
+	};
+	registerOrchestrator(execPi as never, {});
+	const execEmit = async (name: string, event: Record<string, unknown>) => {
+		let last: unknown;
+		for (const fn of execHandlers.get(name) ?? []) last = await fn(event, ctx);
+		return last;
+	};
+	await execEmit("before_agent_start", { systemPromptOptions: { sections: {} } });
+	await registeredHandoff!.execute("h-exec", { action: "execute", summary: "run", steps: ["s"], verification: ["read: note.txt"] }, undefined, undefined, ctx);
+	await execEmit("turn_end", { outcome: "completed", message: { role: "assistant", content: [] }, entries: [], context: { pendingMessages: [] } });
+	// 5 consecutive execute turns with benign grep exit-1 inside codemode (details.calls says status:"error"):
+	// live benign child disposition overrides coarse status -> NO receipt, NO auto-replan.
+	for (let i = 0; i < 5; i++) {
+		const outerId = `cm-ben-${i}`;
+		await execEmit("tool_result", { toolCallId: `${outerId}-c1`, parentToolCallId: outerId, toolName: "bash", isError: true, input: { command: "grep missing src/" }, content: [{ type: "text", text: "Command exited with code 1\n" }] });
+		await execEmit("tool_result", { toolCallId: outerId, toolName: "codemode", isError: false, input: {}, content: [{ type: "text", text: "ok" }], details: { calls: [{ id: `${outerId}-c1`, name: "bash", args: "{\"command\":\"grep…", status: "error", error: "Command exited with code 1" }] } });
+		const res = (await execEmit("turn_end", { outcome: "completed", message: { role: "assistant", content: [] }, entries: [], context: { pendingMessages: [] } })) as { entries?: { customType?: string; details?: { kind?: string } }[] } | undefined;
+		assert.equal((res?.entries ?? []).some((e) => e.customType === TRANSITION_RECEIPT_TYPE && e.details?.kind === "auto-replan"), false, `benign probe on turn ${i} must not trigger auto-replan`);
+		assert.equal((res?.entries ?? []).some((e) => e.customType === NESTED_RECEIPT_TYPE), false, `benign-only wrapper on turn ${i} must not emit failure receipt`);
+	}
+	// 5 consecutive execute turns with exact-args retry recovery: must NOT auto-replan.
+	for (let i = 0; i < 5; i++) {
+		const outerId = `cm-rec-${i}`;
+		await execEmit("tool_result", { toolCallId: `${outerId}-c1`, parentToolCallId: outerId, toolName: "read", isError: true, input: { path: "note.txt" }, content: [{ type: "text", text: "ENOENT" }] });
+		await execEmit("tool_result", { toolCallId: `${outerId}-c2`, parentToolCallId: outerId, toolName: "read", isError: false, input: { path: "note.txt" }, content: [{ type: "text", text: "ok" }] });
+		await execEmit("tool_result", { toolCallId: outerId, toolName: "codemode", isError: false, input: {}, content: [{ type: "text", text: "ok" }] });
+		const res = (await execEmit("turn_end", { outcome: "completed", message: { role: "assistant", content: [] }, entries: [], context: { pendingMessages: [] } })) as { entries?: { customType?: string; details?: { kind?: string } }[] } | undefined;
+		assert.equal((res?.entries ?? []).some((e) => e.customType === TRANSITION_RECEIPT_TYPE && e.details?.kind === "auto-replan"), false, `exact-args recovered call on turn ${i} must not trigger auto-replan`);
+		assert.equal((res?.entries ?? []).some((e) => e.customType === NESTED_RECEIPT_TYPE), true);
+	}
+	// Different-args same-name live calls (wait fails, observe succeeds) MUST stay unresolved!
+	await execEmit("tool_result", { toolCallId: "cm-diff-c1", parentToolCallId: "cm-diff", toolName: "mcp__tyler__tyler_call", isError: true, input: { action: "wait" }, content: [{ type: "text", text: "timed out" }] });
+	await execEmit("tool_result", { toolCallId: "cm-diff-c2", parentToolCallId: "cm-diff", toolName: "mcp__tyler__tyler_call", isError: false, input: { action: "observe" }, content: [{ type: "text", text: "ok" }] });
+	await execEmit("tool_result", { toolCallId: "cm-diff", toolName: "codemode", isError: false, input: {}, content: [{ type: "text", text: "ok" }] });
+	const diffAudit = execAudits.find((a) => a.kind === "nested" && a.toolCallId === "cm-diff");
+	assert.ok(diffAudit);
+	assert.equal(diffAudit.unresolved, 1);
+	assert.equal(diffAudit.recovered, 0);
+	assert.deepEqual(diffAudit.byTool, { tyler_call: 2 });
+
+	// Blocked nested child (tool_execution_end without tool_result) surfaces as blocked / policy_denied.
+	await execEmit("tool_execution_end", { toolCallId: "cm-blk-c1", parentToolCallId: "cm-blk", toolName: "bash", isError: true });
+	await execEmit("tool_result", { toolCallId: "cm-blk", toolName: "codemode", isError: false, input: {}, content: [{ type: "text", text: "partial" }] });
+	const blkAudit = execAudits.filter((a) => a.kind === "nested" && a.toolCallId === "cm-blk");
+	assert.equal(blkAudit.length, 1);
+	assert.equal(blkAudit[0]!.blocked, 1);
+	assert.deepEqual(blkAudit[0]!.byErrorKind, { policy_denied: 1 });
+	assert.equal(blkAudit[0]!.outerIsError, false);
+
+	// 8. ID-merged details.calls + omitted pre-execution blocked child are both counted once;
+	//    ID-less details.calls + live children match 1-to-1 without double-counting;
+	//    status:"failed" + ENOENT refines to io_error (not generic action_failed).
+	const idWithExtraBlocked = summarizeNestedCalls(
+		false,
+		{ calls: [{ id: "m1", name: "read", status: "failed", error: "ENOENT: /secret/missing" }] },
+		[
+			{ id: "m1", toolName: "read", category: "failed", status: "failed", errorKind: "action_failed" },
+			{ id: "m2", toolName: "bash", category: "blocked", status: "blocked", errorKind: "policy_denied" },
+		],
+	)!;
+	assert.equal(idWithExtraBlocked.total, 2);
+	assert.equal(idWithExtraBlocked.unresolved, 1);
+	assert.equal(idWithExtraBlocked.blocked, 1);
+	assert.deepEqual(idWithExtraBlocked.byErrorKind, { io_error: 1, policy_denied: 1 });
+
+	const idLessMerged = summarizeNestedCalls(
+		false,
+		{
+			calls: [
+				{ name: "bash", status: "error", error: "Command exited with code 1" },
+				{ name: "mcp__tyler__tyler_call", status: "error", error: "timed out" },
+			],
+		},
+		[
+			{ id: "l1", toolName: "bash", category: "benign", status: "benign" },
+			{ id: "l2", toolName: "tyler_call", category: "failed", status: "error", errorKind: "timeout" },
+		],
+	)!;
+	assert.equal(idLessMerged.total, 2); // NOT double-counted as 4!
+	assert.equal(idLessMerged.benign, 1);
+	assert.equal(idLessMerged.unresolved, 1);
+	assert.deepEqual(idLessMerged.byErrorKind, { timeout: 1 });
+
+	const passedChildWrapperError = summarizeNestedCalls(
+		false,
+		{ calls: [{ id: "p1", name: "read", status: "failed", error: "ENOENT: /secret/x" }] },
+		[{ id: "p1", toolName: "read", category: "passed", status: "ok" }],
+	)!;
+	assert.equal(passedChildWrapperError.unresolved, 1);
+	assert.equal(passedChildWrapperError.succeeded, 0);
+	assert.deepEqual(passedChildWrapperError.byErrorKind, { io_error: 1 });
 });

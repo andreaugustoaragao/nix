@@ -809,6 +809,7 @@ export default function (pi: ExtensionAPI) {
 	let enabled = true;
 	const store = new SafetyGrantStore();
 
+	// nix-hygiene: allow-async-tool-call: interactive ctx.ui.select permission prompt
 	pi.on("tool_call", async (event, ctx) => {
 		if (!enabled) return;
 		const finding = evaluateSafetyRisk(

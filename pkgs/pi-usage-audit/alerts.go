@@ -37,7 +37,9 @@ func (h *scoreHistory) regressions() (text string, alerts []string) {
 		}
 		fmt.Fprintf(&b, "- %s.\n", line)
 	}
-	check("Verification pass rate", day.checks, base.checks, 100*float64(day.passed)/float64(max(1, day.checks)), 100*float64(base.passed)/float64(max(1, base.checks)))
+	percent := func(n, total int) float64 { return 100 * float64(n) / float64(max(1, total)) }
+	check("Final check evidence coverage (passed or failed vs all declared checks)", day.checks, base.checks, percent(day.evidenced, day.checks), percent(base.evidenced, base.checks))
+	check("Executed final check pass rate (excludes missing and blocked)", day.evidenced, base.evidenced, percent(day.passed, day.evidenced), percent(base.passed, base.evidenced))
 	cache := func(name string, a, z TransitionSummary) {
 		if a.Input+a.CacheRead+a.CacheWrite == 0 || z.Input+z.CacheRead+z.CacheWrite == 0 {
 			fmt.Fprintf(&b, "- %s: insufficient token data.\n", name)

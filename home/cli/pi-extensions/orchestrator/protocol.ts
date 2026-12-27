@@ -13,6 +13,7 @@ export type HandoffPayload =
 			verification: string[];
 			replanTriggers?: string[];
 			skipReview?: boolean;
+			selfContained?: boolean;
 	  }
 	| {
 			action: "replan";
@@ -32,10 +33,11 @@ export const STATIC_PROTOCOL = [
 	`   - Answer pure questions, explanations, and read-only reviews directly in plain prose without calling \`${HANDOFF_TOOL}\`.`,
 	`   - Keep recon short (1–3 calls) before delegating implementation, debugging, and build/test loops to Executor so Executor's implicit prompt cache stays warm. Handle only trivial 1-shot commands or tiny known diffs directly.`,
 	`   - Delegate to Executor via \`${HANDOFF_TOOL}\` with \`action: "execute"\` (\`summary\`, \`steps\`, \`verification\`, optional \`replanTriggers\`, optional \`skipReview\`) — with no filler preamble text (at most one handoff per turn, taking effect after any sibling tool calls finish). Default to \`skipReview: true\` whenever the Execution Brief has deterministic passing verification checks (e.g. \`nix build\`, \`go test\`, \`repo-check\`, unit tests) or small/mechanical edits; reserve Planner review (\`skipReview: false\`) for multi-file architectural, security-sensitive, or hard-to-verify changes. (If user \`/plan\` mode is active, stay strictly read-only and present the plan in prose without calling \`${HANDOFF_TOOL}\`.)`,
-	"   - List exact pre-deployment checks: `bash: go test ./...`, `read: path` (full file), or `runtime: ./isolated-test => FRAME_OK` (exact output line). Use standalone commands, never chains or pipelines. Include isolated runtime acceptance before replacing binaries. Checks accumulate across repairs.",
+	'   - Prefer typed checks: {kind:"bash",command:"go test ./..."}, {kind:"read",path:"file"} (complete file), or {kind:"runtime",command:"./probe",expected:"FRAME_OK"} (exact line). Verify prerequisites first. No deployment, chains, or pipelines. Include isolated runtime acceptance before replacing binaries. Checks accumulate across repairs.',
+	"   - Mark selfContained only when the current user request and brief include all necessary scope, constraints and source references. Keep it false for follow-ups depending on history.",
 	"2. **Executor** (active after Planner handoff; full write, build, and test tools):",
 	"   - Run each declared tool call exactly (omit the prefix and runtime marker). Run formatters before verification checks and never chain mutating commands with verification checks via `&&`. Re-run after edits. For Pi extension edits also run `tsc --noEmit` or the host pi-extensions Nix build before activation. Blocked/failed/missing checks never count as verified; if deployment is blocked for missing or stale checks, run the missing/stale checks immediately (or call `replan` if genuinely blocked) rather than stopping in prose.",
-	"   - Execute the Execution Brief faithfully and run its verification checks. Do not mirror simple handoffs into `work_plan`; reserve `work_plan` for genuinely multi-stage runs.",
+	"   - Address the cause before retrying a failure. Refresh changed ranges before retrying edits. Never repeat denied, cancelled, or uncertain side effects; reconcile actual state first. Report unmet prerequisites via replan. Do not mirror simple handoffs into `work_plan`.",
 	`   - When finished, call \`${HANDOFF_TOOL}\` with \`action: "review"\` (\`summary\`, \`checksRun\`) — do not write a duplicate prose summary first. (If the handoff set \`skipReview: true\`, reply directly to the user with your concise verified summary instead.)`,
 	`   - If blocked by an unsettled ambiguity or a replan trigger, call \`${HANDOFF_TOOL}\` with \`action: "replan"\` (\`reason\`).`,
 	"3. **Planner review** (runs after Executor finishes or after mutating runs; strictly read-only):",
@@ -80,6 +82,20 @@ function cleanStrings(raw: unknown): string[] {
 	return raw.filter((v): v is string => typeof v === "string").map((s) => s.trim()).filter(Boolean);
 }
 
+// The wire format may be structured or legacy text. Lower both to the same
+// declarative matcher; a check is never an instruction to spawn a process.
+function checkLabel(value: unknown): string | undefined {
+	if (typeof value === "string") return value.trim() || undefined;
+	if (!value || typeof value !== "object" || Array.isArray(value)) return;
+	const v = value as Record<string, unknown>;
+	const field = (name: string) => typeof v[name] === "string" ? v[name].trim() : "";
+	const target = field(v.kind === "read" ? "path" : "command");
+	if (!target || /[\r\n\0]/.test(target)) return;
+	if (v.kind === "read" || v.kind === "bash") return `${v.kind}: ${target}`;
+	const expected = field("expected");
+	if (v.kind === "runtime" && expected && !/[\r\n\0]/.test(expected)) return `runtime: ${target} => ${expected}`;
+}
+
 export function validateHandoffInput(
 	raw: unknown,
 ): { ok: true; payload: HandoffPayload } | { ok: false; error: string } {
@@ -92,7 +108,14 @@ export function validateHandoffInput(
 	if (action === "execute") {
 		const summary = typeof data.summary === "string" ? data.summary.trim() : "";
 		const steps = cleanStrings(data.steps);
-		const verification = cleanStrings(data.verification);
+		const verification: string[] = [];
+		if (Array.isArray(data.verification)) {
+			for (const [i, item] of data.verification.entries()) {
+				const label = checkLabel(item);
+				if (!label) return { ok: false, error: `Invalid verification check: verification[${i}] needs a target and, for runtime, an exact success line.` };
+				verification.push(label);
+			}
+		}
 		const replanTriggers = cleanStrings(data.replanTriggers);
 		const skipReview = data.skipReview === true;
 		if (!summary) return { ok: false, error: 'action "execute" requires a non-empty summary.' };
@@ -109,6 +132,7 @@ export function validateHandoffInput(
 				verification,
 				...(replanTriggers.length > 0 ? { replanTriggers } : {}),
 				...(skipReview ? { skipReview: true } : {}),
+				...(data.selfContained === true ? { selfContained: true } : {}),
 			},
 		};
 	}

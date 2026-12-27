@@ -86,14 +86,17 @@ end
 
 local function getPiPanePath(paneId: string): string?
 	local stateHome = tern.getenv("XDG_STATE_HOME")
-	if not stateHome or stateHome == "" then
+	local resolved: string
+	if stateHome and stateHome ~= "" then
+		resolved = stateHome
+	else
 		local home = tern.getenv("HOME")
 		if not home or home == "" then
 			return nil
 		end
-		stateHome = home .. "/.local/state"
+		resolved = home .. "/.local/state"
 	end
-	return stateHome .. "/pi-outline/panes/" .. sanitizePaneId(paneId) .. ".json"
+	return resolved .. "/pi-outline/panes/" .. sanitizePaneId(paneId) .. ".json"
 end
 
 local function readPiSnapshot(paneId: string): OutlinePayload?
@@ -635,7 +638,7 @@ local def: BlockDef<BlockState> = {
 
 tern.block.define("panel", def)
 
-tern.on("message", function(ev, _cx)
+tern.on("message", function(ev, _cx): any
 	local data = ev.data
 	if type(data) ~= "table" then
 		return { ok = false, error = "invalid payload" }

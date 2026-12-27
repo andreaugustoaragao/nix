@@ -19,14 +19,14 @@ func TestRollingWindowsPoolSamplesAndCosts(t *testing.T) {
 		h[i].Orchestrator.PlannerTurns = 1
 		h[i].Orchestrator.RecordedCostUSD = float64(i + 1)
 	}
-	h[0].Orchestrator.FinalVerification = map[string]int{"passed": 1}
-	h[6].Orchestrator.FinalVerification = map[string]int{"failed": 9}
+	h[0].Orchestrator.FinalEvidence.Checks = map[string]int{"passed": 1}
+	h[6].Orchestrator.FinalEvidence.Checks = map[string]int{"failed": 9}
 	h[0].Orchestrator.PlanToExec = TransitionSummary{Count: 1, CacheRead: 10}
 	h[6].Orchestrator.PlanToExec = TransitionSummary{Count: 1, Input: 70, CacheWrite: 20}
 	h[0].model = economics{Blocks: 1, Observed: 1, Direct90: 1.2, Direct95: 1.1, Direct98: 0.9}
 	h[6].model = economics{Blocks: 1, Excluded: 1, Observed: 2, Direct90: 2.2, Direct95: 2, Direct98: 1.9}
 	got := h.trends()
-	for _, part := range []string{"2025-12-28 – 2026-01-03 | 2025-12-21 – 2025-12-27", "2/7 | 2/7", "Passing final checks | 1/10 (10.0%) | —", "Planner → Executor cache | 10.0% | —", "Recorded total (USD) | 8.00 | 22.00", "Latest 7 days | 2 / 1 | 3.000 | 3.100 | +0.400 / +0.100 / -0.200", "Prior 7 days | 0 / 0 | —"} {
+	for _, part := range []string{"2025-12-28 – 2026-01-03 | 2025-12-21 – 2025-12-27", "2/7 | 2/7", "Passing / executed final checks | 1/10 (10.0%) | —", "Planner → Executor cache | 10.0% | —", "Recorded total (USD) | 8.00 | 22.00", "Latest 7 days | 2 / 1 | 3.000 | 3.100 | +0.400 / +0.100 / -0.200", "Prior 7 days | 0 / 0 | —"} {
 		if !strings.Contains(got, part) {
 			t.Errorf("missing %q in %s", part, got)
 		}
@@ -74,8 +74,8 @@ func TestHistoryMatchesSeparateAuditsAcrossDSTAndSwitches(t *testing.T) {
 
 func TestRegressionThresholdAndCoverage(t *testing.T) {
 	h := newHistory(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
-	h[0].Orchestrator.FinalVerification = map[string]int{"passed": 4, "failed": 1}
-	h[1].Orchestrator.FinalVerification = map[string]int{"passed": 18, "blocked": 2}
+	h[0].Orchestrator.FinalEvidence.Checks = map[string]int{"passed": 4, "failed": 1}
+	h[1].Orchestrator.FinalEvidence.Checks = map[string]int{"passed": 18, "failed": 2}
 	h[0].Orchestrator.PlanToExec = TransitionSummary{Count: 5, Input: 20, CacheRead: 80}
 	h[7].Orchestrator.PlanToExec = TransitionSummary{Count: 15, Input: 10, CacheRead: 90}
 	h[0].Orchestrator.ExecToPlan = TransitionSummary{Count: 5, Input: 100}
@@ -85,7 +85,7 @@ func TestRegressionThresholdAndCoverage(t *testing.T) {
 	if len(alerts) != 2 || !strings.Contains(body, "80.0% vs 90.0% (-10.0 pp") || !strings.Contains(body, "insufficient samples (5 vs 14)") {
 		t.Fatal(body, alerts)
 	}
-	h[0].Orchestrator.FinalVerification = map[string]int{"missing": 4}
+	h[0].Orchestrator.FinalEvidence.Checks = map[string]int{"missing": 4}
 	h[0].Orchestrator.PlanToExec.CacheRead = 81
 	h[0].Orchestrator.PlanToExec.Input = 19
 	if body, alerts := h.regressions(); len(alerts) != 0 {

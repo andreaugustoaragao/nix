@@ -1,0 +1,16 @@
+#widgetbar .wg[data-plugin='tyler-vault'] {
+	font-variant-numeric: tabular-nums;
+}
+
+.wgc[data-widget='tyler-vault/status'] .wgc-plugin-row {
+	font-variant-numeric: tabular-nums;
+}
+
+.sf-main[data-surface='plugin.tyler-vault.panel'] {
+	font-variant-numeric: tabular-nums;
+	padding: 8px 10px;
+}
+
+.sf-main[data-surface='plugin.tyler-vault.panel'] .sf-table {
+	margin-top: 2px;
+}

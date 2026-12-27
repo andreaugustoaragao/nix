@@ -56,6 +56,7 @@ in
     ./web-apps-launcher.nix
     ./do-not-disturb.nix
     ./noctalia.nix
+    ./t3code.nix
     ./tern.nix
   ]
   ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation") [
@@ -145,7 +146,6 @@ in
       (pkgs.callPackage ../../pkgs/herdr-core.nix { })
       (pkgs.callPackage ../../pkgs/vitals.nix { })
       (pkgs.callPackage ../../pkgs/grok-bot.nix { })
-      (pkgs.callPackage ../../pkgs/t3code.nix { })
       (pkgs.callPackage ../../pkgs/terminal-browser.nix { })
     ]
     ++ lib.optionals (hostName == "prl-dev-vm") [

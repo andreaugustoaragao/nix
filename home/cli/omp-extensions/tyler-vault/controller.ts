@@ -16,6 +16,79 @@ export interface SimplePasteEvent {
 	text: string;
 }
 
+export interface SimpleEditEvent {
+	from: number;
+	to: number;
+	text: string;
+	len?: number;
+}
+
+export function isTernNativeSurface(env: NodeJS.ProcessEnv = process.env): boolean {
+	return Boolean(env.TERN_PANE?.trim()) && env.TERN_TSP !== "0";
+}
+
+let nextBlockedSeq = 0;
+
+export async function withTernBlockedStatus<T>(
+	spec: { kind: "auth" | "permission"; title: string; msg: string },
+	fn: () => Promise<T>,
+	deps?: {
+		env?: NodeJS.ProcessEnv;
+		write?: (chunk: string) => unknown;
+		isTTY?: boolean;
+	},
+): Promise<T> {
+	const env = deps?.env ?? process.env;
+	const isTTY = deps?.isTTY ?? Boolean(process.stdout.isTTY);
+	const write = deps?.write ?? ((chunk: string) => process.stdout.write(chunk));
+	const enabled = Boolean(env.TERN_PANE?.trim()) && isTTY;
+	if (!enabled) return fn();
+	const id = `omp-tyler-vault-${++nextBlockedSeq}`;
+	const titleB64 = Buffer.from(spec.title, "utf8").toString("base64");
+	const msgB64 = Buffer.from(spec.msg, "utf8").toString("base64");
+	write(`\x1b]7501;state=blocked:id=${id}:kind=${spec.kind}:title=${titleB64}:msg=${msgB64}\x1b\\`);
+	try {
+		return await fn();
+	} finally {
+		write(`\x1b]7501;state=clear:id=${id}\x1b\\`);
+	}
+}
+
+function applyEditToBuffer(
+	chars: string[],
+	ev: SimpleEditEvent,
+	appendFn: (text: string) => void,
+): boolean {
+	const count = chars.length;
+	if (ev.text === "" && ev.from === ev.to) return false;
+	if (ev.from === 0 && ev.to >= count && ev.text === "") {
+		chars.fill("");
+		chars.length = 0;
+		return true;
+	}
+	if (ev.from < ev.to && ev.text === "") {
+		const delCount = ev.to - ev.from;
+		if (ev.from >= 0 && ev.to <= count) {
+			for (let i = ev.from; i < ev.to; i++) chars[i] = "";
+			chars.splice(ev.from, delCount);
+		} else {
+			const start = Math.max(0, count - delCount);
+			for (let i = start; i < count; i++) chars[i] = "";
+			chars.splice(start, count - start);
+		}
+		return true;
+	}
+	if (ev.text.length > 0) {
+		if (ev.from < ev.to && ev.from >= 0 && ev.to <= count) {
+			for (let i = ev.from; i < ev.to; i++) chars[i] = "";
+			chars.splice(ev.from, ev.to - ev.from);
+		}
+		appendFn(ev.text);
+		return true;
+	}
+	return false;
+}
+
 export function createMaskedController(
 	label: string,
 	onChange: (count: number, err: string | undefined) => void,
@@ -47,10 +120,43 @@ export function createMaskedController(
 		onChange(chars.length, errorMsg);
 	};
 
+	const submit = (): boolean => {
+		if (settled) return true;
+		if (invalidInput) return false;
+		if (chars.length === 0) {
+			errorMsg = `Enter ${label.toLowerCase()}, or press Esc to cancel.`;
+			onChange(0, errorMsg);
+			return false;
+		}
+		const buf = Buffer.from(chars.join(""), "utf8");
+		finish(buf);
+		return true;
+	};
+
+	const cancel = (): void => {
+		finish(null);
+	};
+
 	return {
 		count: () => chars.length,
+		isNumericOnly: () => chars.every((ch) => ch >= "0" && ch <= "9"),
 		error: () => errorMsg,
 		clearSecret,
+		submit,
+		cancel,
+		handleEdit(ev: SimpleEditEvent): void {
+			if (settled) return;
+			if (applyEditToBuffer(chars, ev, (t) => {
+				errorMsg = appendVaultText(chars, t);
+				invalidInput = Boolean(errorMsg);
+			})) {
+				if (ev.text === "") {
+					errorMsg = undefined;
+					invalidInput = false;
+				}
+				onChange(chars.length, errorMsg);
+			}
+		},
 		handlePaste(paste: SimplePasteEvent): boolean {
 			if (settled) return true;
 			appendText(paste.text);
@@ -137,15 +243,84 @@ export function createFormController(
 		onChange();
 	};
 
+	const submit = (): boolean => {
+		if (settled) return true;
+		for (let i = 0; i < fields.length; i++) {
+			const f = fields[i]!;
+			if (invalid.has(i) || (f.required && buffers[i]!.length === 0)) {
+				activeIdx = i;
+				errorMsg = invalid.get(i) ?? `${f.label} is required.`;
+				onChange();
+				return false;
+			}
+		}
+		const out: Record<string, string> = {};
+		for (let i = 0; i < fields.length; i++) {
+			out[fields[i]!.name] = buffers[i]!.join("");
+		}
+		const confirm = fields.findIndex((f) => f.name === "confirm_password");
+		if (confirm >= 0 && out.password !== out.confirm_password) {
+			activeIdx = confirm;
+			buffers[confirm]!.fill("");
+			buffers[confirm]!.length = 0;
+			errorMsg = "Passwords differ. Confirm again or Shift+Tab to edit.";
+			onChange();
+			return false;
+		}
+		finish(out);
+		return true;
+	};
+
+	const cancel = (): void => {
+		finish(null);
+	};
+
+	const setActiveIndex = (i: number): void => {
+		if (settled || i < 0 || i >= fields.length) return;
+		activeIdx = i;
+		onChange();
+	};
+
+	const nextField = (): void => {
+		if (settled || fields.length === 0) return;
+		activeIdx = (activeIdx + 1) % fields.length;
+		onChange();
+	};
+
 	return {
 		activeIndex: () => activeIdx,
+		setActiveIndex,
+		nextField,
+		submit,
+		cancel,
 		error: () => errorMsg,
+		fieldLength: (i: number) => (buffers[i] ?? []).length,
 		displayValue: (i: number) => {
 			const f = fields[i];
 			const buf = buffers[i] ?? [];
 			return f?.secret && buf.length ? `(${buf.length}) ${"•".repeat(Math.min(buf.length, 24))}` : buf.join("");
 		},
+		rawDisplayValue: (i: number) => {
+			const f = fields[i];
+			const buf = buffers[i] ?? [];
+			return f?.secret ? "•".repeat(buf.length) : buf.join("");
+		},
 		clearAll,
+		handleEdit(ev: SimpleEditEvent): void {
+			if (settled) return;
+			const buf = buffers[activeIdx];
+			if (!buf) return;
+			if (applyEditToBuffer(buf, ev, (t) => {
+				errorMsg = invalid.get(activeIdx) ?? appendVaultText(buf, t);
+				if (errorMsg) invalid.set(activeIdx, errorMsg);
+			})) {
+				if (ev.text === "") {
+					errorMsg = undefined;
+					invalid.delete(activeIdx);
+				}
+				onChange();
+			}
+		},
 		handlePaste(paste: SimplePasteEvent): boolean {
 			if (settled) return true;
 			appendText(paste.text);
@@ -243,6 +418,18 @@ export function createSelectController<T extends { value: string }>(
 	return {
 		dispose,
 		index: () => idx,
+		selectIndex(i: number): void {
+			if (settled || i < 0 || i >= options.length) return;
+			idx = i;
+			onChange(idx);
+		},
+		confirm(): void {
+			if (settled) return;
+			finish(options[idx]?.value ?? null);
+		},
+		cancel(): void {
+			finish(null);
+		},
 		handleKey(key: SimpleKeyEvent): boolean {
 			if (settled || key.kind === "release") return true;
 			if (key.id === "escape" || key.id === "ctrl+c") {

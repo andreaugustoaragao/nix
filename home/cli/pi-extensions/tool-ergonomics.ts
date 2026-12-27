@@ -882,34 +882,35 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		}
 	});
 
-	const locks = new Map<string, Promise<void>>();
-	const heldLocks = new Map<string, { key: string; release: () => void }>();
+	const activeLocks = new Map<string, string>();
+	const heldLocks = new Map<string, string>();
 
 	const releaseToolLock = (toolCallId?: string) => {
 		if (!toolCallId) return;
-		const held = heldLocks.get(toolCallId);
-		if (!held) return;
+		const key = heldLocks.get(toolCallId);
+		if (!key) return;
 		heldLocks.delete(toolCallId);
-		held.release();
+		if (activeLocks.get(key) === toolCallId) activeLocks.delete(key);
 	};
 
-	const acquireToolLock = async (toolCallId: string | undefined, key: string): Promise<void> => {
-		if (!toolCallId) return;
-		const prev = locks.get(key) ?? Promise.resolve();
-		let release!: () => void;
-		const current = new Promise<void>((resolve) => {
-			release = resolve;
-		});
-		const next = prev.then(() => current);
-		locks.set(key, next);
-		await prev;
-		heldLocks.set(toolCallId, {
-			key,
-			release: () => {
-				release();
-				if (locks.get(key) === next) locks.delete(key);
-			},
-		});
+	const clearAllToolLocks = () => {
+		heldLocks.clear();
+		activeLocks.clear();
+	};
+
+	const claimToolLock = (toolCallId: string | undefined, key: string): { block: true; reason: string } | undefined => {
+		if (!toolCallId) return undefined;
+		const holder = activeLocks.get(key);
+		if (holder && holder !== toolCallId) {
+			const label = key === "nix" ? "nix" : "git index";
+			return {
+				block: true,
+				reason: `Blocked concurrent ${label} bash command (already claimed by tool call ${holder}); run ${label} commands sequentially in separate turns (do not emit them in the same parallel batch).`,
+			};
+		}
+		activeLocks.set(key, toolCallId);
+		heldLocks.set(toolCallId, key);
+		return undefined;
 	};
 
 	pi.on("tool_call", (event, ctx) => {
@@ -953,7 +954,7 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		const lockKind = classifySerializedLock(cmd);
 		if (lockKind) {
 			const lockKey = lockKind === "nix" ? "nix" : `git:${cwd}`;
-			return acquireToolLock(event.toolCallId, lockKey).then(() => undefined);
+			return claimToolLock(event.toolCallId, lockKey);
 		}
 	});
 
@@ -961,8 +962,12 @@ export default function toolErgonomics(pi: ExtensionAPI) {
 		releaseToolLock(event?.toolCallId);
 	});
 
+	pi.on("agent_end", () => {
+		clearAllToolLocks();
+	});
+
 	pi.on("session_shutdown", () => {
-		for (const id of [...heldLocks.keys()]) releaseToolLock(id);
+		clearAllToolLocks();
 	});
 
 	pi.on("tool_result", (event, ctx) => {

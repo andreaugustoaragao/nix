@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { runVaultCtlCall, type VaultProfile } from "../../tyler-vault-ext/vault-core.ts";
+import { withTernBlockedStatus } from "./controller.ts";
 import { createVaultSelectOverlayView } from "./overlay.tsx";
 
 export interface ApprovalRequiredPayload {
@@ -158,18 +159,22 @@ export async function resolveApprovalRequired(
 		].filter((part): part is string => Boolean(part));
 
 		const profile = normalizeProfile(payload.profile);
-		const picked = await ctx.ui.custom<string | null>(
-			(_uiHost, _theme, _kb, done) =>
-				createVaultSelectOverlayView(
-					{
-						title: "Tyler Approval Required",
-						profile,
-						prompt: detailParts.join(" · "),
-						options,
-					},
-					done,
+		const picked = await withTernBlockedStatus(
+			{ kind: "permission", title: "Tyler Approval", msg: "Approve browser action" },
+			() =>
+				ctx.ui.custom<string | null>(
+					(_uiHost, _theme, _kb, done) =>
+						createVaultSelectOverlayView(
+							{
+								title: "Tyler Approval Required",
+								profile,
+								prompt: detailParts.join(" · "),
+								options,
+							},
+							done,
+						),
+					{ overlay: true, signal },
 				),
-			{ overlay: true, signal },
 		);
 		choice = (picked as ApprovalChoice | null) ?? "deny";
 		decisionLabel = choice;

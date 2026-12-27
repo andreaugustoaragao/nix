@@ -793,3 +793,71 @@ func TestCheckTylerBrowserAgentParity(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckPiToolCallNoBlockingAsync(t *testing.T) {
+	okRoot := t.TempDir()
+	writeFixture(t, okRoot, "home/cli/pi-extensions/sync-ok.ts", `export default function (pi: any) {
+	const claimLock = () => undefined;
+	pi.on("tool_call", (event: any) => {
+		return claimLock();
+	});
+}
+`)
+	writeFixture(t, okRoot, "home/cli/pi-extensions/async-ok.ts", `export default function (pi: any) {
+	// nix-hygiene: allow-async-tool-call: interactive ctx.ui.select prompt
+	pi.on("tool_call", async (event: any, ctx: any) => {
+		const choice = await ctx.ui.select("Allow?", ["Yes", "No"]);
+		if (choice !== "Yes") return { block: true, reason: "denied" };
+	});
+}
+`)
+	writeFixture(t, okRoot, "home/cli/pi-rs/agent-hooks/rewrite.ts", `export default function (pi: any) {
+	// nix-hygiene: allow-async-tool-call: bounded 1000ms rewrite subprocess
+	pi.on("tool_call", async (event: any) => {
+		await execFileP("pi-rs", ["rewrite"], { timeout: 1000 });
+	});
+}
+`)
+	if errs := checkPiToolCallNoBlockingAsync(okRoot); len(errs) != 0 {
+		t.Fatalf("expected valid tool_call handlers to pass, got: %v", errs)
+	}
+
+	badRoot := t.TempDir()
+	// Exact regression from the tool-ergonomics acquireToolLock deadlock.
+	writeFixture(t, badRoot, "home/cli/pi-extensions/deadlock-sync.ts", `export default function (pi: any) {
+	const acquireToolLock = async (id: string, key: string): Promise<void> => {
+		await new Promise<void>((resolve) => resolve());
+	};
+	pi.on("tool_call", (event: any) => {
+		return acquireToolLock(event.toolCallId, "nix").then(() => undefined);
+	});
+}
+`)
+	writeFixture(t, badRoot, "home/cli/pi-extensions/unannotated-async.ts", `export default function (pi: any) {
+	pi.on("tool_call", async (event: any) => {
+		await something();
+	});
+}
+`)
+	writeFixture(t, badRoot, "home/cli/pi-extensions/annotated-manual-promise.ts", `export default function (pi: any) {
+	async function waitTurn() {
+		await new Promise<void>((r) => r());
+	}
+	// nix-hygiene: allow-async-tool-call: trying to wait on a lock
+	pi.on("tool_call", async (event: any) => {
+		await waitTurn();
+	});
+}
+`)
+	errs := strings.Join(checkPiToolCallNoBlockingAsync(badRoot), "\n")
+	for _, want := range []string{
+		"home/cli/pi-extensions/deadlock-sync.ts:5: [pi-tool-call-no-blocking-async] Synchronous `tool_call` handler uses Promise chaining/construction (`.then(`)",
+		"home/cli/pi-extensions/deadlock-sync.ts:5: [pi-tool-call-no-blocking-async] Synchronous `tool_call` handler calls async helper `acquireToolLock(...)`",
+		"home/cli/pi-extensions/unannotated-async.ts:2: [pi-tool-call-no-blocking-async] Async `tool_call` handler without explicit justification",
+		"home/cli/pi-extensions/annotated-manual-promise.ts:6: [pi-tool-call-no-blocking-async] `tool_call` handler calls async helper `waitTurn` that constructs a manual Promise",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, errs)
+		}
+	}
+}

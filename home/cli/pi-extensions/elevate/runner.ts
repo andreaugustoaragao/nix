@@ -354,7 +354,7 @@ export interface VaultSudoRunOptions {
 }
 
 export interface VaultSudoAuthResult {
-	status: "approved" | "pending" | "denied" | "cancelled" | "expired" | "unavailable";
+	status: "approved" | "pending" | "denied" | "cancelled" | "expired" | "locked" | "unavailable";
 	reason?: string;
 	requestId?: string;
 	task?: string;
@@ -477,7 +477,11 @@ export async function authorizeVaultSudo(opts: {
 	};
 	const res = await callVaultAdminSocket(opts.socketPath, "sudo_authorize", params, opts.timeoutMs);
 	if (!res.ok || !res.data) {
-		return { status: "unavailable", reason: res.error ?? "vault_unavailable" };
+		const err = res.error ?? "vault_unavailable";
+		if (/\blocked\b/i.test(err) && !/unavailable|ENOENT|ECONNREFUSED/i.test(err)) {
+			return { status: "locked", reason: err };
+		}
+		return { status: "unavailable", reason: err };
 	}
 	const d = res.data;
 	return {
@@ -517,6 +521,25 @@ export async function decideVaultSudo(opts: {
 	const res = await callVaultAdminSocket(opts.socketPath, "sudo_decide", params, opts.timeoutMs);
 	if (!res.ok) return { ok: false, error: res.error };
 	return { ok: true, status: typeof res.data?.status === "string" ? res.data.status : undefined };
+}
+
+export async function unlockVaultAdminSocket(
+	socketPath: string,
+	password: Buffer,
+	timeoutMs = 3000,
+): Promise<{ ok: boolean; error?: string }> {
+	try {
+		const res = await callVaultAdminSocket(
+			socketPath,
+			"unlock",
+			{ password: password.toString("utf8") },
+			timeoutMs,
+		);
+		if (!res.ok) return { ok: false, error: res.error };
+		return { ok: true };
+	} finally {
+		password.fill(0);
+	}
 }
 
 /**

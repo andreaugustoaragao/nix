@@ -82,6 +82,17 @@ var cases = []checkCase{
 	{"EvidenceGate", "unreviewable_review", "ReviewRequiresWork"},
 	{"EvidenceGate", "deny_deploy", "GoodEvidenceUsable"},
 	{"EvidenceGate", "shadow_route", "ShadowIndependent"},
+	{"Recovery", "recovery", ""},
+	{"Recovery", "skip_after_repair", "RuntimeReviewed"},
+	{"Recovery", "clear_on_steer", "SteeringPreserved"},
+	{"Recovery", "replace_on_steer", "SteeringPreserved"},
+	{"Recovery", "empty_fallback", "NoWorkPauses"},
+	{"Recovery", "free_repair", "RepairAccounting"},
+	{"Recovery", "double_charge", "RepairAccounting"},
+	{"Recovery", "charge_resume", "RepairAccounting"},
+	{"Recovery", "mixed_recheck", "RecheckOnlyStale"},
+	{"Recovery", "repeat_recheck", "BoundedRechecks"},
+	{"Recovery", "deny_recheck", "RecheckAvailable"},
 }
 
 // Pinned TLC exits 12 on a safety violation. Match the entire diagnostic,
@@ -129,14 +140,17 @@ func (tc checkCase) run(root string) error {
 		return err
 	}
 	cfg := tc.mode + ".cfg"
-	if tc.model == "EvidenceGate" {
+	switch tc.model {
+	case "EvidenceGate":
 		cfg = "evidence.cfg"
+	case "Recovery":
+		cfg = "recovery.cfg"
 	}
 	config, err := os.ReadFile(cfg)
 	if err != nil {
 		return err
 	}
-	if tc.model == "EvidenceGate" && tc.violation != "" {
+	if tc.model != "Orchestrator" && tc.violation != "" {
 		config = []byte(strings.Replace(string(config), `Bug = "fixed"`, `Bug = "`+tc.mode+`"`, 1))
 	}
 	if err := os.WriteFile(filepath.Join(dir, "run.cfg"), config, 0600); err != nil {

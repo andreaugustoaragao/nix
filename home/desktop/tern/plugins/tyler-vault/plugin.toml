@@ -1,0 +1,14 @@
+schema = 1
+id = "tyler-vault"
+name = "Tyler Vault"
+version = "0.1.0"
+description = "Status widget and non-secret dashboard for Tyler Agent Vault profiles (Linux only)."
+icon = "shield"
+host = "host.luau"
+window = "window.luau"
+styles = ["styles.css"]
+
+[[blocks]]
+id = "panel"
+title = "Tyler Vault"
+icon = "shield"

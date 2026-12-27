@@ -1416,6 +1416,17 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/gpg-unlock/gpg-unlock.test.ts
                 touch "$out"
               '';
+          omp-tern-hud =
+            pkgs.runCommand "check-omp-tern-hud"
+              {
+                nativeBuildInputs = [
+                  pkgs.nodejs_26
+                ];
+              }
+              ''
+                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/tern-hud/tern-hud.test.ts
+                touch "$out"
+              '';
           tyler-vault-ext =
             pkgs.runCommand "check-tyler-vault-ext"
               {
@@ -2605,6 +2616,125 @@
               fi
               touch "$out"
             '';
+          tern-plugins =
+            let
+              ternPkg = self.packages.${system}.tern;
+            in
+            pkgs.runCommand "check-tern-plugins"
+              {
+                nativeBuildInputs = [
+                  pkgs.jq
+                  pkgs.luau-lsp
+                ];
+              }
+              ''
+                export HOME="$TMPDIR/home"
+                export XDG_CONFIG_HOME="$TMPDIR/config"
+                export XDG_STATE_HOME="$TMPDIR/state"
+                export XDG_CACHE_HOME="$TMPDIR/cache"
+                export STENCIL_GPU=cpu
+                export VK_ICD_FILENAMES="$(echo ${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.*.json)"
+                mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME/tern-hud/panes" "$XDG_CACHE_HOME" "$TMPDIR/luau-types" "$TMPDIR/bin"
+
+                # 1. Static Luau strict typecheck against Tern's generated API definitions.
+                ${ternPkg}/bin/tern plugin types "$TMPDIR/luau-types" >/dev/null
+                test -s "$TMPDIR/luau-types/tern.d.luau"
+                mapfile -t luau_files < <(find "${self.outPath}/home/desktop/tern/plugins" -name '*.luau' | sort)
+                test "''${#luau_files[@]}" -gt 0
+                luau-lsp analyze \
+                  --definitions="$TMPDIR/luau-types/tern.d.luau" \
+                  --platform=standard \
+                  "''${luau_files[@]}"
+
+                # 2. Mock tyler-vault-ctl so headless runtime checks verify tyler-vault/status widget & card.
+                FUTURE_EXP=$(( $(date +%s) + 900 ))
+                cat > "$TMPDIR/bin/tyler-vault-ctl" <<EOF
+                #!/bin/sh
+                profile=""
+                while [ \$# -gt 0 ]; do
+                  case "\$1" in
+                    --profile) profile="\$2"; shift 2 ;;
+                    status|list|agents|requests|activity|call) break ;;
+                    *) shift ;;
+                  esac
+                done
+                sub="\$1"
+                case "\$profile:\$sub" in
+                  automation-work:status)
+                    printf '{"exists":true,"locked":false,"mode":"auto","profile":"automation-work","screen_locked":false,"unattended_unlocked":true,"blind_fill_ready":true}\n'
+                    ;;
+                  automation-work:list)
+                    printf '{"items":[{"id":"item-1","alias":"work-sudo","kind":"sudo","origins":["sudo://workstation"],"fields":["username","password"]}],"desktop_preferences":{}}\n'
+                    ;;
+                  automation-work:agents)
+                    printf '{"agents":[],"grants":[],"suspended":[],"ttl_seconds":300}\n'
+                    ;;
+                  automation-work:requests)
+                    printf '{"requests":[],"paused":[]}\n'
+                    ;;
+                  automation-work:activity)
+                    printf '{"activity":[]}\n'
+                    ;;
+                  automation-work:call)
+                    if [ "\$2" = "sudo_leases" ]; then
+                      printf '{"tasks":[{"task":"task-1","agent":"omp","label":"rebuild","expires_at":$FUTURE_EXP,"scopes":[{"item":"item-1","origin":"sudo://workstation","resource":"nixos-rebuild *"}]}],"grants":[],"pending":[]}\n'
+                    else
+                      printf '{"ok":true}\n'
+                    fi
+                    ;;
+                  automation-personal:status)
+                    printf '{"exists":true,"locked":true,"mode":"unattended","profile":"automation-personal","screen_locked":false,"unattended_unlocked":false,"blind_fill_ready":false}\n'
+                    ;;
+                  *)
+                    printf '{}\n'
+                    ;;
+                esac
+                EOF
+                chmod +x "$TMPDIR/bin/tyler-vault-ctl"
+                export PATH="$TMPDIR/bin:$PATH"
+                NOW_MS=$(( $(date +%s) * 1000 ))
+                cat > "$XDG_STATE_HOME/tern-hud/panes/64424509450.json" <<EOF
+                {"v":1,"pid":99999,"paneId":"64424509450","updatedAtMs":$NOW_MS,"cwd":"/tmp","model":"gemini-4-neon","provider":"litellm","thinkingLevel":"high","sessionName":"ci","context":{"percent":34.0,"tokens":352000,"window":1048576,"compactions":0},"cache":{"latestHit":99.0,"overallHit":94.3,"read":47000000,"write":0,"uncached":3300000,"savingsUsd":134.34,"recentHits":[99,99]},"throughput":{"streaming":false,"phase":"idle","liveTokPerSec":null,"lastTokPerSec":64.8,"avgTokPerSec":64.8,"peakTokPerSec":64.8,"lastTtftMs":4100,"recentRates":[64.8]},"session":{"costUsd":23.02,"subagentCostUsd":0.82,"input":3300000,"output":254000,"totalTokens":50554000,"turns":227,"toolCalls":363,"toolErrors":0,"activeMs":272000,"activeSinceMs":null,"startedAtMs":$((NOW_MS - 132000000))}}
+                EOF
+
+                SOCK="$TMPDIR/tern.sock"
+                ${ternPkg}/bin/tern serve --control "$SOCK" >"$TMPDIR/serve.log" 2>&1 &
+                SERVE_PID=$!
+                trap 'kill "$SERVE_PID" 2>/dev/null || true' EXIT
+
+                for _ in $(seq 1 50); do
+                  [ -S "$SOCK" ] && break
+                  sleep 0.2
+                done
+                test -S "$SOCK"
+
+                ${ternPkg}/bin/tern ctl --control "$SOCK" plugins load "${self.outPath}/home/desktop/tern/plugins"
+                ${ternPkg}/bin/tern ctl --control "$SOCK" widgets set cwd git hud/context@ring hud/cache@bar hud/throughput@graph hud/session@text tyler-vault/status@text
+                ${ternPkg}/bin/tern ctl --control "$SOCK" wait 400
+
+                BAR_JSON=$(${ternPkg}/bin/tern ctl --control "$SOCK" tree '#widgetbar')
+                printf '%s\n' "$BAR_JSON" | jq -e '.ok == true and (.nodes[0].text | contains("34% · 352k") and contains("99%") and contains("64.8 tok/s") and contains("$23.02 · 4m 32s") and contains("Vault · P🔒 W✓"))' >/dev/null
+
+                DUMP_JSON=$(${ternPkg}/bin/tern ctl --control "$SOCK" dump '#widgetbar .wg')
+                printf '%s\n' "$DUMP_JSON" | jq -e '.ok == true and (.elements[0].rect[0] > 100)' >/dev/null
+
+                for w in hud/context hud/cache hud/throughput hud/session tyler-vault/status; do
+                  ${ternPkg}/bin/tern ctl --control "$SOCK" widgets card "$w" >/dev/null
+                  CARD_JSON=$(${ternPkg}/bin/tern ctl --control "$SOCK" tree '.wgc')
+                  printf '%s\n' "$CARD_JSON" | jq -e '.ok == true and (.count == 1)' >/dev/null
+                  if [ "$w" = "tyler-vault/status" ]; then
+                    printf '%s\n' "$CARD_JSON" | jq -e '(.nodes[0].text | contains("Unlocked (auto)") and contains("0 / 1") and contains("Revoke Sudo"))' >/dev/null
+                  fi
+                done
+                ${ternPkg}/bin/tern ctl --control "$SOCK" quit >/dev/null || true
+                wait "$SERVE_PID" 2>/dev/null || true
+
+                if grep -iE 'plugin (window|host) entry failed|plugin handler failed|left out' "$TMPDIR/serve.log"; then
+                  echo "Tern plugin check failed with runtime errors" >&2
+                  exit 1
+                fi
+                touch "$out"
+              '';
         }
       );
     };

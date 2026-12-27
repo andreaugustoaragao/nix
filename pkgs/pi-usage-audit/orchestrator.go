@@ -114,31 +114,58 @@ type Route struct {
 }
 
 type auditEvent struct {
-	Kind   string `json:"kind"`
-	Status string `json:"status"`
-	Final  bool   `json:"final"`
-	Repair bool   `json:"repair"`
+	PairID           string         `json:"pairId"`
+	Kind             string         `json:"kind"`
+	Status           string         `json:"status"`
+	Final            bool           `json:"final"`
+	Repair           bool           `json:"repair"`
+	TaskID           string         `json:"taskId"`
+	Path             string         `json:"route"`
+	Outcome          string         `json:"outcome"`
+	Checks           []string       `json:"checks"`
+	Attempts         []checkAttempt `json:"attempts"`
+	ExtensionAttempt *checkAttempt  `json:"extensionAttempt"`
+	ExtensionBuild   string         `json:"extensionBuild"`
+	Deployment       string         `json:"deployment"`
+	StaleCount       *int           `json:"staleCount"`
+	Invalidator      string         `json:"invalidator"`
+	Cycle            int            `json:"cycle"`
+	Edited           bool           `json:"edited"`
+	Attempt          int            `json:"attempt"`
+	Category         string         `json:"category"`
+	Nested           bool           `json:"nested"`
+	ToolCallID       string         `json:"toolCallId"`
+	Total            int            `json:"total"`
+	Succeeded        int            `json:"succeeded"`
+	Failed           int            `json:"failed"`
+	Recovered        int            `json:"recovered"`
+	Unresolved       int            `json:"unresolved"`
+	Blocked          int            `json:"blocked"`
+	Cancelled        int            `json:"cancelled"`
+	Benign           int            `json:"benign"`
+	Unknown          int            `json:"unknown"`
+	OuterIsError     bool           `json:"outerIsError"`
+	ByStatus         map[string]int `json:"byStatus"`
+	ByTool           map[string]int `json:"byTool"`
+	ByErrorKind      map[string]int `json:"byErrorKind"`
 	Route
-}
-
-type ToolResults struct {
-	Results int `json:"results"`
-	Errors  int `json:"errors"`
 }
 
 // MainCostUSD uses physical assistant usage once. Transition, brief and review
 // costs are overlapping views of it. Only the two side buckets are additive.
 type OrchestratorMetrics struct {
-	MainCostUSD              float64           `json:"mainCostUsd"`
-	RecordedCostUSD          float64           `json:"recordedCostUsd"`
-	UserMessages             int               `json:"userMessages"`
-	DelegatedUserMessages    int               `json:"delegatedUserMessages"`
+	MainCostUSD              float64                       `json:"mainCostUsd"`
+	RecordedCostUSD          float64                       `json:"recordedCostUsd"`
+	UserMessages             int                           `json:"userMessages"`
+	DelegatedUserMessages    int                           `json:"delegatedUserMessages"`
 	PlannerTurns             int                           `json:"plannerTurns"`
 	ExecutorTurns            int                           `json:"executorTurns"`
 	PlannerRuns              int                           `json:"plannerRuns,omitempty"`
 	ExecutorRuns             int                           `json:"executorRuns,omitempty"`
 	PlannerCostUSD           float64                       `json:"plannerCostUsd"`
 	ExecutorCostUSD          float64                       `json:"executorCostUsd"`
+	UnclassifiedTurns        int                           `json:"unclassifiedTurns"`
+	UnclassifiedCostUSD      float64                       `json:"unclassifiedCostUsd"`
 	VirtualModels            SpendByName                   `json:"virtualModels,omitempty"`
 	PhysicalModels           SpendByName                   `json:"physicalModels,omitempty"`
 	AssistantErrors          int                           `json:"assistantErrors"`
@@ -164,6 +191,16 @@ type OrchestratorMetrics struct {
 	ReviewTurns              int                           `json:"reviewTurns"`
 	ReviewCostUSD            float64                       `json:"reviewCostUsd"`
 	ReviewReexecutes         int                           `json:"reviewReexecutes"`
+	FallbackReviewTurns      int                           `json:"fallbackReviewTurns"`
+	FallbackReviewCostUSD    float64                       `json:"fallbackReviewCostUsd"`
+	FallbackReviewReexecutes int                           `json:"fallbackReviewReexecutes"`
+	Repairs                  RepairCycles                  `json:"repairs"`
+	Recovery                 map[string]int                `json:"recovery,omitempty"`
+	Evidence                 Evidence                      `json:"evidence"`
+	FinalEvidence            Evidence                      `json:"finalEvidence"`
+	ToolAttempts             ToolAttempts                  `json:"toolAttempts"`
+	Nested                   NestedSummary                 `json:"nestedCodemode"`
+	Corrections              Corrections                   `json:"corrections"`
 	ReviewRepairs            int                           `json:"reviewRepairs"`
 	Reviews                  map[string]int                `json:"reviews,omitempty"`
 	Verification             map[string]int                `json:"verification,omitempty"`
@@ -190,7 +227,8 @@ type OrchestratorSummary struct {
 	PlannerOnlySessions int                   `json:"plannerOnlySessions"`
 	PerSession          []OrchestratorSession `json:"perSession,omitempty"`
 	OrchestratorMetrics
-	Warnings []string `json:"warnings,omitempty"`
+	Tasks    TaskReport `json:"tasks"`
+	Warnings []string   `json:"warnings,omitempty"`
 }
 
 func inc(counts *map[string]int, key string) {
@@ -205,6 +243,7 @@ func inc(counts *map[string]int, key string) {
 type event struct {
 	kind, name, role, reason     string
 	selection, guardBlock        string
+	toolCallID                   string
 	line                         int
 	at                           time.Time
 	started                      int64
@@ -217,6 +256,12 @@ type event struct {
 	source                       *event
 	audit                        *auditEvent
 	pair                         *modelPair
+	tool                         toolMetadata
+	correction                   *costData
+	adjustment                   float64
+	prediction                   *prediction
+	model, review                string
+	inFlight                     bool
 }
 
 func (e *event) cold() bool {
@@ -325,7 +370,7 @@ func classifyRejectionReason(text string) string {
 	}
 }
 
-func handoffErrorText(detailsErr string, content json.RawMessage) string {
+func resultText(detailsErr string, content json.RawMessage) string {
 	if strings.TrimSpace(detailsErr) != "" {
 		return detailsErr
 	}
@@ -364,7 +409,7 @@ func (e *event) handoff(msg rawMessage, cm callMeta) {
 	}
 	if msg.IsError || details.Accepted != nil && !*details.Accepted {
 		e.kind = "rejected"
-		e.reason = classifyRejectionReason(handoffErrorText(details.Error, msg.Content))
+		e.reason = classifyRejectionReason(resultText(details.Error, msg.Content))
 	} else if details.Accepted != nil {
 		e.kind = "accepted"
 	} else {
@@ -375,13 +420,18 @@ func (e *event) handoff(msg rawMessage, cm callMeta) {
 func (m *OrchestratorMetrics) outcome(a *auditEvent) {
 	switch a.Kind {
 	case "verification":
-		switch a.Status {
-		case "passed", "failed", "blocked", "missing":
-			inc(&m.Verification, a.Status)
-			if a.Final {
-				inc(&m.FinalVerification, a.Status)
-			}
+		inc(&m.Verification, outcome(a.Status))
+		m.Evidence.add(a)
+		if a.Final {
+			inc(&m.FinalVerification, outcome(a.Status))
+			m.FinalEvidence.add(a)
 		}
+	case "repair":
+		m.Repairs.add(a)
+	case "recovery":
+		recovery(&m.Recovery, a.Status)
+	case "tool":
+		m.ToolAttempts.add(a)
 	case "review":
 		if a.Status == "substantive" || a.Status == "insufficient" {
 			inc(&m.Reviews, a.Status)
@@ -395,22 +445,28 @@ func (m *OrchestratorMetrics) outcome(a *auditEvent) {
 }
 
 func (m *OrchestratorMetrics) totals() {
-	m.MainCostUSD = m.PlannerCostUSD + m.ExecutorCostUSD
+	m.MainCostUSD = m.PlannerCostUSD + m.ExecutorCostUSD + m.UnclassifiedCostUSD
 	m.RecordedCostUSD = m.MainCostUSD + m.BackgroundCostUSD + m.SubagentCostUSD
 }
 
-func (m *OrchestratorMetrics) assistant(e *event, prev string, first, inFlight, reviewing bool) {
+func (m *OrchestratorMetrics) assistant(e *event, prev string, first bool) {
 	// Alternative breakdowns of the same turns, never additive. Do not invent
 	// a virtual provider for old logs classified by physical alternation.
 	if e.selection != "" {
 		m.VirtualModels.add(e.selection, e.cost, e.cold())
 	}
 	m.PhysicalModels.add(e.name, e.cost, e.cold())
-	if inFlight {
+	m.Corrections.add(e)
+	if e.inFlight {
 		m.InFlightTurns++
 	}
 	if e.failed {
 		m.AssistantErrors++
+	}
+	if e.role == "unclassified" {
+		m.UnclassifiedTurns++
+		m.UnclassifiedCostUSD += e.cost
+		return
 	}
 	if e.role == "planner" {
 		m.PlannerTurns++
@@ -418,9 +474,13 @@ func (m *OrchestratorMetrics) assistant(e *event, prev string, first, inFlight, 
 		if prev == "executor" {
 			m.ExecToPlan.add(e, false)
 		}
-		if reviewing {
+		switch e.review {
+		case "explicit":
 			m.ReviewTurns++
 			m.ReviewCostUSD += e.cost
+		case "fallback":
+			m.FallbackReviewTurns++
+			m.FallbackReviewCostUSD += e.cost
 		}
 	} else {
 		m.ExecutorTurns++
@@ -434,15 +494,18 @@ func (m *OrchestratorMetrics) assistant(e *event, prev string, first, inFlight, 
 	}
 }
 
-func (m *OrchestratorMetrics) accepted(e *event, reviewing bool) {
+func (m *OrchestratorMetrics) accepted(e *event, review string) {
 	switch e.name {
 	case "execute":
 		m.ExecuteHandoffs++
 		if e.skip {
 			m.SkipReviewHandoffs++
 		}
-		if reviewing {
+		switch review {
+		case "explicit":
 			m.ReviewReexecutes++
+		case "fallback":
+			m.FallbackReviewReexecutes++
 		}
 	case "review":
 		m.ReviewHandoffs++
@@ -460,21 +523,26 @@ type userBatch struct {
 
 func classifyGuardBlock(toolName, content string) string {
 	switch {
-	case strings.Contains(content, "Orchestrator blocked deployment"):
+	case strings.Contains(content, "Orchestrator blocked deployment"), strings.Contains(content, "Run deployment alone, outside codemode"),
+		strings.Contains(content, "This deployment already succeeded"), strings.Contains(content, "Deployment requires an interactive approval channel"),
+		strings.Contains(content, "Operator action required. Do not repeat deployment"):
 		return "deploy_blocked"
-	case strings.Contains(content, "Planner review is read-only") || strings.Contains(content, "Planner phase is read-only"):
+	case strings.Contains(content, "Rechecking evidence only."):
+		return "recheck_only"
+	case strings.Contains(content, "Write already in flight for this file."):
+		return "concurrent_write"
+	case strings.Contains(content, "Planner review is read-only"), strings.Contains(content, "Planner phase is read-only"), strings.Contains(content, "Planner (/plan enabled) is read-only"):
 		return "review_readonly"
 	case strings.Contains(content, "Blocked raw `sudo`"):
 		return "raw_sudo"
 	case strings.Contains(content, "Blocked raw `node --test`"):
 		return "raw_node_test"
-	case strings.Contains(content, "waiting for another Nix process") ||
-		strings.Contains(content, "index.lock") ||
-		strings.Contains(content, "file lock on package cache"):
+	case strings.Contains(content, "Unable to create") && strings.Contains(content, "index.lock") && strings.Contains(content, "File exists"),
+		strings.Contains(content, "Could not get lock"):
 		return "lock_contention"
 	case toolName == "edit" && (strings.Contains(content, "Could not find") ||
 		strings.Contains(content, "No changes made") ||
-		strings.Contains(content, "occurrences of the text")):
+		strings.Contains(content, "occurrences of the text") || strings.Contains(content, "overlap")):
 		return "edit_mismatch"
 	default:
 		return ""
@@ -493,13 +561,14 @@ func gapBucket(plannerCalls int) string {
 }
 
 type runState struct {
-	prev, cause                                 string
-	handoffCost                                 float64
-	executing, reviewing, interrupted, inferred bool
-	seenExecutor                                bool
-	interveningPlannerCalls                     int
-	users                                       *userBatch
-	pair                                        modelPair
+	prev, cause                      string
+	handoffCost                      float64
+	review                           string
+	executing, interrupted, inferred bool
+	seenExecutor                     bool
+	interveningPlannerCalls          int
+	users                            *userBatch
+	pair                             modelPair
 }
 
 type selection struct {
@@ -510,6 +579,7 @@ type selection struct {
 // Attribute the response to the selection at request start, but bill it on
 // the date Pi appended it. A switch is a hard boundary for future transitions.
 func (o *OrchestratorSummary) session(id string, events []*event) {
+	markRecoveries(events)
 	legacy := legacyOrchestration(events)
 	s := OrchestratorSession{ID: id, LegacyInference: legacy}
 	metrics := []*OrchestratorMetrics{&s.OrchestratorMetrics, &o.OrchestratorMetrics}
@@ -522,7 +592,7 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 	interrupt := func(r *runState, count, explicit bool) {
 		if !r.interrupted && (r.executing || explicit) {
 			r.interrupted, r.inferred = true, count && !explicit
-			r.executing, r.reviewing, r.cause = false, false, "interrupted"
+			r.executing, r.review, r.cause = false, "", "interrupted"
 			if count {
 				for _, m := range metrics {
 					m.Interruptions++
@@ -539,6 +609,10 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 			r.inferred = false
 		}
 	}
+	// Track applied valid attributable kind:"nested" audit events so legacy
+	// details.calls[] summaries are suppressed ONLY when a real producer event
+	// was actually recorded (never lost to invalid, inactive, or late audits).
+	var nt nestedTracker
 	for _, e := range events {
 		if e.count && active && !legacy {
 			selected = true
@@ -574,7 +648,7 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 				continue
 			}
 			interrupt(r, e.count, false)
-			r.reviewing = false
+			r.review = ""
 			if r.users == nil || r.users.answered {
 				r.users = &userBatch{}
 			}
@@ -604,9 +678,19 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 			} else if !legacy {
 				continue
 			}
-			inFlight := !active || r != current
+			e.inFlight, e.review = !active || r != current, r.review
 			e.role = r.pair.role(e.name)
 			if e.role == "" && !(e.failed && virtual(e.name)) {
+				// Environment-supplied pairs need not have a pair entry. Preserve
+				// the observed cost, but never infer a routing transition from it.
+				if e.selection != "" && !virtual(e.name) && e.name != "" {
+					e.role, e.run = "unclassified", r
+					if e.count {
+						for _, m := range metrics {
+							m.assistant(e, "", false)
+						}
+					}
+				}
 				r.users, r.prev = nil, ""
 				continue
 			}
@@ -632,7 +716,7 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 				entered = true
 			}
 			if e.count {
-				if inFlight {
+				if e.inFlight {
 					selected = true
 				}
 				if r.prev != "" && r.prev != e.role {
@@ -667,7 +751,7 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 					}
 				}
 				for _, m := range metrics {
-					m.assistant(e, r.prev, first, inFlight, r.reviewing)
+					m.assistant(e, r.prev, first)
 				}
 			}
 			if e.role == "planner" {
@@ -692,7 +776,13 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 				// A physical return alone is neither a review nor a still-open delegation.
 				r.executing = false
 				if e.reason == "stop" {
-					r.reviewing = false
+					r.review = ""
+				}
+			}
+		case "correction":
+			if e.count && active {
+				for _, m := range metrics {
+					m.Corrections.add(e)
 				}
 			}
 		case "background", "subagent":
@@ -708,22 +798,26 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 			} else if !active {
 				continue
 			}
-			if e.count && role != "" {
+			if e.count && role != "" && role != "unclassified" {
 				for _, m := range metrics {
 					tools := &m.PlannerTools
 					if role == "executor" {
 						tools = &m.ExecutorTools
 					}
-					tools.Results++
-					if e.failed {
-						tools.Errors++
-					}
+					tools.add(e)
 					if e.blocked {
 						m.ReadOnlyBlocks++
 					}
 					if e.guardBlock != "" {
 						inc(&m.GuardBlocks, e.guardBlock)
 					}
+				}
+				if e.tool.nested != nil {
+					nt.observeLegacy(e.toolCallID, e.tool.nested, func(out *nestedCallOutcome) {
+						for _, m := range metrics {
+							m.Nested.add(out)
+						}
+					})
 				}
 			}
 		case "rejected":
@@ -759,10 +853,13 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 			r.handoffCost = cost
 			if e.count {
 				for _, m := range metrics {
-					m.accepted(e, r.reviewing)
+					m.accepted(e, r.review)
 				}
 			}
-			r.cause, r.executing, r.reviewing = e.name, e.name == "execute", e.name == "review"
+			r.cause, r.executing, r.review = e.name, e.name == "execute", ""
+			if e.name == "review" {
+				r.review = "explicit"
+			}
 			if r.executing {
 				r.interrupted, r.inferred = false, false
 				// Acceptance confirms the source brief and its users, but
@@ -782,14 +879,14 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 			}
 			switch e.name {
 			case "auto-replan":
-				r.executing, r.reviewing, r.cause = false, false, e.name
+				r.executing, r.review, r.cause = false, "", e.name
 				if e.count {
 					for _, m := range metrics {
 						m.AutoReplans++
 					}
 				}
 			case "fallback-review":
-				r.executing, r.reviewing = false, false
+				r.executing, r.review, r.cause = false, "fallback", e.name
 				if e.count {
 					for _, m := range metrics {
 						m.FallbackReviews++
@@ -801,6 +898,12 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 				continue
 			}
 			a := e.audit
+			if a.Kind == "task" && a.TaskID != "" {
+				r.review, r.executing = "", false
+				if a.Status == "started" {
+					r.inferred, r.interrupted = false, false
+				}
+			}
 			if a.Kind == "interrupted" {
 				interrupt(r, e.count, true)
 				continue
@@ -812,21 +915,44 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 				if a.Actual != "planner" && a.Actual != "executor" || a.Recommendation != "planner" && a.Recommendation != "executor" && a.Recommendation != "isolated" {
 					continue
 				}
+				// Normalize the realized strategy for comparison, not the model
+				// role. Copy: the same events are replayed for each calendar day.
+				observed := *a
+				if observed.Path == "isolated" && observed.Actual == "executor" {
+					observed.Actual = "isolated"
+				}
+				a = &observed
 				a.Line = e.line
 				s.Routes = append(s.Routes, a.Route)
+			}
+			if a.Kind == "nested" {
+				out := nestedFromAudit(a)
+				if out == nil || !nt.observeAudit(a.ToolCallID, out) {
+					continue
+				}
+				for _, m := range metrics {
+					m.Nested.add(out)
+				}
+				continue
 			}
 			for _, m := range metrics {
 				m.outcome(a)
 			}
 		}
 	}
+	nt.flushPending(func(out *nestedCallOutcome) {
+		for _, m := range metrics {
+			m.Nested.add(out)
+		}
+	})
+	o.Tasks.session(events, legacy, &s.OrchestratorMetrics)
 	if selected {
 		o.SelectedSessions++
 	}
-	used := s.PlannerTurns+s.ExecutorTurns > 0
+	used := s.PlannerTurns+s.ExecutorTurns+s.UnclassifiedTurns > 0
 	if used {
 		o.Sessions++
-		if s.ExecutorTurns == 0 {
+		if s.ExecutorTurns == 0 && s.UnclassifiedTurns == 0 {
 			o.PlannerOnlySessions++
 		}
 	}
@@ -842,7 +968,7 @@ func (o *OrchestratorSummary) session(id string, events []*event) {
 	}
 	// Users, switches and receipts can fall on a day without a physical turn.
 	results := s.UserMessages + s.SwitchesAway + s.ExecuteHandoffs + s.ReviewHandoffs + s.ReplanHandoffs + s.RejectedHandoffs + s.AutoReplans + s.FallbackReviews + s.Interruptions + s.AssistantErrors + s.PlannerTools.Results + s.ExecutorTools.Results
-	if used || results > 0 || s.Verification != nil || s.Reviews != nil || s.Routing != nil || s.Background != nil || s.Subagents != nil {
+	if used || results > 0 || s.Verification != nil || s.Reviews != nil || s.Routing != nil || s.Background != nil || s.Subagents != nil || s.Repairs.Started > 0 || s.Repairs.Outcomes != nil || s.Recovery != nil || s.ToolAttempts.TopLevel != nil || s.ToolAttempts.Nested != nil || s.Nested.Total > 0 || s.Corrections.Unattributed > 0 {
 		s.totals()
 		o.PerSession = append(o.PerSession, s)
 	}

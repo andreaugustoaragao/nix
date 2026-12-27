@@ -20,6 +20,14 @@ Select the activation flow for the current OS and host harness:
   --no-reexec`). Users can also invoke `/nix-apply` directly in Pi or OMP. No
   external Polkit window steals focus, and it works over SSH/Rex/Herdr as well as
   local Wayland.
+- **Linux (T3 Code / RPC Pi or OMP session):**
+  build and verify `tmp.mount` parity identically, then call
+  `mcp__t3-code__request_secret` with `delivery: "file"` to collect the user's
+  sudo/PAM password into a `0600` temp file, and pass its path as `passwordFile`
+  to the `elevate` tool. When the host process runs under `NoNewPrivs: 1` (such
+  as T3 Code's Electron sandbox), `elevate` automatically wraps `sudo` in
+  `systemd-run --user --quiet --wait --pipe --collect` and cleans up with
+  `sudo -K`. Never read, print, or pass password literals in chat or argv.
 - **macOS / nix-darwin (`Darwin`):** `darwin-nix-rebuild` — builds as the normal
   user, then invokes macOS's native SecurityAgent GUI dialog (`osascript`
   `with administrator privileges`, supporting Touch ID / password) to activate
@@ -47,9 +55,13 @@ Select the activation flow for the current OS and host harness:
 3. Call the `elevate` tool with:
    - `argv`: `["/run/current-system/sw/bin/nixos-rebuild", "switch", "--store-path", "<closure>", "--no-reexec"]`
    - `reason`: `"Activate built NixOS closure for <host>"`
-   The user reviews the exact store path and authenticates via PAM in Pi's
-   masked modal overlay (or presses `Esc` to cancel). Never collect passwords in
-   chat, use `sudo -S`, or add passwordless rules.
+   - `passwordFile`: *(T3 Code / RPC sessions only)* path returned by `mcp__t3-code__request_secret(delivery: "file")`
+   In interactive TUI mode, the user reviews the exact store path and authenticates
+   via PAM in Pi's masked modal overlay (or presses `Esc` to cancel). In T3 Code
+   RPC mode, `elevate` reads the `0600` secret file, zeroes the buffer after the
+   single askpass write, and runs via `systemd-run --user` when `NoNewPrivs: 1`
+   is set. Never collect passwords in chat, use `sudo -S`, or add passwordless
+   rules.
 4. Verify `readlink -f /run/current-system` equals `<closure>` and check changed
    installed files/services before reporting changes as applied.
 

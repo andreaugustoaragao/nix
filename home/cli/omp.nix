@@ -116,8 +116,11 @@ let
       terminal = {
         background = c.base;
         foreground = c.text;
+        chrome = c.mantle;
+        widget = c.surface0;
+        cursor = c.text;
         ansi = [
-          c.surface0
+          (if mode == "dark" then c.surface0 else c.text)
           c.maroon
           c.green
           c.yellow
@@ -163,7 +166,45 @@ let
     ];
     defaultThinkingLevel = "high";
     symbolPreset = "nerd";
-    statusLine.preset = "full";
+    statusLine = {
+      preset = "custom";
+      separator = "powerline-thin";
+      compactThinkingLevel = true;
+      leftSegments = [
+        "model"
+        "mode"
+        "path"
+        "git"
+        "pr"
+        "subagents"
+      ];
+      rightSegments = [
+        "session_name"
+        "cache_hit"
+        "cache"
+        "token_rate"
+        "token_in"
+        "token_out"
+        "time_spent"
+        "cost"
+        "context_pct"
+      ];
+      segmentOptions = {
+        model = {
+          showThinkingLevel = true;
+        };
+        path = {
+          abbreviate = true;
+          maxLength = 40;
+        };
+        git = {
+          showBranch = true;
+          showStaged = true;
+          showUnstaged = true;
+          showUntracked = true;
+        };
+      };
+    };
     display.subagentLivePreview = true;
     tui.vimMode = true;
     title.refreshAfterPrompts = 10;
@@ -313,6 +354,7 @@ in
         ''
         + lib.optionalString isLinux (import ./browser-instructions.nix);
       ".omp/agent/extensions/gpg-unlock".source = ompGpgUnlockExtension;
+      ".omp/agent/extensions/tern-hud".source = ./omp-extensions/tern-hud;
       ".omp/agent/rules".source = ./omp-rules;
       ".omp/agent/lsp.json".text = builtins.toJSON {
         servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";

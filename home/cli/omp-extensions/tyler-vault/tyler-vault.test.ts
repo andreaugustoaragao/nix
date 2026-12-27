@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { createFormController, createMaskedController, createSelectController } from "./controller.ts";
+import {
+	createFormController,
+	createMaskedController,
+	createSelectController,
+	isTernNativeSurface,
+	withTernBlockedStatus,
+} from "./controller.ts";
 
 test("createMaskedController masks input, handles paste/backspace/clear, and submits Buffer", () => {
 	let submitted: Buffer | null | undefined;
@@ -131,7 +137,7 @@ test("OMP desktop account picker cancels, selects the second login, and clears t
 	const views = `
 		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });
 		export const createVaultFormOverlayView = (spec, done) => ({ spec, done });
-		export const createVaultConfirmOverlayView = null, createVaultMaskedOverlayView = null;
+		export const createVaultConfirmOverlayView = null, createVaultMaskedOverlayView = null, createVaultChallengeOverlayView = null;
 		export const renderVaultToolCall = null, renderVaultToolResult = null;`;
 	const hooks = registerHooks({
 		resolve(name, context, next) {
@@ -279,4 +285,77 @@ esac
 		{ request_id: 11, decision: "approve_for_task" },
 		{ request_id: 12, decision: "approve" },
 	]);
+});
+
+test("withTernBlockedStatus emits OSC 7501 blocked/clear only inside Tern TTY", async () => {
+	const writes: string[] = [];
+	const res = await withTernBlockedStatus(
+		{ kind: "auth", title: "Tyler Vault", msg: "Unlock vault" },
+		async () => "ok",
+		{ env: { TERN_PANE: "pane-1" }, isTTY: true, write: (c) => writes.push(c) },
+	);
+	assert.equal(res, "ok");
+	assert.equal(writes.length, 2);
+	assert.match(writes[0]!, /^\x1b\]7501;state=blocked:id=omp-tyler-vault-\d+:kind=auth:title=.+:msg=.+\x1b\\$/);
+	assert.match(writes[1]!, /^\x1b\]7501;state=clear:id=omp-tyler-vault-\d+\x1b\\$/);
+
+	writes.length = 0;
+	await withTernBlockedStatus(
+		{ kind: "auth", title: "Tyler Vault", msg: "Unlock vault" },
+		async () => "ok",
+		{ env: {}, isTTY: true, write: (c) => writes.push(c) },
+	);
+	assert.equal(writes.length, 0);
+
+	await withTernBlockedStatus(
+		{ kind: "auth", title: "Tyler Vault", msg: "Unlock vault" },
+		async () => "ok",
+		{ env: { TERN_PANE: "pane-1" }, isTTY: false, write: (c) => writes.push(c) },
+	);
+	assert.equal(writes.length, 0);
+});
+
+test("createMaskedController handleEdit, submit, cancel, and isNumericOnly work", () => {
+	let lastCount = 0;
+	let result: Buffer | null = null;
+	const ctrl = createMaskedController(
+		"Code",
+		(n) => {
+			lastCount = n;
+		},
+		(buf) => {
+			result = buf;
+		},
+	);
+	ctrl.handleEdit({ from: 0, to: 0, text: "" });
+	assert.equal(lastCount, 0);
+	ctrl.handleEdit({ from: 0, to: 0, text: "123456" });
+	assert.equal(lastCount, 6);
+	assert.equal(ctrl.isNumericOnly(), true);
+	ctrl.handleEdit({ from: 2, to: 4, text: "" });
+	assert.equal(lastCount, 4);
+	ctrl.handleEdit({ from: 0, to: 4, text: "" });
+	assert.equal(lastCount, 0);
+	ctrl.handleEdit({ from: 0, to: 0, text: "654321" });
+	assert.equal(ctrl.submit(), true);
+	assert.equal(result!.toString("utf8"), "654321");
+	result!.fill(0);
+});
+
+test("createSelectController selectIndex/confirm/cancel and isTernNativeSurface work", () => {
+	assert.equal(isTernNativeSurface({ TERN_PANE: "p1" }), true);
+	assert.equal(isTernNativeSurface({ TERN_PANE: "p1", TERN_TSP: "0" }), false);
+	assert.equal(isTernNativeSurface({}), false);
+
+	let picked: string | null = null;
+	const ctrl = createSelectController(
+		[{ value: "a" }, { value: "b" }],
+		() => {},
+		(v) => {
+			picked = v;
+		},
+	);
+	ctrl.selectIndex(1);
+	ctrl.confirm();
+	assert.equal(picked, "b");
 });

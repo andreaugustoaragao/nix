@@ -132,6 +132,8 @@ func TestEconomicsBlockBoundaries(t *testing.T) {
 	for _, boundary := range []*event{
 		{kind: "user"},
 		{kind: "audit", audit: &auditEvent{Kind: "interrupted"}},
+		{kind: "audit", audit: &auditEvent{Kind: "task", Status: "blocked"}},
+		{kind: "audit", audit: &auditEvent{Kind: "repair", Status: "started"}},
 		{kind: "model_change", name: "other"},
 		{kind: "receipt", name: "auto-replan"},
 		{kind: "accepted", name: "replan"},
@@ -144,6 +146,7 @@ func TestEconomicsBlockBoundaries(t *testing.T) {
 			events[3].reason = "toolUse"
 			events = append(events, &event{kind: "tool", count: true, source: events[3]}, boundary,
 				economicsCall("gemini-helium", "stop", 100000, 0, .165))
+			events = append(events, &event{kind: "user", count: true}) // Independent task, not a review re-execution.
 			events = append(events, economicsBlock()...)
 			new(OrchestratorSummary).session("boundaries", events)
 			var m economics
@@ -167,6 +170,16 @@ func TestEconomicsReviewAcrossMidnight(t *testing.T) {
 	}
 	m.addSession(events)
 	checkEconomics(t, m, economics{Excluded: 1}) // No second exclusion on the return day.
+}
+
+func TestEconomicsExcludesReviewReexecution(t *testing.T) {
+	events := economicsBlock()
+	events = append(events[:1], append([]*event{{kind: "receipt", name: "fallback-review", count: true}}, events[1:]...)...)
+	var o OrchestratorSummary
+	o.session("repair", events)
+	var m economics
+	m.addSession(events)
+	checkEconomics(t, m, economics{Excluded: 1})
 }
 
 func TestEconomicsCustomPair(t *testing.T) {

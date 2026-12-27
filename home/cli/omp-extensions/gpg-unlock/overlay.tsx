@@ -26,12 +26,22 @@ export interface GpgUnlockDetails {
 	fingerprint?: string;
 }
 
+export interface InputEditEvent {
+	from: number;
+	to: number;
+	text: string;
+	len?: number;
+}
+
 export interface PassphraseInputState {
 	readonly chars: string[];
 	charCount: () => number;
 	errorMsg: () => string | undefined;
 	handleKey: (key: KeyEvent) => boolean;
 	handlePaste: (paste: PasteEvent) => boolean;
+	handleEdit: (ev: InputEditEvent) => void;
+	submit: () => boolean;
+	cancel: () => void;
 	clearSecret: () => void;
 }
 
@@ -120,12 +130,75 @@ export function createPassphraseInputController(
 		return true;
 	};
 
+	const handleEdit = (ev: InputEditEvent): void => {
+		if (settled) return;
+		const count = chars.length;
+		if (ev.text === "" && ev.from === ev.to) return;
+		if (ev.from === 0 && ev.to >= count && ev.text === "") {
+			clearSecret();
+			errorMsg.set(undefined);
+			return;
+		}
+		if (ev.from < ev.to && ev.text === "") {
+			const delCount = ev.to - ev.from;
+			if (ev.from >= 0 && ev.to <= count) {
+				for (let i = ev.from; i < ev.to; i++) chars[i] = "";
+				chars.splice(ev.from, delCount);
+			} else {
+				const start = Math.max(0, count - delCount);
+				for (let i = start; i < count; i++) chars[i] = "";
+				chars.splice(start, count - start);
+			}
+			charCount.set(chars.length);
+			errorMsg.set(undefined);
+			return;
+		}
+		if (ev.text.length > 0) {
+			const cleaned = ev.text.replace(/[\r\n\x00]/g, "");
+			if (!cleaned) return;
+			const filtered: string[] = [];
+			for (const ch of cleaned) {
+				const cp = ch.codePointAt(0) ?? 0;
+				if (cp < 0x20 || cp === 0x7f) continue;
+				filtered.push(ch);
+			}
+			if (ev.from < ev.to && ev.from >= 0 && ev.to <= count) {
+				for (let i = ev.from; i < ev.to; i++) chars[i] = "";
+				chars.splice(ev.from, ev.to - ev.from, ...filtered.slice(0, Math.max(0, 4096 - (count - (ev.to - ev.from)))));
+			} else {
+				for (const ch of filtered) {
+					if (chars.length < 4096) chars.push(ch);
+				}
+			}
+			charCount.set(chars.length);
+			errorMsg.set(undefined);
+		}
+	};
+
+	const submit = (): boolean => {
+		if (settled) return true;
+		if (chars.length === 0) {
+			errorMsg.set("Enter your GPG passphrase to unlock, or press Esc to cancel.");
+			return false;
+		}
+		const buf = Buffer.from(chars.join(""), "utf8");
+		finish(buf);
+		return true;
+	};
+
+	const cancel = (): void => {
+		finish(null);
+	};
+
 	return {
 		chars,
 		charCount,
 		errorMsg,
 		handleKey,
 		handlePaste,
+		handleEdit,
+		submit,
+		cancel,
 		clearSecret,
 	};
 }
@@ -150,27 +223,29 @@ export function createGpgUnlockOverlayView(
 				]}
 			>
 				<col>
-					<text spans={[{ t: "Reason    ", s: "muted" }, { t: spec.reason, s: "text" }]} />
-					<text spans={[{ t: "Key       ", s: "muted" }, { t: keyDisplay, s: "accent" }]} />
-					<text spans={[{ t: "Keygrip   ", s: "muted" }, { t: spec.key.signingGrip, s: "dim" }]} />
+					<kv
+						items={[
+							{ k: "Reason", v: spec.reason },
+							{ k: "Key", v: keyDisplay },
+							{ k: "Keygrip", v: spec.key.signingGrip },
+						]}
+					/>
 					<spacer size="xs" />
 					<rule />
 					<spacer size="xs" />
-					<text
-						spans={() => {
-							const count = ctrl.charCount();
-							const maxDots = Math.max(8, Math.min(48, ui.size().columns - 20));
-							const shownDots =
-								count <= maxDots ? "•".repeat(count) : `…${"•".repeat(Math.max(1, maxDots - 1))}`;
-							const spans: Array<{ t: string; s?: string }> = [{ t: "Passphrase ", s: "muted" }];
-							if (count > 0) {
-								spans.push({ t: shownDots, s: "text" });
-								spans.push({ t: "▌", s: "accent" });
-							} else {
-								spans.push({ t: "▌", s: "accent" });
-								spans.push({ t: "type passphrase to unlock", s: "dim" });
-							}
-							return spans;
+					<input
+						key="passphrase"
+						variant="field"
+						icon="key"
+						clear={true}
+						placeholder="type passphrase to unlock"
+						text={() => "•".repeat(ctrl.charCount())}
+						cursor={() => ctrl.charCount()}
+						onKey={ctrl.handleKey}
+						onPaste={ctrl.handlePaste}
+						onEdit={ctrl.handleEdit}
+						onAction={(act: string) => {
+							if (act === "clear") ctrl.clearSecret();
 						}}
 					/>
 					{() => {
@@ -183,7 +258,24 @@ export function createGpgUnlockOverlayView(
 						) : null;
 					}}
 					<spacer size="xs" />
-					<text spans={[{ t: "Enter unlock & cache · Ctrl+U clear · Esc cancel", s: "dim" }]} />
+					<row justify="end" gap="sm">
+						<button
+							text="Cancel"
+							variant="quiet"
+							size="sm"
+							keys={["esc"]}
+							actions={{ click: "cancel" }}
+							onAction={() => ctrl.cancel()}
+						/>
+						<button
+							text="Unlock"
+							variant="primary"
+							size="sm"
+							keys={["enter"]}
+							actions={{ click: "submit" }}
+							onAction={() => ctrl.submit()}
+						/>
+					</row>
 				</col>
 			</card>
 		</col>

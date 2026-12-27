@@ -706,6 +706,12 @@ in
           vrr = 2; # Enable VRR only for fullscreen apps (avoids desktop flicker on 4K@120Hz)
         };
 
+        # Prevent automatic fullscreen HDR InfoFrame/modeset switches that can
+        # blank displays (e.g. DP-5 Dell S2725QC behind the TESmart KVM).
+        render = {
+          cm_auto_hdr = 0;
+        };
+
         # Hyprland 0.55 moved VFR from misc to debug. Parallels windowed resizes
         # can report arbitrary widths/heights not cleanly divisible by 1.5.
         debug = {

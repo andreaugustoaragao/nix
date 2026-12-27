@@ -277,10 +277,17 @@ test("wrapEditorWithGhostText supports prefix-matching, Tab cycling, and non-des
 	assert.ok(wrapped.render(60)[1]!.includes("yes, apply it"));
 });
 
-test("next-step extension runs cache-warm side turn with active model, tools, and safe options on agent_end", async () => {
+function predictionHarness(env: Record<string, string | undefined> = {}) {
 	const handlers = new Map<string, (...args: any[]) => unknown>();
 	const appended: Array<{ type: string; data: unknown }> = [];
 	const streamCalls: Array<{ model: any; context: any; options: any }> = [];
+	const usageEntries: any[] = [];
+	const notices: string[] = [];
+	const response = {
+		text: "commit and push\nrun nix flake check",
+		usage: { input: 0, cacheRead: 12000, cacheWrite: 0, output: 50, cost: { total: 0.05 } },
+		delay: undefined as Promise<void> | undefined,
+	};
 
 	const activeModel = { provider: "litellm", id: "gemini-4-neon", reasoning: true };
 	const altModel = { provider: "anthropic", id: "claude-haiku-4-5", reasoning: false };
@@ -288,7 +295,8 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 	const fakePi = {
 		on: (event: string, fn: (...args: any[]) => unknown) => { handlers.set(event, fn); },
 		events: { on: () => {}, emit: () => {} },
-		registerCommand: () => {},
+		registerCommand: (name: string, cmd: any) => handlers.set(name, cmd.handler),
+		appendUsage: (entry: any) => usageEntries.push({ type: "usage", ...entry }),
 		appendEntry: (type: string, data: unknown) => { appended.push({ type, data }); },
 		getActiveTools: () => ["read", "bash"],
 		getAllTools: () => [
@@ -298,9 +306,17 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 		],
 	};
 
-	nextStepMod.default(fakePi as never);
+	nextStepMod.default(fakePi as never, env);
 
-	let editorFactory: any;
+	let text = "";
+	const inner = {
+		getText: () => text,
+		setText: (next: string) => { text = next; },
+		handleInput: (key: string) => { if (key !== "\t") text += key; },
+		render: (width: number) => ["", `${text}${tuiMod.CURSOR_MARKER}${" ".repeat(Math.max(0, width - text.length))}`, ""],
+	};
+	let editor: ReturnType<typeof nextStepMod.wrapEditorWithGhostText>;
+	let editorFactory: any = () => inner;
 	const entries = [
 		{
 			type: "message",
@@ -333,34 +349,59 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 		sessionManager: {
 			getSessionId: () => "sess-123",
 			getLeafId: () => "m2",
-			getEntries: () => entries,
-			getBranch: () => entries,
+			getEntries: () => [...entries, ...usageEntries],
+			getBranch: () => [
+				...entries,
+				...appended.map(e => ({ type: "custom", customType: e.type, data: e.data })),
+			],
 		},
 		modelRegistry: {
 			getAvailable: () => [activeModel, altModel],
 			streamSimple: (model: any, context: any, options: any) => {
 				streamCalls.push({ model, context, options });
 				return {
-					result: async () => ({
-						role: "assistant",
-						stopReason: "stop",
-						content: [{ type: "text", text: "commit and push\nrun nix flake check" }],
-						usage: { cacheRead: 12000 },
-					}),
+					result: async () => {
+						if (response.delay) await response.delay;
+						return {
+							role: "assistant",
+							stopReason: "stop",
+							content: [{ type: "text", text: response.text }],
+							usage: { ...response.usage },
+						};
+					},
 				};
 			},
 		},
 		ui: {
 			getEditorComponent: () => editorFactory,
-			setEditorComponent: (factory: any) => { editorFactory = factory; },
-			notify: () => {},
+			setEditorComponent: (factory: any) => {
+				editorFactory = factory;
+				editor = factory({ requestRender() {} });
+			},
+			notify: (message: string) => notices.push(message),
 		},
 	};
 
-	handlers.get("agent_end")!({}, fakeCtx);
-	handlers.get("agent_settled")!({ aborted: false }, fakeCtx);
-	await Promise.resolve();
-	await Promise.resolve();
+	const event = async (key: string, data: unknown = {}) => {
+		await handlers.get(key)!(data, fakeCtx);
+	};
+	return {
+		event, inner, notices, streamCalls, appended, usageEntries, response,
+		get editor() { return editor; },
+		get audit() {
+			return appended.filter(e => e.type === "next-step.audit.v1")
+				.map(e => e.data as { predictionId: string; status: string });
+		},
+		command: (args: string) => event("suggest", args),
+		submit: (text: string) => event("input", { text, source: "interactive" }),
+		settle: () => event("agent_settled", { aborted: false }),
+	};
+}
+
+test("next-step extension runs cache-warm side turn with active model, tools, and safe options on agent_settled", async () => {
+	const { event, settle, streamCalls, appended } = predictionHarness();
+	await event("agent_end");
+	await settle();
 
 	assert.equal(streamCalls.length, 1);
 	const call = streamCalls[0]!;
@@ -382,10 +423,227 @@ test("next-step extension runs cache-warm side turn with active model, tools, an
 	assert.deepEqual(appended[0]!.data, { choices: ["commit and push", "run nix flake check"] });
 
 	// Aborted settlement does not trigger a prediction.
-	handlers.get("agent_settled")!({ aborted: true }, fakeCtx);
-	await Promise.resolve();
-	await Promise.resolve();
+	await event("agent_settled", { aborted: true });
 	assert.equal(streamCalls.length, 1);
+});
+
+test("manual requests once, auto remains the default, and mode/model off block even explicit requests", async () => {
+	const h = predictionHarness({ PI_NEXT_STEP_MODE: "on-demand" });
+	await h.settle();
+	assert.equal(h.streamCalls.length, 0);
+	await h.command("refresh");
+	await h.settle();
+	assert.equal(h.streamCalls.length, 1);
+	assert.match(h.editor.render(60)[1]!, /commit and push/);
+	await h.command("mode off");
+	assert.doesNotMatch(h.editor.render(60)[1]!, /commit and push/);
+	await h.settle();
+	await h.command("run");
+	assert.equal(h.streamCalls.length, 1);
+	await h.command("mode auto");
+	await h.settle();
+	assert.equal(h.streamCalls.length, 2);
+	await h.command("mode manual");
+	await h.command("mode invalid");
+	await h.settle();
+	await h.command("status");
+	assert.match(h.notices.at(-1)!, /mode=manual/);
+	await h.command("model off");
+	await h.command("refresh");
+	assert.equal(h.streamCalls.length, 2);
+	await h.command("model session");
+	await h.command("run");
+	assert.equal(h.streamCalls.length, 3);
+});
+
+test("cold next-step cache gates only that model's auto requests; a manual probe can resume them", async () => {
+	const h = predictionHarness({ PI_NEXT_STEP_MIN_CACHE_HIT_PCT: "75" });
+	h.response.text = "NO_PREDICTION";
+	h.response.usage = { input: 10, cacheRead: 60, cacheWrite: 30, output: 500, cost: { total: 0.1 } };
+	await h.settle(); // Unknown cache: allow first observation.
+	await h.settle();
+	assert.equal(h.streamCalls.length, 1);
+	await h.command("status");
+	assert.match(h.notices.at(-1)!, /cache=60.0%/);
+	await h.command("model anthropic/claude-haiku-4-5");
+	await h.settle();
+	assert.equal(h.streamCalls.length, 2);
+	await h.command("model session");
+	await h.settle();
+	assert.equal(h.streamCalls.length, 2);
+	h.response.usage.cacheRead = 120;
+	await h.command("refresh");
+	await h.settle(); // 120 / (120 + 10 + 30) = 75%; output does not count.
+	assert.equal(h.streamCalls.length, 4);
+	assert.equal(h.usageEntries.length, 4);
+	assert.deepEqual(h.appended, []);
+});
+
+test("explicit zero cache from previous usage gates auto; unrelated or missing measurements don't", async () => {
+	const h = predictionHarness({ PI_NEXT_STEP_MIN_CACHE_HIT_PCT: "1" });
+	const last = { type: "usage", kind: "next-step", provider: "litellm", model: "gemini-4-neon" };
+	h.usageEntries.push(
+		{ ...last, usage: { input: 100, cacheRead: 0 } },
+		{ ...last, usage: { input: 10 } },
+		{ ...last, kind: "outline", usage: { cacheRead: 100 } },
+	);
+	await h.settle();
+	assert.equal(h.streamCalls.length, 0);
+	await h.command("refresh");
+	assert.equal(h.streamCalls.length, 1);
+});
+
+test("session budgets count only next-step usage, including declined and previously recorded calls", async () => {
+	for (const env of [{ PI_NEXT_STEP_MAX_CALLS: "2" }, { PI_NEXT_STEP_MAX_COST_USD: "0.1" }]) {
+		const h = predictionHarness(env);
+		h.usageEntries.push({ type: "usage", kind: "outline", usage: { cost: { total: 12 } } });
+		h.usageEntries.push({ type: "usage", kind: "next-step", usage: { cost: { total: 0.05 } } });
+		h.response.text = "NO_PREDICTION";
+		await h.settle();
+		await h.settle();
+		await h.command("refresh");
+		assert.equal(h.streamCalls.length, 1);
+		assert.match(h.notices.at(-1)!, /session (call|spend) limit/);
+		await h.event("session_tree");
+		await h.command("run");
+		assert.equal(h.streamCalls.length, 1);
+		await h.event("session_shutdown");
+		h.usageEntries.length = 0;
+		await h.event("session_start");
+		await h.settle();
+		assert.equal(h.streamCalls.length, 2);
+		await h.event("session_shutdown");
+	}
+});
+
+test("one privacy-safe lifecycle per generated set; partial acceptance, cycling and repeated rendering", async () => {
+	const h = predictionHarness();
+	await h.settle();
+	h.editor.render(4); // Not enough space to offer anything.
+	h.editor.setText("unrelated");
+	h.editor.render(60);
+	assert.equal(h.audit.length, 0);
+	h.editor.setText("run nix");
+	h.editor.render(60);
+	h.editor.render(80);
+	assert.deepEqual(h.audit.map(e => e.status), ["shown"]);
+	h.editor.handleInput("\x1b[C");
+	assert.equal(h.editor.getText(), "run nix flake check");
+	h.editor.handleInput("\t");
+	assert.equal(h.editor.getText(), "commit and push");
+	h.editor.render(60);
+	await h.event("input", { source: "extension", text: "not me" });
+	assert.deepEqual(h.audit.map(e => e.status), ["shown", "accepted"]);
+	await h.submit("please commit and push after tests");
+	await h.event("agent_start");
+	const predictionId = h.audit[0]!.predictionId;
+	assert.match(predictionId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+	assert.deepEqual(h.audit, ["shown", "accepted", "retained"].map(status => ({ predictionId, status })));
+
+	h.editor.setText("");
+	await h.settle(); // Identical predictions get distinct opaque ids.
+	h.editor.render(60);
+	h.editor.handleInput("\t");
+	h.editor.handleInput("\t");
+	await h.submit("commit and push"); // Not the last inserted choice.
+	assert.notEqual(h.audit[3]!.predictionId, predictionId);
+	assert.deepEqual(h.audit.slice(3).map(e => e.status), ["shown", "accepted", "discarded"]);
+});
+
+test("acceptance requires actual insertion, not typing the same text, a keypress or a local override", async () => {
+	const h = predictionHarness();
+	await h.settle();
+	h.editor.render(60);
+	h.editor.setText("commit and push");
+	h.editor.handleInput("\t");
+	assert.equal(h.editor.getText(), "commit and push");
+	await h.submit("commit and push");
+	assert.deepEqual(h.audit.map(e => e.status), ["shown", "discarded"]);
+	h.editor.setText("");
+	await h.command("local override");
+	h.editor.render(60);
+	h.editor.handleInput("\t");
+	await h.submit("local override");
+	h.editor.setText("");
+	await h.settle();
+	h.editor.render(60);
+	h.inner.setText = () => {}; // Read-only editor rejected the insertion.
+	h.editor.handleInput("\t");
+	await h.command("clear");
+	assert.deepEqual(h.audit.map(e => e.status), ["shown", "discarded", "shown", "discarded"]);
+});
+
+test("single-choice suffix acceptance doesn't credit an unchanged prefix or leak across sessions", async () => {
+	const h = predictionHarness();
+	h.response.text = "run tests";
+	await h.settle();
+	h.editor.setText("run test");
+	h.editor.handleInput("\t"); // Input before the first render.
+	await h.submit("run test coverage instead");
+	assert.deepEqual(h.audit.map(e => e.status), ["shown", "accepted", "discarded"]);
+	h.editor.setText("");
+	await h.settle();
+	h.editor.render(60);
+	h.editor.handleInput("\t");
+	await h.event("session_shutdown");
+	await h.event("session_start");
+	await h.submit("run tests");
+	await h.event("session_shutdown");
+	assert.deepEqual(h.audit.slice(3).map(e => e.status), ["shown", "accepted", "discarded"]);
+});
+
+test("a short accepted choice must survive as a whole word, not inside an unrelated word", async () => {
+	const h = predictionHarness();
+	h.response.text = "no";
+	for (const [input, outcome] of [["another idea", "discarded"], ["another idea: no, thanks", "retained"]] as const) {
+		h.inner.setText("");
+		await h.settle();
+		h.editor.render(60);
+		h.editor.handleInput("\t");
+		await h.submit(input);
+		assert.equal(h.audit.at(-1)!.status, outcome);
+	}
+});
+
+test("partial acceptance survives a racing refresh; restored suggestions do not create duplicate lifecycles", async () => {
+	const h = predictionHarness();
+	await h.settle();
+	h.editor.render(60);
+	let release!: () => void;
+	h.response.delay = new Promise<void>(resolve => { release = resolve; });
+	await h.command("refresh");
+	h.editor.setText("run nix");
+	h.editor.handleInput("\t");
+	release();
+	await new Promise(resolve => setTimeout(resolve, 0));
+	assert.equal(h.streamCalls[1]!.options.signal.aborted, true);
+	await h.submit("run nix flake check and report back");
+	h.editor.setText("");
+	await h.event("session_tree");
+	await new Promise(resolve => setTimeout(resolve, 0));
+	assert.match(h.editor.render(60)[1]!, /commit and push/);
+	h.editor.handleInput("\t");
+	await h.submit("commit and push");
+	assert.deepEqual(h.audit.map(e => e.status), ["shown", "accepted", "retained"]);
+});
+
+test("concurrent refresh coalesces, disabling aborts in-flight work, and stale replies cannot appear", async () => {
+	const h = predictionHarness({ PI_NEXT_STEP_MAX_CALLS: "1" });
+	let release!: () => void;
+	h.response.delay = new Promise<void>(resolve => { release = resolve; });
+	await h.settle();
+	await h.command("refresh");
+	assert.equal(h.streamCalls.length, 1);
+	await h.command("mode off");
+	assert.equal(h.streamCalls[0]!.options.signal.aborted, true);
+	release();
+	await new Promise(resolve => setTimeout(resolve, 0));
+	h.editor.render(60);
+	assert.equal(h.usageEntries.length, 1);
+	assert.deepEqual(h.appended, []);
+	await h.command("mode auto");
+	await h.settle();
+	assert.equal(h.streamCalls.length, 1);
 });
 
 test("selectPredictionModel unwraps virtual orchestrator model to latest physical assistant model on branch", () => {
@@ -413,7 +671,7 @@ test("next-step + orchestrator real AgentSession integration: agent_settled timi
 	const ext = await loadExtensionFromFactory(
 		(pi: any) => {
 			registerOrchestrator(pi, {});
-			nextStepMod.default(pi);
+			nextStepMod.default(pi, {});
 		},
 		cwd,
 		piMod.createEventBus(),
@@ -452,14 +710,24 @@ test("next-step + orchestrator real AgentSession integration: agent_settled timi
 			extendResources() {},
 		},
 	});
-	let editorFactory: any;
+	t.after(() => session.dispose());
+	let text = "";
+	let editorFactory: any = () => ({
+		getText: () => text,
+		setText: (value: string) => { text = value; },
+		render: () => ["", tuiMod.CURSOR_MARKER, ""],
+	});
+	let editor!: ReturnType<typeof nextStepMod.wrapEditorWithGhostText>;
 	await session.bindExtensions({
 		mode: "tui",
 		uiContext: {
 			setStatus: () => {},
 			notify: () => {},
 			getEditorComponent: () => editorFactory,
-			setEditorComponent: (f: any) => { editorFactory = f; },
+			setEditorComponent: (f: any) => {
+				editorFactory = f;
+				editor = f({ requestRender() {} });
+			},
 		} as any,
 		onError: (e) => {
 			throw new Error(e.error);
@@ -510,6 +778,21 @@ test("next-step + orchestrator real AgentSession integration: agent_settled timi
 	const branch = sm.getBranch();
 	const predEntry = branch.findLast((e) => e.type === "custom" && e.customType === "next-step:v1");
 	assert.ok(predEntry, "prediction should persist even when session-brief appends concurrently");
+
+	// Real command dispatch bypasses input; an ordinary prompt runs input before agent_start.
+	await session.prompt("/suggest mode manual");
+	faux.setResponses([piAiMod.fauxAssistantMessage("manual prediction"), piAiMod.fauxAssistantMessage("Done.")]);
+	await session.prompt("/suggest refresh");
+	for (let i = 0; i < 30 && !editor.render(60)[1]!.includes("manual prediction"); i++) {
+		await new Promise(r => setTimeout(r, 10));
+	}
+	editor.handleInput("\t");
+	assert.equal(text, "manual prediction");
+	await session.prompt(text);
+	const statuses = sm.getBranch().flatMap(e => e.type === "custom" && e.customType === "next-step.audit.v1"
+		? [(e.data as { status: string }).status] : []);
+	assert.deepEqual(statuses, ["shown", "accepted", "retained"]);
+	assert.equal(sm.getEntries().filter(e => e.type === "usage" && e.kind === "next-step").length, 2);
 });
 
 test("resolveMaxContextTokens and latestContextTokens helpers", async () => {

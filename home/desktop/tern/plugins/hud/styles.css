@@ -1,0 +1,31 @@
+#widgetbar .wg-row {
+	justify-content: center;
+}
+
+#widgetbar .wg[data-plugin='hud'] {
+	font-variant-numeric: tabular-nums;
+}
+
+.wgc[data-widget^='hud/'] .wgc-plugin-row {
+	font-variant-numeric: tabular-nums;
+}
+
+[data-composer-part='bar'] [data-role='omp.composer.fact'],
+[data-composer-part='bar'] [data-role='omp.composer.usage'],
+[data-composer-part='bar'] [data-role='omp.composer.cache'] {
+	font-variant-numeric: tabular-nums;
+}
+
+/* Compact mobile/phone HUD strip rendered by OMP below the composer.
+   Hidden automatically whenever Tern's native #widgetbar is shown (desktop & iPad). */
+[data-role='omp.widget.tern-hud'] {
+	justify-content: center;
+	padding: 2px 6px 0;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	opacity: 0.92;
+}
+
+html.tn-widgets [data-role='omp.widget.tern-hud'] {
+	display: none;
+}

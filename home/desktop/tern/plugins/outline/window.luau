@@ -4,7 +4,9 @@
 -- transcripts via cx.agents:transcript(), and pushes diffs to host.luau.
 
 local BLOCK_KIND = "outline.panel"
-local DEFAULT_RATIO = 0.30
+local DEFAULT_RATIO = 0.25
+local TSP_AGENT_RATIO = 0.75
+local TSP_DEFAULT_TOLERANCE = 0.05
 local POLL_MS = 1500
 local MAX_TRANSCRIPT_MESSAGES = 200
 local MAX_PI_JSON_BYTES = 2 * 1024 * 1024
@@ -12,6 +14,7 @@ local MAX_PI_JSON_BYTES = 2 * 1024 * 1024
 local lastTargetByTab: { [number]: number } = {}
 local savedRatioByTab: { [number]: number } = {}
 local lastSignatureByBlock: { [number]: string } = {}
+local sizedTspPanes: { [number]: boolean } = {}
 local pollTimer: TimerHandle? = nil
 local lastWindowCx: WindowCx? = nil
 
@@ -37,14 +40,17 @@ end
 
 local function getPiPanePath(paneId: number): string?
 	local stateHome = tern.getenv("XDG_STATE_HOME")
-	if not stateHome or stateHome == "" then
+	local resolved: string
+	if stateHome and stateHome ~= "" then
+		resolved = stateHome
+	else
 		local home = tern.getenv("HOME")
 		if not home or home == "" then
 			return nil
 		end
-		stateHome = home .. "/.local/state"
+		resolved = home .. "/.local/state"
 	end
-	return stateHome .. "/pi-outline/panes/" .. sanitizePaneId(tostring(paneId)) .. ".json"
+	return resolved .. "/pi-outline/panes/" .. sanitizePaneId(tostring(paneId)) .. ".json"
 end
 
 local function readPiSnapshot(paneId: number): { [string]: any }?
@@ -200,8 +206,9 @@ local function buildOmpSnapshot(cx: WindowCx, targetPane: number, info: PaneInfo
 				bullets = {},
 			}
 		elseif msg.role == "assistant" then
-			if not current then
-				current = {
+			local cur: { [string]: any } = if current ~= nil
+				then current
+				else {
 					i = #turns + 1,
 					id = "omp-" .. tostring(idx) .. "-" .. tostring(#turns + 1),
 					topic = "Assistant",
@@ -212,21 +219,21 @@ local function buildOmpSnapshot(cx: WindowCx, targetPane: number, info: PaneInfo
 					err = false,
 					bullets = {},
 				}
-			end
+			current = cur
 			if type(msg.text) == "string" and trim(msg.text) ~= "" then
-				table.insert(current._responses, trim(msg.text))
+				table.insert(cur._responses, trim(msg.text))
 			end
 			if type(msg.tools) == "table" then
 				for _, tool in msg.tools do
-					current.tools += 1
+					cur.tools += 1
 					if type(tool) == "table" then
 						if toolHasError(tool) then
-							current.err = true
+							cur.err = true
 						end
 						local p = toolTargetPath(tool)
 						if p and not seenFiles[p] then
 							seenFiles[p] = true
-							table.insert(current.files, p)
+							table.insert(cur.files, p)
 						end
 					end
 				end
@@ -240,7 +247,7 @@ local function buildOmpSnapshot(cx: WindowCx, targetPane: number, info: PaneInfo
 		model = agentMeta.model
 	end
 	local state: string? = nil
-	if agentMeta and type(agentMeta.state) == "string" and agentMeta.state ~= "" then
+	if agentMeta and agentMeta.state ~= nil then
 		state = agentMeta.state
 	end
 	local cwd: string? = if info and info.cwd ~= "" then info.cwd else nil
@@ -402,13 +409,83 @@ end
 local function findSplitRatioForPane(node: TabTree, paneId: number): number?
 	local first = node[1]
 	local second = node[2]
-	if not first or not second or node.split ~= "right" then
+	if not first or not second then
 		return nil
 	end
-	if second.pane == paneId and type(node.ratio) == "number" then
+	if node.split == "right" and second.pane == paneId and type(node.ratio) == "number" then
 		return math.max(0.15, math.min(0.60, 1 - node.ratio))
 	end
 	return findSplitRatioForPane(first, paneId) or findSplitRatioForPane(second, paneId)
+end
+
+local function findParentRightSplit(node: TabTree, paneId: number): { id: number, ratio: number }?
+	local first = node[1]
+	local second = node[2]
+	if not first or not second then
+		return nil
+	end
+	if node.split == "right" and second.pane == paneId and type(node.id) == "number" and type(node.ratio) == "number" then
+		return { id = node.id, ratio = node.ratio }
+	end
+	return findParentRightSplit(first, paneId) or findParentRightSplit(second, paneId)
+end
+
+local function textMatchesOutline(s: any): boolean
+	if type(s) ~= "string" or s == "" then
+		return false
+	end
+	return string.find(s, "pi%-outline%-tsp") ~= nil or string.find(s, "Pi Outline") ~= nil
+end
+
+local function isTspOutlinePane(cx: WindowCx, paneId: number, pinfo: any): boolean
+	if pinfo.block == BLOCK_KIND then
+		return false
+	end
+	if textMatchesOutline(pinfo.program) or textMatchesOutline(pinfo.title) or textMatchesOutline(pinfo.command) then
+		return true
+	end
+	if type(pinfo.running) == "table" and textMatchesOutline(pinfo.running.line) then
+		return true
+	end
+	local ok, surf = pcall(function()
+		return cx.session:surface(paneId)
+	end)
+	if ok and type(surf) == "table" and type(surf.surface) == "table" then
+		local meta = surf.surface
+		if meta.title == "Outline" and meta.mode == "inline" then
+			return true
+		end
+		if textMatchesOutline(meta.title) then
+			return true
+		end
+	end
+	return false
+end
+
+local function maybeResizeTspOutlinePane(cx: WindowCx, paneId: number): boolean
+	if sizedTspPanes[paneId] then
+		return true
+	end
+	local pinfo = cx.session:pane(paneId)
+	if not pinfo or not pinfo.tab then
+		return false
+	end
+	if not isTspOutlinePane(cx, paneId, pinfo) then
+		return false
+	end
+	local layout = cx.session:layout(pinfo.tab)
+	if not layout or not layout.root then
+		return false
+	end
+	local split = findParentRightSplit(layout.root, paneId)
+	if not split then
+		return false
+	end
+	sizedTspPanes[paneId] = true
+	if math.abs(split.ratio - 0.5) <= TSP_DEFAULT_TOLERANCE then
+		cx.layout:set_ratio(pinfo.tab, split.id, TSP_AGENT_RATIO)
+	end
+	return true
 end
 
 local function signatureOf(targetPane: number?, payload: { [string]: any }): string
@@ -552,81 +629,148 @@ tern.command({
 	end,
 })
 
-tern.on("focus", function(ev, cx)
-	lastWindowCx = cx
-	local finfo = cx.session:pane(ev.pane)
+tern.on("focus", function(ev, cx: WindowCx?)
+	if cx == nil or type(ev.pane) ~= "number" then
+		return
+	end
+	local wcx: WindowCx = cx
+	lastWindowCx = wcx
+	local paneId: number = ev.pane
+	local finfo = wcx.session:pane(paneId)
 	if not finfo or not finfo.tab then
 		return
 	end
 	if finfo.block == BLOCK_KIND then
-		local target = resolveTargetForTab(cx, finfo.tab)
-		pushBlockUpdate(cx, ev.pane, target, false)
+		local target = resolveTargetForTab(wcx, finfo.tab)
+		pushBlockUpdate(wcx, paneId, target, false)
 		schedulePoll()
 		return
 	end
-	local target = resolveTargetForTab(cx, finfo.tab)
-	local blocks = findOutlineBlocksInTab(cx, finfo.tab)
+	local target = resolveTargetForTab(wcx, finfo.tab)
+	local blocks = findOutlineBlocksInTab(wcx, finfo.tab)
 	for _, blk in blocks do
-		pushBlockUpdate(cx, blk.pane, target, false)
+		pushBlockUpdate(wcx, blk.pane, target, false)
 	end
 	if #blocks > 0 then
 		schedulePoll()
 	end
 end)
 
-tern.on("pane_created", function(ev, cx)
-	lastWindowCx = cx
-	local pinfo = cx.session:pane(ev.pane)
-	if not pinfo or not pinfo.tab or pinfo.block ~= BLOCK_KIND then
+tern.on("pane_created", function(ev, cx: WindowCx?)
+	if cx == nil or type(ev.pane) ~= "number" then
 		return
 	end
-	local target = resolveTargetForTab(cx, pinfo.tab)
-	pushBlockUpdate(cx, ev.pane, target, true)
+	local wcx: WindowCx = cx
+	lastWindowCx = wcx
+	local paneId: number = ev.pane
+	local pinfo = wcx.session:pane(paneId)
+	if not pinfo or not pinfo.tab then
+		return
+	end
+	if pinfo.block ~= BLOCK_KIND then
+		if not maybeResizeTspOutlinePane(wcx, paneId) then
+			tern.timer(150, function(freshCx)
+				local tcx = freshCx or lastWindowCx
+				if not tcx or sizedTspPanes[paneId] then
+					return
+				end
+				if not maybeResizeTspOutlinePane(tcx, paneId) then
+					tern.timer(450, function(freshCx2)
+						local tcx2 = freshCx2 or lastWindowCx
+						if not tcx2 or sizedTspPanes[paneId] then
+							return
+						end
+						if not maybeResizeTspOutlinePane(tcx2, paneId) then
+							tern.timer(1000, function(freshCx3)
+								local tcx3 = freshCx3 or lastWindowCx
+								if tcx3 and not sizedTspPanes[paneId] then
+									maybeResizeTspOutlinePane(tcx3, paneId)
+								end
+							end)
+						end
+					end)
+				end
+			end)
+		end
+		return
+	end
+	local target = resolveTargetForTab(wcx, pinfo.tab)
+	pushBlockUpdate(wcx, paneId, target, true)
 	schedulePoll()
 end)
 
-tern.on("agent_state", function(ev, cx)
-	lastWindowCx = cx
-	local pinfo = cx.session:pane(ev.pane)
+tern.on("title", function(ev, cx: WindowCx?)
+	if cx == nil or type(ev.pane) ~= "number" then
+		return
+	end
+	local wcx: WindowCx = cx
+	lastWindowCx = wcx
+	maybeResizeTspOutlinePane(wcx, ev.pane)
+end)
+
+tern.on("agent_state", function(ev, cx: WindowCx?)
+	if cx == nil or type(ev.pane) ~= "number" then
+		return
+	end
+	local wcx: WindowCx = cx
+	lastWindowCx = wcx
+	local paneId: number = ev.pane
+	local pinfo = wcx.session:pane(paneId)
 	if not pinfo or not pinfo.tab then
 		return
 	end
-	local blocks = findOutlineBlocksInTab(cx, pinfo.tab)
+	local blocks = findOutlineBlocksInTab(wcx, pinfo.tab)
 	for _, blk in blocks do
-		if lastTargetByTab[pinfo.tab] == ev.pane then
-			pushBlockUpdate(cx, blk.pane, ev.pane, false)
+		if lastTargetByTab[pinfo.tab] == paneId then
+			pushBlockUpdate(wcx, blk.pane, paneId, false)
 		end
 	end
 end)
 
-tern.on("agent_finished", function(ev, cx)
-	lastWindowCx = cx
-	local pinfo = cx.session:pane(ev.pane)
+tern.on("agent_finished", function(ev, cx: WindowCx?)
+	if cx == nil or type(ev.pane) ~= "number" then
+		return
+	end
+	local wcx: WindowCx = cx
+	lastWindowCx = wcx
+	local paneId: number = ev.pane
+	local pinfo = wcx.session:pane(paneId)
 	if not pinfo or not pinfo.tab then
 		return
 	end
-	local blocks = findOutlineBlocksInTab(cx, pinfo.tab)
+	local blocks = findOutlineBlocksInTab(wcx, pinfo.tab)
 	for _, blk in blocks do
-		if lastTargetByTab[pinfo.tab] == ev.pane then
-			pushBlockUpdate(cx, blk.pane, ev.pane, true)
+		if lastTargetByTab[pinfo.tab] == paneId then
+			pushBlockUpdate(wcx, blk.pane, paneId, true)
 		end
 	end
 end)
 
-tern.on("pane_closed", function(ev, cx)
-	lastWindowCx = cx
-	lastSignatureByBlock[ev.pane] = nil
+tern.on("pane_closed", function(ev, cx: WindowCx?)
+	if cx ~= nil then
+		lastWindowCx = cx
+	end
+	if type(ev.pane) ~= "number" then
+		return
+	end
+	local paneId: number = ev.pane
+	lastSignatureByBlock[paneId] = nil
+	sizedTspPanes[paneId] = nil
 	for tab, tid in lastTargetByTab do
-		if tid == ev.pane then
+		if tid == paneId then
 			lastTargetByTab[tab] = nil
 		end
 	end
 end)
 
-tern.on("window_start", function(cx)
-	lastWindowCx = cx
-	if #findAllOutlineBlocks(cx) > 0 then
-		syncAll(cx, true)
+tern.on("window_start", function(cx: WindowCx?)
+	if cx == nil then
+		return
+	end
+	local wcx: WindowCx = cx
+	lastWindowCx = wcx
+	if #findAllOutlineBlocks(wcx) > 0 then
+		syncAll(wcx, true)
 		schedulePoll()
 	end
 end)

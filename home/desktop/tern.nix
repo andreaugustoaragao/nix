@@ -146,10 +146,45 @@ let
     new_tabs = "Home";
     theme_dark = themeDark;
     theme_light = themeLight;
+    widget_look = "pills";
+    widgets = [
+      { id = "cwd"; }
+      { id = "git"; }
+      {
+        id = "hud/context";
+        style = "ring";
+      }
+      {
+        id = "hud/cache";
+        style = "bar";
+      }
+      {
+        id = "hud/throughput";
+        style = "graph";
+      }
+      {
+        id = "hud/session";
+        style = "text";
+      }
+    ]
+    ++ lib.optionals (!isDarwin) [
+      {
+        id = "tyler-vault/status";
+        style = "text";
+      }
+    ];
   };
   ternSettingsFile = jsonFormat.generate "tern-settings.json" ternSettings;
   outlinePlugin = {
     source = ./tern/plugins/outline;
+    recursive = true;
+  };
+  hudPlugin = {
+    source = ./tern/plugins/hud;
+    recursive = true;
+  };
+  tylerVaultPlugin = {
+    source = ./tern/plugins/tyler-vault;
     recursive = true;
   };
   # Dedicated authorized_keys file for `tern remote serve --user` (separate
@@ -184,6 +219,8 @@ in
     "tern/themes/${themeDark}.json".source = ternThemeFiles.dark;
     "tern/themes/${themeLight}.json".source = ternThemeFiles.light;
     "tern/plugins/outline" = outlinePlugin;
+    "tern/plugins/hud" = hudPlugin;
+    "tern/plugins/tyler-vault" = tylerVaultPlugin;
   };
 
   home.file = lib.mkIf isDarwin {
@@ -191,6 +228,7 @@ in
     "Library/Application Support/Tern/themes/${themeDark}.json".source = ternThemeFiles.dark;
     "Library/Application Support/Tern/themes/${themeLight}.json".source = ternThemeFiles.light;
     "Library/Application Support/Tern/plugins/outline" = outlinePlugin;
+    "Library/Application Support/Tern/plugins/hud" = hudPlugin;
   };
 
   systemd.user.services.tern-remote = lib.mkIf (!isDarwin) {

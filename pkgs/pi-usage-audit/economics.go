@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// USD for comparable delegations only. DirectXX - Observed is modeled
+// Execution-only USD for comparable delegations. DirectXX - Observed is modeled
 // savings at XX% entry cache, not a measurement of work avoided.
 type economics struct {
 	Blocks, Excluded                       int
@@ -36,7 +36,9 @@ func (m *economics) addSession(events []*event) {
 			if brief != nil && brief.run == nil && brief.selection == "" {
 				continue // Unattributed source, not an Orchestrator handoff.
 			}
-			if brief == nil || brief != last || !pricedCall(brief, "planner") || !m.addBlock(brief, events[i+1:]) {
+			// A review-to-execute call is itself downstream review and repair,
+			// not a new independent execution-only comparison.
+			if brief == nil || brief != last || brief.review != "" || !pricedCall(brief, "planner") || !m.addBlock(brief, events[i+1:]) {
 				m.Excluded++
 			}
 			last = nil // Never charge the same brief twice.
@@ -100,7 +102,7 @@ func (m *economics) addBlock(brief *event, tail []*event) bool {
 				return false
 			}
 		case "audit":
-			if e.audit.Kind == "interrupted" {
+			if e.audit.Kind == "interrupted" || e.audit.Kind == "task" || e.audit.Kind == "repair" {
 				return false
 			}
 		case "model_change":

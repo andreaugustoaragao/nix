@@ -25,15 +25,17 @@ type TokenSummary struct {
 }
 
 type ToolStat struct {
-	Name       string  `json:"name"`
-	Calls      int     `json:"calls"`
-	Results    int     `json:"results"`
-	Errors     int     `json:"errors"`
-	ErrorPct   float64 `json:"errorPct"`
-	TotalChars int64   `json:"totalChars"`
-	AvgChars   int64   `json:"avgChars"`
-	P90Chars   int64   `json:"p90Chars"`
-	MaxChars   int64   `json:"maxChars"`
+	Name        string  `json:"name"`
+	Calls       int     `json:"calls"`
+	Results     int     `json:"results"`
+	Errors      int     `json:"errors"`
+	ErrorPct    float64 `json:"errorPct"`
+	NonzeroExit int     `json:"nonzeroExit"`
+	Flagged     int     `json:"flagged"`
+	TotalChars  int64   `json:"totalChars"`
+	AvgChars    int64   `json:"avgChars"`
+	P90Chars    int64   `json:"p90Chars"`
+	MaxChars    int64   `json:"maxChars"`
 }
 
 type BashSummary struct {
@@ -47,10 +49,11 @@ type BashSummary struct {
 }
 
 type CodemodeSummary struct {
-	Calls       int     `json:"calls"`
-	Truncations int     `json:"truncations"`
-	TotalChars  int64   `json:"totalChars"`
-	SharePct    float64 `json:"sharePct"`
+	Calls       int            `json:"calls"`
+	Truncations int            `json:"truncations"`
+	TotalChars  int64          `json:"totalChars"`
+	SharePct    float64        `json:"sharePct"`
+	Nested      *NestedSummary `json:"nested,omitempty"`
 }
 
 type EditModelStat struct {
@@ -89,9 +92,10 @@ type errorReport struct {
 }
 
 type Report struct {
-	Date                string  `json:"date,omitempty"`
-	MainCostUSD         float64 `json:"mainCostUsd"`
-	FooterAdjustmentUSD float64 `json:"footerAdjustmentUsd"`
+	Date                string      `json:"date,omitempty"`
+	MainCostUSD         float64     `json:"mainCostUsd"`
+	FooterAdjustmentUSD float64     `json:"footerAdjustmentUsd"`
+	Corrections         Corrections `json:"corrections"`
 	SideSpend
 	ToolErrors         errorReport         `json:"-"`
 	Days               int                 `json:"days"`
@@ -119,6 +123,7 @@ type rawEntry struct {
 	Timestamp  time.Time       `json:"timestamp"`
 	Provider   string          `json:"provider"`
 	ModelID    string          `json:"modelId"`
+	Model      string          `json:"model"`
 	Kind       string          `json:"kind"`
 	Usage      *rawUsage       `json:"usage"`
 	Type       string          `json:"type"`
@@ -129,6 +134,8 @@ type rawEntry struct {
 }
 
 type costData struct {
+	Provider     string          `json:"provider"`
+	Model        string          `json:"model"`
 	Subagent     string          `json:"subagent"`
 	SubagentID   json.RawMessage `json:"subagentId"`
 	Cost         float64         `json:"cost"`
@@ -136,19 +143,20 @@ type costData struct {
 }
 
 type rawMessage struct {
-	Timestamp    int64                      `json:"timestamp"`
-	Details      json.RawMessage            `json:"details"`
-	Role         string                     `json:"role"`
-	Model        string                     `json:"model"`
-	Provider     string                     `json:"provider"`
-	StopReason   string                     `json:"stopReason"`
-	ErrorMessage string                     `json:"errorMessage"`
-	ToolCallID   string                     `json:"toolCallId"`
-	ToolName     string                     `json:"toolName"`
-	IsError      bool                       `json:"isError"`
-	Sections     map[string]json.RawMessage `json:"sections"`
-	Usage        *rawUsage                  `json:"usage"`
-	Content      json.RawMessage            `json:"content"`
+	Timestamp         int64                      `json:"timestamp"`
+	Details           json.RawMessage            `json:"details"`
+	Role              string                     `json:"role"`
+	Model             string                     `json:"model"`
+	Provider          string                     `json:"provider"`
+	StopReason        string                     `json:"stopReason"`
+	ErrorMessage      string                     `json:"errorMessage"`
+	ToolCallID        string                     `json:"toolCallId"`
+	ToolName          string                     `json:"toolName"`
+	IsError           bool                       `json:"isError"`
+	StructuredContent json.RawMessage            `json:"structuredContent"`
+	Sections          map[string]json.RawMessage `json:"sections"`
+	Usage             *rawUsage                  `json:"usage"`
+	Content           json.RawMessage            `json:"content"`
 }
 
 type rawUsage struct {
@@ -173,9 +181,11 @@ type contentBlock struct {
 }
 
 type callMeta struct {
-	Source *event
-	Name   string
-	Args   map[string]any
+	Source     *event
+	Name       string
+	Args       map[string]any
+	key        [32]byte
+	diagnostic bool
 }
 
 type auditOptions struct {
@@ -304,10 +314,10 @@ func runAudit(opts auditOptions) (*Report, error) {
 	}
 
 	type toolAccum struct {
-		calls  int
-		errors int
-		sizes  []int64
-		total  int64
+		calls                    int
+		errors, nonzero, flagged int
+		sizes                    []int64
+		total                    int64
 	}
 	toolsMap := make(map[string]*toolAccum)
 	getTool := func(name string) *toolAccum {
@@ -336,6 +346,8 @@ func runAudit(opts auditOptions) (*Report, error) {
 			return nil, err
 		}
 		callMap := make(map[string]callMeta)
+		seenAttempts := make(attemptsSeen)
+		var openTask string
 		var events []*event
 		seenChildren := make(map[string]bool)
 		lineNo := 0
@@ -363,7 +375,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 			// Later responses and accepted handoffs can confirm an in-window
 			// user or brief. Keep attribution context, never later usage.
 			after := !end.IsZero() && !entry.Timestamp.Before(end)
-			if after && (!matched || entry.Type != "message" && entry.Type != "model_change" && entry.CustomType != "orchestrator.pair.v1") {
+			if after && (!matched || entry.Type != "message" && entry.Type != "model_change" && entry.CustomType != "orchestrator.pair.v1" && entry.CustomType != "usage-footer:cost:v1" && entry.CustomType != "orchestrator.acceptance.v1") {
 				continue
 			}
 			count := !after && (start.IsZero() || !entry.Timestamp.Before(start))
@@ -380,7 +392,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 			case "model_change":
 				e.kind, e.name = entry.Type, modelName(entry.Provider, entry.ModelID)
 			case "compaction", "usage", "branch_summary":
-				if !count {
+				if !count && (entry.Type != "usage" || entry.Kind != "next-step") {
 					continue
 				}
 				if entry.Type == "compaction" {
@@ -394,7 +406,13 @@ func runAudit(opts auditOptions) (*Report, error) {
 					e.name = entry.Type
 				}
 				e.setUsage(entry.Usage)
-				rep.SideSpend.add(e)
+				if entry.Model == "" {
+					entry.Model = entry.ModelID
+				}
+				e.model = safeModel(entry.Provider, entry.Model)
+				if count {
+					rep.SideSpend.add(e)
+				}
 			case "custom_message":
 				if entry.CustomType == "orchestrator.receipt.v1" {
 					var det struct {
@@ -412,7 +430,25 @@ func runAudit(opts auditOptions) (*Report, error) {
 					}
 				case "orchestrator.audit.v1":
 					if json.Unmarshal(entry.Data, &e.audit) == nil && e.audit != nil {
+						if seenAttempts.duplicate(e.audit) {
+							continue
+						}
+						if e.audit.Kind == "task" {
+							if e.audit.Status == "started" {
+								openTask = e.audit.TaskID
+							} else if e.audit.TaskID == openTask {
+								openTask = ""
+							}
+						}
 						e.kind = "audit"
+					}
+				case "orchestrator.acceptance.v1":
+					if json.Unmarshal(entry.Data, &e.audit) == nil && e.audit != nil {
+						e.kind = "grade"
+					}
+				case "next-step.audit.v1":
+					if json.Unmarshal(entry.Data, &e.prediction) == nil && e.prediction != nil {
+						e.kind = "prediction"
 					}
 				case "usage-footer:cost:v1":
 					var cd costData
@@ -433,12 +469,8 @@ func runAudit(opts auditOptions) (*Report, error) {
 						}
 						e.kind, e.name, e.cost = "subagent", cd.Subagent, cd.Cost
 						rep.SideSpend.add(e)
-					} else if count {
-						// A provider correction replaces, rather than adds to, assistant usage.
-						delta := cd.Cost - cd.ReplacedCost
-						if delta > 1e-12 || delta < -1e-12 {
-							rep.FooterAdjustmentUSD += delta
-						}
+					} else if cd.ReplacedCost >= 0 {
+						e.kind, e.correction = "correction", &cd
 					}
 				}
 			case "message":
@@ -486,10 +518,15 @@ func runAudit(opts auditOptions) (*Report, error) {
 								continue
 							}
 							var args map[string]any
-							if !opts.Scorecard || blk.Name == "orchestrator_handoff" {
-								_ = json.Unmarshal(blk.Arguments, &args)
+							_ = json.Unmarshal(blk.Arguments, &args)
+							cm := callMeta{Name: blk.Name, Args: args, Source: e}
+							if blk.Name != "orchestrator_handoff" {
+								cm.identify()
+								if opts.Scorecard {
+									cm.Args = nil
+								}
 							}
-							callMap[blk.ID] = callMeta{Name: blk.Name, Args: args, Source: e}
+							callMap[blk.ID] = cm
 							if !count || opts.Scorecard {
 								continue
 							}
@@ -511,47 +548,40 @@ func runAudit(opts auditOptions) (*Report, error) {
 					if tname == "" {
 						tname = "unknown"
 					}
-					e.kind, e.source, e.failed = "tool", cm.Source, msg.IsError
+					e.kind, e.source, e.failed, e.toolCallID = "tool", cm.Source, msg.IsError, msg.ToolCallID
 					if tname == "orchestrator_handoff" {
 						e.handoff(msg, cm)
 					}
-					if !count {
+					// Pre-window tool results still belong to an open task that may
+					// settle today. They must not inflate today's ordinary totals.
+					if !count && (openTask == "" || after) {
 						if e.kind == "accepted" {
 							events = append(events, e)
 						}
 						continue
 					}
-					// Daily cards only consume Orchestrator attribution and counts.
-					// Don't summarize arguments, collect tool bodies or probe shell rewrites.
-					if opts.Scorecard {
-						e.blocked = msg.IsError && (bytes.Contains(msg.Content, []byte("Planner phase is read-only")) || bytes.Contains(msg.Content, []byte("Planner review is read-only")))
-						if msg.IsError {
-							e.guardBlock = classifyGuardBlock(tname, string(msg.Content))
-						}
+					var text string
+					if !opts.Scorecard || msg.IsError || tname == "bash" || tname == "shell" {
+						text = resultText("", msg.Content)
+					}
+					if e.kind == "tool" {
+						e.ordinary(tname, msg, cm, text)
+					}
+					// Private reports never summarize arguments, save bodies or probe rewrites.
+					if opts.Scorecard || !count {
 						break
 					}
 					ta := getTool(tname)
 					if msg.IsError {
 						ta.errors++
 					}
-					var blocks []contentBlock
-					var textBuf strings.Builder
-					if json.Unmarshal(msg.Content, &blocks) == nil {
-						for i, blk := range blocks {
-							if blk.Type == "text" {
-								if i > 0 && textBuf.Len() > 0 {
-									textBuf.WriteByte('\n')
-								}
-								textBuf.WriteString(blk.Text)
-							}
-						}
+					if e.tool.nonzero {
+						ta.nonzero++
 					}
-					text := textBuf.String()
-					if len(msg.Content) > 0 && msg.Content[0] == '"' {
-						_ = json.Unmarshal(msg.Content, &text)
+					if e.failed {
+						ta.flagged++
 					}
-					e.blocked = msg.IsError && strings.Contains(text, "Planner phase is read-only")
-					if opts.ToolErrors && msg.IsError {
+					if opts.ToolErrors && e.failed {
 						snippet := []rune(strings.Join(strings.Fields(text), " "))
 						rep.ToolErrors.Counts[tname]++
 						rep.ToolErrors.Errors = append(rep.ToolErrors.Errors, toolError{sessName, lineNo, tname, string(snippet[:min(180, len(snippet))])})
@@ -596,6 +626,9 @@ func runAudit(opts auditOptions) (*Report, error) {
 						rep.Codemode.TotalChars += n
 						if strings.Contains(text, "truncated output") || strings.Contains(text, "/tmp/pi-codemode-") {
 							rep.Codemode.Truncations++
+						}
+						if ns := e.tool.nested; ns != nil {
+							rep.Codemode.addNested(ns)
 						}
 					case "edit":
 						rep.Edit.Results++
@@ -656,6 +689,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 		}
 		if matched {
 			rep.Sessions++
+			applyCorrections(events, rep)
 			if opts.history != nil {
 				opts.history.addSession(sessName, events)
 			} else {
@@ -671,6 +705,7 @@ func runAudit(opts auditOptions) (*Report, error) {
 	}
 	rep.TotalCostUSD = rep.MainCostUSD + rep.FooterAdjustmentUSD + rep.BackgroundCostUSD + rep.SubagentCostUSD
 	rep.Orchestrator.totals()
+	rep.Orchestrator.Tasks.compareRoutes()
 
 	minHit := opts.MinPlanToExecHitPct
 	if minHit == 0 {
@@ -719,15 +754,17 @@ func runAudit(opts auditOptions) (*Report, error) {
 			errPct = float64(a.errors) * 100 / float64(len(a.sizes))
 		}
 		rep.Tools = append(rep.Tools, ToolStat{
-			Name:       name,
-			Calls:      a.calls,
-			Results:    len(a.sizes),
-			Errors:     a.errors,
-			ErrorPct:   errPct,
-			TotalChars: a.total,
-			AvgChars:   avg,
-			P90Chars:   p90,
-			MaxChars:   mx,
+			Name:        name,
+			Calls:       a.calls,
+			Results:     len(a.sizes),
+			Errors:      a.errors,
+			Flagged:     a.flagged,
+			NonzeroExit: a.nonzero,
+			ErrorPct:    errPct,
+			TotalChars:  a.total,
+			AvgChars:    avg,
+			P90Chars:    p90,
+			MaxChars:    mx,
 		})
 	}
 	sort.Slice(rep.Tools, func(i, j int) bool {
@@ -790,6 +827,15 @@ func renderText(w io.Writer, r *Report) {
 		r.Bash.TempBashLogs, r.Bash.Timeouts)
 	fmt.Fprintf(w, "Codemode: calls=%d truncated=%d output=%.1f KB (%.1f%% of all tool output)\n",
 		r.Codemode.Calls, r.Codemode.Truncations, float64(r.Codemode.TotalChars)/1024, r.Codemode.SharePct)
+	if n := r.Codemode.Nested; n != nil && n.Total > 0 {
+		fmt.Fprintf(w, "Codemode nested: calls=%d ok=%d failed=%d (unresolved=%d recovered=%d blocked=%d cancelled=%d benign=%d unknown=%d) partialWrappers=%d recoveredWrappers=%d failedWrappers=%d",
+			n.Total, n.Succeeded, n.Failed, n.Unresolved, n.Recovered, n.Blocked, n.Cancelled, n.Benign, n.Unknown,
+			n.PartialWrappers, n.RecoveredWrappers, n.FailedWrappers)
+		if len(n.ByErrorKind) > 0 {
+			fmt.Fprintf(w, " errorKinds=%s", countsText(n.ByErrorKind))
+		}
+		fmt.Fprintln(w)
+	}
 	fmt.Fprintf(w, "Edit diffs injected: %d (%.1f KB)\n", r.EditDiffsInjected, float64(r.EditDiffChars)/1024)
 	if r.Edit.Results > 0 {
 		fmt.Fprintf(w, "Edit: results=%d errors=%d (%.1f%%)", r.Edit.Results, r.Edit.Errors, r.Edit.ErrorPct)
@@ -837,7 +883,19 @@ func renderText(w io.Writer, r *Report) {
 			fmt.Fprintf(w, ", observed repairs=%d", o.ReviewRepairs)
 		}
 		fmt.Fprintf(w, "\n  Verification: %s | final: %s | routing: %s\n", countsText(o.Verification), countsText(o.FinalVerification), countsText(o.Routing))
-		fmt.Fprintf(w, "  Ordinary tool errors: planner=%d/%d executor=%d/%d\n", o.PlannerTools.Errors, o.PlannerTools.Results, o.ExecutorTools.Errors, o.ExecutorTools.Results)
+		fmt.Fprintf(w, "  Fallback review: %d turns ($%.3f), re-executions=%d; repair cycles started=%d edited=%d outcomes=%s\n", o.FallbackReviewTurns, o.FallbackReviewCostUSD, o.FallbackReviewReexecutes, o.Repairs.Started, o.Repairs.Edited, countsText(o.Repairs.Outcomes))
+		fmt.Fprintf(w, "  Final verdicts: declared=%s implicit-only=%s unknown=%s; checks=%s stale=%d\n", countsText(o.FinalEvidence.Declared), countsText(o.FinalEvidence.ImplicitOnly), countsText(o.FinalEvidence.Unknown), countsText(o.FinalEvidence.Checks), o.FinalEvidence.StaleCount)
+		fmt.Fprintf(w, "  Ordinary tool flags (raw / incl. nonzero exit / unresolved): planner=%d/%d/%d executor=%d/%d/%d\n", o.PlannerTools.Errors, o.PlannerTools.Flagged, o.PlannerTools.Unresolved, o.ExecutorTools.Errors, o.ExecutorTools.Flagged, o.ExecutorTools.Unresolved)
+		if o.Nested.WrappersWithIssues > 0 || o.Nested.Total > 0 {
+			fmt.Fprintf(w, "  Nested codemode outcomes (separate): wrappers(partial=%d recovered=%d failed=%d) calls=%d ok=%d unresolved=%d recovered=%d blocked=%d cancelled=%d benign=%d unknown=%d",
+				o.Nested.PartialWrappers, o.Nested.RecoveredWrappers, o.Nested.FailedWrappers,
+				o.Nested.Total, o.Nested.Succeeded, o.Nested.Unresolved, o.Nested.Recovered,
+				o.Nested.Blocked, o.Nested.Cancelled, o.Nested.Benign, o.Nested.Unknown)
+			if len(o.Nested.ByErrorKind) > 0 {
+				fmt.Fprintf(w, " errorKinds=%s", countsText(o.Nested.ByErrorKind))
+			}
+			fmt.Fprintln(w)
+		}
 		for _, group := range []struct {
 			label string
 			spend SpendByName
@@ -890,6 +948,7 @@ func main() {
 	sessionsDir := flag.String("sessions-dir", defaultDir, "Directory containing Pi session JSONL logs")
 	days := flag.Int("days", 30, "Lookback window in days by session mtime (<=0 for all sessions)")
 	date := flag.String("date", "", "Local event date YYYY-MM-DD (overrides --days)")
+	tasks := flag.Bool("tasks", false, "Emit only privacy-safe Orchestrator task and suggestion JSON (no prompts, arguments or session paths)")
 	card := flag.Bool("scorecard", false, "Print the Orchestrator Markdown scorecard (default: yesterday, local time)")
 	cardDir := flag.String("scorecard-dir", "", "Save a complete --scorecard privately in this directory instead of printing")
 	notify := flag.Bool("notify", false, "Send a local regression alert once for yesterday's saved scorecard")
@@ -915,6 +974,13 @@ func main() {
 		MinPlanToExecHitPct:      *minPlanToExecHit,
 		MinPlanToExecTransitions: *minPlanToExecTransitions,
 	}
+	if *tasks {
+		if *card || *toolErrors {
+			fmt.Fprintln(os.Stderr, "--tasks cannot be combined with --scorecard or --tool-errors")
+			os.Exit(2)
+		}
+		opts.Scorecard, opts.PiRsBin = true, ""
+	}
 	if *notify && (!*card || *cardDir == "" || *date != "" || *sessionSub != "") {
 		fmt.Fprintln(os.Stderr, "--notify requires --scorecard --scorecard-dir DIR without --date or --session")
 		os.Exit(2)
@@ -935,6 +1001,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "pi-usage-audit: %v\n", err)
 		os.Exit(1)
 	}
+	if *tasks {
+		if err := json.NewEncoder(os.Stdout).Encode(rep.Orchestrator.Tasks); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if *failOnWarn && len(rep.Orchestrator.Warnings) > 0 {
+			os.Exit(2)
+		}
+		return
+	}
 	if *toolErrors {
 		if *asJSON {
 			if err := json.NewEncoder(os.Stdout).Encode(rep.ToolErrors); err != nil {
@@ -944,8 +1020,8 @@ func main() {
 			return
 		}
 		for _, t := range rep.Tools {
-			if t.Errors > 0 {
-				fmt.Printf("%s: %d\n", t.Name, t.Errors)
+			if t.Flagged > 0 {
+				fmt.Printf("%s: %d\n", t.Name, t.Flagged)
 			}
 		}
 		for i, e := range rep.ToolErrors.Errors {

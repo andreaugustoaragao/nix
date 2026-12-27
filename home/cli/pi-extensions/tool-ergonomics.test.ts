@@ -407,6 +407,105 @@ test("tool_call blocks raw sudo and classifySerializedLock detects nix and git i
 	assert.equal(await toolCall({ toolName: "bash", toolCallId: "s2", input: { command: "echo sudo is cool" } }), undefined);
 });
 
+test("tool_call synchronously blocks concurrent nix/git locks instead of deadlocking and releases cleanly", async () => {
+	const handlers = new Map<string, Array<(e: any, ctx?: any) => any>>();
+	toolErgonomics({
+		on: (name: string, fn: (e: any, ctx?: any) => any) => {
+			const list = handlers.get(name) ?? [];
+			list.push(fn);
+			handlers.set(name, list);
+		},
+	} as any);
+	const toolCall = handlers.get("tool_call")![0]!;
+	const toolExecEnd = handlers.get("tool_execution_end")![0]!;
+	const toolResult = handlers.get("tool_result")![0]!;
+	const agentEnd = handlers.get("agent_end")![0]!;
+
+	// Two nix calls in the same batch: first allowed, second synchronously blocked (never awaits a Promise).
+	const firstNix = toolCall({ toolName: "bash", toolCallId: "n1", input: { command: "nix build --no-link .#checks.x86_64-linux.fast" } }, { cwd: "/repo" });
+	assert.equal(firstNix, undefined);
+	const secondNix = toolCall({ toolName: "bash", toolCallId: "n2", input: { command: "nix run .#check -- cross-eval" } }, { cwd: "/repo" });
+	assert.equal(secondNix?.block, true);
+	assert.match(secondNix?.reason ?? "", /concurrent nix/);
+
+	// Non-lock commands remain unaffected while nix lock is held.
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "ls1", input: { command: "ls -la" } }, { cwd: "/repo" }), undefined);
+
+	// Releasing via tool_execution_end frees the lock for a subsequent nix command.
+	toolExecEnd({ toolCallId: "n1" });
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "n3", input: { command: "nix run .#check -- cross-eval" } }, { cwd: "/repo" }), undefined);
+
+	// Releasing via tool_result also frees the lock.
+	toolResult({ toolName: "bash", toolCallId: "n3", isError: false, content: [] }, { cwd: "/repo" });
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "n4", input: { command: "nix build --no-link .#checks.x86_64-linux.fast" } }, { cwd: "/repo" }), undefined);
+
+	// Same synchronous block/release behavior for git index ops in the same cwd.
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "g1", input: { command: "git add foo.ts" } }, { cwd: "/repo" }), undefined);
+	const secondGit = toolCall({ toolName: "bash", toolCallId: "g2", input: { command: "git commit -m test" } }, { cwd: "/repo" });
+	assert.equal(secondGit?.block, true);
+	assert.match(secondGit?.reason ?? "", /concurrent git index/);
+
+	// Different cwd is independent.
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "g3", input: { command: "git add bar.ts" } }, { cwd: "/other" }), undefined);
+
+	// agent_end clears all held locks.
+	agentEnd({});
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "n5", input: { command: "nix build --no-link .#checks.x86_64-linux.fast" } }, { cwd: "/repo" }), undefined);
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "g4", input: { command: "git add baz.ts" } }, { cwd: "/repo" }), undefined);
+});
+
+test("tool_call completes Pi's two-phase executeToolCallsParallel prepare loop synchronously without deadlocking", () => {
+	type HookFn = (event: Record<string, unknown>, ctx?: Record<string, unknown>) => unknown;
+	const handlers = new Map<string, HookFn[]>();
+	const fakePi = {
+		on: (name: string, fn: HookFn) => {
+			const list = handlers.get(name) ?? [];
+			list.push(fn);
+			handlers.set(name, list);
+		},
+	} as unknown as Parameters<typeof toolErgonomics>[0];
+	toolErgonomics(fakePi);
+	const toolCall = handlers.get("tool_call")![0]!;
+	const toolExecEnd = handlers.get("tool_execution_end")![0]!;
+
+	const batch = [
+		{ toolCallId: "p1", command: "nix build --builders '' --no-link .#checks.x86_64-linux.fast" },
+		{ toolCallId: "p2", command: "nix run .#check -- pi-ext home/cli/pi-extensions/outline/outline.test.ts" },
+		{ toolCallId: "p3", command: "git add home/desktop/tern/plugins/outline/window.luau" },
+		{ toolCallId: "p4", command: "git commit -m 'test'" },
+	];
+
+	// Phase 1 (Pi's executeToolCallsParallel prepare loop): prepare ALL calls BEFORE any prepared call executes.
+	const prepared: string[] = [];
+	const blocked: string[] = [];
+	for (const item of batch) {
+		const res = toolCall({ toolName: "bash", toolCallId: item.toolCallId, input: { command: item.command } }, { cwd: "/repo" }) as { block?: boolean; then?: unknown } | undefined;
+		assert.notEqual(typeof res?.then, "function", `tool_call for ${item.toolCallId} must return synchronously, never a Promise`);
+		if (res?.block) {
+			// Blocked calls emit tool_execution_end immediately during Phase 1 and must NOT release the lock holder.
+			toolExecEnd({ toolCallId: item.toolCallId });
+			blocked.push(item.toolCallId);
+		} else {
+			prepared.push(item.toolCallId);
+		}
+	}
+
+	assert.deepEqual(prepared, ["p1", "p3"]);
+	assert.deepEqual(blocked, ["p2", "p4"]);
+
+	// While p1 and p3 are still prepared/running, another concurrent nix/git call stays blocked.
+	assert.equal((toolCall({ toolName: "bash", toolCallId: "p5", input: { command: "nix eval .#foo" } }, { cwd: "/repo" }) as { block?: boolean } | undefined)?.block, true);
+	assert.equal((toolCall({ toolName: "bash", toolCallId: "p6", input: { command: "git stash" } }, { cwd: "/repo" }) as { block?: boolean } | undefined)?.block, true);
+
+	// Phase 2: execution completes and releases locks; also verify a downstream blocker releasing via tool_execution_end.
+	for (const id of prepared) toolExecEnd({ toolCallId: id });
+
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "p7", input: { command: "nix eval .#foo" } }, { cwd: "/repo" }), undefined);
+	// Simulate a downstream extension (e.g. safety-net) blocking p7 after tool-ergonomics claimed the lock.
+	toolExecEnd({ toolCallId: "p7" });
+	assert.equal(toolCall({ toolName: "bash", toolCallId: "p8", input: { command: "nix eval .#bar" } }, { cwd: "/repo" }), undefined);
+});
+
 test("formatEditMismatchContext anchors on most distinctive line and lists non-unique line numbers", () => {
 	const content = [
 		"{",

@@ -1,12 +1,48 @@
-import { relative, resolve } from "node:path";
+import { basename, relative, resolve } from "node:path";
+import { deployment } from "./check-deployment.ts";
+import { filePath, ReadCoverage } from "./check-read.ts";
 import { isReadOnlySegment, parseAndOnlyShell, parseReadOnlyShell, resolveGitSub, type HandoffPayload } from "./protocol.ts";
+
+export { deployment };
+
+// In-memory only. Never include authorization details, file contents, or the
+// identity itself in snapshots or telemetry. A different target isn't a retry.
+export function operation(name: string, args: Record<string, unknown>): string {
+	return JSON.stringify([name, args.cwd, args.command, args.argv, args.path]);
+}
 
 export const AUDIT = "orchestrator.audit.v1";
 type Brief = Extract<HandoffPayload, { action: "execute" }>;
 export type EvidenceState = "missing" | "passed" | "failed" | "blocked";
 type State = EvidenceState;
 export type CheckKind = "bash" | "read" | "runtime" | "manual";
-type Check = { kind: CheckKind; target: string; expected?: string; status: State; stale?: boolean };
+type Invalidator = "edit" | "unknown" | "other";
+type Result = {
+	status: State;
+	lastAttempt?: { status: State; revision: number };
+	stale?: boolean;
+	invalidator?: Invalidator;
+};
+type Check = Result & { kind: CheckKind; target: string; expected?: string; since: number; pages?: ReadCoverage };
+
+function record(result: Result, status: State, revision: number) {
+	result.status = status;
+	result.lastAttempt = { status, revision };
+	result.stale = false;
+	result.invalidator = undefined;
+}
+
+// Invalidation revokes a pass, not the history of a failure or a denial.
+function invalidate(result: Result, reason: Invalidator) {
+	if (result.status !== "passed") return;
+	result.status = "missing";
+	result.stale = true;
+	result.invalidator = reason;
+}
+
+function auditResult(result: Result) {
+	return { ...result.lastAttempt, stale: Boolean(result.stale), invalidator: result.invalidator };
+}
 
 export interface EvidenceCheckSnapshot {
 	kind: CheckKind;
@@ -28,7 +64,7 @@ export interface EvidenceSnapshot {
 }
 
 function clipLabel(text: string, max = 48): string {
-	const clean = text.replace(/\s+/g, " ").trim();
+	const clean = text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
 	if (clean.length <= max) return clean;
 	return `${clean.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
 }
@@ -48,7 +84,7 @@ function requirement(label: string, cwd: string): Check {
 	const kind = (match?.[1] ?? "manual") as Check["kind"];
 	const value = (match?.[2] ?? label).trim();
 	const [target, expected] = kind === "runtime" ? value.split(" => ") : [value];
-	return { kind, target: kind === "read" ? resolve(cwd, target) : target, expected, status: "missing" };
+	return { kind, target: kind === "read" ? filePath(cwd, target) : target, expected, status: "missing", since: 0 };
 }
 
 export function validateCheck(label: string): string | undefined {
@@ -59,17 +95,19 @@ export function validateCheck(label: string): string | undefined {
 		return "use 'read: <path>'";
 	}
 	if (check.kind === "manual") return "missing 'bash:', 'read:', or 'runtime:' prefix (no prose)";
-	if (activation(check.target) || replacement(check.target)) return "deployment/activation command is not allowed as a check";
-	if (/\s--(?:help|version|dry-run)\b/.test(check.target)) return "--help/--version/--dry-run is not a valid check";
-	if (/^(?:!|true|echo|printf|exit|:|false)(?:\s|$)/.test(check.target)) return "no-op command is not a valid check";
-	if (!standalone(check.target)) return "must be a single standalone command (no pipes, chains, or unsafe redirects)";
+	if (deployment("bash", { command: check.target })) return "deployment/activation command is not allowed as a check";
+	const words = argv(check.target);
+	if (words.some(w => /^--(?:help|version|dry-run)\b/.test(w))) return "--help/--version/--dry-run is not a valid check";
+	if (/^(?:!|true|echo|printf|exit|:|false)$/.test(basename(words[0] ?? ""))) return "no-op command is not a valid check";
+	if (!words.length) return "must be a single standalone command (no pipes, chains, or unsafe redirects)";
 	if (check.kind === "runtime") {
 		if (!check.expected?.trim() || label.split(" => ").length !== 2) {
 			return "runtime check must use 'runtime: <command> => <exact output line>'";
 		}
 		return undefined;
 	}
-	if (/^git(?:\s+-C\s+\S+)?\s+(?:status\b|diff\b.*\s--(?:stat|shortstat|numstat|name-only|name-status)\b)/.test(check.target)) {
+	const { sub, rest } = resolveGitSub(words.slice(1));
+	if (basename(words[0]!) === "git" && (sub === "status" || (sub === "diff" && rest.some(w => /^--(?:stat|shortstat|numstat|name-only|name-status)\b/.test(w))))) {
 		return "status/stat-only git command is not a verification check";
 	}
 	return undefined;
@@ -79,29 +117,15 @@ export function validCheck(label: string): boolean {
 	return validateCheck(label) === undefined;
 }
 
-function standalone(command: string): boolean {
-	const parts = parseReadOnlyShell(command);
-	return parts?.length === 1 && !/^(?:!|true|echo|printf|exit|:|false)(?:\s|$)/.test(command);
-}
-
 // The managed pi-rs tool_call hook wraps commands and shell-quotes arguments.
 // Match a single argv, never substrings of compound shell commands.
 function argv(command: string): string[] {
-	const words = parseReadOnlyShell(command)?.[0] ?? [];
-	return words[0] === "pi-rs" ? words.slice(1) : words;
+	const parts = parseAndOnlyShell(command);
+	return parts?.length === 1 ? stripPiRs(parts[0]!) : [];
 }
 
-// Strip a single safe leading `cd <dir> &&` when `<dir>` resolves to cwd.
-function stripLeadingCd(command: string, cwd?: string): string | undefined {
-	if (!cwd) return undefined;
-	const parts = parseReadOnlyShell(command);
-	if (!parts || parts.length !== 2) return undefined;
-	const [first, second] = parts;
-	if (!first || !second || first.length !== 2 || first[0] !== "cd") return undefined;
-	if (!/&&/.test(command) || /[;|]/.test(command)) return undefined;
-	if (resolve(cwd, first[1]!) !== resolve(cwd)) return undefined;
-	const match = /^\s*cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*([\s\S]+)$/.exec(command);
-	return match?.[1]?.trim();
+function exact(a: readonly string[], b: readonly string[]): boolean {
+	return a.length > 0 && a.length === b.length && a.every((w, i) => w === b[i]);
 }
 
 function normalizeFlakeRef(token: string, cwd?: string): string {
@@ -165,17 +189,15 @@ function sameGoTest(actualWords: readonly string[], expectedWords: readonly stri
 		return false;
 	}
 	const parse = (words: readonly string[]) => {
-		const pos: string[] = [];
-		const flags: string[] = [];
+		const args: string[] = [];
 		let hasRace = false;
 		let hasCount1 = false;
 		for (let i = 2; i < words.length; i++) {
 			const w = words[i]!;
-			if (w === "--help" || w === "-h" || w === "-n") return undefined;
-			if (w === "-run" || w.startsWith("-run=") || w === "-skip" || w.startsWith("-skip=") || w === "-short" || w === "--short") {
-				// Keep narrowing flags exact so actual can never be narrower than expected.
-				flags.push(w);
-				if ((w === "-run" || w === "-skip") && i + 1 < words.length) flags.push(words[++i]!);
+			if (["--help", "-h", "-n", "-args", "--"].includes(w)) return undefined;
+			if (["-run", "-skip", "-C"].includes(w)) {
+				if (i + 1 >= words.length) return undefined;
+				args.push(w, words[++i]!);
 				continue;
 			}
 			if (w === "-v") continue;
@@ -192,21 +214,19 @@ function sameGoTest(actualWords: readonly string[], expectedWords: readonly stri
 				i++;
 				continue;
 			}
-			if (w.startsWith("-")) {
-				flags.push(w);
-				continue;
-			}
-			pos.push(w);
+			// Unknown options can consume the next word; do not guess at
+			// equivalence. Exact argv still matches via sameCommandWords.
+			if (w.startsWith("-") && !/^-(?:run=|skip=|short$)/.test(w)) return undefined;
+			args.push(w);
 		}
-		return { pos, flags, hasRace, hasCount1 };
+		return { args, hasRace, hasCount1 };
 	};
 	const a = parse(actualWords);
 	const e = parse(expectedWords);
 	if (!a || !e) return false;
 	if (e.hasRace && !a.hasRace) return false;
 	if (e.hasCount1 && !a.hasCount1) return false;
-	if (a.pos.length !== e.pos.length || !a.pos.every((p, i) => p === e.pos[i])) return false;
-	return a.flags.length === e.flags.length && a.flags.every((f, i) => f === e.flags[i]);
+	return a.args.length === e.args.length && a.args.every((arg, i) => arg === e.args[i]);
 }
 
 function stripPiRs(words: readonly string[]): string[] {
@@ -219,24 +239,29 @@ function isSafeCdToCwd(words: readonly string[], cwd?: string): boolean {
 
 function sameCommandWords(actualWords: readonly string[], expectedWords: readonly string[], cwd?: string): boolean {
 	if (actualWords.length === 0 || expectedWords.length === 0) return false;
-	if (actualWords.length === expectedWords.length && actualWords.every((word, i) => word === expectedWords[i])) return true;
+	if (exact(actualWords, expectedWords)) return true;
 	if (sameNixBuild(actualWords, expectedWords, cwd)) return true;
 	if (sameGoTest(actualWords, expectedWords)) return true;
 	return false;
 }
 
-function sameCommand(actual: string, target: string, cwd?: string): boolean {
-	const unwrapped = stripLeadingCd(actual, cwd) ?? actual;
-	if (unwrapped === target || actual === target) return true;
-	if (!standalone(unwrapped) || !standalone(target)) return false;
-	return sameCommandWords(argv(unwrapped), argv(target), cwd);
+// A stronger invocation can discharge a weaker obligation, but cannot turn
+// its prior result into evidence for a stronger replan. Identity is symmetric.
+function equivalent(a: Check, b: Check, cwd: string): boolean {
+	if (a.kind !== b.kind || a.expected !== b.expected) return false;
+	if (a.target === b.target) return true;
+	if (a.kind !== "bash" && a.kind !== "runtime") return false;
+	const left = argv(a.target);
+	const right = argv(b.target);
+	if (a.kind === "runtime") return exact(left, right);
+	return sameCommandWords(left, right, cwd) && sameCommandWords(right, left, cwd);
 }
 
 // Return normalized argv segments for a safe standalone command or `&&`-only chain
 // where no segment is a deployment command and every segment is either `cd <cwd>`,
 // read-only, a validation command, or a declared bash check.
 function andChainSegments(command: string, cwd?: string, bashTargets: readonly string[][] = []): string[][] | undefined {
-	if (activation(command) || replacement(command)) return undefined;
+	if (deployment("bash", { command })) return undefined;
 	const raw = parseAndOnlyShell(command);
 	if (!raw || raw.length === 0) return undefined;
 	const segments = raw.map(stripPiRs);
@@ -245,7 +270,7 @@ function andChainSegments(command: string, cwd?: string, bashTargets: readonly s
 	const ok = segments.every(
 		seg =>
 			isSafeCdToCwd(seg, cwd) ||
-			isReadOnlySegment(seg) ||
+			isObserver(seg) ||
 			isValidationSegment(seg) ||
 			bashTargets.some(target => sameCommandWords(seg, target, cwd)),
 	);
@@ -321,7 +346,7 @@ function isNonInvalidatingGit(args: readonly string[]): boolean {
 	}
 	const { sub, rest } = resolveGitSub(args);
 	if (!sub) return false;
-	if (sub === "add" || sub === "commit" || sub === "push") return true;
+	if (sub === "add") return true;
 	if (sub === "restore") {
 		let staged = false;
 		for (const a of rest) {
@@ -364,29 +389,47 @@ function isValidationSegment(rawSeg: readonly string[]): boolean {
 	if (words.length === 0) return false;
 	if (isTscNoEmit(words)) return true;
 	if (words[0] === "nix") return isSafeNixValidation(words);
+	if (words[0] === "node" && words[1] === "--experimental-strip-types" && words[2] === "--test") return true;
+	if (words[0] === "go") return ["test", "vet"].includes(words[1]!) && !words.some(w => /^--?(?:exec|o|toolexec|vettool)(?:=|$)/.test(w));
+	if (words[0] === "cargo") return ["test", "check", "clippy"].includes(words[1]!);
+	return words[0] === "node" && words[1] === "--test" || words[0] === "pytest" ||
+		words[0] === "python3" && words[1] === "-m" && words[2] === "unittest";
+}
+
+function isObserver(words: readonly string[]): boolean {
+	// Only lone print ranges. Arbitrary sed programs can write or execute.
+	if (words[0] === "sed") return words.length === 3 && words[1] === "-n" && /^\d+(?:,\d+)?p$/.test(words[2]!);
+	if (words[0] === "gofmt") return words.slice(1).every(w => !w.startsWith("-") || ["-d", "-l", "-s"].includes(w));
+	if (words[0] === "nixfmt") return words[1] === "--check" && words.slice(2).every(w => !w.startsWith("-"));
+	if (words[0] === "git" && words.some(w => w === "--ext-diff" || w === "--textconv")) return false;
+	return isReadOnlySegment(words);
+}
+
+// Staging and closure preparation preserve source evidence, but are not
+// observers eligible for read-only Planner review or a validation chain.
+function preparation(words: readonly string[]): boolean {
 	if (words[0] === "git") return isNonInvalidatingGit(words.slice(1));
-	if (words[0] === "mkdir") {
-		const args = words.slice(1);
-		const dirs = args.filter(a => a !== "-p");
-		return dirs.length > 0 && args.every(a => a === "-p" || safeStateDir(a));
-	}
-	return /^(?:go (?:test|vet)|cargo (?:test|check|clippy)|node --test|python3 -m unittest|pytest)(?:\s|$)/.test(words.join(" "));
+	if (words[0] !== "mkdir") return false;
+	const dirs = words.slice(1).filter(a => a !== "-p");
+	return dirs.length > 0 && dirs.every(safeStateDir);
+}
+
+function safeSegments(command: string, cwd?: string, allowPreparation = false): string[][] | undefined {
+	const segments = parseReadOnlyShell(command);
+	if (!segments?.length || deployment("bash", { command })) return;
+	return segments.every(seg => isSafeCdToCwd(stripPiRs(seg), cwd) || isObserver(seg) || isValidationSegment(seg) ||
+		(allowPreparation && preparation(seg))) ? segments : undefined;
 }
 
 export function nonInvalidatingBash(command: string, cwd?: string): boolean {
-	const segments = parseReadOnlyShell(command);
-	return Boolean(
-		segments &&
-			segments.length > 0 &&
-			segments.every(seg => isSafeCdToCwd(stripPiRs(seg), cwd) || isReadOnlySegment(seg) || isValidationSegment(seg)),
-	);
+	return Boolean(safeSegments(command, cwd));
 }
 
 function extensionBuildWords(words: readonly string[]): boolean {
 	if (words.length === 0) return false;
 	if (words.some(w => w === "--dry-run" || w === "--help" || w === "--version")) return false;
 	if (words[0] === "nix" && words[1] === "build") {
-		return words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word));
+		return isSafeNixValidation(words) && words.some(word => /^(?:\.|\/[^\s#]+)#checks\.[\w-]+\.pi-extensions$/.test(word));
 	}
 	if (words[0] === "nix" && words[1] === "run" && words[2] === ".#check" && words[3] === "--" && words[4] === "pi-ext" && words.length === 5) {
 		return true;
@@ -394,27 +437,13 @@ function extensionBuildWords(words: readonly string[]): boolean {
 	return isTscNoEmit(words);
 }
 
-function extensionBuild(command: string): boolean {
-	return standalone(command) && extensionBuildWords(argv(command));
-}
-
-function activation(command: string): boolean {
-	return /\b(?:nixos-rebuild|darwin-rebuild|switch-to-configuration)\s+switch\b|\bdarwin-nix-rebuild\s+start\b|\bhome-manager\s+switch\b|\bsystemctl\s+(?:restart|reload|start|enable|daemon-reload)\b|\bservice\s+[\w.-]+\s+(?:restart|reload|start)\b|\bdocker\s+compose\s+up\b|\bhelm\s+upgrade\b|\bkubectl\s+apply\b/.test(command);
-}
-
-function replacement(command: string): boolean {
-	return /(?:^|[\s/])(?:cp|mv|install|ln|rsync)\s+[^\n;]*(?:\/(?:s?bin)\/|\/\.local\/share\/[^/\s]+\/build\/)/.test(command);
-}
-
-export function deployment(name: string, args: Record<string, unknown>): "binary" | "activation" | undefined {
-	const cmd = commandFor(name, args);
-	if (replacement(cmd) || (["write", "edit"].includes(name) && /\/(?:s?bin|\.local\/share\/[^/]+\/build)\//.test(String(args.path)))) return "binary";
-	return activation(cmd) ? "activation" : undefined;
-}
-
-function commandFor(name: string, args: Record<string, unknown>): string {
-	if (name === "elevate" && Array.isArray(args.argv)) return args.argv.join(" ");
-	return name === "bash" && typeof args.command === "string" ? args.command.trim() : "";
+function editedFiles(name: string, path: string | undefined, details: unknown, cwd: string): string[] | undefined {
+	if ((name === "edit" || name === "write") && path) return [path];
+	// A rename, workspace edit or directory/glob target has unknown scope.
+	if (name !== "ast_edit") return;
+	const d = details as { applied?: boolean; truncated?: boolean; filesTouched?: number; fileChanges?: { path?: string }[] } | undefined;
+	if (!d?.applied || d.truncated || !Array.isArray(d.fileChanges) || !d.filesTouched || d.fileChanges.length !== d.filesTouched) return;
+	if (d.fileChanges.every(f => typeof f?.path === "string" && f.path)) return d.fileChanges.map(f => filePath(cwd, f.path!));
 }
 
 export class Evidence {
@@ -424,46 +453,59 @@ export class Evidence {
 	reviewed = false;
 	revision = 0;
 	private extensionCheck = false;
-	private extensionStatus: State = "missing";
+	private extension: Result = { status: "missing" };
+	private attempted = false;
 	private deployStatus?: State;
+	private failedDeployments = new Set<string>();
 	private runtimeRequired = false;
 
 	constructor(cwd: string) { this.cwd = cwd; }
 
 	add(brief: Brief, options?: { replan?: boolean }) {
-		if (options?.replan) {
-			const next: Check[] = [];
-			for (const label of brief.verification) {
-				const check = requirement(label, this.cwd);
-				const match = (c: Check) => c.kind === check.kind && c.target === check.target && c.expected === check.expected;
-				if (next.some(match)) continue;
-				const existing = this.checks.find(match);
-				next.push(existing ?? check);
-			}
-			this.checks = next;
-			if (this.deployStatus === "blocked") this.deployStatus = undefined;
-		} else {
-			for (const label of brief.verification) {
-				const check = requirement(label, this.cwd);
-				if (!this.checks.some(c => c.kind === check.kind && c.target === check.target && c.expected === check.expected)) this.checks.push(check);
-			}
+		const next: Check[] = options?.replan ? [] : this.checks;
+		for (const label of brief.verification) {
+			const check = requirement(label, this.cwd);
+			check.since = this.revision;
+			const match = (c: Check) => equivalent(c, check, this.cwd);
+			if (!next.some(match)) next.push(this.checks.find(match) ?? check);
 		}
+		this.checks = next;
+		if (options?.replan && this.deployStatus === "blocked") this.deployStatus = undefined;
 		this.runtimeRequired ||= this.checks.some(c => c.kind === "runtime");
+	}
+
+	get hasWork(): boolean { return this.attempted || this.revision > 0; }
+	get requiresReview(): boolean { return this.runtimeRequired; }
+	private get extensionStatus(): State { return this.extension.status; }
+	private get obligations(): Result[] { return this.extensionCheck ? [...this.checks, this.extension] : this.checks; }
+	private get runtimeMissing(): boolean { return this.runtimeRequired && !this.checks.some(c => c.kind === "runtime"); }
+
+	get staleOnly(): boolean {
+		const pending = this.obligations.filter(c => c.status !== "passed");
+		// A successful action isn't a gap. After an opaque follow-up, recheck
+		// the observations, never the deployment. Actual source changes below
+		// require a new deployment decision for the changed revision.
+		return (!this.deployStatus || this.deployStatus === "passed") && !this.runtimeMissing &&
+			pending.length > 0 && pending.every(c => c.stale);
+	}
+
+	// Context labels only. This is not an argv or an execution queue.
+	get recheck(): string[] {
+		const labels = this.checks.flatMap(c => c.stale ? [formatCheckLabel(c, this.cwd)] : []);
+		if (this.extensionCheck && this.extension.stale) labels.push("pi-extensions TypeScript build");
+		return labels;
 	}
 
 	get status(): State {
 		for (const state of ["failed", "blocked", "missing"] as const) {
-			if (this.checks.some(c => c.status === state) || this.deployStatus === state || (this.extensionCheck && this.extensionStatus === state)) return state;
+			if (this.deployStatus === state || this.obligations.some(c => c.status === state)) return state;
 		}
-		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) return "missing";
+		if (this.runtimeMissing) return "missing";
 		return "passed";
 	}
 
 	private get preDeployReady(): boolean {
-		if (this.checks.some(c => c.status !== "passed")) return false;
-		if (this.extensionCheck && this.extensionStatus !== "passed") return false;
-		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) return false;
-		return true;
+		return !this.runtimeMissing && this.obligations.every(c => c.status === "passed");
 	}
 
 	get reviewable(): boolean {
@@ -485,7 +527,7 @@ export class Evidence {
 			extensionStatus: this.extensionStatus,
 			...(this.deployStatus !== undefined ? { deployStatus: this.deployStatus } : {}),
 			runtimeRequired: this.runtimeRequired,
-			runtimeMissing: this.runtimeRequired && !this.checks.some((c) => c.kind === "runtime"),
+			runtimeMissing: this.runtimeMissing,
 		};
 	}
 
@@ -495,126 +537,146 @@ export class Evidence {
 		);
 		if (this.extensionCheck && this.extensionStatus !== "passed") pending.push(`pi-extensions TypeScript build ${this.extensionStatus}`);
 		if (this.deployStatus && this.deployStatus !== "passed") pending.push(`deployment ${this.deployStatus}`);
-		if (this.runtimeRequired && !this.checks.some(c => c.kind === "runtime")) pending.push("runtime acceptance command required");
+		if (this.runtimeMissing) pending.push("runtime acceptance command required");
 		return pending.join(", ");
 	}
 
 	audit(final: boolean) {
-		return { kind: "verification", status: this.status, final, revision: this.revision,
-			checks: this.checks.map(c => c.status), extensionBuild: this.extensionCheck ? this.extensionStatus : undefined, deployment: this.deployStatus };
+		const stale = this.obligations.filter(c => c.stale);
+		const reasons = new Set(stale.map(c => c.invalidator));
+		return {
+			kind: "verification", status: this.status, final, revision: this.revision,
+			checks: this.checks.map(c => c.status), attempts: this.checks.map(auditResult),
+			extensionBuild: this.extensionCheck ? this.extensionStatus : undefined,
+			extensionAttempt: this.extensionCheck ? auditResult(this.extension) : undefined,
+			deployment: this.deployStatus, staleCount: stale.length,
+			...(stale.length ? { invalidator: reasons.size === 1 ? stale[0]!.invalidator : "other" as const } : {}),
+		};
 	}
 
 	matchesDeclaredBash(command: string): boolean {
-		const cmd = command.trim();
-		if (!cmd) return false;
-		const bashTargets = this.checks
-			.filter(c => c.kind === "bash" || c.kind === "runtime")
-			.map(c => argv(c.target));
-		if (bashTargets.length === 0) return false;
-		const segments = andChainSegments(cmd, this.cwd, bashTargets);
-		if (!segments) return false;
-		return segments.some(seg => bashTargets.some(target => sameCommandWords(seg, target, this.cwd)));
+		const { matched, build } = this.matchBash(command);
+		return matched.length > 0 || (this.extensionCheck && build);
 	}
+
+	private matchBash(command: string) {
+		const targets = this.checks.filter(c => c.kind === "bash").map(c => argv(c.target));
+		const segments = andChainSegments(command, this.cwd, targets) ?? [];
+		const matched = this.checks.filter(c => {
+			if (c.kind === "runtime") return segments.length === 1 && exact(segments[0]!, argv(c.target));
+			if (c.kind !== "bash") return false;
+			const target = argv(c.target);
+			return segments.some(seg => sameCommandWords(seg, target, this.cwd));
+		});
+		return { matched, build: segments.some(extensionBuildWords) };
+	}
+
 	guard(name: string, args: Record<string, unknown>): string | undefined {
 		const kind = deployment(name, args);
 		if (!kind) return;
 		if (kind === "binary") this.runtimeRequired = true;
-		this.deployStatus = undefined;
-		if (this.status !== "passed") {
-			this.deployStatus = "blocked";
+		if (!this.preDeployReady) {
+			this.attempted = true;
+			if (this.deployStatus !== "failed") this.deployStatus = "blocked";
 			return `Orchestrator blocked deployment: ${this.gaps}. Run each required check separately first; replan if blocked.`;
+		}
+		if (this.deployStatus === "blocked") this.deployStatus = undefined;
+	}
+
+	private change(files: string[] | undefined, hint: string, sourceEdit: boolean) {
+		this.revision++;
+		this.reviewed = false;
+		if (sourceEdit && this.deployStatus === "passed") this.deployStatus = "missing";
+		// Keep unknown write scope visible in the audit even for a known editor.
+		const reason = files ? "edit" : "unknown";
+		for (const file of files ?? []) this.changed.add(file);
+		if ((files ?? [hint]).some(path => /home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(path))) this.extensionCheck = true;
+		invalidate(this.extension, reason);
+		for (const check of this.checks) {
+			// Only a file read has a closed dependency set. Builds, tests and
+			// external probes may depend on any file, even with path-like argv.
+			if (check.kind === "read" && files && !files.includes(check.target)) continue;
+			check.since = this.revision;
+			check.pages = undefined;
+			invalidate(check, reason);
 		}
 	}
 
 	observe(name: string, args: Record<string, unknown>, ok: boolean, mutating: boolean, review: boolean, output: string,
-		startedAt = this.revision, truncated = false) {
-		const cmd = commandFor(name, args);
-		const path = typeof args.path === "string" ? resolve(this.cwd, args.path) : undefined;
+		startedAt = this.revision, truncated = false, details?: unknown) {
+		const cmd = name === "bash" && typeof args.command === "string" ? args.command : "";
+		const path = typeof args.path === "string" && args.path ? filePath(this.cwd, args.path) : undefined;
+		const { matched, build } = cmd ? this.matchBash(cmd) : { matched: [], build: false };
+		const singleFileEdit = name === "edit" || name === "write";
+		const sourceEdit = singleFileEdit || (mutating && (name === "ast_edit" || name === "lsp"));
+		const deploy = deployment(name, args);
+		const safe = cmd ? safeSegments(cmd, this.cwd, true) : undefined;
+		this.attempted ||= Boolean(deploy || matched.length || build || safe?.some(isValidationSegment));
+		if (deploy) {
+			this.runtimeRequired ||= deploy === "binary";
+			const id = operation(name, args);
+			if (!ok) this.failedDeployments.add(id);
+			else if (this.preDeployReady && deployment(name, args, true) === deploy) this.failedDeployments.delete(id);
+			this.deployStatus = this.failedDeployments.size ? "failed" : "passed";
+		}
+		// A failed opaque operation may have made partial changes. A declared
+		// probe or known validator is an observation, not a source mutation.
+		if (singleFileEdit ? ok && !deploy : mutating && !deploy && !safe && !matched.length && !build) {
+			this.change(editedFiles(name, path, details, this.cwd), path ?? cmd, sourceEdit);
+		}
 		const current = startedAt === this.revision;
-		const read = name === "read" && path && args.limit === undefined && args.offset === undefined && !truncated;
-		const effectiveCmd = stripLeadingCd(cmd, this.cwd) ?? cmd;
-		const single = name === "bash" && standalone(effectiveCmd);
-		const bashTargets = this.checks
-			.filter(c => c.kind === "bash" && standalone(c.target))
-			.map(c => argv(c.target));
-		const chainSegs = name === "bash" ? andChainSegments(cmd, this.cwd, bashTargets) : undefined;
-		const build = name === "bash" && (extensionBuild(effectiveCmd) || Boolean(chainSegs?.some(extensionBuildWords)));
-		const matched = this.checks.filter(c => {
-			if (c.kind === "read") return read && path === c.target;
-			if (c.kind === "runtime") return single && sameCommand(cmd, c.target, this.cwd);
-			if (c.kind === "bash") {
-				if (single && sameCommand(cmd, c.target, this.cwd)) return true;
-				if (chainSegs && standalone(c.target)) {
-					const expected = argv(c.target);
-					return chainSegs.some(seg => sameCommandWords(seg, expected, this.cwd));
+		if (this.extensionCheck && build && current) record(this.extension, ok ? "passed" : "failed", startedAt);
+		if (name === "read" && path) {
+			const read = this.checks.find(c => c.kind === "read" && c.target === path);
+			if (read && read.since <= startedAt && startedAt <= this.revision) {
+				if (!ok || (read.pages ??= new ReadCoverage()).add(args, output, truncated, details)) {
+					read.pages = undefined;
+					matched.push(read);
 				}
 			}
-			return false;
-		});
-		const sourceEdit = ["edit", "write", "ast_edit"].includes(name) || (name === "lsp" && mutating);
-		const deploy = deployment(name, args);
-		const privilegedRecovery = !deploy && name === "elevate" && this.deployStatus === "failed" && ok && this.preDeployReady;
-		if (deploy) this.deployStatus = ok ? "passed" : "failed";
-		else if (privilegedRecovery) this.deployStatus = "passed";
-		const validation = name === "bash" && nonInvalidatingBash(effectiveCmd, this.cwd);
-		// Unknown mutators may have changed the tree even on partial failure. A bound
-		// test command or extension type-check is a check, not an edit; don't clear its sibling checks.
-		if (mutating && !deploy && !privilegedRecovery && !validation && !matched.length && !build && (!sourceEdit || ok)) {
-			this.revision++;
-			this.reviewed = false;
-			this.extensionStatus = "missing";
-			for (const check of this.checks) {
-				if (check.status === "passed") check.stale = true;
-				check.status = "missing";
-			}
-			if (path) this.changed.add(path);
-			if (/home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(path ?? cmd)) this.extensionCheck = true;
 		}
-		// A test that started before the latest edit cannot certify that edit.
-		if (!current && (matched.length || build || review)) return false;
-		if (build) this.extensionStatus = ok ? "passed" : "failed";
 		for (const check of matched) {
-			const accepted = check.kind !== "runtime" || output.split(/\r?\n/).some(line => line.trim() === check.expected);
-			check.status = ok && accepted ? "passed" : "failed";
-			check.stale = false;
+			if (startedAt < check.since || startedAt > this.revision) continue;
+			const cut = details as { truncation?: unknown; fullOutputPath?: unknown } | undefined;
+			const accepted = check.kind !== "runtime" || (!truncated && !cut?.truncation && !cut?.fullOutputPath &&
+				output.split(/\r?\n/).some(line => line === check.expected));
+			record(check, ok && accepted ? "passed" : "failed", startedAt);
 		}
-		if (review && ok) {
+		if (current && review && ok) {
 			const paths = [...output.matchAll(/^(?:--- a|\+\+\+ b)\/(.+)$/gm)].map(m => m[1]!);
 			const relevant = !this.changed.size || paths.some(file => [...this.changed].some(p => p.endsWith(`/${file}`)));
-			const patch = name === "bash" && /\bgit\b.*\bdiff\b/.test(cmd) && /^@@ .+ @@/m.test(output) && relevant;
+			const patch = safe?.some(seg => {
+				const [bin, ...args] = stripPiRs(seg);
+				return basename(bin ?? "") === "git" && resolveGitSub(args).sub === "diff";
+			}) && /^@@ .+ @@/m.test(output) && relevant;
 			const inspected = name === "read" && path && this.changed.has(path) && !truncated && output.trim().length > 0;
 			// Brief validation already limits matched commands to test/acceptance probes.
 			const independent = matched.some(c => c.status === "passed" && (c.kind !== "read" || !this.changed.size));
 			if (patch || inspected || independent || build) this.reviewed = true;
 		}
-		return sourceEdit && mutating && ok;
+		return sourceEdit && ok;
 	}
 
 	blocked(name: string, args: Record<string, unknown>) {
-		const command = commandFor(name, args);
-		if (deployment(name, args)) this.deployStatus = "blocked";
-		const bashTargets = this.checks
-			.filter(c => c.kind === "bash" && standalone(c.target))
-			.map(c => argv(c.target));
-		const chainSegs = name === "bash" ? andChainSegments(command, this.cwd, bashTargets) : undefined;
-		if (extensionBuild(command) || chainSegs?.some(extensionBuildWords)) this.extensionStatus = "blocked";
-		for (const check of this.checks) {
-			if (name === "read" && check.kind === "read" && check.target === resolve(this.cwd, String(args.path))) {
-				check.status = "blocked";
-				check.stale = false;
-			} else if (name === "bash" && check.kind !== "read") {
-				const singleMatch = sameCommand(command, check.target, this.cwd);
-				const chainMatch =
-					check.kind === "bash" &&
-					chainSegs !== undefined &&
-					standalone(check.target) &&
-					chainSegs.some(seg => sameCommandWords(seg, argv(check.target), this.cwd));
-				if (singleMatch || chainMatch) {
-					check.status = "blocked";
-					check.stale = false;
-				}
+		const deploy = deployment(name, args);
+		if (deploy) {
+			this.attempted = true;
+			this.runtimeRequired ||= deploy === "binary";
+			if (this.deployStatus !== "failed") this.deployStatus = "blocked";
+		}
+		if (name === "read" && typeof args.path === "string") {
+			const path = filePath(this.cwd, args.path);
+			const read = this.checks.find(c => c.kind === "read" && c.target === path);
+			if (read) {
+				read.pages = undefined;
+				record(read, "blocked", this.revision);
 			}
 		}
+		if (name !== "bash" || typeof args.command !== "string") return;
+		const { matched, build } = this.matchBash(args.command);
+		this.attempted ||= Boolean(matched.length || build || safeSegments(args.command, this.cwd)?.some(isValidationSegment));
+		if (this.extensionCheck && build) record(this.extension, "blocked", this.revision);
+		for (const check of matched) record(check, "blocked", this.revision);
 	}
 }
 

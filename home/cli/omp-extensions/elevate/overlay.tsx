@@ -32,12 +32,22 @@ export interface ElevationDetails {
 	fullOutputPath?: string;
 }
 
+export interface InputEditEvent {
+	from: number;
+	to: number;
+	text: string;
+	len?: number;
+}
+
 export interface ElevateInputState {
 	readonly chars: string[];
 	charCount: () => number;
 	errorMsg: () => string | undefined;
 	handleKey: (key: KeyEvent) => boolean;
 	handlePaste: (paste: PasteEvent) => boolean;
+	handleEdit: (ev: InputEditEvent) => void;
+	submit: () => boolean;
+	cancel: () => void;
 	clearSecret: () => void;
 }
 
@@ -131,12 +141,75 @@ export function createElevateInputController(
 		return true;
 	};
 
+	const handleEdit = (ev: InputEditEvent): void => {
+		if (settled) return;
+		const count = chars.length;
+		if (ev.text === "" && ev.from === ev.to) return;
+		if (ev.from === 0 && ev.to >= count && ev.text === "") {
+			clearSecret();
+			errorMsg.set(undefined);
+			return;
+		}
+		if (ev.from < ev.to && ev.text === "") {
+			const delCount = ev.to - ev.from;
+			if (ev.from >= 0 && ev.to <= count) {
+				for (let i = ev.from; i < ev.to; i++) chars[i] = "";
+				chars.splice(ev.from, delCount);
+			} else {
+				const start = Math.max(0, count - delCount);
+				for (let i = start; i < count; i++) chars[i] = "";
+				chars.splice(start, count - start);
+			}
+			charCount.set(chars.length);
+			errorMsg.set(undefined);
+			return;
+		}
+		if (ev.text.length > 0) {
+			const cleaned = ev.text.replace(/[\r\n\x00]/g, "");
+			if (!cleaned) return;
+			const filtered: string[] = [];
+			for (const ch of cleaned) {
+				const cp = ch.codePointAt(0) ?? 0;
+				if (cp < 0x20 || cp === 0x7f) continue;
+				filtered.push(ch);
+			}
+			if (ev.from < ev.to && ev.from >= 0 && ev.to <= count) {
+				for (let i = ev.from; i < ev.to; i++) chars[i] = "";
+				chars.splice(ev.from, ev.to - ev.from, ...filtered.slice(0, Math.max(0, 4096 - (count - (ev.to - ev.from)))));
+			} else {
+				for (const ch of filtered) {
+					if (chars.length < 4096) chars.push(ch);
+				}
+			}
+			charCount.set(chars.length);
+			errorMsg.set(undefined);
+		}
+	};
+
+	const submit = (): boolean => {
+		if (settled) return true;
+		if (chars.length === 0) {
+			errorMsg.set("Enter your password to approve, or press Esc to deny.");
+			return false;
+		}
+		const buf = Buffer.from(chars.join(""), "utf8");
+		finish(buf);
+		return true;
+	};
+
+	const cancel = (): void => {
+		finish(null);
+	};
+
 	return {
 		chars,
 		charCount,
 		errorMsg,
 		handleKey,
 		handlePaste,
+		handleEdit,
+		submit,
+		cancel,
 		clearSecret,
 	};
 }
@@ -160,27 +233,32 @@ export function createElevateOverlayView(
 				]}
 			>
 				<col>
-					<text spans={[{ t: "Reason    ", s: "muted" }, { t: spec.reason, s: "text" }]} />
-					<text spans={[{ t: "Directory ", s: "muted" }, { t: spec.cwd, s: "muted" }]} />
-					<text spans={[{ t: "Command   ", s: "muted" }, { t: formatShellArgv(spec.argv), s: "accent" }]} />
+					<kv
+						items={[
+							{ k: "Reason", v: spec.reason },
+							{ k: "Directory", v: spec.cwd },
+							{ k: "Command", v: formatShellArgv(spec.argv) },
+						]}
+					/>
 					<spacer size="xs" />
 					<rule />
 					<spacer size="xs" />
-					<text
-						spans={() => {
+					<input
+						key="password"
+						variant="field"
+						icon="lock"
+						clear={true}
+						placeholder="type password to approve"
+						text={() => {
 							const count = ctrl.charCount();
-							const maxDots = Math.max(8, Math.min(48, ui.size().columns - 20));
-							const shownDots =
-								count <= maxDots ? "•".repeat(count) : `…${"•".repeat(Math.max(1, maxDots - 1))}`;
-							const spans: Array<{ t: string; s?: string }> = [{ t: "Password  ", s: "muted" }];
-							if (count > 0) {
-								spans.push({ t: shownDots, s: "text" });
-								spans.push({ t: "▌", s: "accent" });
-							} else {
-								spans.push({ t: "▌", s: "accent" });
-								spans.push({ t: "type password to approve", s: "dim" });
-							}
-							return spans;
+							return "•".repeat(count);
+						}}
+						cursor={() => ctrl.charCount()}
+						onKey={ctrl.handleKey}
+						onPaste={ctrl.handlePaste}
+						onEdit={ctrl.handleEdit}
+						onAction={(act: string) => {
+							if (act === "clear") ctrl.clearSecret();
 						}}
 					/>
 					{() => {
@@ -193,7 +271,240 @@ export function createElevateOverlayView(
 						) : null;
 					}}
 					<spacer size="xs" />
-					<text spans={[{ t: "Enter approve & run · Ctrl+U clear · Esc deny", s: "dim" }]} />
+					<row justify="end" gap="sm">
+						<button
+							text="Deny"
+							variant="quiet"
+							size="sm"
+							keys={["esc"]}
+							actions={{ click: "cancel" }}
+							onAction={() => ctrl.cancel()}
+						/>
+						<button
+							text="Approve & run"
+							variant="primary"
+							size="sm"
+							keys={["enter"]}
+							actions={{ click: "submit" }}
+							onAction={() => ctrl.submit()}
+						/>
+					</row>
+				</col>
+			</card>
+		</col>
+	);
+}
+
+export interface ElevateVaultApprovalOption {
+	value: string;
+	label: string;
+	detail?: string;
+}
+
+export function createElevateVaultApprovalView(
+	spec: {
+		argv: readonly string[];
+		cwd: string;
+		reason: string;
+		options: ElevateVaultApprovalOption[];
+	},
+	done: (choice: string | null) => void,
+) {
+	const selected = signal(0);
+	let settled = false;
+	const finish = (choice: string | null) => {
+		if (settled) return;
+		settled = true;
+		done(choice);
+	};
+
+	const handleKey = (key: KeyEvent): boolean => {
+		if (settled || key.kind === "release") return true;
+		if (key.id === "escape" || key.id === "ctrl+c") {
+			finish(null);
+			return true;
+		}
+		if (key.id === "up" || key.id === "k") {
+			if (spec.options.length > 0) {
+				selected.set((selected() - 1 + spec.options.length) % spec.options.length);
+			}
+			return true;
+		}
+		if (key.id === "down" || key.id === "j") {
+			if (spec.options.length > 0) {
+				selected.set((selected() + 1) % spec.options.length);
+			}
+			return true;
+		}
+		if (key.id === "enter" || key.id === "return") {
+			finish(spec.options[selected()]?.value ?? null);
+			return true;
+		}
+		return true;
+	};
+
+	return (
+		<col onKey={handleKey}>
+			<card
+				tone="warning"
+				head={[
+					{ t: "TYLER VAULT SUDO", s: "warning strong" },
+					{ t: " · approval required", s: "dim" },
+				]}
+			>
+				<col>
+					<kv
+						items={[
+							{ k: "Reason", v: spec.reason },
+							{ k: "Directory", v: spec.cwd },
+							{ k: "Command", v: formatShellArgv(spec.argv) },
+						]}
+					/>
+					<spacer size="xs" />
+					<rule />
+					<spacer size="xs" />
+					<list
+						selected={() => spec.options[selected()]?.value}
+						onSelect={(item: string) => {
+							const idx = spec.options.findIndex((o) => o.value === item);
+							if (idx >= 0) selected.set(idx);
+						}}
+						onActivate={(item: string) => {
+							const idx = spec.options.findIndex((o) => o.value === item);
+							finish(idx >= 0 ? spec.options[idx].value : (spec.options[selected()]?.value ?? null));
+						}}
+					>
+						{spec.options.map((opt, i) => (
+							<item
+								key={opt.value}
+								label={opt.label}
+								detail={opt.detail}
+								actions={{ click: opt.value }}
+								onAction={() => {
+									selected.set(i);
+									finish(opt.value);
+								}}
+							/>
+						))}
+					</list>
+					<spacer size="xs" />
+					<row justify="end" gap="sm">
+						<button
+							text="Deny"
+							variant="quiet"
+							size="sm"
+							keys={["esc"]}
+							actions={{ click: "deny" }}
+							onAction={() => finish("deny")}
+						/>
+						<button
+							text="Approve"
+							variant="primary"
+							size="sm"
+							keys={["enter"]}
+							actions={{ click: "approve" }}
+							onAction={() => finish(spec.options[selected()]?.value ?? null)}
+						/>
+					</row>
+				</col>
+			</card>
+		</col>
+	);
+}
+
+export type ElevateVaultUnlockResult =
+	| { action: "unlock"; password: Buffer }
+	| { action: "fallback" }
+	| { action: "cancel" };
+
+export function createElevateVaultUnlockView(
+	spec: {
+		argv: readonly string[];
+		cwd: string;
+		reason: string;
+		errorMessage?: string;
+	},
+	done: (result: ElevateVaultUnlockResult) => void,
+) {
+	const ctrl = createElevateInputController(spec.errorMessage, (pw) => {
+		if (pw) done({ action: "unlock", password: pw });
+		else done({ action: "cancel" });
+	});
+	onCleanup(() => ctrl.clearSecret());
+
+	return (
+		<col onKey={ctrl.handleKey} onPaste={ctrl.handlePaste}>
+			<card
+				tone="accent"
+				head={[
+					{ t: "TYLER VAULT LOCKED", s: "accent strong" },
+					{ t: " · unlock to use sudo lease", s: "dim" },
+				]}
+			>
+				<col>
+					<kv
+						items={[
+							{ k: "Reason", v: spec.reason },
+							{ k: "Directory", v: spec.cwd },
+							{ k: "Command", v: formatShellArgv(spec.argv) },
+						]}
+					/>
+					<spacer size="xs" />
+					<rule />
+					<spacer size="xs" />
+					<input
+						key="vault-password"
+						variant="field"
+						icon="lock"
+						clear={true}
+						placeholder="enter Tyler Vault master password"
+						text={() => "•".repeat(ctrl.charCount())}
+						cursor={() => ctrl.charCount()}
+						onKey={ctrl.handleKey}
+						onPaste={ctrl.handlePaste}
+						onEdit={ctrl.handleEdit}
+						onAction={(act: string) => {
+							if (act === "clear") ctrl.clearSecret();
+						}}
+					/>
+					{() => {
+						const msg = ctrl.errorMsg();
+						return msg ? (
+							<col>
+								<spacer size="xs" />
+								<text spans={[{ t: msg, s: "error" }]} />
+							</col>
+						) : null;
+					}}
+					<spacer size="xs" />
+					<row justify="end" gap="sm">
+						<button
+							text="Use local PAM instead"
+							variant="quiet"
+							size="sm"
+							actions={{ click: "fallback" }}
+							onAction={() => {
+								ctrl.clearSecret();
+								done({ action: "fallback" });
+							}}
+						/>
+						<button
+							text="Cancel"
+							variant="quiet"
+							size="sm"
+							keys={["esc"]}
+							actions={{ click: "cancel" }}
+							onAction={() => ctrl.cancel()}
+						/>
+						<button
+							text="Unlock"
+							variant="primary"
+							size="sm"
+							keys={["enter"]}
+							actions={{ click: "submit" }}
+							onAction={() => ctrl.submit()}
+						/>
+					</row>
 				</col>
 			</card>
 		</col>
@@ -205,7 +516,10 @@ export function renderElevateCall(args: Record<string, unknown>) {
 	const reason = typeof args.reason === "string" ? args.reason : "";
 	return (
 		<col>
-			<text spans={[{ t: "elevate ", s: "warning strong" }, { t: cmd, s: "text" }]} />
+			<row gap="xs">
+				<badge text="root" tone="warning" />
+				<text spans={[{ t: "elevate ", s: "warning strong" }, { t: cmd, s: "text" }]} />
+			</row>
 			{reason ? <text spans={[{ t: `  ${reason}`, s: "dim" }]} /> : null}
 		</col>
 	);
@@ -240,16 +554,22 @@ export function renderElevateResult(
 	}
 
 	const ok = details?.status === "ok";
-	const badge = ok
-		? { t: `✓ root exit 0 (${(details?.wallTimeSec ?? 0).toFixed(2)}s)`, s: "success" }
-		: { t: `✗ root exit ${details?.exitCode ?? "?"} (${(details?.wallTimeSec ?? 0).toFixed(2)}s)`, s: "error" };
+	const exitLabel = ok
+		? `exit 0 (${(details?.wallTimeSec ?? 0).toFixed(2)}s)`
+		: `exit ${details?.exitCode ?? "?"} (${(details?.wallTimeSec ?? 0).toFixed(2)}s)`;
+	const header = (
+		<row gap="xs">
+			<badge text={ok ? "root ok" : "root fail"} tone={ok ? "success" : "error"} />
+			<text spans={[{ t: exitLabel, s: ok ? "success" : "error" }]} />
+		</row>
+	);
 
 	if (!options.expanded) {
 		const lines = body.split("\n").filter(Boolean);
 		const summary = lines.length > 1 ? lines.slice(1, 5).join("\n") : "";
 		return (
 			<col>
-				<text spans={[badge]} />
+				{header}
 				{summary ? <text spans={[{ t: summary, s: "dim" }]} /> : null}
 			</col>
 		);
@@ -257,7 +577,7 @@ export function renderElevateResult(
 
 	return (
 		<col>
-			<text spans={[badge]} />
+			{header}
 			{body ? <text spans={[{ t: body, s: "toolOutput" }]} /> : null}
 		</col>
 	);

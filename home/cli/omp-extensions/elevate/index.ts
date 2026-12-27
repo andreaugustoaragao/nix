@@ -15,15 +15,17 @@ import { resolve } from "node:path";
 import { buildHostClosure, verifyActivatedSystem } from "./nix-apply.ts";
 import {
 	createElevateOverlayView,
+	createElevateVaultApprovalView,
+	createElevateVaultUnlockView,
 	renderElevateCall,
 	renderElevateResult,
+	type ElevateVaultUnlockResult,
 	type ElevationDetails,
 } from "./overlay.tsx";
 import {
 	authorizeVaultSudo,
 	canUseSystemdUserRun,
 	decideVaultSudo,
-	formatShellArgv,
 	hasNoNewPrivs,
 	parseCommandLine,
 	readSecretPasswordFile,
@@ -31,8 +33,36 @@ import {
 	resolveVaultAdminSocketPaths,
 	runElevated,
 	runElevatedWithVault,
+	unlockVaultAdminSocket,
 	type ElevatedRunResult,
 } from "./runner.ts";
+
+let nextBlockedSeq = 0;
+
+export async function withTernBlockedStatus<T>(
+	spec: { kind: "auth" | "permission"; title: string; msg: string },
+	fn: () => Promise<T>,
+	deps?: {
+		env?: NodeJS.ProcessEnv;
+		write?: (chunk: string) => unknown;
+		isTTY?: boolean;
+	},
+): Promise<T> {
+	const env = deps?.env ?? process.env;
+	const isTTY = deps?.isTTY ?? Boolean(process.stdout.isTTY);
+	const write = deps?.write ?? ((chunk: string) => process.stdout.write(chunk));
+	const enabled = Boolean(env.TERN_PANE?.trim()) && isTTY;
+	if (!enabled) return fn();
+	const id = `omp-elevate-${++nextBlockedSeq}`;
+	const titleB64 = Buffer.from(spec.title, "utf8").toString("base64");
+	const msgB64 = Buffer.from(spec.msg, "utf8").toString("base64");
+	write(`\x1b]7501;state=blocked:id=${id}:kind=${spec.kind}:title=${titleB64}:msg=${msgB64}\x1b\\`);
+	try {
+		return await fn();
+	} finally {
+		write(`\x1b]7501;state=clear:id=${id}\x1b\\`);
+	}
+}
 
 let activeVaultSudoTask: string | undefined;
 
@@ -208,7 +238,7 @@ export async function runInteractiveElevation(
 	const hostOrigin = `sudo://${osHostname()}`;
 	const vaultSockets = resolveVaultAdminSocketPaths(process.env, params.vaultAdminSockets);
 	for (const socketPath of vaultSockets) {
-		const auth = await authorizeVaultSudo({
+		let auth = await authorizeVaultSudo({
 			socketPath,
 			origin: hostOrigin,
 			cwd,
@@ -217,6 +247,46 @@ export async function runInteractiveElevation(
 			task: activeVaultSudoTask,
 			reason: params.reason.trim(),
 		});
+		if (auth.status === "locked") {
+			let unlockRes: ElevateVaultUnlockResult | null = null;
+			try {
+				unlockRes = await withTernBlockedStatus(
+					{ kind: "auth", title: "Tyler Vault", msg: "Unlock vault" },
+					() =>
+						ctx.ui.custom<ElevateVaultUnlockResult>(
+							(_ui, _theme, _kb, done) =>
+								createElevateVaultUnlockView(
+									{
+										argv,
+										cwd,
+										reason: params.reason.trim(),
+									},
+									done,
+								),
+							{ overlay: true, signal: params.signal },
+						),
+				);
+			} catch {
+				break;
+			}
+			if (!unlockRes || unlockRes.action === "cancel" || unlockRes.action === "fallback") {
+				break;
+			}
+			const unlocked = await unlockVaultAdminSocket(socketPath, unlockRes.password);
+			if (!unlocked.ok) {
+				errorMessage = "Tyler Vault unlock failed — enter local PAM password instead.";
+				break;
+			}
+			auth = await authorizeVaultSudo({
+				socketPath,
+				origin: hostOrigin,
+				cwd,
+				argv,
+				agent: "omp",
+				task: activeVaultSudoTask,
+				reason: params.reason.trim(),
+			});
+		}
 		if (auth.status === "unavailable") continue;
 		if (auth.status === "denied") {
 			return {
@@ -228,34 +298,52 @@ export async function runInteractiveElevation(
 
 		let approved = auth;
 		if (auth.status === "pending" && auth.requestId) {
-			const cmdDisplay = formatShellArgv(argv);
 			const prefixScope = argv[0] && !/[\s\x00-\x1f\x7f]/.test(argv[0]) ? `${argv[0]} *` : undefined;
-			const optOnce = "Allow once (Tyler Vault)";
-			const optPrefix = prefixScope ? `Allow '${prefixScope}' for this task (15m)` : undefined;
-			const optAll = "Allow any root command for this task (15m)";
-			const optDeny = "Deny";
-			const optFallback = "Use local PAM prompt instead";
-			const options = [optOnce, ...(optPrefix ? [optPrefix] : []), optAll, optDeny, optFallback];
-			const choice = await ctx.ui.select(
-				`Tyler Vault sudo: ${cmdDisplay}\ncwd: ${cwd}\nreason: ${params.reason.trim()}`,
-				options,
-			);
-			if (!choice || choice === optDeny) {
-				await decideVaultSudo({ socketPath, id: auth.requestId, decision: choice === optDeny ? "deny" : "cancel" });
+			const options = [
+				{ value: "once", label: "Allow once (Tyler Vault)" },
+				...(prefixScope ? [{ value: "prefix", label: `Allow '${prefixScope}' for this task (15m)` }] : []),
+				{ value: "all", label: "Allow any root command for this task (15m)" },
+				{ value: "deny", label: "Deny" },
+				{ value: "fallback", label: "Use local PAM prompt instead" },
+			];
+			let choice: string | null = null;
+			try {
+				choice = await withTernBlockedStatus(
+					{ kind: "permission", title: "Elevate", msg: "Approve root command" },
+					() =>
+						ctx.ui.custom<string | null>(
+							(_ui, _theme, _kb, done) =>
+								createElevateVaultApprovalView(
+									{
+										argv,
+										cwd,
+										reason: params.reason.trim(),
+										options,
+									},
+									done,
+								),
+							{ overlay: true, signal: params.signal },
+						),
+				);
+			} catch {
+				choice = null;
+			}
+			if (!choice || choice === "deny") {
+				await decideVaultSudo({ socketPath, id: auth.requestId, decision: choice === "deny" ? "deny" : "cancel" });
 				return {
 					ok: false,
 					text: "Privilege elevation denied by user.",
 					details: { status: "denied", argv, cwd },
 				};
 			}
-			if (choice === optFallback) {
+			if (choice === "fallback") {
 				await decideVaultSudo({ socketPath, id: auth.requestId, decision: "cancel" });
 				break;
 			}
 			const decided =
-				choice === optOnce
+				choice === "once"
 					? await decideVaultSudo({ socketPath, id: auth.requestId, decision: "once" })
-					: choice === optPrefix && prefixScope
+					: choice === "prefix" && prefixScope
 						? await decideVaultSudo({
 								socketPath,
 								id: auth.requestId,
@@ -271,7 +359,7 @@ export async function runInteractiveElevation(
 								ttlSecs: 900,
 							});
 			if (!decided.ok) break;
-			if (choice !== optOnce && auth.task) activeVaultSudoTask = auth.task;
+			if (choice !== "once" && auth.task) activeVaultSudoTask = auth.task;
 			approved = await authorizeVaultSudo({
 				socketPath,
 				origin: hostOrigin,
@@ -329,24 +417,28 @@ export async function runInteractiveElevation(
 	for (let attempt = 1; attempt <= MAX_AUTH_ATTEMPTS; attempt++) {
 		let password: Buffer | null = null;
 		try {
-			password = await ctx.ui.custom<Buffer | null>(
-				(ui, _theme, _kb, done) =>
-					createElevateOverlayView(
-						ui,
+			password = await withTernBlockedStatus(
+				{ kind: "auth", title: "Elevate", msg: "Approve root command" },
+				() =>
+					ctx.ui.custom<Buffer | null>(
+						(ui, _theme, _kb, done) =>
+							createElevateOverlayView(
+								ui,
+								{
+									argv,
+									cwd,
+									reason: params.reason.trim(),
+									attempt,
+									maxAttempts: MAX_AUTH_ATTEMPTS,
+									errorMessage,
+								},
+								done,
+							),
 						{
-							argv,
-							cwd,
-							reason: params.reason.trim(),
-							attempt,
-							maxAttempts: MAX_AUTH_ATTEMPTS,
-							errorMessage,
+							overlay: true,
+							signal: params.signal,
 						},
-						done,
 					),
-				{
-					overlay: true,
-					signal: params.signal,
-				},
 			);
 		} catch {
 			return {

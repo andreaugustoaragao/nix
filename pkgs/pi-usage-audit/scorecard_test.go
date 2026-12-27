@@ -38,7 +38,7 @@ func TestScorecardLocalDayPrivacyAndReruns(t *testing.T) {
 	if err := scorecard(&preview, opts, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"2026-03-08 | 2026-03-07", "Recorded total (USD) | 0.70 | 2.00", "0123abcd", "Tool errors | 1/1", "Final checks: blocked:1", "Rejected handoffs: 1/1 (100.0%) (invalid_verification:1).", "insufficient:1", "Shadow disagreements | 1/1", "Next-step: $0.10", "Inspect evidence"} {
+	for _, want := range []string{"2026-03-08 | 2026-03-07", "Recorded total (USD) | 0.70 | 2.00", "0123abcd", "Raw tool errors | 1/1", "Final verdicts: blocked:1", "Rejected handoffs: 1/1 (100.0%) (invalid_verification:1).", "insufficient:1", "Shadow disagreements | 1/1", "Next-step: $0.10", "Inspect evidence"} {
 		if !strings.Contains(preview.String(), want) {
 			t.Fatalf("missing %q in %s", want, preview.String())
 		}
@@ -89,7 +89,7 @@ func TestScorecardPreviewAndArchiveBoundaries(t *testing.T) {
 	if err := scorecard(&out, opts, ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"in progress", "No Orchestrator model calls", "Passing final checks | — | —", "not logged"} {
+	for _, want := range []string{"in progress", "No Orchestrator model calls", "Passing / executed final checks | — | —", "not logged"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("missing %q in %s", want, out.String())
 		}
@@ -127,7 +127,7 @@ func TestGuardBlocksGapBucketsAndScorecardSignals(t *testing.T) {
 		{"bash", "Planner review is read-only (do not retry mutating tools).", "review_readonly"},
 		{"bash", "Blocked raw `sudo` in bash; use the `elevate` tool.", "raw_sudo"},
 		{"bash", "Blocked raw `node --test` without PI_EXTENSION_NODE_MODULES", "raw_node_test"},
-		{"bash", "waiting for another Nix process to finish fetching input", "lock_contention"},
+		{"bash", "waiting for another Nix process to finish fetching input", ""},
 		{"edit", "Could not find edits[0] in foo.ts", "edit_mismatch"},
 		{"bash", "Could not find edits[0] in foo.ts", ""},
 		{"bash", "ordinary test failure", ""},

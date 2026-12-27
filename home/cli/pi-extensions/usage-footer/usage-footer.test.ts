@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,12 @@ import { inflateSync } from "node:zlib";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { HudSnapshot } from "./hud.ts";
+import {
+	buildPiTernHudSnapshot,
+	removePiTernHudSnapshotIfOwned,
+	resolveTernHudPath,
+	writePiTernHudSnapshotAtomic,
+} from "./tern-hud.ts";
 import "../lib/test-setup.ts";
 
 const {
@@ -1314,5 +1321,79 @@ test("session_shutdown and dispose delete the rendered Kitty HUD image", () => {
 		assert.deepEqual(writes, [`\x1b_Ga=d,d=I,i=${id2},q=2\x1b\\`]);
 	} finally {
 		setCapabilityOverrides({});
+	}
+});
+
+test("usage-footer publishes v1 Tern HUD snapshot when TERN_PANE is set and cleans up on shutdown", () => {
+	const stateDir = mkdtempSync(join(tmpdir(), "pi-tern-hud-test-"));
+	try {
+		const path = resolveTernHudPath("64424509450", { XDG_STATE_HOME: stateDir });
+		const snap = buildPiTernHudSnapshot({
+			pid: 7777,
+			paneId: "64424509450",
+			nowMs: 1_700_000_000_000,
+			cwd: "/home/aragao/projects/personal/nix",
+			model: "gemini-4-neon",
+			provider: "litellm",
+			thinkingLevel: "high",
+			sessionName: "pi-session",
+			contextPercent: 41.26,
+			contextTokens: 420_000,
+			contextWindow: 1_048_576,
+			metrics: {
+				input: 120_000,
+				output: 18_000,
+				cacheRead: 1_800_000,
+				cacheWrite: 10_000,
+				cacheMisses: 0,
+				cacheMissTokens: 0,
+				totalTokens: 1_948_000,
+				cost: 1.25,
+				cacheSavingsUsd: 2.4,
+				latestCacheHit: 95.4,
+				overallCacheHit: 93.3,
+				recentCacheHits: [91.2, 95.4],
+				latestPrompt: { cacheRead: 95_000, input: 4_000, cacheWrite: 1_000, output: 1_200 },
+				turns: 6,
+				compactions: 1,
+				toolCalls: 14,
+				toolErrors: 0,
+				recentTools: [],
+				startedAtMs: 1_699_999_000_000,
+			},
+			pendingCostUsd: 0.15,
+			live: {
+				streaming: false,
+				phase: "idle",
+				liveTokPerSec: undefined,
+				lastTokPerSec: 72.34,
+				lastOutputTokens: 1_200,
+				lastTtftMs: 1_850,
+				recentRates: [60.2, 72.34],
+				activeTools: [],
+			},
+			activeMs: 95_000,
+			activeSinceMs: null,
+		});
+
+		assert.equal(snap.v, 1);
+		assert.equal(snap.context.percent, 41.3);
+		assert.equal(snap.session.costUsd, 1.4);
+		assert.equal(snap.session.activeMs, 95_000);
+		assert.equal(snap.throughput.avgTokPerSec, 66.3);
+		assert.equal(snap.throughput.peakTokPerSec, 72.3);
+
+		writePiTernHudSnapshotAtomic(path, snap);
+		assert.equal(existsSync(path), true);
+		const parsed = JSON.parse(readFileSync(path, "utf8"));
+		assert.equal(parsed.pid, 7777);
+		assert.equal(parsed.session.costUsd, 1.4);
+
+		assert.equal(removePiTernHudSnapshotIfOwned(path, 8888), false);
+		assert.equal(existsSync(path), true);
+		assert.equal(removePiTernHudSnapshotIfOwned(path, 7777), true);
+		assert.equal(existsSync(path), false);
+	} finally {
+		rmSync(stateDir, { recursive: true, force: true });
 	}
 });

@@ -56,6 +56,12 @@ import {
 	type LiveStreamState,
 	type SessionMetrics,
 } from "./telemetry.ts";
+import {
+	buildPiTernHudSnapshot,
+	removePiTernHudSnapshotIfOwned,
+	resolveTernHudPath,
+	writePiTernHudSnapshotAtomic,
+} from "./tern-hud.ts";
 
 export type FooterMode = "hud" | "text" | "native";
 
@@ -326,6 +332,11 @@ export default function (pi: ExtensionAPI) {
 	let streamedChars = 0;
 	let lastLiveUpdate = 0;
 	let pendingGatewayCost = 0;
+	let completedActiveMs = 0;
+	let activeSinceMs: number | null = null;
+	let lastTernHudWriteMs = 0;
+	const ternPaneId = process.env.TERN_PANE?.trim() || "";
+	const ternHudPath = ternPaneId ? resolveTernHudPath(ternPaneId) : "";
 	const live: LiveStreamState = {
 		streaming: false,
 		phase: "idle",
@@ -338,10 +349,46 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const manualCompaction = () => pi.getSettings().compaction?.enabled === false;
-	const requestRender = () => activeTui?.requestRender();
+
+	function publishTernHud(ctx: ExtensionContext | undefined, force: boolean): void {
+		if (!ternHudPath || !ctx) return;
+		const nowMs = Date.now();
+		if (!force && nowMs - lastTernHudWriteMs < STREAM_THROTTLE_MS) return;
+		lastTernHudWriteMs = nowMs;
+
+		const metrics = measureSession(ctx.sessionManager, ctx.model, (p, id) => ctx.modelRegistry?.find(p, id)?.cost);
+		const usage = ctx.getContextUsage();
+		const snapshot = buildPiTernHudSnapshot({
+			pid: process.pid,
+			paneId: ternPaneId,
+			nowMs,
+			cwd: ctx.sessionManager.getCwd(),
+			model: ctx.model?.id || ctx.model?.name || "",
+			provider: ctx.model?.provider || "",
+			thinkingLevel: pi.getThinkingLevel() || "",
+			sessionName: ctx.sessionManager.getSessionName()?.trim() || "",
+			contextPercent: usage?.percent ?? null,
+			contextTokens: usage?.tokens ?? null,
+			contextWindow: usage?.contextWindow ?? ctx.model?.contextWindow ?? null,
+			metrics,
+			pendingCostUsd: pendingGatewayCost,
+			live,
+			activeMs: completedActiveMs,
+			activeSinceMs,
+		});
+		try {
+			writePiTernHudSnapshotAtomic(ternHudPath, snapshot);
+		} catch {
+			// Never disrupt Pi rendering if state dir is unavailable.
+		}
+	}
+
+	const requestRender = (forceTernHud = false) => {
+		activeTui?.requestRender();
+		publishTernHud(latestCtx, forceTernHud);
+	};
 
 	const gitProbe = new AsyncGitStatusProbe(() => requestRender());
-
 	function stopToolTimer() {
 		if (toolTimer) {
 			clearInterval(toolTimer);
@@ -761,6 +808,8 @@ export default function (pi: ExtensionAPI) {
 		latestCtx = ctx;
 		resetLiveStream();
 		pendingGatewayCost = 0;
+		completedActiveMs = 0;
+		activeSinceMs = null;
 		live.lastTokPerSec = undefined;
 		live.lastOutputTokens = undefined;
 		live.lastTtftMs = undefined;
@@ -768,11 +817,12 @@ export default function (pi: ExtensionAPI) {
 		live.activeTools = [];
 		install(ctx);
 		gitProbe.trigger(true);
+		publishTernHud(ctx, true);
 	});
 
 	pi.on("session_tree", (_, ctx) => {
 		latestCtx = ctx;
-		requestRender();
+		requestRender(true);
 	});
 
 	pi.on("session_shutdown", () => {
@@ -781,18 +831,20 @@ export default function (pi: ExtensionAPI) {
 		stopToolTimer();
 		gitProbe.dispose();
 		activeTui = undefined;
+		if (ternHudPath) {
+			removePiTernHudSnapshotIfOwned(ternHudPath, process.pid);
+		}
 	});
 
 	pi.on("model_select", (_, ctx) => {
 		latestCtx = ctx;
-		requestRender();
+		requestRender(true);
 	});
 
 	pi.on("thinking_level_select", (_, ctx) => {
 		latestCtx = ctx;
-		requestRender();
+		requestRender(true);
 	});
-
 	pi.on("after_provider_response", (event, ctx) => {
 		latestCtx = ctx;
 		// Fires before message_start: initialize per-request cost cleanly from headers (if present).
@@ -814,12 +866,12 @@ export default function (pi: ExtensionAPI) {
 		if (event.message.role !== "assistant") return;
 		resetLiveStream();
 		streamStart = Date.now();
+		if (activeSinceMs === null) activeSinceMs = streamStart;
 		lastLiveUpdate = streamStart;
 		live.streaming = true;
 		live.phase = "streaming";
-		requestRender();
+		requestRender(true);
 	});
-
 	pi.on("message_update", (event, ctx) => {
 		latestCtx = ctx;
 		if (!streamStart) return;
@@ -870,15 +922,17 @@ export default function (pi: ExtensionAPI) {
 				if (live.recentRates.length > MAX_RATE_SAMPLES) live.recentRates.shift();
 			}
 		}
-		requestRender();
+		requestRender(true);
 	});
 
 	pi.on("tool_execution_start", (event, ctx) => {
 		latestCtx = ctx;
-		live.activeTools.push({ id: event.toolCallId, name: event.toolName, startedAt: Date.now() });
+		const now = Date.now();
+		if (activeSinceMs === null) activeSinceMs = now;
+		live.activeTools.push({ id: event.toolCallId, name: event.toolName, startedAt: now });
 		live.phase = "tool";
 		syncToolTimer();
-		requestRender();
+		requestRender(true);
 	});
 
 	pi.on("tool_execution_end", (event, ctx) => {
@@ -888,15 +942,18 @@ export default function (pi: ExtensionAPI) {
 		if (live.activeTools.length === 0) live.phase = live.streaming ? "streaming" : "idle";
 		syncToolTimer();
 		gitProbe.trigger(false);
-		requestRender();
+		requestRender(true);
 	});
 
 	pi.on("turn_end", (_, ctx) => {
 		latestCtx = ctx;
+		if (activeSinceMs !== null) {
+			completedActiveMs += Math.max(0, Date.now() - activeSinceMs);
+			activeSinceMs = null;
+		}
 		gitProbe.trigger(false);
-		requestRender();
+		requestRender(true);
 	});
-
 	const handleCommand = async (args: string, ctx: ExtensionContext) => {
 		latestCtx = ctx;
 		const next = args.trim().toLowerCase();

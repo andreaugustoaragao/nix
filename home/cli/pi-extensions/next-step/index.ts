@@ -7,6 +7,13 @@
  * context (same system prompt, active tools, and compaction-aware transcript)
  * asking for up to 4 distinct next messages in the user's voice.
  *
+ * PI_NEXT_STEP_MODE: auto (default), manual (/suggest refresh), or off.
+ * PI_NEXT_STEP_MAX_CALLS and PI_NEXT_STEP_MAX_COST_USD stop further requests
+ * after the session reaches the limit. Spend is reported, not predicted.
+ * PI_NEXT_STEP_MIN_CACHE_HIT_PCT gates auto on the last prediction for that
+ * model; /suggest refresh can re-probe a cold cache. All three default to 0
+ * (unlimited). The existing context cap also applies only to auto.
+ *
  * UX (matching OMP's composer predictions):
  * - Shows the first prediction matching the current single-line draft prefix
  *   as dimmed ghost text after the cursor.
@@ -18,7 +25,8 @@
  *   them again until the next turn starts.
  */
 
-import type { Api, AssistantMessage, Context, Message, Model, ThinkingLevel, Tool } from "@earendil-works/pi-ai";
+import { randomUUID } from "node:crypto";
+import type { Api, AssistantMessage, Context, Message, Model, ThinkingLevel, Tool, Usage } from "@earendil-works/pi-ai";
 import {
 	CustomEditor,
 	buildSessionContext,
@@ -37,6 +45,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 const PREDICTION_ENTRY_KEY = "next-step:v1";
+const AUDIT_ENTRY_KEY = "next-step.audit.v1";
 const WRAPPED_FACTORY = Symbol("next-step:wrapped-editor-factory");
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
@@ -69,6 +78,49 @@ export function latestContextTokens(branch: readonly { type: string; message?: {
 		if (total > 0) return total;
 	}
 	return 0;
+}
+
+type PredictionMode = "auto" | "manual" | "off";
+
+function parseMode(raw?: string): PredictionMode | undefined {
+	const mode = raw?.trim().toLowerCase();
+	if (mode === "on-demand") return "manual";
+	if (mode === "auto" || mode === "manual" || mode === "off") return mode;
+	return undefined;
+}
+
+function positiveNumber(raw?: string): number {
+	const n = Number(raw);
+	return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// Reuse actual next-step usage across /reload and /resume. Budgets span the
+// whole session, not just the current branch; don't charge other side turns.
+function predictionBudget(ctx: ExtensionContext) {
+	let calls = 0;
+	let spent = 0;
+	const cache = new Map<string, number>();
+	const observe = (provider: string, model: string, usage: Usage) => {
+		const cost = usage.cost?.total;
+		if (Number.isFinite(cost) && cost > 0) spent += cost;
+		const read = usage.cacheRead;
+		const prompt = read + (usage.input ?? 0) + (usage.cacheWrite ?? 0);
+		if (Number.isFinite(prompt) && prompt > 0 && read >= 0 && read <= prompt) {
+			cache.set(`${provider}/${model}`, 100 * read / prompt);
+		}
+	};
+	for (const entry of ctx.sessionManager.getEntries()) {
+		if (entry.type !== "usage" || entry.kind !== "next-step" || !entry.usage) continue;
+		calls++;
+		observe(entry.provider, entry.model, entry.usage);
+	}
+	return {
+		get calls() { return calls; },
+		get spent() { return spent; },
+		start() { calls++; },
+		observe,
+		cache,
+	};
 }
 
 /** One pair of double quotes or backticks around a whole reply line. */
@@ -441,13 +493,29 @@ export function wrapEditorWithGhostText(
 	tui: TUI,
 	getSuggestion: () => string | readonly string[] | undefined,
 	clearSuggestion?: () => void,
+	audit?: { shown(): void; inserted(choice: string): void },
 ): EditorComponent {
 	let insertedIndex: number | undefined;
+	let previous: ReturnType<typeof getSuggestion>;
+	const currentChoices = () => {
+		const raw = getSuggestion();
+		if (raw !== previous) insertedIndex = undefined;
+		previous = raw;
+		return normalizeChoices(raw);
+	};
+	const insert = (choice: string, index: number, total: number) => {
+		inner.setText(choice);
+		if (inner.getText() !== choice) return;
+		audit?.inserted(choice);
+		insertedIndex = total > 1 ? index : undefined;
+		if (total === 1) clearSuggestion?.();
+		tui.requestRender();
+	};
 
 	const findShown = (
 		target: EditorComponent,
 	): { index: number; choice: string; suffix: string; total: number } | undefined => {
-		const choices = normalizeChoices(getSuggestion());
+		const choices = currentChoices();
 		if (choices.length === 0) return undefined;
 		const typed = target.getText();
 		if (!isCursorAtEnd(target, typed)) return undefined;
@@ -460,13 +528,12 @@ export function wrapEditorWithGhostText(
 	};
 
 	const findCycleIndex = (target: EditorComponent): { index: number; total: number; choices: readonly string[] } | undefined => {
-		const choices = normalizeChoices(getSuggestion());
+		const choices = currentChoices();
 		if (choices.length < 2) return undefined;
 		const typed = target.getText();
 		if (!isCursorAtEnd(target, typed)) return undefined;
-		const index = choices.indexOf(typed);
-		if (index < 0) return undefined;
-		return { index, total: choices.length, choices };
+		if (insertedIndex === undefined || choices[insertedIndex] !== typed) return undefined;
+		return { index: insertedIndex, total: choices.length, choices };
 	};
 
 	return new Proxy(inner, {
@@ -479,14 +546,7 @@ export function wrapEditorWithGhostText(
 					if (isTab || isRight) {
 						const shown = findShown(target);
 						if (shown) {
-							target.setText(shown.choice);
-							if (shown.total <= 1) {
-								insertedIndex = undefined;
-								clearSuggestion?.();
-							} else {
-								insertedIndex = shown.index;
-							}
-							tui.requestRender();
+							insert(shown.choice, shown.index, shown.total);
 							return;
 						}
 						// Tab again over an inserted alternative cycles through all choices.
@@ -494,9 +554,7 @@ export function wrapEditorWithGhostText(
 							const cycle = findCycleIndex(target);
 							if (cycle) {
 								const nextIdx = (cycle.index + 1) % cycle.total;
-								insertedIndex = nextIdx;
-								target.setText(cycle.choices[nextIdx]!);
-								tui.requestRender();
+								insert(cycle.choices[nextIdx]!, nextIdx, cycle.total);
 								return;
 							}
 						}
@@ -504,7 +562,7 @@ export function wrapEditorWithGhostText(
 
 					target.handleInput(data);
 					const afterText = target.getText();
-					const choices = normalizeChoices(getSuggestion());
+					const choices = currentChoices();
 					if (insertedIndex !== undefined && afterText !== choices[insertedIndex]) {
 						insertedIndex = undefined;
 					}
@@ -526,11 +584,12 @@ export function wrapEditorWithGhostText(
 								: undefined;
 						const next = lines.slice();
 						next[1] = injectGhostSuffix(lines[1]!, width, shown.suffix, typed.length, hint);
+						if (next[1] !== lines[1]) audit?.shown();
 						return next;
 					}
 
 					const cycle = findCycleIndex(target);
-					if (cycle && insertedIndex !== undefined) {
+					if (cycle) {
 						const next = lines.slice();
 						next[1] = injectGhostSuffix(
 							lines[1]!,
@@ -599,20 +658,77 @@ function extractSavedPrediction(ctx: ExtensionContext): readonly string[] | unde
 	return undefined;
 }
 
-export default function (pi: ExtensionAPI) {
+function containsCompletion(input: string, choice: string): boolean {
+	const word = /[\p{L}\p{N}]/u;
+	for (let i = input.indexOf(choice); i !== -1; i = input.indexOf(choice, i + 1)) {
+		const end = i + choice.length;
+		if (i > 0 && word.test(choice[0]!) && word.test(input[i - 1]!)) continue;
+		if (end < input.length && word.test(choice.at(-1)!) && word.test(input[end]!)) continue;
+		return true;
+	}
+	return false;
+}
+
+// One lifecycle per generated set, not per alternative, render or keystroke.
+// Keep the final inserted choice in memory only. Local overrides and restored
+// choices aren't new predictions and must not inflate the efficiency funnel.
+function predictionAudit(pi: ExtensionAPI) {
+	let predictionId: string | undefined;
+	let accepted: string | undefined;
+	const emit = (status: "shown" | "accepted" | "retained" | "discarded") => {
+		try {
+			pi.appendEntry(AUDIT_ENTRY_KEY, { predictionId, status });
+		} catch {
+			// A read-only session must not break rendering or insertion.
+		}
+	};
+	const shown = () => {
+		if (predictionId) return;
+		predictionId = randomUUID();
+		emit("shown");
+	};
+	return {
+		shown,
+		inserted(choice: string) {
+			shown(); // Input can beat the first scheduled render.
+			if (!accepted) emit("accepted");
+			accepted = choice;
+		},
+		finish(input?: string) {
+			if (!predictionId) return;
+			// Match the whole completion, never just the user's typed prefix
+			// or a potentially one-character inserted suffix. Don't credit
+			// short choices embedded in other words (e.g. "no" in "another").
+			const retained = accepted && input && containsCompletion(input, accepted);
+			emit(retained ? "retained" : "discarded");
+		},
+	};
+}
+
+export default function (pi: ExtensionAPI, env: Record<string, string | undefined> = process.env) {
 	let choices: string[] = [];
+	let audit: ReturnType<typeof predictionAudit> | undefined;
+	let budget: ReturnType<typeof predictionBudget> | undefined;
 	let activeTui: TUI | undefined;
 	let activeEditor: EditorComponent | undefined;
 	let inFlight: AbortController | undefined;
 	let wrapTimer: ReturnType<typeof setTimeout> | undefined;
-	let modelOverride: string | undefined = process.env.PI_NEXT_STEP_MODEL;
-	const timeoutMs = parseTimeoutMs(process.env.PI_NEXT_STEP_TIMEOUT_MS);
+	let mode = parseMode(env.PI_NEXT_STEP_MODE) ?? "auto";
+	let modelOverride = env.PI_NEXT_STEP_MODEL;
+	const disabled = () => mode === "off" || /^(off|none)$/i.test(modelOverride?.trim() ?? "");
+	const timeoutMs = parseTimeoutMs(env.PI_NEXT_STEP_TIMEOUT_MS);
+	const maxContextTokens = resolveMaxContextTokens(env.PI_NEXT_STEP_MAX_CONTEXT_TOKENS);
+	const maxCalls = Math.floor(positiveNumber(env.PI_NEXT_STEP_MAX_CALLS));
+	const maxCost = positiveNumber(env.PI_NEXT_STEP_MAX_COST_USD);
+	const minCache = Math.min(100, positiveNumber(env.PI_NEXT_STEP_MIN_CACHE_HIT_PCT));
 	let lastStatus = "idle";
 	let lastRunSystemPrompt: string | undefined;
 
 	const cancelInFlight = () => {
-		inFlight?.abort();
+		if (!inFlight) return;
+		inFlight.abort();
 		inFlight = undefined;
+		lastStatus = "cancelled";
 	};
 
 	const clearWrapTimer = () => {
@@ -627,21 +743,19 @@ export default function (pi: ExtensionAPI) {
 			.map((s) => parseComposerPrediction(s))
 			.filter((s): s is string => Boolean(s))
 			.slice(0, MAX_PREDICTION_CHOICES);
+		audit?.finish();
+		audit = undefined;
 		if (persist && normalized.length > 0) {
+			audit = predictionAudit(pi);
 			try {
 				pi.appendEntry(PREDICTION_ENTRY_KEY, { choices: normalized });
 			} catch {
 				// Ignore persistence errors on read-only / ephemeral sessions.
 			}
 		}
-		if (
-			normalized.length === choices.length &&
-			normalized.every((val, i) => val === choices[i])
-		) {
-			return;
-		}
+		const redraw = normalized.length > 0 || choices.length > 0;
 		choices = normalized;
-		activeTui?.requestRender();
+		if (redraw) activeTui?.requestRender();
 	};
 
 	const clearAll = () => {
@@ -658,7 +772,20 @@ export default function (pi: ExtensionAPI) {
 		const wrapped: EditorFactory = (tui, theme, keybindings) => {
 			activeTui = tui;
 			const inner = baseFactory(tui, theme, keybindings);
-			const editor = wrapEditorWithGhostText(inner, tui, () => choices);
+			const editor: EditorComponent = wrapEditorWithGhostText(
+				inner,
+				tui,
+				() => activeEditor === editor ? choices : undefined,
+				undefined,
+				{
+					shown: () => audit?.shown(),
+					inserted: (choice) => {
+						// An in-flight refresh must not replace an accepted draft.
+						cancelInFlight();
+						audit?.inserted(choice);
+					},
+				},
+			);
 			activeEditor = editor;
 			return editor;
 		};
@@ -666,13 +793,14 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setEditorComponent(wrapped);
 	};
 
-	const scheduleWrap = (ctx: ExtensionContext, restoreAfterWrap = false) => {
+	const scheduleWrap = (ctx: ExtensionContext) => {
 		clearWrapTimer();
+		const initial = choices;
 		// Macrotask runs after all awaited `session_start` handlers (including pi-vim) finish.
 		wrapTimer = setTimeout(() => {
 			wrapTimer = undefined;
 			ensureWrapped(ctx);
-			if (!restoreAfterWrap || ctx.mode !== "tui") return;
+			if (ctx.mode !== "tui" || mode !== "auto" || disabled() || choices !== initial || inFlight) return;
 			if (activeEditor && activeEditor.getText().length > 0) return;
 			const saved = extractSavedPrediction(ctx);
 			if (saved) {
@@ -682,35 +810,33 @@ export default function (pi: ExtensionAPI) {
 		}, 0);
 	};
 
-	const runPrediction = async (ctx: ExtensionContext, opts?: { force?: boolean }) => {
-		cancelInFlight();
-		if (ctx.mode !== "tui") return;
+	const runPrediction = async (ctx: ExtensionContext, manual = false) => {
+		if (!manual && mode !== "auto") return;
+		const skip = (reason: string) => {
+			if (!inFlight) lastStatus = `skipped (${reason})`;
+			if (manual) ctx.ui.notify(`Next-step: ${reason}.`, "warning");
+		};
+		if (ctx.mode !== "tui" || disabled()) return skip("disabled or unavailable outside the TUI");
+		if (inFlight) return skip("prediction already running");
 		ensureWrapped(ctx);
-		if (!ctx.isIdle() || ctx.hasPendingMessages()) {
-			lastStatus = "skipped (agent busy or pending messages)";
-			return;
-		}
-		if (activeEditor && activeEditor.getText().length > 0) {
-			lastStatus = "skipped (non-empty draft)";
-			return;
-		}
+		if (!ctx.isIdle() || ctx.hasPendingMessages()) return skip("agent busy or pending messages");
+		if (activeEditor && activeEditor.getText().length > 0) return skip("non-empty draft");
 
 		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
 		const branch = ctx.sessionManager.getBranch();
-		const maxContextTokens = resolveMaxContextTokens(process.env.PI_NEXT_STEP_MAX_CONTEXT_TOKENS);
-		if (!opts?.force && maxContextTokens > 0) {
+		if (!manual && maxContextTokens > 0) {
 			const tokens = latestContextTokens(branch as Parameters<typeof latestContextTokens>[0]);
-			if (tokens > maxContextTokens) {
-				lastStatus = `skipped (context ${tokens} > ${maxContextTokens} tokens)`;
-				return;
-			}
+			if (tokens > maxContextTokens) return skip(`context ${tokens} > ${maxContextTokens} tokens`);
 		}
 		const model = selectPredictionModel(available, ctx.model, modelOverride, branch);
-		if (!model || !ctx.modelRegistry?.streamSimple) {
-			lastStatus = modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
-				? "disabled"
-				: "skipped (no model)";
-			return;
+		if (!model || !ctx.modelRegistry?.streamSimple) return skip("no model");
+
+		const usage = (budget ??= predictionBudget(ctx));
+		if (maxCalls && usage.calls >= maxCalls) return skip(`session call limit ${maxCalls}`);
+		if (maxCost && usage.spent >= maxCost) return skip(`session spend limit $${maxCost}`);
+		const hit = usage.cache.get(`${model.provider}/${model.id}`);
+		if (!manual && hit !== undefined && hit < minCache) {
+			return skip(`last prediction cache ${hit.toFixed(1)}% < ${minCache}%; /suggest refresh to retry`);
 		}
 
 		const sessionContext = buildSessionContext(
@@ -725,10 +851,7 @@ export default function (pi: ExtensionAPI) {
 			tools,
 			MAX_PREDICTION_CHOICES,
 		);
-		if (!predContext) {
-			lastStatus = "skipped (last turn not a completed assistant reply)";
-			return;
-		}
+		if (!predContext) return skip("last turn not a completed assistant reply");
 
 		const unwrappedSessionModel = selectPredictionModel(available, ctx.model, "session", branch);
 		const sameModel = Boolean(
@@ -742,10 +865,13 @@ export default function (pi: ExtensionAPI) {
 		const controller = new AbortController();
 		inFlight = controller;
 		const startedAt = Date.now();
+		let offered = false;
 		lastStatus = `running (${model.provider}/${model.id}${reasoning ? `, reasoning=${reasoning}` : ""})…`;
 
 		try {
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
+			if (manual) ctx.ui.notify("Refreshing next-step predictions…", "info");
+			usage.start();
 			const stream = ctx.modelRegistry.streamSimple(model, predContext, {
 				signal,
 				maxTokens: COMPOSER_PREDICTION_MAX_TOKENS,
@@ -758,41 +884,32 @@ export default function (pi: ExtensionAPI) {
 			});
 			const reply = await stream.result();
 			const elapsed = Date.now() - startedAt;
-			if (inFlight !== controller || controller.signal.aborted) {
-				lastStatus = `aborted after ${elapsed}ms`;
-				return;
-			}
-			if (
-				ctx.sessionManager.getSessionId() !== anchorSessionId ||
-				latestConversationalEntryId(ctx) !== anchorConvId
-			) {
-				lastStatus = `stale branch after ${elapsed}ms`;
-				return;
-			}
-			if (!ctx.isIdle() || ctx.hasPendingMessages()) {
-				lastStatus = `dropped (agent resumed, ${elapsed}ms)`;
-				return;
-			}
-
-			const cacheNote = reply.usage?.cacheRead ? `, cacheRead=${reply.usage.cacheRead}` : "";
+			// Even a cancelled or declined prediction can have billable usage.
+			// Never dereference an expired session context after replacement.
+			if (usage !== budget || ctx.sessionManager.getSessionId() !== anchorSessionId) return;
 			if (reply.usage) {
+				const provider = reply.provider ?? model.provider;
+				const modelId = reply.model ?? model.id;
+				usage.observe(provider, modelId, reply.usage);
 				try {
-					pi.appendUsage?.({
-						kind: "next-step",
-						provider: reply.provider ?? model.provider,
-						model: reply.model ?? model.id,
-						usage: reply.usage,
-					});
+					pi.appendUsage?.({ kind: "next-step", provider, model: modelId, usage: reply.usage });
 				} catch {
 					// Ignore usage logging errors in read-only/ephemeral sessions.
 				}
 			}
+			if (inFlight !== controller) return;
+			if (signal.aborted || latestConversationalEntryId(ctx) !== anchorConvId || !ctx.isIdle() || ctx.hasPendingMessages()) {
+				lastStatus = `dropped (aborted or stale, ${elapsed}ms)`;
+				return;
+			}
+			const cacheNote = reply.usage?.cacheRead ? `, cacheRead=${reply.usage.cacheRead}` : "";
 			if (reply.stopReason === "stop") {
 				const rawText = extractAssistantReplyText(reply);
 				const parsed = parseComposerPredictions(rawText, MAX_PREDICTION_CHOICES);
 				if (parsed && parsed.length > 0) {
 					lastStatus = `offered ${parsed.length} choice(s) via ${model.provider}/${model.id} (${elapsed}ms${cacheNote})`;
 					setChoices(parsed, true);
+					offered = true;
 					return;
 				}
 				if (rawText.includes(COMPOSER_PREDICTION_SKIP_REPLY)) {
@@ -804,33 +921,49 @@ export default function (pi: ExtensionAPI) {
 				lastStatus = `stopReason=${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""} (${elapsed}ms${cacheNote})`;
 			}
 		} catch (err) {
+			if (inFlight !== controller) return;
 			const elapsed = Date.now() - startedAt;
 			lastStatus = `error (${elapsed}ms): ${err instanceof Error ? err.message : String(err)}`;
 		} finally {
-			if (inFlight === controller) inFlight = undefined;
+			if (inFlight === controller) {
+				inFlight = undefined;
+				if (manual && !offered) ctx.ui.notify("No new suggestion. See /suggest status.", "info");
+			}
 		}
 	};
 
 	pi.events.on("next-step:set", (data: unknown) => {
+		if (mode === "off") return;
 		cancelInFlight();
 		if (typeof data === "string") setChoices([data]);
 		else if (Array.isArray(data)) setChoices(data.filter((x): x is string => typeof x === "string"));
 		else setChoices(undefined);
 	});
 
+	const resetBranch = (ctx: ExtensionContext) => {
+		// The new branch is already active. Never append the old id here.
+		audit = undefined;
+		lastRunSystemPrompt = undefined;
+		clearAll();
+		lastStatus = "idle";
+		scheduleWrap(ctx);
+	};
 	pi.on("session_start", (_, ctx) => {
-		lastRunSystemPrompt = undefined;
-		clearAll();
-		scheduleWrap(ctx, true);
+		budget = undefined;
+		resetBranch(ctx);
 	});
+	pi.on("session_tree", (_, ctx) => resetBranch(ctx));
+	pi.on("session_compact", () => clearAll());
 
-	pi.on("session_tree", (_, ctx) => {
-		lastRunSystemPrompt = undefined;
+	pi.on("input", (event) => {
+		if (event.source !== "interactive") return;
+		audit?.finish(event.text);
+		audit = undefined;
 		clearAll();
-		scheduleWrap(ctx, true);
 	});
 
 	pi.on("session_shutdown", () => {
+		budget = undefined;
 		lastRunSystemPrompt = undefined;
 		clearWrapTimer();
 		clearAll();
@@ -852,7 +985,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("suggest", {
-		description: "Manage next-step predictions (/suggest <status|refresh|clear|model <session|fast|provider/id|off>|text>)",
+		description: "Manage predictions (/suggest status|refresh|clear|mode <auto|manual|off>|model <session|fast|provider/id|off>|text)",
 		handler: async (args, ctx) => {
 			const trimmed = args.trim();
 			if (!trimmed || trimmed.toLowerCase() === "clear") {
@@ -860,19 +993,37 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("Cleared next-step suggestion.", "info");
 				return;
 			}
+			if (/^mode(?:\s+|$)/i.test(trimmed)) {
+				const spec = trimmed.slice(4).trim();
+				const next = parseMode(spec);
+				if (next && next !== mode) {
+					mode = next;
+					clearAll();
+					lastStatus = "idle";
+				}
+				ctx.ui.notify(
+					`Next-step mode: ${mode}. /suggest mode auto|manual|off; /suggest refresh to request once.`,
+					spec && !next ? "warning" : "info",
+				);
+				return;
+			}
 			if (trimmed.toLowerCase() === "status") {
 				const available = ctx.modelRegistry?.getAvailable?.() ?? [];
 				const resolved = selectPredictionModel(available, ctx.model, modelOverride, ctx.sessionManager.getBranch());
 				const wrapped = Boolean((ctx.ui.getEditorComponent?.() as unknown as Record<symbol, unknown> | undefined)?.[WRAPPED_FACTORY]);
+				const usage = (budget ??= predictionBudget(ctx));
+				const name = resolved ? `${resolved.provider}/${resolved.id}` : "off";
+				const hit = usage.cache.get(name);
 				ctx.ui.notify(
-					`next-step: ${lastStatus} | model=${resolved ? `${resolved.provider}/${resolved.id}` : "off"} | wrapped=${wrapped} | choices=${choices.length}${choices.length ? ` [${choices.join(" | ")}]` : ""}`,
+					`next-step: ${disabled() ? "disabled" : lastStatus} | mode=${mode} | model=${name} | wrapped=${wrapped} | choices=${choices.length}` +
+					` | calls=${usage.calls}/${maxCalls || "∞"} | spend=$${usage.spent.toFixed(4)}/${maxCost || "∞"}` +
+					` | cache=${hit === undefined ? "unknown" : `${hit.toFixed(1)}%`} (auto min ${minCache}%)`,
 					"info",
 				);
 				return;
 			}
 			if (trimmed.toLowerCase() === "refresh" || trimmed.toLowerCase() === "run") {
-				ctx.ui.notify("Refreshing next-step predictions…", "info");
-				void runPrediction(ctx, { force: true });
+				void runPrediction(ctx, true);
 				return;
 			}
 			if (/^model(?:\s+|$)/i.test(trimmed)) {
@@ -887,8 +1038,13 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 				modelOverride = spec.toLowerCase() === "auto" || spec.toLowerCase() === "session" ? undefined : spec;
-				if (spec.toLowerCase() === "off" || spec.toLowerCase() === "none") clearAll();
+				clearAll();
+				lastStatus = "idle";
 				ctx.ui.notify(`Next-step prediction model set to ${spec}.`, "info");
+				return;
+			}
+			if (mode === "off") {
+				ctx.ui.notify("Next-step is off. Use /suggest mode manual or /suggest mode auto.", "warning");
 				return;
 			}
 			cancelInFlight();

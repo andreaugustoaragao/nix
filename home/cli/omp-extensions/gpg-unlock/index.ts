@@ -16,6 +16,32 @@ import {
 import { isKeyUnlocked, resolveSigningKey, unlockGpgKey, type SigningKeyInfo } from "./runner.ts";
 
 const MAX_ATTEMPTS = 3;
+let nextBlockedSeq = 0;
+
+export async function withTernBlockedStatus<T>(
+	spec: { kind: "auth" | "permission"; title: string; msg: string },
+	fn: () => Promise<T>,
+	deps?: {
+		env?: NodeJS.ProcessEnv;
+		write?: (chunk: string) => unknown;
+		isTTY?: boolean;
+	},
+): Promise<T> {
+	const env = deps?.env ?? process.env;
+	const isTTY = deps?.isTTY ?? Boolean(process.stdout.isTTY);
+	const write = deps?.write ?? ((chunk: string) => process.stdout.write(chunk));
+	const enabled = Boolean(env.TERN_PANE?.trim()) && isTTY;
+	if (!enabled) return fn();
+	const id = `omp-gpg-unlock-${++nextBlockedSeq}`;
+	const titleB64 = Buffer.from(spec.title, "utf8").toString("base64");
+	const msgB64 = Buffer.from(spec.msg, "utf8").toString("base64");
+	write(`\x1b]7501;state=blocked:id=${id}:kind=${spec.kind}:title=${titleB64}:msg=${msgB64}\x1b\\`);
+	try {
+		return await fn();
+	} finally {
+		write(`\x1b]7501;state=clear:id=${id}\x1b\\`);
+	}
+}
 
 export interface GpgUnlockOutcome {
 	ok: boolean;
@@ -70,20 +96,24 @@ export async function runInteractiveGpgUnlock(
 	for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 		let password: Buffer | null = null;
 		try {
-			password = await ctx.ui.custom<Buffer | null>(
-				(ui, _theme, _kb, done) =>
-					createGpgUnlockOverlayView(
-						ui,
-						{
-							key,
-							reason: params.reason.trim(),
-							attempt,
-							maxAttempts: MAX_ATTEMPTS,
-							errorMessage,
-						},
-						done,
+			password = await withTernBlockedStatus(
+				{ kind: "auth", title: "GPG Unlock", msg: "Unlock GPG signing key" },
+				() =>
+					ctx.ui.custom<Buffer | null>(
+						(ui, _theme, _kb, done) =>
+							createGpgUnlockOverlayView(
+								ui,
+								{
+									key,
+									reason: params.reason.trim(),
+									attempt,
+									maxAttempts: MAX_ATTEMPTS,
+									errorMessage,
+								},
+								done,
+							),
+						{ overlay: true, signal: params.signal },
 					),
-				{ overlay: true, signal: params.signal },
 			);
 		} catch {
 			return {

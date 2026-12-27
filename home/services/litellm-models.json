@@ -150,6 +150,9 @@
       "name": "gpt-6.3-astra (WebAI)",
       "api": "openai-completions",
       "reasoning": true,
+      "thinkingLevelMap": {
+        "xhigh": "xhigh"
+      },
       "input": [
         "text",
         "image"

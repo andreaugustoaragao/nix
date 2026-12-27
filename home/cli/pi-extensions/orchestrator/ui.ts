@@ -16,8 +16,10 @@ import {
 import { FrameViewport, sectionRule, toolFrame } from "../lib/tool-frame.ts";
 import type { HandoffAction } from "./protocol.ts";
 import type { EvidenceCheckSnapshot, EvidenceState } from "./evidence.ts";
+import { nestedCountParts, nestedWrapperState, type NestedCallSummary } from "./policy.ts";
 
 export const TRANSITION_RECEIPT_TYPE = "orchestrator.receipt.v1";
+export const NESTED_RECEIPT_TYPE = "orchestrator.nested.v1";
 export const VERIFICATION_ENTRY_TYPE = "orchestrator.verification.v1";
 
 export type VerificationCheckItem = EvidenceCheckSnapshot;
@@ -50,14 +52,21 @@ export interface HandoffToolDetails {
 	verification?: string[];
 	replanTriggers?: string[];
 	skipReview?: boolean;
+	mandatory?: boolean;
 	reason?: string;
 	checksRun?: string[];
 }
 
 export interface TransitionReceiptDetails {
-	kind: "auto-replan" | "fallback-review";
+	kind: "auto-replan" | "fallback-review" | "recheck" | "repair";
 	failures?: number;
 	finalReview?: boolean;
+}
+
+export interface NestedReceiptDetails {
+	kind: "nested-summary";
+	message: string;
+	summary: NestedCallSummary;
 }
 
 interface RenderState {
@@ -147,7 +156,7 @@ export function formatCollapsedReceipt(
 	const counts = [
 		plural(steps.length, "step"),
 		plural(verification.length, "check"),
-		...(skipReview ? ["no review"] : []),
+		...(skipReview ? ["no review"] : details?.mandatory ? ["review required"] : []),
 	].join(" · ");
 	const tailParts = [summary ? `· ${clip(summary, 72)}` : "", `(${counts})`].filter(Boolean);
 	return bulletLine(theme, "dim", "muted", "Executor", tailParts.join(" "));
@@ -187,7 +196,10 @@ export function buildBriefLines(details: HandoffToolDetails, width: number, them
 			lines.push(sectionRule("Replan Triggers", width, theme));
 			details.replanTriggers.forEach((trigger) => pushWrapped(lines, trigger, width, "• "));
 		}
-		if (details.skipReview) {
+		if (details.mandatory) {
+			lines.push(sectionRule("Review", width, theme));
+			pushWrapped(lines, "Required on the final revision, including after repairs.", width);
+		} else if (details.skipReview) {
 			lines.push(sectionRule("Review", width, theme));
 			pushWrapped(lines, "Conditional: Executor may settle directly only with passing verification evidence.", width);
 		}
@@ -288,6 +300,9 @@ export function createHandoffRenderers(events: ExtensionAPI["events"]) {
 }
 
 export function formatFallbackReceipt(details: TransitionReceiptDetails | undefined, theme: Theme): string {
+	if (details?.kind === "recheck" || details?.kind === "repair") {
+		return bulletLine(theme, "warning", "warning", details.kind === "recheck" ? "Recheck stale evidence" : "Repair failed check");
+	}
 	if (details?.kind === "auto-replan") {
 		const count = details.failures ?? 3;
 		return bulletLine(
@@ -312,6 +327,38 @@ export function registerTransitionMessageRenderer(pi: ExtensionAPI): void {
 		invalidate() {},
 		render(width: number): string[] {
 			const line = ` ${formatFallbackReceipt(message.details, theme)}`;
+			return [truncateToWidth(line, Math.max(1, width), "…")];
+		},
+	}));
+}
+
+export function formatNestedReceipt(details: NestedReceiptDetails | undefined, theme: Theme): string {
+	const summary = details?.summary;
+	if (!summary) {
+		return bulletLine(theme, "warning", "warning", "Codemode nested failure");
+	}
+	const state = nestedWrapperState(summary);
+	const hasUnresolved = state === "failed" || state === "partial_failure";
+	const tone: ThemeColor = state === "failed" ? "error" : state === "partial_failure" ? "warning" : "muted";
+	const label =
+		state === "failed"
+			? "Codemode nested failure"
+			: state === "partial_failure"
+				? "Codemode partial failure"
+				: state === "recovered"
+					? "Codemode nested recovered"
+					: "Codemode nested ok";
+	return bulletLine(theme, tone, tone, label, `(${nestedCountParts(summary).join(", ")})`, {
+		glyph: state === "failed" ? "✗" : state === "partial_failure" ? "⚠" : state === "recovered" ? "↻" : "✓",
+		bold: hasUnresolved,
+	});
+}
+
+export function registerNestedReceiptRenderer(pi: ExtensionAPI): void {
+	pi.registerMessageRenderer<NestedReceiptDetails>(NESTED_RECEIPT_TYPE, (message, _options, theme) => ({
+		invalidate() {},
+		render(width: number): string[] {
+			const line = ` ${formatNestedReceipt(message.details, theme)}`;
 			return [truncateToWidth(line, Math.max(1, width), "…")];
 		},
 	}));

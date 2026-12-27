@@ -1,6 +1,26 @@
+import { randomUUID } from "node:crypto";
+import { filePath } from "./check-read.ts";
 import type { ExtensionAPI, ExtensionContext, SessionBoundaryDraft, ToolAnnotations } from "@earendil-works/pi-coding-agent";
+import {
+	ACCEPTANCE_ENTRY,
+	ROUTE_ENTRY,
+	canonicalRetryKey,
+	category,
+	chooseRoute,
+	classifyNestedErrorKind,
+	formatNestedSummary,
+	hasNestedIssues,
+	policies,
+	policy,
+	recover,
+	summarizeNestedCalls,
+	type NestedCallSummary,
+	type ObservedNestedCall,
+	type Route,
+	type ToolCategory,
+} from "./policy.ts";
 import { Type, type Static } from "typebox";
-import { AUDIT, deployment, Evidence, nonInvalidatingBash, shadow, validateCheck } from "./evidence.ts";
+import { AUDIT, deployment, Evidence, nonInvalidatingBash, operation, shadow, validateCheck } from "./evidence.ts";
 import { branchData, defaults, overrides, PAIR_ENTRY, shortModelLabel, target, type Role } from "./pair.ts";
 import {
 	classifyFailure,
@@ -14,11 +34,14 @@ import {
 } from "./protocol.ts";
 import {
 	createHandoffRenderers,
+	registerNestedReceiptRenderer,
 	registerTransitionMessageRenderer,
 	registerVerificationEntryRenderer,
+	NESTED_RECEIPT_TYPE,
 	TRANSITION_RECEIPT_TYPE,
 	VERIFICATION_ENTRY_TYPE,
 	type HandoffToolDetails,
+	type NestedReceiptDetails,
 	type TransitionReceiptDetails,
 	type VerificationEntryData,
 } from "./ui.ts";
@@ -36,6 +59,14 @@ const PHASE_LABELS: Record<Phase, string> = {
 	review: "Planner review",
 };
 
+const field = Type.String({ minLength: 1 });
+const CheckSchema = Type.Union([
+	Type.Object({ kind: Type.Literal("read"), path: field }, { additionalProperties: false }),
+	Type.Object({ kind: Type.Literal("bash"), command: field }, { additionalProperties: false }),
+	Type.Object({ kind: Type.Literal("runtime"), command: field, expected: field }, { additionalProperties: false }),
+	// Compatibility with stored briefs and providers that use the legacy form.
+	Type.String({ minLength: 1 }),
+]);
 const HandoffSchema = Type.Object({
 	action: Type.Union([Type.Literal("execute"), Type.Literal("replan"), Type.Literal("review")], {
 		description: "Transition action: execute (Planner -> Executor), replan (Executor -> Planner), or review (Executor -> Planner review).",
@@ -46,9 +77,8 @@ const HandoffSchema = Type.Object({
 	steps: Type.Optional(
 		Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Concrete execution steps (execute)." }),
 	),
-	verification: Type.Optional(
-		Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Mandatory pre-deploy checks: 'bash: <exact standalone test command>', 'read: <path>', or 'runtime: <isolated test command> => <exact success line>'. No prose, chains or install steps." }),
-	),
+	verification: Type.Optional(Type.Array(CheckSchema, { minItems: 1, description: "Pre-deployment observations. Standalone checks only; exact output line for runtime. Legacy bash:, read:, runtime: labels accepted." })),
+	selfContained: Type.Optional(Type.Boolean({ description: "Current user request and brief are sufficient without earlier conversation (execute only)." })),
 	replanTriggers: Type.Optional(
 		Type.Array(Type.String({ minLength: 1 }), { description: "Optional conditions that should trigger replan (execute)." }),
 	),
@@ -69,6 +99,19 @@ const HandoffSchema = Type.Object({
 type HandoffInput = Static<typeof HandoffSchema>;
 
 interface Run {
+	taskId: string;
+	route: Route;
+	attempt: number;
+	userSeen: boolean;
+	steering: boolean;
+	recheckUsed: boolean;
+	fixUsed: boolean;
+	rechecking: boolean;
+	replan: boolean;
+	deployments: Set<string>;
+	operatorBlocked: boolean;
+	mandatory: boolean;
+	closed: boolean;
 	phase: Phase;
 	locked: boolean;
 	needsReview: boolean;
@@ -80,12 +123,15 @@ interface Run {
 	recoveredThisTurn: boolean;
 	failedCalls: Set<string>;
 	seenResultIds: Set<string>;
+	nestedCalls: Map<string, ObservedNestedCall[]>;
+	nestedSeq: number;
+	pendingNestedReceipts: NestedReceiptDetails[];
 	pendingTransition?: { phase: Phase; skipReview: boolean; brief?: Extract<HandoffPayload, { action: "execute" }> };
 	evidence?: Evidence;
 	contextTokens: number;
 	directEdits: number;
 	entryPending: boolean;
-	repairPending?: boolean;
+	repair?: { cycle: number; edited: boolean };
 	reviewRetried: boolean;
 	batchSize: number;
 	inFlight: Map<string, { name: string; args: Record<string, unknown>; revision: number }>;
@@ -93,6 +139,19 @@ interface Run {
 
 function createRun(locked = false): Run {
 	return {
+		taskId: randomUUID(),
+		route: "direct",
+		attempt: 0,
+		userSeen: false,
+		steering: false,
+		recheckUsed: false,
+		fixUsed: false,
+		rechecking: false,
+		replan: false,
+		deployments: new Set(),
+		operatorBlocked: false,
+		mandatory: false,
+		closed: false,
 		phase: "plan",
 		locked,
 		needsReview: false,
@@ -104,6 +163,9 @@ function createRun(locked = false): Run {
 		recoveredThisTurn: false,
 		failedCalls: new Set(),
 		seenResultIds: new Set(),
+		nestedCalls: new Map(),
+		nestedSeq: 0,
+		pendingNestedReceipts: [],
 		contextTokens: 0,
 		directEdits: 0,
 		entryPending: false,
@@ -137,12 +199,45 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	let lastEntry: { model: string; hit: number; timestamp: number } | undefined;
 	const recentHit = (ctx: ExtensionContext) => lastEntry && Date.now() - lastEntry.timestamp < 300_000 &&
 		lastEntry.model === (overrides(ctx).executor ?? base.executor) ? lastEntry.hit : null;
-	const reviewEvent = (e: Evidence) => ({ kind: "review", status: e.reviewed ? "substantive" : "insufficient", repair: false });
+	let plannerGap = 0;
+	let steers = 0;
+	let followUps = 0;
+	const mode = (ctx: ExtensionContext) => policy(branchData(ctx, ROUTE_ENTRY).mode ?? env.PI_ORCHESTRATOR_ROUTING);
+	const audit = (r: Run, data: { kind: string; [key: string]: unknown }) =>
+		pi.appendEntry(AUDIT, { ...data, taskId: r.taskId });
+	const start = (ctx: ExtensionContext) => {
+		const current = createRun(isPlanMode(ctx));
+		audit(current, { kind: "task", status: "started" });
+		return current;
+	};
+	const toolAttempt = (r: Run, category: ToolCategory, nested: boolean) => {
+		audit(r, { kind: "tool", attempt: ++r.attempt, category, nested, phase: r.phase });
+	};
+	const finishRepair = (r: Run, interrupted = false) => {
+		if (!r.repair) return;
+		const status = interrupted ? "interrupted" : r.evidence?.status ?? "missing";
+		audit(r, { kind: "repair", ...r.repair, status });
+		audit(r, { kind: "review", status: "substantive", repair: status === "passed" && r.repair.edited });
+		r.repair = undefined;
+	};
+	const finish = (r: Run, status: "settled" | "blocked" | "interrupted" | "aborted", outcome = "unknown") => {
+		if (r.closed) return;
+		finishRepair(r, status === "interrupted" || status === "aborted");
+		audit(r, { kind: "task", status, outcome, route: r.route });
+		r.closed = true;
+	};
+	const interrupt = (r: Run, aborted = false) => {
+		if (r.closed) return;
+		if (r.phase === "execute") audit(r, { kind: "interrupted" });
+		const e = r.evidence;
+		// An inspected or passing intermediate state isn't a settled answer.
+		finish(r, aborted ? "aborted" : "interrupted", !e || e.status === "passed" ? "unknown" : e.status);
+	};
 	const verificationReason = (current: Run, e: Evidence): string =>
-		e.gaps ||
+		e.gaps || (current.operatorBlocked ? "operator action required" : "") ||
 		(current.phase === "review" && !e.reviewed
 			? "no substantive review evidence"
-			: current.phase !== "review" && current.needsReview
+			: current.phase !== "review" && (current.needsReview || e.requiresReview)
 				? "Planner review pending"
 				: "");
 
@@ -160,7 +255,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			...(snap.runtimeMissing ? { runtimeMissing: true } : {}),
 			...(current.phase === "review" && !e.reviewed
 				? { reviewMissing: true }
-				: current.phase !== "review" && current.needsReview
+				: current.phase !== "review" && (current.needsReview || e.requiresReview)
 					? { reviewMissing: true }
 					: {}),
 			...(limitReached
@@ -183,7 +278,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	const isPlanMode = (ctx: ExtensionContext) => branchData(ctx, "plan-mode:v1").enabled === true;
 
 	const formatStatus = (phase: Phase, pair: { planner: string; executor: string }): string => {
-		const spec = phase === "execute" ? pair.executor : pair.planner;
+		const spec = phase === "execute" && run?.route !== "direct" ? pair.executor : pair.planner;
 		return `${PHASE_LABELS[phase]} (${shortModelLabel(spec)})`;
 	};
 
@@ -280,11 +375,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			run.locked = isPlanMode(ctx);
 
 			if (request.reason === "user") {
-				// Fresh user prompt or mid-run steering/follow-up resets cycle budgets,
-				// while preserving `needsReview` for any mutations already executed.
-				run.reviews = 0;
-				run.handoffs = 0;
-				run.repairs = 0;
+				// A steer is still the same task. Only a new task resets budgets.
 				run.phase = "plan";
 				run.skipReview = false;
 				run.failures = 0;
@@ -298,7 +389,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			}
 
 			syncStatus(ctx);
-			const role: Role = run.phase === "execute" ? "executor" : "planner";
+			const role: Role = run.phase === "execute" && run.route !== "direct" ? "executor" : "planner";
 			return safeTarget(role, pair[role], request.thinkingLevel);
 		},
 	});
@@ -322,6 +413,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 
 	registerTransitionMessageRenderer(pi);
 	registerVerificationEntryRenderer(pi);
+	registerNestedReceiptRenderer(pi);
 	const handoffRenderers = createHandoffRenderers(pi.events);
 
 	pi.registerTool<typeof HandoffSchema, HandoffToolDetails>({
@@ -365,7 +457,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				if (run.phase === "execute") {
 					return rejectedHandoff("execute", "Already in Executor phase.");
 				}
-				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || (run.reviews > 0 && run.repairs >= MAX_REPAIRS)) {
+				if (run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || (run.phase === "review" && run.repairs >= MAX_REPAIRS)) {
 					return rejectedHandoff(
 						"execute",
 						`Orchestrator cycle limit reached (reviews ${run.reviews}/${MAX_REVIEWS}, repairs ${run.repairs}/${MAX_REPAIRS}, handoffs ${run.handoffs}/${MAX_HANDOFFS}); clearly explain this limit and remaining issues to the operator.`,
@@ -386,13 +478,12 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				if (run.phase === "review" && !run.evidence?.reviewed) {
 					return rejectedHandoff("execute", "Inspect a changed file, patch hunks, or independently run a declared check before requesting repair. Status/stat alone is not review.");
 				}
-				if (run.reviews > 0) run.repairs++;
-				run.handoffs++;
 				const runtime = payload.verification.some(check => /^runtime[:\s]/.test(check));
-				const skipReview = !runtime && Boolean(payload.skipReview) && (!run.needsReview || run.phase === "review");
+				const forced = runtime || run.evidence?.requiresReview || run.mandatory || run.needsReview;
+				const skipReview = !forced && Boolean(payload.skipReview);
 				run.pendingTransition = { phase: "execute", skipReview, brief: payload };
 				return {
-					content: [{ type: "text", text: transitionNote("execute", { skipReview }) }],
+					content: [{ type: "text", text: transitionNote("execute", { skipReview }) + (forced ? " Independent review is mandatory for this revision." : "") }],
 					details: {
 						action: "execute",
 						accepted: true,
@@ -401,6 +492,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 						verification: payload.verification,
 						replanTriggers: payload.replanTriggers,
 						skipReview,
+						mandatory: Boolean(forced),
 					},
 				};
 			}
@@ -427,9 +519,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			if (run.reviews >= MAX_REVIEWS) {
 				return rejectedHandoff("review", "Review budget exhausted.");
 			}
-			run.reviews++;
 			run.pendingTransition = { phase: "review", skipReview: false };
-			const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || locked;
+			const finalReview = run.reviews + 1 >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || locked;
 			return {
 				content: [{ type: "text", text: transitionNote("review", { finalReview }) + (run.evidence?.gaps ? ` Outstanding: ${run.evidence.gaps}.` : "") }],
 				details: {
@@ -451,22 +542,38 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		}
 		// Static protocol section keeps `messages[0]` and `params.tools` 100% prefix-cache-invariant across phases.
 		event.systemPromptOptions.sections.orchestrator = STATIC_PROTOCOL;
-		run = createRun(isPlanMode(ctx));
+		run = start(ctx);
+		steers = followUps = 0;
 		syncStatus(ctx);
 	});
 
+	pi.on("input", (event, ctx) => {
+		if (!isActive(ctx) || !run) return;
+		if (event.streamingBehavior === "steer") steers++;
+		if (event.streamingBehavior === "followUp") followUps++;
+	});
+
 	pi.on("message_start", (event, ctx) => {
-		// Mid-run user steering/follow-ups skip `before_agent_start`; flip back to Planner immediately.
 		if (!isActive(ctx) || !run || event.message.role !== "user") return;
-		if (run.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
-		if (run.phase === "review") {
-			if (!run.evidence?.reviewed) run.needsReview = true;
-			else {
-				// Clear stale evidence from a completed review before handling the new follow-up.
-				run.evidence = undefined;
-				run.needsReview = false;
-				run.reviewRetried = false;
-			}
+		if (!run.userSeen) {
+			run.userSeen = true;
+			return;
+		}
+		// Pi drains steering before queued follow-ups. Unknown sources preserve
+		// obligations too: inspection is not equivalent to settlement.
+		if (steers === 0 && followUps > 0) {
+			followUps--;
+			interrupt(run);
+			run = start(ctx);
+			run.userSeen = true;
+		} else {
+			if (steers) steers--;
+			if (run.phase === "execute") audit(run, { kind: "interrupted" });
+			if (run.phase === "review") run.needsReview = true;
+			run.steering = true;
+			finishRepair(run, true);
+			run.rechecking = false;
+			run.replan = false;
 		}
 		run.phase = "plan";
 		run.skipReview = false;
@@ -478,19 +585,57 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		syncStatus(ctx);
 	});
 
+	// Opt-in history isolation is a projection, never an edit to the session.
+	// Preserve the full current request (including user constraints and sibling
+	// calls). Pi restores the system prompt and tool set after this hook.
+	pi.on("context", (event, ctx) => {
+		if (!isActive(ctx) || run?.phase !== "execute" || run.route !== "isolated" || run.steering) return;
+		const start = event.messages.findLastIndex(m => m.role === "user");
+		if (start > 0) return { messages: event.messages.slice(start) };
+	});
+
 	pi.on("tool_call", (event, ctx) => {
 		if (!isActive(ctx)) return;
 		const phase = run?.phase ?? "plan";
 		const locked = isPlanMode(ctx);
 		const args = (event.input ?? {}) as Record<string, unknown>;
-		if (run && !locked && phase !== "review" && deployment(event.toolName, args)) {
+		const deploying = deployment(event.toolName, args);
+		if (run?.rechecking && event.toolName !== HANDOFF_TOOL) {
+			const declared = event.toolName === "bash" && typeof args.command === "string" && run.evidence?.matchesDeclaredBash(args.command);
+			if (deploying || (!declared && !readOnly(event.toolName, args, lookupAnnotations(event.toolName)))) {
+				return { block: true, reason: "Rechecking evidence only. Do not repeat deployment or edits. Request replan for changes." };
+			}
+		}
+		if (run && !locked && phase !== "review" && deploying) {
 			run.evidence ??= new Evidence(ctx.cwd);
+			if (run.deployments.has(operation(event.toolName, args))) {
+				return { block: true, reason: "This deployment already succeeded on this revision. Inspect current state instead of replaying it." };
+			}
+			if (event.toolName === "elevate" && (ctx.mode === "print" || ctx.mode === "json")) {
+				run.operatorBlocked = true;
+				run.evidence.blocked(event.toolName, args);
+				return { block: true, reason: "Deployment requires an interactive approval channel. Preserve verification and report this blocker." };
+			}
+			if (run.operatorBlocked) {
+				run.evidence.blocked(event.toolName, args);
+				return { block: true, reason: "Operator action required. Do not repeat deployment; reconcile current state and request a new prompt." };
+			}
 			if (run.batchSize > 1 || event.parentToolCallId) {
 				run.evidence.blocked(event.toolName, args);
 				return { block: true, reason: "Run deployment alone, outside codemode, after verification completes." };
 			}
 		}
 		if (run && event.toolName !== HANDOFF_TOOL) {
+			// Protect parallel schedulers as well as nested calls. Different resources remain independent.
+			const writes = (name: string) => name === "edit" || name === "write" || name === "ast_edit";
+			if (writes(event.toolName) && typeof args.path === "string") {
+				const path = filePath(ctx.cwd, args.path);
+				for (const active of run.inFlight.values()) {
+					if (writes(active.name) && typeof active.args.path === "string" && filePath(ctx.cwd, active.args.path) === path) {
+						return { block: true, reason: "Write already in flight for this file. Wait for it, refresh the affected range and batch the remaining changes." };
+					}
+				}
+			}
 			run.inFlight.set(event.toolCallId, { name: event.toolName, args, revision: run.evidence?.revision ?? 0 });
 			const reason = !locked && phase !== "review" && run.evidence?.guard(event.toolName, args);
 			if (reason) return { block: true, reason };
@@ -527,17 +672,91 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		const args = (event.input ?? {}) as Record<string, unknown>;
 		const mutating = !readOnly(event.toolName, args, lookupAnnotations(event.toolName));
 		const failure = classifyFailure(event.toolName, args, event.isError, event.structuredContent, event.content);
+		const disposition = category(failure, event.details);
+		toolAttempt(run, disposition, Boolean(event.parentToolCallId));
+		if (event.parentToolCallId) {
+			const children = run.nestedCalls.get(event.parentToolCallId) ?? [];
+			const detailsObj = event.details as { status?: unknown; errorKind?: unknown; code?: unknown; error?: unknown } | null;
+			const rawStatus = detailsObj?.status;
+			const status = typeof rawStatus === "string" ? rawStatus : disposition === "passed" ? "ok" : disposition;
+			const needsErrorKind = disposition === "failed" || disposition === "blocked" || disposition === "cancelled";
+			const rawErrText = needsErrorKind
+				? typeof detailsObj?.error === "string" && detailsObj.error.trim()
+					? detailsObj.error
+					: event.content.map((b) => (b.type === "text" ? b.text : "")).join(" ")
+				: undefined;
+			const errorKind = needsErrorKind
+				? classifyNestedErrorKind(status, detailsObj?.errorKind ?? detailsObj?.code, rawErrText)
+				: undefined;
+			children.push({
+				id: event.toolCallId,
+				toolName: event.toolName,
+				category: disposition,
+				status,
+				errorKind,
+				retryKey: canonicalRetryKey(event.toolName, args),
+				seq: ++run.nestedSeq,
+			});
+			run.nestedCalls.set(event.parentToolCallId, children);
+		}
+		if (event.toolName === "codemode") {
+			const observedChildren = run.nestedCalls.get(event.toolCallId);
+			run.nestedCalls.delete(event.toolCallId);
+			const summary: NestedCallSummary | undefined = summarizeNestedCalls(event.isError, event.details, observedChildren);
+			if (summary && hasNestedIssues(summary)) {
+				audit(run, {
+					kind: "nested",
+					phase: run.phase,
+					toolCallId: event.toolCallId,
+					...summary,
+				});
+				const message = formatNestedSummary(summary);
+				run.pendingNestedReceipts.push({
+					kind: "nested-summary",
+					message,
+					summary,
+				});
+				if (run.phase === "execute" && !event.isError) {
+					if (summary.unresolved > 0 || summary.blocked > 0 || summary.cancelled > 0) {
+						// Record the distinct wrapper-detected unresolved nested failure
+						// without double-counting already-recorded child events.
+						const childAlreadyRecorded = [...run.failedCalls].some((id) => id.startsWith(`${event.toolCallId}/`));
+						if (!childAlreadyRecorded) {
+							run.failedCalls.add(`${event.toolCallId}/nested`);
+						}
+					} else {
+						// All nested failures were explicitly recovered (or were benign) inside
+						// the wrapper: drop child entries so they never drive auto-replan.
+						for (const id of [...run.failedCalls]) {
+							if (id.startsWith(`${event.toolCallId}/`)) {
+								run.failedCalls.delete(id);
+							}
+						}
+					}
+				}
+			}
+		}
+		const deploy = deployment(event.toolName, args);
+		if (deploy && disposition === "passed") run.deployments.add(operation(event.toolName, args));
+		if (disposition === "cancelled" || disposition === "blocked") run.operatorBlocked = true;
 		if (run.phase === "plan" && !event.isError && ["write", "edit", "ast_edit"].includes(event.toolName)) run.directEdits++;
-		const nonInvalidating = event.toolName === "bash" && nonInvalidatingBash(String(args.command ?? ""));
+		const nonInvalidating = event.toolName === "bash" && nonInvalidatingBash(String(args.command ?? ""), ctx.cwd);
 		if (mutating && !nonInvalidating && /home\/cli\/(?:pi-extensions\/|[^/]*extension\.ts)/.test(String(args.path ?? args.command ?? ""))) {
 			run.evidence ??= new Evidence(ctx.cwd);
 		}
 		const output = run.evidence ? event.content.map(b => b.type === "text" ? b.text : "").join("\n") : "";
 		const truncated = Boolean((event.details as { truncation?: unknown } | undefined)?.truncation);
-		const edited = run.evidence?.observe(event.toolName, args, failure === "none", mutating, run.phase === "review", output, started, truncated);
-		if (run.phase !== "execute") return;
-		if (edited && run.repairPending !== undefined) run.repairPending = true;
+		if ((disposition === "cancelled" || disposition === "blocked") && deploy) {
+			run.evidence?.blocked(event.toolName, args);
+		} else {
+			const edited = run.evidence?.observe(event.toolName, args, failure === "none", mutating, run.phase === "review", output, started, truncated, event.details);
+			if (edited) {
+				if (!deploy) run.deployments.clear();
+				if (run.repair) run.repair.edited = true;
+			}
+		}
 		run.seenResultIds.add(event.toolCallId);
+		if (run.phase !== "execute") return;
 
 		// Multi-step commands can mutate state even when exiting non-zero; review conservatively unless skipReview was chosen.
 		if (mutating && !run.skipReview) run.needsReview = true;
@@ -549,7 +768,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				const key = event.parentToolCallId ? `${event.parentToolCallId}/${event.toolCallId}` : event.toolCallId;
 				run.failedCalls.add(key);
 			}
-		} else if (failure === "none" && (mutating || nonInvalidating)) {
+		} else if (failure === "none" && (mutating || nonInvalidating) && event.toolName !== "codemode") {
 			run.recoveredThisTurn = true;
 		}
 	});
@@ -559,8 +778,26 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		const pending = run.inFlight.get(event.toolCallId);
 		if (pending && event.isError) run.evidence?.blocked(pending.name, pending.args);
 		run.inFlight.delete(event.toolCallId);
-		if (run.phase === "execute" && !run.seenResultIds.has(event.toolCallId) && event.isError) {
-			run.failedCalls.add(event.toolCallId);
+		if (!run.seenResultIds.has(event.toolCallId) && event.isError) {
+			// Blocked before execution: distinguish a recoverable policy gate
+			// from a tool that actually ran and returned an operator denial.
+			toolAttempt(run, "blocked", Boolean(event.parentToolCallId));
+			if (event.parentToolCallId) {
+				const children = run.nestedCalls.get(event.parentToolCallId) ?? [];
+				children.push({
+					id: event.toolCallId,
+					toolName: event.toolName,
+					category: "blocked",
+					status: "blocked",
+					errorKind: "policy_denied",
+					seq: ++run.nestedSeq,
+				});
+				run.nestedCalls.set(event.parentToolCallId, children);
+			}
+			if (run.phase === "execute") {
+				const key = event.parentToolCallId ? `${event.parentToolCallId}/${event.toolCallId}` : event.toolCallId;
+				run.failedCalls.add(key);
+			}
 		}
 	});
 
@@ -573,6 +810,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		run.batchSize = msg.content.filter(b => b.type === "toolCall").length;
 		const tokens = msg.usage.input + msg.usage.cacheRead + msg.usage.cacheWrite;
 		run.contextTokens = tokens + msg.usage.output;
+		if (run.phase === "execute" && run.route !== "direct") plannerGap = 0;
+		else plannerGap++;
 		if (run.entryPending && tokens && msg.stopReason !== "error") {
 			lastEntry = { model: overrides(ctx).executor ?? base.executor, hit: 100 * msg.usage.cacheRead / tokens, timestamp: Date.now() };
 			run.entryPending = false;
@@ -630,35 +869,67 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		if (!isActive(ctx) || !run) return;
 		if (event.outcome !== "completed" || event.message.role !== "assistant") {
 			run.pendingTransition = undefined;
+			run.pendingNestedReceipts.length = 0;
+			run.nestedCalls.clear();
 			run.recoveredThisTurn = false;
 			run.failedCalls.clear();
 			run.seenResultIds.clear();
 			return;
 		}
 
+		const nestedEntries: SessionBoundaryDraft[] = run.pendingNestedReceipts.splice(0).map((details) => ({
+			type: "custom_message" as const,
+			customType: NESTED_RECEIPT_TYPE,
+			display: true,
+			content: details.message,
+			details,
+		}));
+
 		if (run.pendingTransition) {
 			const { brief, phase } = run.pendingTransition;
 			if (brief) {
-				const fromPlan = run.phase === "plan";
-				if (run.phase === "review") run.repairPending = false;
+				const repairing = run.phase === "review";
+				if (repairing) {
+					run.repair = { cycle: ++run.repairs, edited: false };
+					audit(run, { kind: "repair", ...run.repair, status: "started" });
+				}
 				run.evidence ??= new Evidence(ctx.cwd);
-				run.evidence.add(brief, { replan: fromPlan && run.evidence.checks.length > 0 });
+				run.evidence.add(brief, { replan: run.replan && !repairing });
+				run.replan = false;
 				run.evidence.reviewed = false;
-				run.entryPending = true;
-				run.needsReview = !run.pendingTransition.skipReview;
-				pi.appendEntry(AUDIT, shadow(run.contextTokens, recentHit(ctx), brief));
+				run.mandatory ||= run.evidence.requiresReview || !run.pendingTransition.skipReview;
+				run.needsReview = run.mandatory;
+				const hit = recentHit(ctx);
+				run.route = chooseRoute(mode(ctx), {
+					contextTokens: run.contextTokens, hit, plannerGap, selfContained: brief.selfContained === true,
+					steps: brief.steps.length, checks: brief.verification.length, initial: !run.handoffs && !run.steering && !run.directEdits,
+					mandatory: run.mandatory,
+				});
+				run.handoffs++;
+				run.entryPending = run.route !== "direct";
+				audit(run, { ...shadow(run.contextTokens, hit, brief), actual: run.route === "direct" ? "planner" : "executor", route: run.route });
 			} else if (run.evidence) {
-				pi.appendEntry(AUDIT, run.evidence.audit(false));
-				if (phase === "review") run.evidence.reviewed = false;
+				finishRepair(run, phase === "plan");
+				audit(run, run.evidence.audit(false));
+				run.replan = phase === "plan";
+				if (phase === "review") {
+					run.reviews++;
+					run.needsReview = false;
+					run.evidence.reviewed = false;
+				}
 			}
 			run.phase = phase;
 			run.skipReview = run.pendingTransition.skipReview;
+			run.rechecking = false;
 			run.pendingTransition = undefined;
 			run.failures = 0;
 			run.recoveredThisTurn = false;
 			run.failedCalls.clear();
 			run.seenResultIds.clear();
 			syncStatus(ctx);
+			if (nestedEntries.length > 0) {
+				return { entries: [...event.entries, ...nestedEntries] };
+			}
 			return;
 		}
 
@@ -675,38 +946,70 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		run.locked = locked;
 
 		if (run.phase === "execute" && run.failures >= FAILURE_THRESHOLD && event.context.pendingMessages.length === 0) {
-			if (run.evidence) pi.appendEntry(AUDIT, run.evidence.audit(false));
+			finishRepair(run, true);
+			if (run.evidence) audit(run, run.evidence.audit(false));
+			run.rechecking = false;
+			run.replan = true;
 			return fallbackTransition(
 				run,
 				"plan",
-				event.entries,
+				[...event.entries, ...nestedEntries],
 				transitionNote("plan", { planOnly: locked, autoReplan: true }),
 				{ kind: "auto-replan", failures: run.failures },
 				ctx,
 			);
+		}
+		if (nestedEntries.length > 0) {
+			return { entries: [...event.entries, ...nestedEntries] };
 		}
 	});
 
 	pi.on("agent_before_settle", (event, ctx) => {
 		if (!isActive(ctx) || !run || event.outcome !== "completed" || event.context.pendingMessages.length || event.continue) return;
 		const e = run.evidence;
-		if (!run.handoffs && !run.reviews) pi.appendEntry(AUDIT, shadow(run.contextTokens, recentHit(ctx), undefined, run.directEdits));
-		if (!e) return;
-		const reviewing = run.phase === "review";
-		const retry = reviewing && !e.reviewed && !run.reviewRetried && e.reviewable;
-		const fallback = !reviewing && (run.needsReview || (e.status !== "passed" && e.reviewable));
-		const again = (retry || fallback) && run.reviews < MAX_REVIEWS;
-		if (run.repairPending !== undefined && (e.status === "passed" || !again)) {
-			pi.appendEntry(AUDIT, { kind: "review", status: "substantive", repair: run.repairPending && e.status === "passed" });
-			run.repairPending = undefined;
+		if (!run.handoffs && !run.reviews) audit(run, shadow(run.contextTokens, recentHit(ctx), undefined, run.directEdits));
+		if (!e) {
+			finish(run, run.operatorBlocked ? "blocked" : "settled");
+			return;
 		}
-		if (reviewing && !again) pi.appendEntry(AUDIT, reviewEvent(e));
+		const reviewing = run.phase === "review";
+		const snap = e.snapshot();
+		const decision = recover({
+			phase: run.phase, status: e.status, hasWork: e.hasWork || run.directEdits > 0, reviewable: e.reviewable,
+			needsReview: run.needsReview || (!reviewing && (e.requiresReview || (e.status === "blocked" && snap.extensionCheck))),
+			reviewed: e.reviewed, reviewRetried: run.reviewRetried,
+			canReview: run.reviews < MAX_REVIEWS, operatorBlocked: run.operatorBlocked,
+			staleOnly: e.staleOnly, canRecheck: !run.recheckUsed && !isPlanMode(ctx),
+			canRepair: !run.fixUsed && !isPlanMode(ctx) && !snap.deployStatus && snap.checks.some(c => c.status === "failed"),
+		});
+		if (decision === "recheck" || decision === "repair") {
+			const recheck = decision === "recheck";
+			if (recheck) run.recheckUsed = true;
+			else run.fixUsed = true;
+			run.rechecking = recheck;
+			audit(run, e.audit(false));
+			audit(run, { kind: "recovery", status: decision });
+			const note = recheck
+				? "Only stale evidence remains. Recheck these previously authorized observations, not deployment: " + e.recheck.join(", ")
+				: "A declared assertion failed. Diagnose and repair its cause within the approved scope, then verify. Do not repeat the same failure unchanged. " + e.gaps;
+			return fallbackTransition(run, "execute", event.entries,
+				"[Orchestrator → Executor] " + note + ". If unsafe or unavailable, report the blocker. Never repeat side effects.",
+				{ kind: decision }, ctx);
+		}
+		const again = decision === "review";
+		const retry = reviewing && again;
+		if (again || decision === "pause") audit(run, { kind: "recovery", status: decision });
+		finishRepair(run);
+		if (reviewing && !again) audit(run, { kind: "review", status: e.reviewed ? "substantive" : "insufficient", repair: false });
 		const outcome = e.audit(!again);
-		if (reviewing && !e.reviewed && outcome.status === "passed") outcome.status = "missing";
-		pi.appendEntry(AUDIT, outcome);
+		if (decision === "pause" && outcome.status !== "failed") outcome.status = "blocked";
+		if (outcome.status === "passed" && run.operatorBlocked) outcome.status = "blocked";
+		if (outcome.status === "passed" && (reviewing ? !e.reviewed : run.needsReview || e.requiresReview)) outcome.status = "missing";
+		audit(run, outcome);
 		if (!again) {
+			finish(run, outcome.status === "blocked" ? "blocked" : "settled", outcome.status);
 			if (ctx.hasUI) {
-				const reason = verificationReason(run, e);
+				const reason = verificationReason(run, e) || (outcome.status !== "passed" ? "verification incomplete" : "");
 				if (reason) {
 					return {
 						entries: [
@@ -714,7 +1017,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 							{
 								type: "custom" as const,
 								customType: VERIFICATION_ENTRY_TYPE,
-								data: verificationEntry(run, e, reason),
+								data: { ...verificationEntry(run, e, reason), status: outcome.status },
 							},
 						],
 					};
@@ -723,6 +1026,8 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			return;
 		}
 		if (retry) run.reviewRetried = true;
+		// An interrupted inspection cannot count for the new review.
+		e.reviewed = false;
 		run.reviews++;
 		run.needsReview = false;
 		const finalReview = run.reviews >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || isPlanMode(ctx);
@@ -740,7 +1045,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	});
 
 	pi.on("agent_settled", (event, ctx) => {
-		if (event.aborted && run?.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
+		if (run && !run.closed) interrupt(run, event.aborted);
 		reset(ctx);
 		syncHandoffTool(ctx);
 	});
@@ -777,6 +1082,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 		syncHandoffTool(ctx);
 	});
 	pi.on("session_shutdown", (_e, ctx) => {
+		if (run && run.userSeen) interrupt(run);
 		reset(ctx);
 		pi.unregisterVirtualModel(PROVIDER, MODEL);
 	});
@@ -794,16 +1100,16 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 			syncHandoffTool(ctx);
 			return;
 		}
-		if (run?.phase === "execute") pi.appendEntry(AUDIT, { kind: "interrupted" });
+		if (run) interrupt(run);
 		lastEntry = undefined;
 		reset(ctx);
 		syncHandoffTool(ctx);
 	});
 
 	pi.registerCommand(MODEL, {
-		description: "/orchestrator [status | planner <provider/id[:thinking]> | executor <spec> | reset]",
+		description: "/orchestrator [status | planner <spec> | executor <spec> | routing <policy> | accept | reject | reopen | reset]",
 		getArgumentCompletions: (prefix) =>
-			["status", "planner ", "executor ", "reset"]
+			["status", "planner ", "executor ", "accept", "reject", "reopen", ...policies.map(p => "routing " + p), "reset"]
 				.filter((c) => c.startsWith(prefix))
 				.map((c) => ({ value: c, label: c.trim() })),
 		async handler(args, ctx) {
@@ -820,7 +1126,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 							: "idle"
 					: "not selected";
 				ctx.ui.notify(
-					`Orchestrator (${PROVIDER}/${MODEL}): ${stateLabel}\nPlanner:  ${pair.planner}\nExecutor: ${pair.executor}`,
+					`Orchestrator (${PROVIDER}/${MODEL}): ${stateLabel}\nPlanner:  ${pair.planner}\nExecutor: ${pair.executor}\nRouting: ${mode(ctx)}`,
 					"info",
 				);
 				return;
@@ -829,7 +1135,26 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				ctx.ui.notify("Wait for the current response to settle before changing Orchestrator models.", "warning");
 				return;
 			}
+			if (cmd === "routing" && spec && !extra.length && policies.some(p => p === spec)) {
+				pi.appendEntry(ROUTE_ENTRY, { mode: spec });
+				ctx.ui.notify("Orchestrator routing: " + spec, "info");
+				return;
+			}
+			if ((cmd === "accept" || cmd === "reject" || cmd === "reopen") && !spec) {
+				const entry = ctx.sessionManager.getBranch().findLast(e => e.type === "custom" && e.customType === AUDIT &&
+					(e.data as { kind?: string } | undefined)?.kind === "task");
+				const last = entry?.type === "custom" ? entry.data as { taskId?: string; status?: string } : undefined;
+				if (!last?.taskId || !["settled", "blocked"].includes(last.status ?? "")) {
+					ctx.ui.notify("No finished Orchestrator task on this branch to grade.", "warning");
+					return;
+				}
+				const status = { accept: "accepted", reject: "rejected", reopen: "reopened" }[cmd];
+				pi.appendEntry(ACCEPTANCE_ENTRY, { taskId: last.taskId, status });
+				ctx.ui.notify("Task " + last.taskId.slice(0, 8) + ": " + status + " (operator grade only).", "info");
+				return;
+			}
 			if (cmd === "reset" && !spec) {
+				pi.appendEntry(ROUTE_ENTRY, {});
 				pi.appendEntry(PAIR_ENTRY, {});
 				ctx.ui.notify(
 					`Restored default Orchestrator pair (planner=${base.planner}, executor=${base.executor}).`,
@@ -853,7 +1178,7 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 				ctx.ui.notify(`Orchestrator ${cmd} set to ${spec} for this branch.`, "info");
 				return;
 			}
-			ctx.ui.notify("Usage: /orchestrator [status | planner <provider/id[:thinking]> | executor <spec> | reset]", "warning");
+			ctx.ui.notify("Usage: /orchestrator [status | planner <spec> | executor <spec> | routing standard|direct|adaptive|isolated | accept | reject | reopen | reset]", "warning");
 		},
 	});
 }

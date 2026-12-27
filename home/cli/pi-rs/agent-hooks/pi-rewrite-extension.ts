@@ -272,6 +272,7 @@ export function shouldAttemptRewrite(command: string): boolean {
 }
 
 export default function (pi: ExtensionAPI) {
+  // nix-hygiene: allow-async-tool-call: bounded 1000ms pi-rs rewrite subprocess
   pi.on("tool_call", async (event) => {
     if (!isToolCallEventType("bash", event)) return;
     // Leave nested tool calls (e.g. codemode scripts) untouched so programmatic
