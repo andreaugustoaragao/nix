@@ -13,7 +13,7 @@ Audit proposed or existing instruction files (`AGENTS.md`, `docs/agents/*.md`, `
    - Global Nix-managed agent instructions (`~/.pi/agent/AGENTS.md`, `~/.codex/AGENTS.md`, `~/.omp/agent/RULES.md`)
    - System ADRs (`docs/adr/*.md`)
 2. **Layer 2 — Repository rules & deterministic enforcement**
-   - Repo root `AGENTS.md` and `docs/agents/rule-enforcement.md`
+   - Repo root `AGENTS.md`, including its rule enforcement table
    - Deterministic checks (`pkgs/nix-hygiene`, Nix assertions, `.githooks/*`, `flake.nix` checks)
 3. **Layer 3 — Workflow & domain skills**
    - Repo-local skills (`.agents/skills/*/SKILL.md`)
@@ -49,4 +49,4 @@ A lower layer may specialize a higher layer, never weaken or contradict it. Reje
 4. **Resolution policy.**
    - **Blocking** (`contradiction` or `weakening` against Layer 1 or Layer 2): reject the lower-layer rule by default. If the higher-layer rule is actually outdated, pause and ask the operator to approve changing the higher layer (e.g., superseding ADR + code/check update) first.
    - **Advisory** (`redundant` or `ambiguity`): propose trimming prose already enforced by code/checks or clarifying trigger boundaries.
-   - When adding a genuinely new enforceable rule, promote it to the highest feasible level (architecture -> linter/assertion -> test -> `judgment` prose) and add a row to `docs/agents/rule-enforcement.md`.
+   - When adding a genuinely new enforceable rule, promote it to the highest feasible level (architecture -> linter/assertion -> test -> `judgment` prose) and add a row to the rule enforcement table in `AGENTS.md`.

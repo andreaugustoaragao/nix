@@ -814,6 +814,37 @@ Delegate via pi -p "review".
 	}
 }
 
+func TestFlakeUpdateInstructionsUseTheSyncingWrapper(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"AGENTS.md", ".agents/skills/nix-update/SKILL.md"} {
+		writeFixture(t, root, rel, "Use `nix flake update` for all inputs.\n")
+		errs := checkInstructionConflicts(root)
+		if len(errs) != 1 || !strings.Contains(errs[0], rel+":1:") || !strings.Contains(errs[0], "`flake-bump`") {
+			t.Fatalf("expected actionable diagnostic for %s, got %v", rel, errs)
+		}
+		writeFixture(t, root, rel, "Run `nix run .#flake-bump -- -check -all`.\n")
+		if errs := checkInstructionConflicts(root); len(errs) != 0 {
+			t.Fatalf("expected supported wrapper to pass, got %v", errs)
+		}
+	}
+}
+
+func TestRuleTableCannotBeMovedOutOfAgentInstructions(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "docs/agents/rule-enforcement.md", "# Rule enforcement table\n")
+	for _, contents := range []string{
+		"# Repo\n",
+		"# Repo\n\n## Rule enforcement table\n\nSee [the table](docs/agents/rule-enforcement.md).\n",
+		"# Repo\n\n## Rule enforcement table\n\n| Rule | Enforcement |\n| --- | --- |\n",
+	} {
+		writeFixture(t, root, "AGENTS.md", contents)
+		errs := checkRuleTableConsistency(root)
+		if len(errs) != 1 || !strings.HasPrefix(errs[0], "AGENTS.md: [rule-table-consistency]") {
+			t.Fatalf("expected missing rule table diagnostic for %q, got %v", contents, errs)
+		}
+	}
+}
+
 func TestCheckTylerBrowserAgentParity(t *testing.T) {
 	okRoot := t.TempDir()
 	writeFixture(t, okRoot, "home/cli/tyler-browser.nix", `cp ${pkgs.writeText "r" (import ./browser-instructions.nix)} "$out/rules/AGENTS.md"`)

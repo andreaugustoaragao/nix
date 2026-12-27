@@ -1239,30 +1239,15 @@ func checkTylerBrowserAgentParity(root string) []string {
 }
 
 func checkRuleTableConsistency(root string) []string {
-	relPath := filepath.ToSlash(filepath.Join("docs", "agents", "rule-enforcement.md"))
-	tablePath := filepath.Join(root, "docs", "agents", "rule-enforcement.md")
-	tableData, err := os.ReadFile(tablePath)
+	const relPath = "AGENTS.md"
+	tableData, err := os.ReadFile(filepath.Join(root, relPath))
 	if err != nil {
-		relPath = "AGENTS.md"
-		tablePath = filepath.Join(root, "AGENTS.md")
-		tableData, err = os.ReadFile(tablePath)
-		if err != nil {
-			return nil
-		}
+		return nil
 	}
 	lines := strings.Split(string(tableData), "\n")
-	startIdx := 0
-	if relPath == "AGENTS.md" {
-		startIdx = -1
-		for i, line := range lines {
-			if strings.TrimSpace(line) == "## Rule enforcement table" {
-				startIdx = i + 1
-				break
-			}
-		}
-		if startIdx < 0 {
-			return nil
-		}
+	startIdx := slices.Index(lines, "## Rule enforcement table") + 1
+	if startIdx == 0 {
+		return []string{"AGENTS.md: [rule-table-consistency] Keep the rule enforcement table under `## Rule enforcement table` in `AGENTS.md`."}
 	}
 	endIdx := len(lines)
 	for i := startIdx; i < len(lines); i++ {
@@ -1315,6 +1300,7 @@ func checkRuleTableConsistency(root string) []string {
 	}
 
 	var errs []string
+	hasRule := false
 	for i := startIdx; i < endIdx; i++ {
 		line := lines[i]
 		trimmed := strings.TrimSpace(line)
@@ -1322,9 +1308,10 @@ func checkRuleTableConsistency(root string) []string {
 			continue
 		}
 		cols := strings.Split(trimmed, "|")
-		if len(cols) < 3 {
+		if len(cols) < 3 || strings.TrimSpace(cols[1]) == "" || strings.TrimSpace(cols[2]) == "" {
 			continue
 		}
+		hasRule = true
 		enforceCol := cols[2]
 		lineno := i + 1
 		if hasHygieneSrc {
@@ -1350,8 +1337,13 @@ func checkRuleTableConsistency(root string) []string {
 			}
 		}
 	}
+	if !hasRule {
+		errs = append(errs, "AGENTS.md: [rule-table-consistency] Put at least one rule and its enforcement under `## Rule enforcement table` in `AGENTS.md`.")
+	}
 	return errs
 }
+
+var rawFlakeUpdateRe = regexp.MustCompile(`\bnix[ \t]+flake[ \t]+update\b`)
 
 func checkInstructionConflicts(root string) []string {
 	var docFiles []string
@@ -1378,6 +1370,9 @@ func checkInstructionConflicts(root string) []string {
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
 		for i, line := range strings.Split(string(data), "\n") {
+			if (rel == "AGENTS.md" || rel == ".agents/skills/nix-update/SKILL.md") && rawFlakeUpdateRe.MatchString(line) {
+				errs = append(errs, fmt.Sprintf("%s:%d: [instruction-conflicts] Replace the raw update command with the `flake-bump` workflow in `.agents/skills/nix-update/SKILL.md`.", rel, i+1))
+			}
 			if instructionNegateRe.MatchString(line) {
 				continue
 			}

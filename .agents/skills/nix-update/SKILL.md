@@ -18,11 +18,11 @@ requested.
   Save the working lockfile to a unique scratch path under `/tmp` before
   changing it. Existing uncommitted lock changes are part of the starting
   state, not something to discard or compare only against Git HEAD.
-- On a clean `main` checkout, sync with `origin/main` first using
-  `nix run .#flake-bump -- <input>...` (or `nix run .#flake-bump -- -all` for
-  all inputs, or `git fetch origin && git merge --ff-only origin/main` before
-  `nix flake update`). Reserve bare `nix flake update` for dirty working trees
-  (preserving in-progress edits untouched) or non-`main` branches.
+- On clean `main`, run `nix run .#flake-bump -- -check <input>...` (or
+  `nix run .#flake-bump -- -check -all` for all inputs). The helper
+  syncs with the remote before updating and checks the live remote tip before
+  verification. On a dirty or topic checkout, add `-no-sync` before the
+  input names or `-all` to skip branch sync and the remote-tip check.
 - Preserve explicit revisions, release branches, tags, compatibility pins,
   and `follows` relationships (checked by `nix-hygiene` `[flake-nixpkgs-follows]`).
   Updating a lock does not mean changing the configured source URLs to newer
@@ -34,11 +34,11 @@ requested.
 
 ## Resolve compatibility and verify
 
-Run the required project checks, reusing evidence only when it still applies
-to the updated inputs:
+Reuse the `flake-bump -check` result if still applicable. If it found an
+update-related incompatibility, fix it and rerun `nix run .#nix-flake-check`.
+Then run the cross-platform evaluation:
 
 ```sh
-nix run .#nix-flake-check
 nix run .#check -- cross-eval
 ```
 
