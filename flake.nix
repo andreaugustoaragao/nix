@@ -1427,6 +1427,110 @@
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/tern-hud/tern-hud.test.ts
                 touch "$out"
               '';
+          omp-orchestrator =
+            pkgs.runCommand "check-omp-orchestrator"
+              {
+                nativeBuildInputs = [
+                  pkgs.nodejs_26
+                  pkgs.typescript
+                ];
+                PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
+              }
+              ''
+                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/orchestrator/orchestrator.test.ts
+                cat > omp-ambient.d.ts <<'EOF'
+                declare module "@earendil-works/pi-coding-agent" {
+                  export interface ToolAnnotations {
+                    readOnlyHint?: boolean;
+                    destructiveHint?: boolean;
+                    idempotentHint?: boolean;
+                    openWorldHint?: boolean;
+                  }
+                }
+                declare module "@oh-my-pi/pi-coding-agent" {
+                  export interface ExtensionContext {
+                    cwd: string;
+                    mode: string;
+                    hasUI: boolean;
+                    model?: { provider: string; id: string; api?: string };
+                    agent?: { kind: "main" | "sub"; id: string; name: string; depth: number; parentId?: string };
+                    sessionModes?: { getState(): { plan?: string } };
+                    models?: {
+                      resolve(spec: string): { provider: string; id: string; api?: string } | undefined;
+                      current(): { provider: string; id: string; api?: string } | undefined;
+                    };
+                    modelRegistry?: {
+                      find(provider: string, id: string): { provider: string; id: string; api?: string } | undefined;
+                    };
+                    sessionManager: {
+                      getBranch(): Array<{ type: string; customType?: string; data?: unknown; message?: Record<string, unknown> }>;
+                    };
+                    isIdle(): boolean;
+                    hasPendingMessages(): boolean;
+                    ui: {
+                      notify(msg: string, level?: string): void;
+                      setStatus(key: string, value: string | undefined): void;
+                    };
+                  }
+                  export interface ExtensionAPI {
+                    appendEntry(customType: string, data: unknown): void;
+                    sendMessage(payload: Record<string, unknown>, options?: Record<string, unknown>): void;
+                    getActiveTools(): string[];
+                    setActiveTools(tools: string[]): Promise<void>;
+                    setModel(model: unknown): Promise<void>;
+                    getThinkingLevel(): string | undefined;
+                    setThinkingLevel(level: string): void;
+                    registerMessageRenderer(customType: string, renderer: (message: unknown, options: unknown, theme: unknown) => unknown): void;
+                    registerTool(spec: {
+                      name: string;
+                      label: string;
+                      description: string;
+                      parameters: unknown;
+                      defaultInactive?: boolean;
+                      renderCall?: (args: unknown, options: unknown, theme: unknown) => unknown;
+                      renderResult?: (result: unknown, options: unknown, theme: unknown) => unknown;
+                      execute(toolCallId: string, params: unknown, signal: unknown, onUpdate: unknown, ctx: ExtensionContext): Promise<unknown>;
+                    }): void;
+                    registerCommand(name: string, spec: {
+                      description: string;
+                      getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }>;
+                      handler(args: string, ctx: ExtensionContext): Promise<void> | void;
+                    }): void;
+                    on(event: string, handler: (event: any, ctx: ExtensionContext) => unknown): void;
+                  }
+                }
+                EOF
+                cat > tsconfig.omp.json <<EOF
+                {
+                  "compilerOptions": {
+                    "target": "ES2024",
+                    "module": "ESNext",
+                    "moduleResolution": "bundler",
+                    "allowImportingTsExtensions": true,
+                    "strict": true,
+                    "noImplicitAny": true,
+                    "noEmit": true,
+                    "skipLibCheck": true,
+                    "types": ["node"],
+                    "typeRoots": ["$PI_EXTENSION_NODE_MODULES/@types"]
+                  },
+                  "files": [
+                    "omp-ambient.d.ts",
+                    "${self.outPath}/home/cli/pi-extensions/orchestrator/check-read.ts",
+                    "${self.outPath}/home/cli/pi-extensions/orchestrator/check-deployment.ts",
+                    "${self.outPath}/home/cli/pi-extensions/orchestrator/protocol.ts",
+                    "${self.outPath}/home/cli/pi-extensions/orchestrator/evidence.ts",
+                    "${self.outPath}/home/cli/pi-extensions/orchestrator/policy.ts",
+                    "${self.outPath}/home/cli/omp-extensions/orchestrator/pair.ts",
+                    "${self.outPath}/home/cli/omp-extensions/orchestrator/ui.ts",
+                    "${self.outPath}/home/cli/omp-extensions/orchestrator/index.ts",
+                    "${self.outPath}/home/cli/omp-extensions/orchestrator/orchestrator.test.ts"
+                  ]
+                }
+                EOF
+                tsc -p tsconfig.omp.json --noEmit
+                touch "$out"
+              '';
           omp-outline =
             pkgs.runCommand "check-omp-outline"
               {

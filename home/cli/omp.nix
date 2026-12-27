@@ -41,6 +41,20 @@ let
     substituteInPlace "$out/runtime.ts" "$out/index.ts" \
       --replace-fail "../../outline-ext/host.ts" "./host.ts"
   '';
+  ompOrchestratorExtension = pkgs.runCommand "omp-orchestrator-extension" { } ''
+    cp -r ${./omp-extensions/orchestrator} "$out"
+    chmod -R u+w "$out"
+    rm -f "$out/orchestrator.test.ts"
+    for f in protocol.ts evidence.ts policy.ts check-read.ts check-deployment.ts; do
+      cp "${./pi-extensions/orchestrator}/$f" "$out/$f"
+      chmod u+w "$out/$f"
+    done
+    substituteInPlace "$out/protocol.ts" \
+      --replace-fail 'import type { ToolAnnotations } from "@earendil-works/pi-coding-agent";' \
+      'export interface ToolAnnotations { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean; }'
+    substituteInPlace "$out/index.ts" "$out/ui.ts" \
+      --replace-fail "../../pi-extensions/orchestrator/" "./"
+  '';
   python = pkgs.python3.withPackages (ps: [ ps.pyyaml ]);
 
   gruvboxTheme =
@@ -374,6 +388,7 @@ in
       ".omp/agent/extensions/gpg-unlock".source = ompGpgUnlockExtension;
       ".omp/agent/extensions/tern-hud".source = ./omp-extensions/tern-hud;
       ".omp/agent/extensions/outline".source = ompOutlineExtension;
+      ".omp/agent/extensions/orchestrator".source = ompOrchestratorExtension;
       ".omp/agent/rules".source = ./omp-rules;
       ".omp/agent/lsp.json".text = builtins.toJSON {
         servers.typescript-native.command = "${pkgs.typescript}/bin/tsc";
