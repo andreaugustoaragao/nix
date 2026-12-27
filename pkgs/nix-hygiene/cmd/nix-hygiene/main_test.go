@@ -475,6 +475,41 @@ in { inherit managedSources managedDirExtensions; }
 	}
 }
 
+func TestCatchesOmpExtensionRegistryDrift(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+
+	writeFixture(t, root, "home/cli/omp.nix", `{ ... }: {
+  home.file.".omp/agent/extensions/good-dir".source = ./omp-extensions/good-dir;
+}`)
+	writeFixture(t, root, "home/cli/tyler-browser.nix", `{ ... }: {
+  ext = ./omp-extensions/vault-dir;
+}`)
+	writeFixture(t, root, "flake.nix", `{
+  checks.omp-good = "home/cli/omp-extensions/good-dir/good.test.ts";
+  checks.omp-vault = "home/cli/omp-extensions/vault-dir/vault.test.ts";
+}`)
+	writeFixture(t, root, "home/cli/omp-extensions/good-dir/index.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/omp-extensions/vault-dir/index.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/omp-extensions/lib/helper.ts", "export {}\n")
+	if errs := checkOmpExtensionRegistry(root); len(errs) != 0 {
+		t.Fatalf("expected clean omp extension registry to pass, got:\n%s", strings.Join(errs, "\n"))
+	}
+
+	writeFixture(t, root, "home/cli/omp-extensions/orphan.ts", "export {}\n")
+	writeFixture(t, root, "home/cli/omp-extensions/orphan-dir/index.ts", "export {}\n")
+	joined := strings.Join(checkOmpExtensionRegistry(root), "\n")
+	for _, want := range []string{
+		"home/cli/omp-extensions/orphan.ts: [omp-extension-registry]",
+		"home/cli/omp-extensions/orphan-dir: [omp-extension-registry] Directory OMP extension (contains `index.ts`) is not wired",
+		"home/cli/omp-extensions/orphan-dir: [omp-extension-registry] Directory OMP extension is not wired into `flake.nix`",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, joined)
+		}
+	}
+}
+
 func TestCatchesUnwiredTestFiles(t *testing.T) {
 	root := t.TempDir()
 	seedCleanRepo(t, root)

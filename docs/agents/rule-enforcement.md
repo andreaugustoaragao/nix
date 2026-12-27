@@ -13,6 +13,7 @@ When corrected, fix the mistake and add a row here. If the rule was already list
 | No impure Nix (`<nixpkgs>`, `builtins.getEnv`, `builtins.currentSystem`) | `nix-hygiene` `[no-impure-nix]` |
 | No placeholder Nix hashes (`sha256-AAA...=`, `0{52}`, `lib.fakeHash`) in `.nix` or `*hash*`/`*source*.json` | `nix-hygiene` `[no-placeholder-hash]` |
 | Pi TS sources/tests auto-discovered; single/dir extensions registered in `home/cli/pi.nix` | Architecture (`home/cli/tsconfig.json` `include`, `managedDirExtensions`, `flake.nix` `pi-extensions` auto-discovery) + `nix-hygiene` `[pi-extension-registry]`, `[pi-extension-managed-sources]` |
+| OMP extensions wired in `home/cli/omp.nix` (or `tyler-browser.nix`) and `flake.nix` `checks` | `nix-hygiene` `[omp-extension-registry]` |
 | No blocking async locks / manual Promises in Pi `tool_call` hooks (parallel tool batches prepare all `tool_call` hooks before executing any tool) | `nix-hygiene` `[pi-tool-call-no-blocking-async]` + `home/cli/pi-extensions/tool-ergonomics.test.ts` |
 | Every test file (`.test.py`, `.test.ts`, non-`pkgs/` `_test.go`) wired into CI/flake check | `nix-hygiene` `[wired-test-files]` (supports reasoned expiring header) |
 | Every `pkgs/<dir>` Go package with `*_test.go` wired into `flake.nix` `packages`/`checks` | `nix-hygiene` `[wired-go-pkg-tests]` |

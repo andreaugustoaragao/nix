@@ -1166,6 +1166,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkHerdrDesktop(root)...)
 	errs = append(errs, checkGoModuleNestedSubPackages(root)...)
 	errs = append(errs, checkPiExtensionRegistry(root)...)
+	errs = append(errs, checkOmpExtensionRegistry(root)...)
 	errs = append(errs, checkWiredTestFiles(root)...)
 	errs = append(errs, checkVaultV2WorkIntakeEnvAllowlist(root)...)
 	errs = append(errs, checkFlakeCrossSystemRefs(root)...)
@@ -2035,6 +2036,67 @@ func checkPiExtensionRegistry(root string) []string {
 		if !strings.Contains(piNix, needle) && !strings.Contains(tylerNix, needle) {
 			errs = append(errs, fmt.Sprintf(
 				"home/cli/pi-extensions/%s: [pi-extension-registry] Directory Pi extension (contains `index.ts`) is not wired in `home/cli/pi.nix` (`managedDirExtensions` / `home.file`) or `home/cli/tyler-browser.nix`.",
+				name,
+			))
+		}
+	}
+	return errs
+}
+
+func checkOmpExtensionRegistry(root string) []string {
+	var errs []string
+
+	ompNixData, err := os.ReadFile(filepath.Join(root, "home", "cli", "omp.nix"))
+	if err != nil {
+		return errs
+	}
+	ompNix := string(ompNixData)
+	tylerNix := ""
+	if b, err := os.ReadFile(filepath.Join(root, "home", "cli", "tyler-browser.nix")); err == nil {
+		tylerNix = string(b)
+	}
+	flakeNix := ""
+	if b, err := os.ReadFile(filepath.Join(root, "flake.nix")); err == nil {
+		flakeNix = string(b)
+	}
+
+	extDir := filepath.Join(root, "home", "cli", "omp-extensions")
+	entries, err := os.ReadDir(extDir)
+	if err != nil {
+		return errs
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() {
+			if !strings.HasSuffix(name, ".ts") || strings.HasSuffix(name, ".test.ts") {
+				continue
+			}
+			needle := "./omp-extensions/" + name
+			if !strings.Contains(ompNix, needle) && !strings.Contains(tylerNix, needle) {
+				errs = append(errs, fmt.Sprintf(
+					"home/cli/omp-extensions/%s: [omp-extension-registry] Single-file OMP extension is not wired in `home/cli/omp.nix` or `home/cli/tyler-browser.nix`.",
+					name,
+				))
+			}
+			continue
+		}
+		if name == "lib" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(extDir, name, "index.ts")); err != nil {
+			continue
+		}
+		nixNeedle := "./omp-extensions/" + name
+		if !strings.Contains(ompNix, nixNeedle) && !strings.Contains(tylerNix, nixNeedle) {
+			errs = append(errs, fmt.Sprintf(
+				"home/cli/omp-extensions/%s: [omp-extension-registry] Directory OMP extension (contains `index.ts`) is not wired in `home/cli/omp.nix` or `home/cli/tyler-browser.nix`.",
+				name,
+			))
+		}
+		flakeNeedle := "home/cli/omp-extensions/" + name
+		if flakeNix != "" && !strings.Contains(flakeNix, flakeNeedle) {
+			errs = append(errs, fmt.Sprintf(
+				"home/cli/omp-extensions/%s: [omp-extension-registry] Directory OMP extension is not wired into `flake.nix` `checks`.",
 				name,
 			))
 		}
