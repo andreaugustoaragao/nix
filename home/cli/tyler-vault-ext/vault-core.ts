@@ -627,7 +627,7 @@ async function updateLogin(ui: DecisionUI, opts: VaultRunnerOptions, reauth?: st
 		prompt: `${item.alias} · ${item.origins.join(", ")}`,
 		options: [
 			{ value: "cancel", label: "Cancel" },
-			...(hasPassword ? [{ value: "password", label: "Replace saved password" }] : []),
+			{ value: "password", label: hasPassword ? "Replace saved password" : "Add password" },
 			{ value: "totp", label: hasTotp ? "Replace authenticator (TOTP) seed" : "Add authenticator (TOTP) seed" },
 		],
 	});
@@ -657,16 +657,16 @@ async function updateLogin(ui: DecisionUI, opts: VaultRunnerOptions, reauth?: st
 			: result("error", "Update not confirmed. Check the vault before retrying.");
 	}
 	const values = await ui.form({
-		title: "Correct saved password",
+		title: hasPassword ? "Correct saved password" : "Add saved password",
 		description: `${item.alias} · ${item.origins.join(", ")}\nEnter the current website password twice. Other factors and sign-in mode stay unchanged.`,
 		fields: loginPasswordFields,
 	});
 	if (!values || opts.signal?.aborted) return cancel();
 	if (!passwordConfirmed(values)) return result("mismatch", "Passwords did not match. Nothing saved.");
 	const approval = await ui.select({
-		title: "Replace saved password?",
-		prompt: `${item.alias} · ${item.origins.join(", ")}\nThis may end registered sign-ins. No website login will run.`,
-		options: [{ value: "cancel", label: "Cancel" }, { value: "replace", label: "Replace vault copy" }],
+		title: hasPassword ? "Replace saved password?" : "Save password?",
+		prompt: `${item.alias} · ${item.origins.join(", ")}\n${hasPassword ? "This may end registered sign-ins. " : ""}No website login will run.`,
+		options: [{ value: "cancel", label: "Cancel" }, { value: "replace", label: hasPassword ? "Replace vault copy" : "Save password" }],
 	});
 	if (approval !== "replace" || opts.signal?.aborted) return cancel();
 	const current = (await list())?.find((i) => i.id === id);

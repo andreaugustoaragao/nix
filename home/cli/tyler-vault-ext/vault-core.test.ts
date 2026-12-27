@@ -406,6 +406,45 @@ esac
 	});
 });
 
+test("update_login allows adding a password to a passkey-only login", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-add-pw-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "save");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+  *' list') echo "$ITEMS" ;;
+  *' call save') cat > "${log}"; echo '{"id":"pk-only"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+	const item = { id: "pk-only", kind: "login", alias: "google-avaya", desktop_eligible: true,
+		origins: ["https://accounts.google.com"], fields: ["mode", "passkey_credential_id", "username"] };
+	const env = { ...process.env, ITEMS: JSON.stringify({ items: [item] }) };
+	const opts = { profile: "automation-work", vaultCtlBin: ctl, env } as const;
+	const password = "new-work-password";
+	let seenPasswordOption = "";
+	const res = await runLoginWorkflow("update_login", {}, {
+		select: async (spec) => {
+			if (spec.title === "Update saved login") return "pk-only";
+			if (spec.title === "Choose login field to update") {
+				seenPasswordOption = spec.options.find((o) => o.value === "password")?.label ?? "";
+				return "password";
+			}
+			return "replace";
+		},
+		form: async (spec) => {
+			assert.equal(spec.title, "Add saved password");
+			return { password, confirm_password: password };
+		},
+	}, opts);
+	assert.equal(seenPasswordOption, "Add password");
+	assert.equal(res.details.status, "updated");
+	assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), {
+		kind: "login", id: item.id, alias: item.alias, origins: item.origins, fields: { password },
+	});
+});
+
 test("prepare_login missing TOTP factor offers masked TOTP entry only for a local matched login", async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "tyler-missing-totp-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

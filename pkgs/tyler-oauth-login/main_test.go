@@ -243,6 +243,22 @@ func TestPickAccountHintColdSignedOutAndUseAnother(t *testing.T) {
 	}
 }
 
+func TestPickAccountHintButtonSubmitTiles(t *testing.T) {
+	hints := []hint{
+		{ID: 1, Tag: "button submit", Label: "Andre Aragao aragao@avaya.com"},
+		{ID: 2, Tag: "button submit", Label: "Use another account"},
+	}
+	if id, reason := pickAccountHint(hints, "aragao@avaya.com"); id != 1 || reason != "" {
+		t.Fatalf("expected button account hint 1, got (%d, %q)", id, reason)
+	}
+	if id, reason := pickAccountHint(hints, "other@avaya.com"); id != 2 || reason != "" {
+		t.Fatalf("expected Use another account button hint 2, got (%d, %q)", id, reason)
+	}
+	if id, reason := pickAccountHint(hints, ""); id != 1 || reason != "" {
+		t.Fatalf("expected sole active button account hint 1, got (%d, %q)", id, reason)
+	}
+}
+
 func TestParseArgsRequiresCommand(t *testing.T) {
 	if _, err := parseArgs([]string{"--profile", "work"}, "/tmp", "/home/u"); err == nil {
 		t.Fatal("expected error without command")

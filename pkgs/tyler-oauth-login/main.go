@@ -796,7 +796,8 @@ func pickAccountHint(hints []hint, account string) (int, string) {
 	var active, signedOut []hint
 	useAnotherID := 0
 	for _, h := range hints {
-		if !strings.Contains(h.Tag, "role=link") {
+		tag := strings.ToLower(h.Tag)
+		if !strings.Contains(tag, "role=link") && !strings.Contains(tag, "button") {
 			continue
 		}
 		l := strings.ToLower(h.Label)
