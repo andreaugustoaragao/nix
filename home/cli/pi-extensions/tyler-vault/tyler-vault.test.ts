@@ -683,3 +683,127 @@ esac
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("tyler-vault decide_action validates defaults, opens approval overlay, and shares session grants", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-action-"));
+	try {
+		const ctl = join(dir, "fake-ctl");
+		const log = join(dir, "decisions.jsonl");
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+case "$*" in
+  *"call decide_action"*)
+    body=$(cat)
+    echo "$body" >> ${JSON.stringify(log)}
+    echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false}'
+    ;;
+  *) exit 1 ;;
+esac
+`,
+			{ mode: 0o755 },
+		);
+		chmodSync(ctl, 0o755);
+
+		let toolResultHandler:
+			| ((event: Record<string, unknown>, ctx: ExtensionContext) => Promise<Record<string, unknown> | void>)
+			| undefined;
+		const fakePi = {
+			registerCommand() {},
+			on(event: string, fn: typeof toolResultHandler) {
+				if (event === "tool_result") toolResultHandler = fn;
+			},
+		};
+		const approvalPolicy = createApprovalPolicyState();
+		registerTylerApprovalHooks(fakePi as never, { policy: approvalPolicy, vaultCtlBin: ctl });
+		assert.ok(toolResultHandler, "expected tool_result handler registered");
+
+		let modalCalls = 0;
+		const ctx = {
+			cwd: dir,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify() {},
+				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+					modalCalls += 1;
+					let out: unknown;
+					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
+						out = v;
+					}) as { handleInput?: (d: string) => void };
+					// Press 's' to approve for task/session in TylerApprovalOverlay.
+					comp.handleInput?.("s");
+					return out;
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		const rejectedDecision = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "work",
+			defaults: { request_id: 31, decision: "approve" },
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(rejectedDecision.ok, false);
+		assert.match(rejectedDecision.text, /Never pass "decision"/);
+
+		const rejectedId = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "work",
+			defaults: {},
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(rejectedId.ok, false);
+		assert.match(rejectedId.text, /positive integer/);
+
+		const decided = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "work",
+			defaults: {
+				request_id: "31",
+				origin: "https://github.com",
+				effect: "an access change",
+				summary: "Allow one click?",
+			},
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(decided.ok, true);
+		assert.equal(modalCalls, 1);
+
+		// Matching mcp__tyler__tyler_call tool_result reuses the session grant without reopening the modal.
+		const autoOut = await toolResultHandler!(
+			{
+				toolName: "mcp__tyler__tyler_call",
+				content: [
+					{
+						type: "text",
+						text: JSON.stringify({
+							status: "approval_required",
+							request_id: 32,
+							effect: "an access change",
+							origin: "https://github.com",
+							profile: "automation-work",
+						}),
+					},
+				],
+			},
+			ctx,
+		);
+		assert.equal(modalCalls, 1);
+		assert.equal(autoOut?.isError, false);
+
+		const decisions = readFileSync(log, "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l));
+		assert.deepEqual(decisions, [
+			{ request_id: 31, decision: "approve_for_task" },
+			{ request_id: 32, decision: "approve" },
+		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

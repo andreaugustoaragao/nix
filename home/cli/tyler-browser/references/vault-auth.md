@@ -41,6 +41,7 @@ Use `status` first and `reason` when provided. Never infer a credential rejectio
 | Tyler result | Next action |
 | --- | --- |
 | `pending` + `missing_credentials` | Registered request: present `decide_request` on its own profile and request ID, then poll that same request. |
+| `approval_required` (browser action) | Handled automatically via the native Pi/OMP `tool_result` approval overlay. If that prompt times out and returns raw `approval_required` JSON, call `tyler_vault_action` with `{"action":"decide_action","profile":"<profile>","defaults":{"request_id":N,"origin":"…","effect":"…","summary":"…","reason":"…"}}` (never pass `decision`). |
 | `interaction` + `owner_challenge` or `oauth` | The owner handles the challenge in Tyler. Poll the original request; never complete consent or resume on their behalf. |
 | `failed` + `credentials_rejected` | Stop. Tyler recognized a rejected submission, not necessarily a wrong password. The owner must review the suspended login. |
 | `failed` + `unsupported_page`, or desktop `no_visible_fields` | No supported step was identified. Stop automated submission; do not change the saved password. |
