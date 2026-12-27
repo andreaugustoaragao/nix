@@ -134,14 +134,70 @@ let
       };
     };
   ternThemeFiles = lib.genAttrs [ "dark" "light" ] (
-    mode: jsonFormat.generate "tern-theme-${mode}.json" (ternTheme mode)
+    mode: jsonFormat.generate "tern-theme-${mode}-base.json" (ternTheme mode)
   );
+  # Match Herdr's main-floating layout (home/desktop/herdr/layouts/main-floating.json):
+  # deep-teal backdrop behind floating split cards with 11px corner radius.
+  ternCssTheme =
+    mode:
+    let
+      base = "${appearance.name}-${mode}-base";
+      c = appearance.${mode};
+      isDark = mode == "dark";
+      pillBg = if isDark then c.base else "#fffdf5";
+      pillHoverBg = if isDark then c.surface0 else c.base;
+      pillBorder = c.surface2;
+      pillHoverBorder = c.overlay0;
+      pillShadow = if isDark then "0 1px 3px rgba(0, 0, 0, 0.32)" else "0 1px 3px rgba(0, 0, 0, 0.24)";
+    in
+    pkgs.writeText "tern-theme-${mode}.css" ''
+      @import "${base}";
+
+      :root {
+        --tn-card-r: 11px;
+      }
+
+      #panel {
+        background: #2b3a3e;
+      }
+
+      /* Solid high-contrast HUD pills against the teal floating backdrop. */
+      #widgetbar {
+        padding-top: 3px;
+        padding-bottom: 3px;
+      }
+
+      #widgetbar .wg {
+        background: ${pillBg};
+        backdrop-filter: none;
+        border: 1px solid ${pillBorder};
+        box-shadow: ${pillShadow};
+        padding: 4px 12px;
+        gap: 7px;
+        font-size: 13px;
+        color: ${c.text};
+        --t1: ${c.text};
+        --t2: ${c.subtext1};
+        --t3: ${c.subtext0};
+        --glass-t1: ${c.text};
+        --glass-t2: ${c.subtext1};
+        --glass-t3: ${c.subtext0};
+      }
+      #widgetbar .wg:hover {
+        background: ${pillHoverBg};
+        border-color: ${pillHoverBorder};
+      }
+    '';
+  ternCssThemeFiles = lib.genAttrs [ "dark" "light" ] ternCssTheme;
   ternSettings = {
     font_size = 22;
     font_family = appearance.fonts.mono;
     code_font = appearance.fonts.mono;
     ui_font = appearance.fonts.sans;
     opacity = 90;
+    density = "islands";
+    pane_gap = 10;
+    edge_gap = 10;
     start_folder = "~/projects";
     new_tabs = "Home";
     theme_dark = themeDark;
@@ -220,8 +276,10 @@ in
 
   xdg.configFile = lib.mkIf (!isDarwin) {
     "tern/settings.json".source = ternSettingsFile;
-    "tern/themes/${themeDark}.json".source = ternThemeFiles.dark;
-    "tern/themes/${themeLight}.json".source = ternThemeFiles.light;
+    "tern/themes/${themeDark}-base.json".source = ternThemeFiles.dark;
+    "tern/themes/${themeLight}-base.json".source = ternThemeFiles.light;
+    "tern/themes/${themeDark}.css".source = ternCssThemeFiles.dark;
+    "tern/themes/${themeLight}.css".source = ternCssThemeFiles.light;
     "tern/plugins/outline" = outlinePlugin;
     "tern/plugins/hud" = hudPlugin;
     "tern/plugins/tyler-vault" = tylerVaultPlugin;
@@ -230,8 +288,10 @@ in
 
   home.file = lib.mkIf isDarwin {
     "Library/Application Support/Tern/settings.json".source = ternSettingsFile;
-    "Library/Application Support/Tern/themes/${themeDark}.json".source = ternThemeFiles.dark;
-    "Library/Application Support/Tern/themes/${themeLight}.json".source = ternThemeFiles.light;
+    "Library/Application Support/Tern/themes/${themeDark}-base.json".source = ternThemeFiles.dark;
+    "Library/Application Support/Tern/themes/${themeLight}-base.json".source = ternThemeFiles.light;
+    "Library/Application Support/Tern/themes/${themeDark}.css".source = ternCssThemeFiles.dark;
+    "Library/Application Support/Tern/themes/${themeLight}.css".source = ternCssThemeFiles.light;
     "Library/Application Support/Tern/plugins/outline" = outlinePlugin;
     "Library/Application Support/Tern/plugins/hud" = hudPlugin;
   };
