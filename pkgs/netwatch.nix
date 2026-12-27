@@ -19,6 +19,11 @@ buildGoModule {
   ];
 
   doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    go test -v ./...
+    runHook postCheck
+  '';
 
   meta = {
     description = "Zero-dependency firewall advisory, correlation, SMTP email, and heartbeat daemon (Go)";

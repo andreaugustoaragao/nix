@@ -1438,17 +1438,19 @@ func checkNoctaliaLuauNoStateJson(root string) []string {
 	return errs
 }
 
+var goPackageCheckRe = regexp.MustCompile(`(?m)^ {10}[\w-]+\s*=\s*(?:(?:[\w.]+|inputs\.nixpkgs-unstable\.legacyPackages\.\$\{system\})\.callPackage\s+\./pkgs/([\w-]+?)(?:-bin\.nix|\.nix)?\s*\{|self\.packages\.\$\{system\}\.([\w-]+)\s*;)`)
+
 func checkWiredGoPkgTests(root string) []string {
 	flakeData, err := os.ReadFile(filepath.Join(root, "flake.nix"))
 	if err != nil {
 		return nil
 	}
-	src := string(flakeData)
-	pkgSec, _ := sliceFlakeSection(src, "packages")
-	chkSec, _ := sliceFlakeSection(src, "checks")
-	corpus := pkgSec + "\n" + chkSec
-	if strings.TrimSpace(corpus) == "" {
-		return nil
+	checks, _ := sliceFlakeSection(string(flakeData), "checks")
+	// Accept the repository's top-level check forms, not package exports,
+	// comments, or references inside unrelated check bodies.
+	wired := map[string]bool{}
+	for _, m := range goPackageCheckRe.FindAllStringSubmatch(checks, -1) {
+		wired[m[1]+m[2]] = true
 	}
 
 	pkgsDir := filepath.Join(root, "pkgs")
@@ -1486,16 +1488,11 @@ func checkWiredGoPkgTests(root string) []string {
 		if !hasTest {
 			continue
 		}
-		if strings.Contains(corpus, "./pkgs/"+name+".nix") ||
-			strings.Contains(corpus, "./pkgs/"+name+"-bin.nix") ||
-			strings.Contains(corpus, "./pkgs/"+name+" ") ||
-			strings.Contains(corpus, "./pkgs/"+name+"\n") ||
-			strings.Contains(corpus, "./pkgs/"+name+"\"") ||
-			strings.Contains(corpus, "self.packages.${system}."+name) {
+		if wired[name] {
 			continue
 		}
 		errs = append(errs, fmt.Sprintf(
-			"pkgs/%s: [wired-go-pkg-tests] Go package contains `*_test.go` but is not wired into `flake.nix` `packages` or `checks`. Add it to `checks.<system>` so `nix flake check --build` runs its tests.",
+			"pkgs/%s: [wired-go-pkg-tests] Go module contains `*_test.go` but has no buildable test registration in `flake.nix`. In `checks.<system>` register its test-enabled `callPackage` or alias its `self.packages.${system}` derivation for the supported systems.",
 			name,
 		))
 	}

@@ -16,7 +16,7 @@ When corrected, fix the mistake and add a row here. If the rule was already list
 | OMP extensions wired in `home/cli/omp.nix` (or `tyler-browser.nix`) and `flake.nix` `checks` | `nix-hygiene` `[omp-extension-registry]` |
 | No blocking async locks / manual Promises in Pi `tool_call` hooks (parallel tool batches prepare all `tool_call` hooks before executing any tool) | `nix-hygiene` `[pi-tool-call-no-blocking-async]` + `home/cli/pi-extensions/tool-ergonomics.test.ts` |
 | Every test file (`.test.py`, `.test.ts`, non-`pkgs/` `_test.go`) wired into CI/flake check | `nix-hygiene` `[wired-test-files]` (supports reasoned expiring header) |
-| Every `pkgs/<dir>` Go package with `*_test.go` wired into `flake.nix` `packages`/`checks` | `nix-hygiene` `[wired-go-pkg-tests]` |
+| Every `pkgs/<dir>` Go module with `*_test.go` has a test-enabled derivation registered under `flake.nix` `checks` | `nix-hygiene` `[wired-go-pkg-tests]`; a `packages` export alone is not a check |
 | No `state.json` reads/decodes in Noctalia Luau plugins; bounded large-transcript render | `nix-hygiene` `[no-noctalia-luau-state-json-decode]` + `checks.<system>.noctalia-toolbar` |
 | `vault-v2` `schedulerStart` exported env vars covered by `workIntakeEnvAllowlist` | Nix assertion in `home/services/vault-v2.nix` + `nix-hygiene` `[vault-v2-work-intake-env-allowlist]` |
 | No unguarded Linux-only `flake.nix` pkg/check refs breaking Darwin eval | `nix-hygiene` `[flake-cross-system-refs]` + `nix run .#check -- cross-eval` (`checks.{aarch64-darwin,aarch64-linux,x86_64-linux}`) |

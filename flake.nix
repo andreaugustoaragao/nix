@@ -1743,6 +1743,11 @@
               '';
           pi-race-bench = self.packages.${system}.pi-race-bench;
           pi-usage-audit = self.packages.${system}.pi-usage-audit;
+          hc-close-session = self.packages.${system}.hc-close-session;
+          netwatch = self.packages.${system}.netwatch;
+          pi-wt = self.packages.${system}.pi-wt;
+          repo-check = self.packages.${system}.repo-check;
+          worktree-clean = self.packages.${system}.worktree-clean;
           agent-host-context = pkgs.callPackage ./pkgs/agent-host-context.nix { };
           qemu-powerdown = pkgs.callPackage ./pkgs/qemu-powerdown.nix { };
           auto-namer =
@@ -2094,6 +2099,7 @@
                 nix-hygiene ${self.outPath}
                 touch "$out"
               '';
+          nix-hygiene-go = self.packages.${system}.nix-hygiene;
           systemd-slices =
             let
               host =
@@ -2281,6 +2287,7 @@
             workIntakePkg = self.packages.${system}.fulcrum-work-intake or null;
           };
           vaultctl = self.packages.${system}.vaultctl;
+          fulcrum-activate = self.packages.${system}.fulcrum-activate;
           niri-polkit-agent = pkgs.callPackage ./pkgs/niri-polkit-agent.nix { };
           fulcrum-vault-v2 = self.packages.${system}.fulcrum-vault-v2;
           lan-mouse = builtins.head (
@@ -2603,6 +2610,8 @@
             '';
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          llm-stability = self.packages.${system}.llm-stability;
+          tyler-config-parity = self.packages.${system}.tyler-config-parity;
           tyler = builtins.head (
             builtins.filter (
               p: (p.pname or "") == "tyler"

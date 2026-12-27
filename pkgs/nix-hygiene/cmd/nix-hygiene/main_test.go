@@ -689,7 +689,13 @@ func TestCatchesUnwiredGoPkgTests(t *testing.T) {
         wired-pkg = pkgs.callPackage ./pkgs/wired-pkg.nix { };
       });
       checks = forEachAppSystem (system: {
-        wired-dir = pkgs.callPackage ./pkgs/wired-dir { };
+          wired-dir = pkgs.callPackage ./pkgs/wired-dir { };
+          via-alias = self.packages.${system}.via-alias;
+          # orphan-go = pkgs.callPackage ./pkgs/orphan-go { };
+          orphan-go-extra = pkgs.callPackage ./pkgs/orphan-go-extra.nix { };
+          unrelated = pkgs.runCommand "unrelated" {
+            note = "./pkgs/orphan-go";
+          } "touch $out";
       });
   };
 }
@@ -698,6 +704,8 @@ func TestCatchesUnwiredGoPkgTests(t *testing.T) {
 	writeFixture(t, root, "pkgs/wired-pkg/main_test.go", "package main\n")
 	writeFixture(t, root, "pkgs/wired-dir/go.mod", "module example.com/wired-dir\n")
 	writeFixture(t, root, "pkgs/wired-dir/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/via-alias/go.mod", "module example.com/via-alias\n")
+	writeFixture(t, root, "pkgs/via-alias/main_test.go", "package main\n")
 	writeFixture(t, root, "pkgs/orphan-go/go.mod", "module example.com/orphan-go\n")
 	writeFixture(t, root, "pkgs/orphan-go/main_test.go", "package main\n")
 	writeFixture(t, root, "pkgs/no-tests/go.mod", "module example.com/no-tests\n")
@@ -705,10 +713,12 @@ func TestCatchesUnwiredGoPkgTests(t *testing.T) {
 	writeFixture(t, root, "pkgs/verify-only/verification/main_test.go", "package main\n")
 
 	joined := strings.Join(checkWiredGoPkgTests(root), "\n")
-	if !strings.Contains(joined, "pkgs/orphan-go: [wired-go-pkg-tests]") {
-		t.Fatalf("expected pkgs/orphan-go violation, got:\n%s", joined)
+	for _, name := range []string{"orphan-go", "wired-pkg"} {
+		if !strings.Contains(joined, "pkgs/"+name+": [wired-go-pkg-tests]") {
+			t.Fatalf("expected %s violation, got:\n%s", name, joined)
+		}
 	}
-	for _, okName := range []string{"wired-pkg", "wired-dir", "no-tests", "verify-only"} {
+	for _, okName := range []string{"wired-dir", "via-alias", "no-tests", "verify-only"} {
 		if strings.Contains(joined, okName) {
 			t.Fatalf("unexpected violation for %q in:\n%s", okName, joined)
 		}
