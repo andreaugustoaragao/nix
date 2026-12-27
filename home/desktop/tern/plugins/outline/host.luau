@@ -158,7 +158,12 @@ local function renderHeader(state: BlockState): Node
 		ui.text(titleSpans),
 	}
 	if source then
-		local sourceTone = if source == "omp" then "accent" elseif source == "pi" then "info" else "neutral"
+		local sourceTone = if source == "omp"
+			then "accent"
+			elseif source == "pi" or source == "cursor" then "info"
+			elseif source == "codex" then "success"
+			elseif source == "agy" then "warning"
+			else "neutral"
 		table.insert(leftItems, ui.badge(source, sourceTone))
 	end
 	if agentState and agentState ~= "idle" then
@@ -667,6 +672,35 @@ tern.on("message", function(ev, _cx): any
 			end
 		end
 		return { ok = true, requested = requested }
+	elseif data.op == "sync_agent" then
+		local agentKind = if type(data.agent) == "string" then data.agent else ""
+		local targetPane = if data.targetPane ~= nil then tostring(data.targetPane) else ""
+		local cwd = if type(data.cwd) == "string" then data.cwd else ""
+		if agentKind == "" or targetPane == "" then
+			return { ok = false, error = "missing agent or targetPane" }
+		end
+		local argv: { string } = {
+			"tern-interact-tsp",
+			"outline-sync",
+			"--agent",
+			agentKind,
+			"--pane",
+			targetPane,
+		}
+		if cwd ~= "" then
+			table.insert(argv, "--cwd")
+			table.insert(argv, cwd)
+		end
+		local ok = pcall(function()
+			tern.process.run(argv, { timeout_ms = 5000 }, function(res)
+				local updated = res.status == 0
+				ev:reply({ ok = updated })
+			end)
+		end)
+		if not ok then
+			return { ok = false, error = "failed to spawn tern-interact-tsp" }
+		end
+		return nil
 	end
 
 	return { ok = false, error = "unknown op" }

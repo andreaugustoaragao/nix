@@ -34,8 +34,18 @@ let
   }
   // lib.optionalAttrs isLinux {
     tyler = {
-      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp";
-      args = [ ];
+      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp-tern";
+      args = [
+        "--agent"
+        "cursor"
+      ];
+    };
+    tern_interact = {
+      command = "${config.home.homeDirectory}/.local/bin/tern-agent-interact-mcp";
+      args = [
+        "--agent"
+        "cursor"
+      ];
     };
   };
   codeToolsFiles = pkgs.linkFarm "nix-code-tools-files" [

@@ -19,7 +19,15 @@ let
   enablePairing = isLinux && useTyler;
   tylerPkg = inputs.tyler.packages.${pkgs.stdenv.hostPlatform.system}.tyler;
   tylerOAuthLogin = pkgs.callPackage ../../pkgs/tyler-oauth-login.nix { };
-
+  piElevateAskpass = if isLinux then pkgs.callPackage ../../pkgs/pi-elevate { } else null;
+  ternInteractTsp =
+    if isLinux then
+      pkgs.callPackage ../../pkgs/tern-interact-tsp/package.nix {
+        inherit piElevateAskpass;
+        tylerVaultCtlBin = "${tylerPkg}/bin/tyler-vault-ctl";
+      }
+    else
+      null;
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
   # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450
   # tokens), project-specific `--desktop`, silent `--background` (auto-falls
@@ -36,6 +44,40 @@ let
             --auto-spawn \
             --background \
             "$@"
+        '';
+      }
+    else
+      null;
+
+  # Wrapper around `tyler-browser-mcp` for extension-less agents (Codex, Cursor,
+  # Antigravity) that transparently intercepts `approval_required` and
+  # `vault_prompt_action` into Tern's native TSP drawer when running in Tern.
+  tylerBrowserMcpTern =
+    if isLinux then
+      pkgs.writeShellApplication {
+        name = "tyler-browser-mcp-tern";
+        text = ''
+          agent="agent"
+          if [[ $# -ge 2 && "$1" == "--agent" ]]; then
+            agent="$2"
+            shift 2
+          fi
+          exec ${lib.getExe ternInteractTsp} tyler-proxy --agent "$agent" -- \
+            ${tylerBrowserMcp}/bin/tyler-browser-mcp "$@"
+        '';
+      }
+    else
+      null;
+
+  # Companion MCP server exposing `tyler_vault_status`, `tyler_vault_action`,
+  # `elevate`, and `gpg_unlock` via Tern's native TSP drawer for Codex, Cursor,
+  # and Antigravity (OMP and Pi use their built-in native TUI extensions).
+  ternAgentInteractMcp =
+    if isLinux then
+      pkgs.writeShellApplication {
+        name = "tern-agent-interact-mcp";
+        text = ''
+          exec ${lib.getExe ternInteractTsp} mcp "$@"
         '';
       }
     else
@@ -105,6 +147,30 @@ let
                 ]
               }
             ]
+          },
+          "tern-outline-bind": {
+            "SessionStart": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "/bin/sh -c '${lib.getExe ternInteractTsp} bind-pane --agent agy --stdin 2>/dev/null || true'",
+                    "timeout": 3
+                  }
+                ]
+              }
+            ],
+            "UserPromptSubmit": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "/bin/sh -c '${lib.getExe ternInteractTsp} bind-pane --agent agy --stdin 2>/dev/null || true'",
+                    "timeout": 3
+                  }
+                ]
+              }
+            ]
           }
         }
         EOF
@@ -165,6 +231,10 @@ let
   ]);
 
   mcpCommand = if isLinux then "${tylerBrowserMcp}/bin/tyler-browser-mcp" else "";
+  mcpTernProxyCommand =
+    if isLinux then "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp-tern" else "";
+  mcpInteractCommand =
+    if isLinux then "${config.home.homeDirectory}/.local/bin/tern-agent-interact-mcp" else "";
   mcpManifest = pkgs.writeText "tyler-browser-mcp-registrations.json" (
     builtins.toJSON {
       version = 1;
@@ -184,8 +254,11 @@ let
                     }
                   else
                     {
-                      command = mcpCommand;
-                      args = [ ];
+                      command = mcpTernProxyCommand;
+                      args = [
+                        "--agent"
+                        (if client.kind == "antigravity" then "agy" else client.kind)
+                      ];
                     }
                 )
               else
@@ -207,6 +280,133 @@ let
           ];
     }
   );
+  interactMcpManifest = pkgs.writeText "tern-interact-mcp-registrations.json" (
+    builtins.toJSON {
+      version = 1;
+      name = "tern_interact";
+      clients =
+        map
+          (client: {
+            inherit (client) kind target;
+            desired =
+              if isLinux then
+                {
+                  command = mcpInteractCommand;
+                  args = [
+                    "--agent"
+                    (if client.kind == "antigravity" then "agy" else client.kind)
+                  ];
+                }
+              else
+                null;
+          })
+          [
+            {
+              kind = "cursor";
+              target = "${config.home.homeDirectory}/.cursor/mcp.json";
+            }
+            {
+              kind = "antigravity";
+              target = "${config.home.homeDirectory}/.gemini/config/mcp_config.json";
+            }
+          ];
+    }
+  );
+  interactStateDir = "${config.xdg.stateHome}/tern-interact/registrations";
+  interactConfigureCmd = "${lib.getExe python} ${./shared-vault-configure.py} --manifest ${interactMcpManifest} --state-directory ${lib.escapeShellArg interactStateDir}";
+  interactStampFlags = tag: ''
+    ${hmStamp} \
+      --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/tern-interact-mcp-settled.sha256"} \
+      --id ${lib.escapeShellArg interactConfigureCmd} ${
+        lib.optionalString (tag == "prepare") "--prepare-only"
+      } \
+      --store ${interactMcpManifest} \
+      --file ${lib.escapeShellArg interactStateDir} \
+      --file ${lib.escapeShellArg "${interactStateDir}/lock"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.cursor/mcp.json"} \
+      --file ${lib.escapeShellArg "${config.home.homeDirectory}/.gemini/config/mcp_config.json"} \
+      --file ${lib.escapeShellArg "${interactStateDir}/cursor.json"} \
+      --file ${lib.escapeShellArg "${interactStateDir}/antigravity.json"} \
+      --file ${lib.escapeShellArg "${interactStateDir}/activation.json"} \
+      -- ${interactConfigureCmd} --${tag}
+  '';
+  ternCodexHooksJson =
+    if isLinux then
+      pkgs.writeText "tern-codex-hooks.json" (
+        builtins.toJSON {
+          SessionStart = {
+            hooks = [
+              {
+                type = "command";
+                command = "/bin/sh -c '${lib.getExe ternInteractTsp} bind-pane --agent codex --stdin 2>/dev/null || true'";
+                timeout = 3;
+                statusMessage = "Binding Codex session to Tern Outline";
+              }
+            ];
+          };
+          UserPromptSubmit = {
+            hooks = [
+              {
+                type = "command";
+                command = "/bin/sh -c '${lib.getExe ternInteractTsp} bind-pane --agent codex --stdin 2>/dev/null || true'";
+                timeout = 3;
+                statusMessage = "Syncing Codex session binding for Tern Outline";
+              }
+            ];
+          };
+        }
+      )
+    else
+      null;
+  reconcileTernCodexHooks =
+    if isLinux then
+      pkgs.writeShellScript "tern-codex-hooks" ''
+        set -eu
+        target="$1"
+        mkdir -p "$(dirname "$target")"
+
+        if [ -e "$target" ]; then
+          if ! ${lib.getExe pkgs.jq} -e 'type == "object" and ((has("hooks") | not) or (.hooks | type == "object"))' "$target" >/dev/null 2>&1; then
+            echo "Preserving invalid Codex hooks file: $target" >&2
+            exit 0
+          fi
+          existing="$(cat "$target")"
+        else
+          existing='{}'
+        fi
+
+        updated="$(
+          printf '%s' "$existing" | ${lib.getExe pkgs.jq} --slurpfile tern "${ternCodexHooksJson}" '
+            def strip_tern:
+              map(
+                .hooks |= (
+                  if type == "array" then
+                    map(select(((.command // "") | contains("bind-pane --agent codex")) | not))
+                  else
+                    .
+                  end
+                )
+                | select(((.hooks | type) != "array") or ((.hooks | length) > 0))
+              );
+            .hooks = ((.hooks // {})
+              | .SessionStart = (((.SessionStart // []) | strip_tern) + [$tern[0].SessionStart])
+              | .UserPromptSubmit = (((.UserPromptSubmit // []) | strip_tern) + [$tern[0].UserPromptSubmit]))
+          '
+        )"
+
+        if [ -e "$target" ] && [ "$(cat "$target")" = "$updated" ]; then
+          exit 0
+        fi
+
+        tmp="$(mktemp "$target.XXXXXX")"
+        trap 'rm -f "$tmp"' EXIT
+        printf '%s\n' "$updated" > "$tmp"
+        chmod 0600 "$tmp"
+        mv "$tmp" "$target"
+      ''
+    else
+      null;
+  codexHooksPath = "${config.home.homeDirectory}/.codex/hooks.json";
   stateDir = "${config.xdg.stateHome}/tyler-browser/registrations";
   hmStamp = lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { });
   stampFlags = tag: ''
@@ -234,6 +434,9 @@ in
     lib.optionals isLinux [
       tylerPkg
       tylerBrowserMcp
+      tylerBrowserMcpTern
+      ternAgentInteractMcp
+      ternInteractTsp
       tylerOAuthLogin
     ]
     ++ lib.optionals enablePairing [ vaultPair ];
@@ -252,6 +455,8 @@ in
       ".omp/agent/extensions/tyler-vault".source = ompTylerVaultExtension;
       ".gemini/config/plugins/tyler-vault-guard".source = agyTylerVaultPlugin;
       ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
+      ".local/bin/tyler-browser-mcp-tern".source = "${tylerBrowserMcpTern}/bin/tyler-browser-mcp-tern";
+      ".local/bin/tern-agent-interact-mcp".source = "${ternAgentInteractMcp}/bin/tern-agent-interact-mcp";
     }
     // lib.optionalAttrs enablePairing {
       ".local/bin/tyler-vault-mcp".source = lib.getExe vaultMcp;
@@ -272,6 +477,29 @@ in
   home.activation.tylerBrowserMcp = lib.mkIf isLinux (
     lib.hm.dag.entryAfter [ "linkGeneration" "vaultV2Clients" ] ''
       run ${stampFlags "apply"}
+    ''
+  );
+
+  home.activation.ternInteractMcpPrepare = lib.mkIf isLinux (
+    lib.hm.dag.entryBetween [ "linkGeneration" ] [ "writeBoundary" ] ''
+      run ${interactStampFlags "prepare"}
+    ''
+  );
+
+  home.activation.ternInteractMcp = lib.mkIf isLinux (
+    lib.hm.dag.entryAfter [ "linkGeneration" "vaultV2Clients" "tylerBrowserMcp" ] ''
+      run ${interactStampFlags "apply"}
+    ''
+  );
+
+  home.activation.ternCodexHooks = lib.mkIf isLinux (
+    lib.hm.dag.entryAfter [ "linkGeneration" "codexConfig" "herdrIntegrations" "rexCodexHooks" ] ''
+      run ${hmStamp} \
+        --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/tern-codex-hooks.sha256"} \
+        --store ${ternCodexHooksJson} \
+        --store ${reconcileTernCodexHooks} \
+        --file ${lib.escapeShellArg codexHooksPath} \
+        -- ${reconcileTernCodexHooks} ${lib.escapeShellArg codexHooksPath}
     ''
   );
 }

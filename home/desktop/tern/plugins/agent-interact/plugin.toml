@@ -1,0 +1,8 @@
+schema = 1
+id = "agent-interact"
+name = "Agent Interact"
+version = "0.1.0"
+description = "Auto-shown TSP drawer below Outline for Codex, Antigravity (agy), and Cursor interactive prompts (Tyler Vault, approvals, elevate, gpg_unlock)."
+icon = "shield"
+host = "host.luau"
+window = "window.luau"

@@ -187,6 +187,10 @@ let
     source = ./tern/plugins/tyler-vault;
     recursive = true;
   };
+  agentInteractPlugin = {
+    source = ./tern/plugins/agent-interact;
+    recursive = true;
+  };
   # Dedicated authorized_keys file for `tern remote serve --user` (separate
   # from NixOS /etc/ssh/authorized_keys.d so SSH hardening stays untouched).
   ternAuthorizedKeys = pkgs.writeText "tern-authorized-keys" ''
@@ -221,6 +225,7 @@ in
     "tern/plugins/outline" = outlinePlugin;
     "tern/plugins/hud" = hudPlugin;
     "tern/plugins/tyler-vault" = tylerVaultPlugin;
+    "tern/plugins/agent-interact" = agentInteractPlugin;
   };
 
   home.file = lib.mkIf isDarwin {

@@ -15,6 +15,9 @@ local lastTargetByTab: { [number]: number } = {}
 local savedRatioByTab: { [number]: number } = {}
 local lastSignatureByBlock: { [number]: string } = {}
 local sizedTspPanes: { [number]: boolean } = {}
+local syncInFlightByPane: { [number]: boolean } = {}
+local lastSyncMsByPane: { [number]: number } = {}
+local SYNC_COOLDOWN_MS = 2000
 local pollTimer: TimerHandle? = nil
 local lastWindowCx: WindowCx? = nil
 
@@ -281,6 +284,243 @@ local function findAgentState(cx: WindowCx, paneId: number): AgentBlock?
 	end
 	return nil
 end
+local function matchExternalAgentText(raw: any): string?
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local lower = string.lower(raw)
+	if string.find(lower, "tern%-interact%-tsp") ~= nil or string.find(lower, "pi%-outline%-tsp") ~= nil then
+		return nil
+	end
+	if string.find(lower, "codex") ~= nil then
+		return "codex"
+	end
+	if string.find(lower, "antigravity") ~= nil or string.match(lower, "%f[%w]agy%f[%W]") ~= nil then
+		return "agy"
+	end
+	if string.find(lower, "cursor%-agent") ~= nil or string.match(lower, "%f[%w]grok%f[%W]") ~= nil then
+		return "cursor"
+	end
+	return nil
+end
+
+local function detectExternalAgent(info: PaneInfo?, agentMeta: AgentBlock?): string?
+	if agentMeta then
+		local fromCmd = matchExternalAgentText(agentMeta.command)
+		if fromCmd then
+			return fromCmd
+		end
+	end
+	if info then
+		if type(info.running) == "table" then
+			local fromLine = matchExternalAgentText(info.running.line)
+			if fromLine then
+				return fromLine
+			end
+		end
+		local fromProg = matchExternalAgentText(info.program)
+		if fromProg then
+			return fromProg
+		end
+		local fromTitle = matchExternalAgentText(info.title)
+		if fromTitle then
+			return fromTitle
+		end
+	end
+	return nil
+end
+
+local function isInteractDrawerPane(info: PaneInfo?): boolean
+	if not info then
+		return false
+	end
+	if type(info.program) == "string" and string.find(info.program, "tern%-interact%-tsp") ~= nil then
+		return true
+	end
+	if type(info.running) == "table" and type(info.running.line) == "string" and string.find(info.running.line, "tern%-interact%-tsp") ~= nil then
+		return true
+	end
+	return false
+end
+
+local function collectNodeText(node: any, out: { string })
+	if type(node) ~= "table" then
+		return
+	end
+	local p = node.p
+	if type(p) == "table" then
+		if type(p.text) == "string" and trim(p.text) ~= "" then
+			table.insert(out, p.text)
+		elseif type(p.md) == "string" and trim(p.md) ~= "" then
+			table.insert(out, p.md)
+		elseif type(p.spans) == "table" then
+			local parts: { string } = {}
+			for _, sp in p.spans do
+				if type(sp) == "string" then
+					table.insert(parts, sp)
+				elseif type(sp) == "table" and type(sp.t) == "string" then
+					table.insert(parts, sp.t)
+				end
+			end
+			if #parts > 0 then
+				table.insert(out, table.concat(parts, ""))
+			end
+		end
+	end
+	if type(node.c) == "table" then
+		for _, child in node.c do
+			collectNodeText(child, out)
+		end
+	end
+end
+
+local function buildSurfaceSnapshot(
+	cx: WindowCx,
+	targetPane: number,
+	info: PaneInfo?,
+	agentMeta: AgentBlock?,
+	sourceName: string
+): { [string]: any }?
+	local ok, surf = pcall(function()
+		return cx.session:surface(targetPane, { nodes = 5000 })
+	end)
+	if not ok or type(surf) ~= "table" or type(surf.main) ~= "table" then
+		return nil
+	end
+
+	local turns: { { [string]: any } } = {}
+	local current: { [string]: any }? = nil
+
+	local function flush()
+		if not current then
+			return
+		end
+		local resp = table.concat(current._responses, "\n\n")
+		current.response = resp
+		current.bullets = extractBullets(resp, current.files, current.tools)
+		current._responses = nil
+		table.insert(turns, current)
+		current = nil
+	end
+
+	local function walk(node: any)
+		if type(node) ~= "table" then
+			return
+		end
+		local p = node.p
+		local chatPart = if type(p) == "table" then p.chatPart else nil
+		if chatPart == "prompt" then
+			flush()
+			local parts: { string } = {}
+			collectNodeText(node, parts)
+			local prompt = trim(table.concat(parts, "\n"))
+			if prompt ~= "" then
+				current = {
+					i = #turns + 1,
+					id = sourceName .. "-sf-" .. tostring(#turns + 1),
+					topic = extractTopic(prompt),
+					prompt = prompt,
+					_responses = {},
+					files = {},
+					tools = 0,
+					err = false,
+					bullets = {},
+				}
+			end
+			return
+		elseif chatPart == "reply" then
+			local cur: { [string]: any } = if current ~= nil
+				then current
+				else {
+					i = #turns + 1,
+					id = sourceName .. "-sf-" .. tostring(#turns + 1),
+					topic = "Assistant",
+					prompt = "",
+					_responses = {},
+					files = {},
+					tools = 0,
+					err = false,
+					bullets = {},
+				}
+			current = cur
+			local function walkReply(rnode: any)
+				if type(rnode) ~= "table" then
+					return
+				end
+				local rp = rnode.p
+				if type(rp) == "table" and rp.chatPart == "thought" then
+					return
+				end
+				if rnode.k == "tool" then
+					cur.tools += 1
+					if type(rp) == "table" and toolHasError(rp) then
+						cur.err = true
+					end
+					return
+				end
+				if type(rp) == "table" and (type(rp.md) == "string" or type(rp.text) == "string") then
+					local parts: { string } = {}
+					collectNodeText(rnode, parts)
+					local t = trim(table.concat(parts, "\n"))
+					if t ~= "" then
+						table.insert(cur._responses, t)
+					end
+					return
+				end
+				if type(rnode.c) == "table" then
+					for _, ch in rnode.c do
+						walkReply(ch)
+					end
+				end
+			end
+			walkReply(node)
+			return
+		end
+		if type(node.c) == "table" then
+			for _, ch in node.c do
+				walk(ch)
+			end
+		end
+	end
+
+	walk(surf.main)
+	flush()
+	if #turns == 0 then
+		return nil
+	end
+
+	return {
+		source = sourceName,
+		pane = tostring(targetPane),
+		title = if info and info.title ~= "" then info.title else sourceName,
+		state = if agentMeta and type(agentMeta.state) == "string" then agentMeta.state elseif info and info.busy then "working" else nil,
+		model = if agentMeta and type(agentMeta.model) == "string" then agentMeta.model else nil,
+		cwd = if info and info.cwd ~= "" then info.cwd elseif agentMeta then agentMeta.cwd else nil,
+		count = #turns,
+		turns = turns,
+	}
+end
+
+local function requestExternalAgentSync(cx: WindowCx, targetPane: number, agentKind: string, cwd: string?, force: boolean)
+	local nowMs = os.clock() * 1000
+	if syncInFlightByPane[targetPane] then
+		return
+	end
+	local lastMs = lastSyncMsByPane[targetPane] or 0
+	if not force and (nowMs - lastMs) < SYNC_COOLDOWN_MS then
+		return
+	end
+	syncInFlightByPane[targetPane] = true
+	lastSyncMsByPane[targetPane] = nowMs
+	cx.hosts:send(nil, {
+		op = "sync_agent",
+		agent = agentKind,
+		targetPane = tostring(targetPane),
+		cwd = cwd or "",
+	}):next(function(_answer, _err, _freshCx)
+		syncInFlightByPane[targetPane] = nil
+	end)
+end
 
 local function buildPayloadForPane(cx: WindowCx, targetPane: number?): { [string]: any }
 	if not targetPane then
@@ -288,14 +528,21 @@ local function buildPayloadForPane(cx: WindowCx, targetPane: number?): { [string
 	end
 	local info = cx.session:pane(targetPane)
 	local agentMeta = findAgentState(cx, targetPane)
+	local extAgent = detectExternalAgent(info, agentMeta)
+	if extAgent then
+		local cwd = if info and info.cwd ~= "" then info.cwd elseif agentMeta then agentMeta.cwd else nil
+		requestExternalAgentSync(cx, targetPane, extAgent, cwd, false)
+	end
 
-	-- 1. Prefer Pi's rich per-pane JSON snapshot (LLM summaries, timing, gaps, usage).
+	-- 1. Prefer per-pane JSON snapshot (written by Pi/OMP extensions OR `tern-interact-tsp outline-sync`).
 	local piSnap = readPiSnapshot(targetPane)
-	if piSnap then
+	if piSnap and (type(piSnap.turns) == "table" and #piSnap.turns > 0 or not extAgent) then
+		local snapSource = if type(piSnap.source) == "string" and piSnap.source ~= "" then piSnap.source else (extAgent or "pi")
 		local out: { [string]: any } = {
-			source = "pi",
+			source = snapSource,
 			pane = tostring(targetPane),
-			title = if info and info.title ~= "" then info.title else "pi",
+			title = if info and info.title ~= "" then info.title else snapSource,
+			model = if type(piSnap.model) == "string" and piSnap.model ~= "" then piSnap.model elseif agentMeta then agentMeta.model else nil,
 			cwd = if type(piSnap.cwd) == "string" and piSnap.cwd ~= "" then piSnap.cwd elseif info then info.cwd else nil,
 			updated = piSnap.updated,
 			count = piSnap.count,
@@ -316,8 +563,16 @@ local function buildPayloadForPane(cx: WindowCx, targetPane: number?): { [string
 		return ompSnap
 	end
 
-	-- 3. Fallback empty state showing which pane is tracked.
-	local fallbackSource = if agentMeta then "agent" else "shell"
+	-- 3. For Tern ACP chats (Codex / Agy), fall back to reading the live TSP surface tree directly.
+	if extAgent or agentMeta then
+		local sfSnap = buildSurfaceSnapshot(cx, targetPane, info, agentMeta, extAgent or "agent")
+		if sfSnap then
+			return sfSnap
+		end
+	end
+
+	-- 4. Fallback empty state showing which pane is tracked.
+	local fallbackSource = extAgent or (if agentMeta then "agent" else "shell")
 	return {
 		source = fallbackSource,
 		pane = tostring(targetPane),
@@ -351,11 +606,19 @@ local function findAllOutlineBlocks(cx: WindowCx): { PaneInfo }
 end
 
 local function isOutlineSourcePane(cx: WindowCx, paneId: number): boolean
+	local info = cx.session:pane(paneId)
+	if isInteractDrawerPane(info) then
+		return false
+	end
 	local piPath = getPiPanePath(paneId)
 	if piPath and tern.fs.exists(piPath) then
 		return true
 	end
-	if findAgentState(cx, paneId) ~= nil then
+	local agentMeta = findAgentState(cx, paneId)
+	if agentMeta ~= nil then
+		return true
+	end
+	if detectExternalAgent(info, nil) ~= nil then
 		return true
 	end
 	return false
@@ -376,7 +639,7 @@ local function resolveTargetForTab(cx: WindowCx, tab: number): number?
 	local focused = cx.session:focused()
 	if focused then
 		local finfo = cx.session:pane(focused)
-		if finfo and finfo.tab == tab and finfo.block ~= BLOCK_KIND then
+		if finfo and finfo.tab == tab and finfo.block ~= BLOCK_KIND and not isInteractDrawerPane(finfo) then
 			if isOutlineSourcePane(cx, focused) or not rememberedIsSource then
 				lastTargetByTab[tab] = focused
 				return focused

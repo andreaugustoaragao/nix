@@ -1,0 +1,11 @@
+[package]
+name = "tern-interact-tsp"
+version = "0.1.0"
+edition = "2021"
+description = "Tern Surface Protocol interactive drawer, MCP bridge, Tyler proxy, and multi-agent Outline sync for Codex, Antigravity (agy), and Cursor"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tern-sdk = "1.0.2"

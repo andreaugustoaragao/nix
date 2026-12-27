@@ -2597,6 +2597,9 @@
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           pi-elevate-askpass = pkgs.callPackage ./pkgs/pi-elevate { };
+          tern-interact-tsp = applicationPkgs.${system}.callPackage ./pkgs/tern-interact-tsp/package.nix {
+            piElevateAskpass = pkgs.callPackage ./pkgs/pi-elevate { };
+          };
           herdr-focus = pkgs.callPackage ./pkgs/herdr-focus.nix { };
           silence-log-martians = pkgs.callPackage ./pkgs/silence-log-martians.nix { };
           tyler-oauth-login = pkgs.callPackage ./pkgs/tyler-oauth-login.nix { };

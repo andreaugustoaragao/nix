@@ -84,13 +84,21 @@ let
 
     ${lib.optionalString isLinux ''
       # Progressive-disclosure Tyler browser MCP (2 tools: tyler_help + tyler_call).
-      # Routes dedicated desktop tasks by project and keeps ephemeral QA separate
-      # (falling back to --headless when WAYLAND_DISPLAY is unset) and exits idle.
+      # Wrapped with tern-interact-tsp proxy so approvals and vault prompts open in
+      # Tern's native TSP drawer below Outline when running inside Tern.
       [mcp_servers.tyler]
-      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp"
-      args = []
+      command = "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp-tern"
+      args = ["--agent", "codex"]
       startup_timeout_sec = 15
-      tool_timeout_sec = 180
+      tool_timeout_sec = 240
+
+      # Native Tern TSP interactive bridge (tyler_vault_status, tyler_vault_action,
+      # elevate, gpg_unlock) active only when running inside a Tern pane.
+      [mcp_servers.tern_interact]
+      command = "${config.home.homeDirectory}/.local/bin/tern-agent-interact-mcp"
+      args = ["--agent", "codex"]
+      startup_timeout_sec = 10
+      tool_timeout_sec = 300
     ''}
 
     [mcp_servers.nixos]
