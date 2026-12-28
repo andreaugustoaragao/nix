@@ -18,6 +18,56 @@ let
     "noatime"
     "discard=async"
   ];
+  rocmQuiescePre = pkgs.writeShellApplication {
+    name = "workstation-rocm-quiesce-pre";
+    runtimeInputs = with pkgs; [
+      coreutils
+      psmisc
+      systemd
+    ];
+    text = ''
+      set -euo pipefail
+      state="/run/workstation-rocm-quiesce.state"
+      : > "$state"
+      chmod 0600 "$state"
+
+      for unit in local-llm.service pua-embedding.service; do
+        if systemctl --machine=aragao@.host --user is-active --quiet "$unit" 2>/dev/null; then
+          echo "$unit" >> "$state"
+          systemctl --machine=aragao@.host --user stop "$unit"
+        fi
+      done
+
+      # Wait up to 15s for all /dev/kfd holders to release pinned VRAM so amdgpu
+      # can cleanly freeze during hibernation.
+      if [ -e /dev/kfd ]; then
+        for _ in $(seq 1 30); do
+          if ! fuser /dev/kfd >/dev/null 2>&1; then
+            break
+          fi
+          sleep 0.5
+        done
+      fi
+    '';
+  };
+  rocmQuiescePost = pkgs.writeShellApplication {
+    name = "workstation-rocm-quiesce-post";
+    runtimeInputs = with pkgs; [
+      coreutils
+      systemd
+    ];
+    text = ''
+      set -euo pipefail
+      state="/run/workstation-rocm-quiesce.state"
+      [ -f "$state" ] || exit 0
+
+      while IFS= read -r unit; do
+        [ -n "$unit" ] || continue
+        systemctl --machine=aragao@.host --user start --no-block "$unit" || true
+      done < "$state"
+      rm -f "$state"
+    '';
+  };
 in
 {
   options.my.workstationStorage = {
@@ -269,6 +319,43 @@ in
       swapDevices = [
         { device = "/dev/vg0/swap"; }
       ];
+
+      # Use ACPI S5 shutdown after writing the encrypted hibernation image to
+      # /dev/vg0/swap (more reliable than ACPI S4 platform mode on AM5/X870E).
+      systemd.sleep.settings.Sleep.HibernateMode = "shutdown";
+
+      # Stop ROCm/KFD services BEFORE user.slice is frozen so amdgpu does not
+      # hang trying to evict pinned /dev/kfd VRAM during hibernation, and
+      # restart them automatically after wake.
+      systemd.services.workstation-hibernate-rocm-quiesce = {
+        description = "Release /dev/kfd ROCm services before sleep/hibernation";
+        wantedBy = [ "sleep.target" ];
+        before = [ "sleep.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${rocmQuiescePre}/bin/workstation-rocm-quiesce-pre";
+        };
+      };
+
+      systemd.services.workstation-hibernate-rocm-resume = {
+        description = "Restart ROCm services after sleep/hibernation wake";
+        wantedBy = [
+          "hibernate.target"
+          "hybrid-sleep.target"
+          "suspend-then-hibernate.target"
+          "suspend.target"
+        ];
+        after = [
+          "systemd-hibernate.service"
+          "systemd-hybrid-sleep.service"
+          "systemd-suspend-then-hibernate.service"
+          "systemd-suspend.service"
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${rocmQuiescePost}/bin/workstation-rocm-quiesce-post";
+        };
+      };
     })
 
     # Secure Boot via lanzaboote (Phase 4+). autoEnrollKeys stays false so key
