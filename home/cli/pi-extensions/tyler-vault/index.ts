@@ -46,8 +46,10 @@ import {
 	VaultSelectOverlay,
 } from "./overlay.ts";
 import {
+	buildAuthoritativeApprovalPayload,
 	createApprovalPolicyState,
 	parseApprovalActionDefaults,
+	REAUTH_REQUIRED_RE,
 	registerTylerApprovalHooks,
 	resolveApprovalRequired,
 	type ApprovalPolicyState,
@@ -95,6 +97,7 @@ async function collectReauthPassword(
 	ctx: ExtensionContext,
 	profile: VaultProfile,
 	reason: string,
+	signal?: AbortSignal,
 ): Promise<string | null> {
 	const secret = await ctx.ui.custom<Buffer | null>(
 		(tui, theme, _kb, done) =>
@@ -106,15 +109,23 @@ async function collectReauthPassword(
 					profile,
 					label: "Master password",
 					reason,
+					signal,
 				},
 				done,
 			),
 		OVERLAY_OPTS,
 	);
-	if (!secret) return null;
-	const password = secret.toString("utf8");
-	secret.fill(0);
-	return password;
+	if (!secret || secret.length === 0 || signal?.aborted) {
+		if (secret) secret.fill(0);
+		return null;
+	}
+	let password = "";
+	try {
+		password = secret.toString("utf8");
+	} finally {
+		secret.fill(0);
+	}
+	return password || null;
 }
 
 async function collectConfirmedPassword(
@@ -742,37 +753,146 @@ export async function runVaultAction(
 			}, opts, reauth);
 		}
 		case "decide_action": {
-			const parsed = parseApprovalActionDefaults(defaults, profile, params.reason);
+			const parsed = parseApprovalActionDefaults(defaults);
 			if (!parsed.ok) {
 				return { ok: false, text: parsed.error, details: { status: "invalid_args", profile } };
 			}
-			const outcome = await resolveApprovalRequired(
-				ctx,
-				parsed.payload,
-				{
-					policy: params.approvalPolicy ?? createApprovalPolicyState(),
-					vaultCtlBin: params.vaultCtlBin,
-					env: params.env,
-				},
-				params.signal,
-			);
-			if (!outcome.handled) {
+			const expectedRequestId = parsed.requestId;
+			let reauthPassword: string | undefined;
+			try {
+				const status = await runVaultCtlRead("status", opts).catch(() => ({
+					ok: false as const,
+					data: undefined,
+					error: undefined,
+				}));
+				if (
+					status.ok &&
+					status.data?.screen_locked === true &&
+					status.data?.unattended_unlocked === true
+				) {
+					const pw = await collectReauthPassword(
+						ctx,
+						profile,
+						`Screen is locked; enter your master password to inspect and decide browser approval #${expectedRequestId}.`,
+						params.signal,
+					);
+					if (!pw) {
+						return {
+							ok: false,
+							text: "Approval cancelled.",
+							details: { status: "cancelled", profile, request_id: expectedRequestId },
+						};
+					}
+					reauthPassword = pw;
+				}
+				let pendingRes =
+					reauthPassword !== undefined
+						? await runVaultCtlCall("pending_approval", { reauth_password: reauthPassword }, opts)
+						: await runVaultCtlRead("pending_approval", opts);
+				if (
+					!pendingRes.ok &&
+					reauthPassword === undefined &&
+					REAUTH_REQUIRED_RE.test(pendingRes.error ?? "")
+				) {
+					const pw = await collectReauthPassword(
+						ctx,
+						profile,
+						`Screen is locked; enter your master password to inspect and decide browser approval #${expectedRequestId}.`,
+						params.signal,
+					);
+					if (!pw) {
+						return {
+							ok: false,
+							text: "Approval cancelled.",
+							details: { status: "cancelled", profile, request_id: expectedRequestId },
+						};
+					}
+					reauthPassword = pw;
+					pendingRes = await runVaultCtlCall(
+						"pending_approval",
+						{ reauth_password: reauthPassword },
+						opts,
+					);
+				}
+				if (!pendingRes.ok) {
+					return {
+						ok: false,
+						text: pendingRes.error ?? "Failed to read pending browser approval.",
+						details: { status: "error", profile, request_id: expectedRequestId },
+					};
+				}
+				const rawPending = pendingRes.data?.pending;
+				if (!rawPending || typeof rawPending !== "object" || Array.isArray(rawPending)) {
+					return {
+						ok: false,
+						text: "No pending browser approval prompt is active.",
+						details: { status: "empty", profile, request_id: expectedRequestId },
+					};
+				}
+				const authoritative = buildAuthoritativeApprovalPayload(
+					rawPending as Record<string, unknown>,
+					profile,
+				);
+				if (!authoritative) {
+					return {
+						ok: false,
+						text: "pending_approval response missing valid request_id.",
+						details: { status: "error", profile, request_id: expectedRequestId },
+					};
+				}
+				if (authoritative.request_id !== expectedRequestId) {
+					return {
+						ok: false,
+						text: `Pending browser approval request_id (${authoritative.request_id}) does not match defaults.request_id (${expectedRequestId}).`,
+						details: { status: "mismatch", profile, request_id: expectedRequestId },
+					};
+				}
+				const outcome = await resolveApprovalRequired(
+					ctx,
+					authoritative,
+					{
+						policy: params.approvalPolicy ?? createApprovalPolicyState(),
+						vaultCtlBin: params.vaultCtlBin,
+						env: params.env,
+						allowAutoApprove: false,
+						precollectedReauth: reauthPassword,
+					},
+					params.signal,
+				);
+				if (!outcome.handled) {
+					return {
+						ok: false,
+						text: "Interactive TUI required to decide Tyler browser action approval.",
+						details: { status: "ui_required", profile, request_id: authoritative.request_id },
+					};
+				}
+				return {
+					ok: outcome.ok,
+					text: outcome.text,
+					details: {
+						status: outcome.ok ? outcome.decision : "error",
+						profile,
+						request_id: authoritative.request_id,
+						decision: outcome.decision,
+					},
+				};
+			} catch (err) {
 				return {
 					ok: false,
-					text: "Interactive TUI required to decide Tyler browser action approval.",
-					details: { status: "ui_required", profile, request_id: parsed.payload.request_id },
+					text: params.signal?.aborted
+						? "Approval cancelled."
+						: err instanceof Error
+							? err.message
+							: "Failed to decide browser approval.",
+					details: {
+						status: params.signal?.aborted ? "cancelled" : "error",
+						profile,
+						request_id: expectedRequestId,
+					},
 				};
+			} finally {
+				reauthPassword = undefined;
 			}
-			return {
-				ok: outcome.ok,
-				text: outcome.text,
-				details: {
-					status: outcome.ok ? outcome.decision : "error",
-					profile,
-					request_id: parsed.payload.request_id,
-					decision: outcome.decision,
-				},
-			};
 		}
 		case "submit_challenge":
 			return submitChallenge(defaults, (spec) => ctx.ui.custom<Buffer | null>(
@@ -979,6 +1099,7 @@ export default function (pi: ExtensionAPI) {
 					"items",
 					"agents",
 					"requests",
+					"pending_approval",
 					"activity",
 					"accounts",
 					"invitations",
@@ -1018,7 +1139,7 @@ export default function (pi: ExtensionAPI) {
 			"Interactive Tyler Agent Vault actions (never pass secrets or decisions). " +
 			"prepare_login: {origin, step} on explicit profile; on handoff_required use desktop_task handoff. " +
 			"submit_challenge: {tab_id, origin, prompt?} blind-fills OTP in masked overlay. " +
-			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then poll; decide_action: {request_id, origin?, effect?, summary?, reason?} for browser approval_required.",
+			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then poll; decide_action: {request_id} for browser approval_required.",
 		parameters: Type.Object({
 			action: StringEnum(VAULT_ACTIONS),
 			profile: Type.Optional(

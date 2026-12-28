@@ -16,9 +16,11 @@ use crate::elevate::{
     run_elevated_with_vault, ElevatedRunResult, VaultSudoAuth,
 };
 use crate::gpg::{is_key_unlocked, unlock_gpg_key, SigningKeyInfo};
-use crate::proxy::{format_decide_action_outcome, is_financial_effect};
+use crate::proxy::{
+    format_decide_action_outcome, is_reauth_required_error, is_task_grantable_effect,
+};
 use crate::queue::{load_request, write_response, InteractionKind, InteractionRequest, InteractionResponse};
-use crate::secret::{format_shell_argv, SecretBuf};
+use crate::secret::{build_secret_json_payload, format_shell_argv, SecretBuf};
 use crate::vault::{
     exact_https_origin, normalize_profile, profile_label, resolve_vault_ctl_bin,
     resolve_vault_pair_bin, run_vault_ctl_call, run_vault_ctl_call_secret, run_vault_ctl_read,
@@ -881,40 +883,251 @@ pub fn run_ui_for_request(request_id: &str) -> Result<(), String> {
 // 1. Tyler browser action approval flow
 // ---------------------------------------------------------------------------
 
+const MAX_APPROVAL_DISPLAY_CHARS: usize = 200;
+
+fn is_unsafe_display_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{00AD}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+fn sanitize_approval_display(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_APPROVAL_DISPLAY_CHARS));
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if is_unsafe_display_char(ch) {
+            continue;
+        }
+        prev_space = ch.is_whitespace();
+        out.push(ch);
+    }
+    let trimmed = out.trim();
+    if trimmed.chars().count() <= MAX_APPROVAL_DISPLAY_CHARS {
+        trimmed.to_string()
+    } else {
+        let mut s: String = trimmed
+            .chars()
+            .take(MAX_APPROVAL_DISPLAY_CHARS - 1)
+            .collect();
+        s.push('…');
+        s
+    }
+}
+
+fn parse_decide_action_defaults(defaults: &Value) -> Result<Option<u64>, String> {
+    if defaults
+        .get("decision")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err(
+            "Never pass \"decision\" in defaults; the owner chooses in the approval prompt."
+                .to_string(),
+        );
+    }
+    if defaults.get("scope").is_some_and(|v| !v.is_null()) {
+        return Err(
+            "Never pass \"scope\" in defaults; the owner chooses in the approval prompt."
+                .to_string(),
+        );
+    }
+    match defaults.get("request_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .filter(|&id| id > 0)
+            .map(Some)
+            .ok_or_else(|| "defaults.request_id must be a positive integer.".to_string()),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                trimmed
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&id| id > 0)
+                    .map(Some)
+                    .ok_or_else(|| "defaults.request_id must be a positive integer.".to_string())
+            } else {
+                Err("defaults.request_id must be a positive integer.".to_string())
+            }
+        }
+        Some(_) => Err("defaults.request_id must be a positive integer.".to_string()),
+    }
+}
+
+fn prompt_reauth_password_for_approval(
+    host: &mut TspHost,
+    profile: &str,
+    request_id: Option<u64>,
+    error: Option<&str>,
+) -> Result<Option<SecretBuf>, String> {
+    let badge = format!("Tyler · {}", profile_label(profile));
+    let mut fields = vec![FormField::secret_field(
+        "reauth_password",
+        "Master password",
+        "Enter Agent Vault password",
+        true,
+    )];
+    let first_line = match request_id {
+        Some(id) => format!(
+            "Remote approval for request #{id} while the physical screen is locked."
+        ),
+        None => "Remote browser approval while the physical screen is locked.".to_string(),
+    };
+    let summary = vec![
+        first_line,
+        "Enter your Agent Vault master password to confirm this browser action.".to_string(),
+    ];
+    match host.prompt_form(
+        &badge,
+        "Re-authenticate to Approve",
+        &summary,
+        &mut fields,
+        "Approve",
+        None,
+        error,
+    )? {
+        FormOutcome::Submitted => {
+            let pw = std::mem::replace(&mut fields[0].value, SecretBuf::new());
+            fields[0].clear();
+            Ok(Some(pw))
+        }
+        FormOutcome::Cancelled | FormOutcome::FallbackPam => {
+            fields[0].clear();
+            Ok(None)
+        }
+    }
+}
+
+fn submit_decide_action_with_secret(
+    host: &mut TspHost,
+    profile: &str,
+    request_id: u64,
+    wire_decision: &str,
+    pw: &mut SecretBuf,
+) -> Result<crate::vault::VaultCallResult, String> {
+    let mut plain = serde_json::Map::new();
+    plain.insert("request_id".to_string(), json!(request_id));
+    plain.insert("decision".to_string(), json!(wire_decision));
+    let payload_res = build_secret_json_payload(&plain, &[("reauth_password", pw)], None);
+    pw.clear();
+    let mut payload = payload_res?;
+    host.show_busy(
+        "Tyler",
+        "Submitting decision…",
+        &format!("Sending {wire_decision}"),
+    );
+    let res = run_vault_ctl_call_secret(profile, "decide_action", &mut payload);
+    payload.clear();
+    Ok(res)
+}
+
+fn submit_decide_action_with_reauth(
+    host: &mut TspHost,
+    profile: &str,
+    request_id: u64,
+    wire_decision: &str,
+) -> Result<Option<crate::vault::VaultCallResult>, String> {
+    let Some(mut pw) =
+        prompt_reauth_password_for_approval(host, profile, Some(request_id), None)?
+    else {
+        return Ok(None);
+    };
+    let res = submit_decide_action_with_secret(host, profile, request_id, wire_decision, &mut pw)?;
+    Ok(Some(res))
+}
+
 fn handle_tyler_approval(
     host: &mut TspHost,
     req: &InteractionRequest,
 ) -> Result<InteractionResponse, String> {
-    let p = &req.payload;
+    handle_tyler_approval_with_payload(host, &req.id, &req.cwd, &req.payload, None)
+}
+
+fn handle_tyler_approval_with_payload(
+    host: &mut TspHost,
+    req_id: &str,
+    cwd: &str,
+    p: &Value,
+    mut precollected_reauth: Option<SecretBuf>,
+) -> Result<InteractionResponse, String> {
     let request_id = p.get("request_id").and_then(|v| v.as_u64()).unwrap_or(0);
-    let profile = normalize_profile(p.get("profile").and_then(|v| v.as_str()), &req.cwd);
-    let origin = p.get("origin").and_then(|v| v.as_str());
-    let effect = p.get("effect").and_then(|v| v.as_str());
-    let summary = p
+    if request_id == 0 {
+        if let Some(mut pw) = precollected_reauth.take() {
+            pw.clear();
+        }
+        return Ok(InteractionResponse {
+            id: req_id.to_string(),
+            ok: false,
+            cancelled: false,
+            text: "Invalid browser approval request_id.".to_string(),
+            error: Some("Invalid browser approval request_id.".to_string()),
+            data: json!({ "status": "invalid_request" }),
+        });
+    }
+    let profile = normalize_profile(p.get("profile").and_then(|v| v.as_str()), cwd);
+    let raw_origin = p.get("origin").and_then(|v| v.as_str());
+    let raw_effect = p.get("effect").and_then(|v| v.as_str());
+    let origin_disp = raw_origin
+        .map(sanitize_approval_display)
+        .filter(|s| !s.is_empty());
+    let effect_disp = raw_effect
+        .map(sanitize_approval_display)
+        .filter(|s| !s.is_empty());
+    let summary_disp = p
         .get("summary")
         .and_then(|v| v.as_str())
-        .unwrap_or("Browser action requires approval");
-    let reason = p.get("reason").and_then(|v| v.as_str());
+        .map(sanitize_approval_display)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Browser action requires approval".to_string());
+    let reason_disp = p
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .map(sanitize_approval_display)
+        .filter(|s| !s.is_empty());
     let ttl = p.get("expires_in_secs").and_then(|v| v.as_u64()).unwrap_or(120);
 
-    let mut lines = vec![format!("{} · Request #{request_id} · expires in {ttl}s", summary)];
-    if let Some(o) = origin {
+    let mut lines = vec![format!("{summary_disp} · Request #{request_id} · expires in {ttl}s")];
+    if let Some(ref o) = origin_disp {
         lines.push(format!("Origin: {o}"));
     }
-    if let Some(ef) = effect {
+    if let Some(ref ef) = effect_disp {
         lines.push(format!("Effect: {ef}"));
     }
-    if let Some(r) = reason {
+    if let Some(ref r) = reason_disp {
         lines.push(format!("Reason: {r}"));
     }
 
-    let can_grant_task = origin.is_some() && effect.is_some() && !is_financial_effect(effect);
+    let can_approve_for_task_flag = p
+        .get("can_approve_for_task")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let can_grant_task = can_approve_for_task_flag
+        && raw_origin.is_some()
+        && raw_effect.is_some()
+        && is_task_grantable_effect(raw_effect);
     let mut options = vec![SelectOption {
         value: "approve".to_string(),
         label: "Approve once".to_string(),
         detail: Some(format!(
             "Allow request #{request_id} on {}",
-            origin.unwrap_or("page")
+            origin_disp.as_deref().unwrap_or("page")
         )),
         variant: Some(ButtonVariant::Primary),
     }];
@@ -923,8 +1136,8 @@ fn handle_tyler_approval(
             value: "approve_session".to_string(),
             label: format!(
                 "Allow {} on {} for task/session",
-                effect.unwrap_or("action"),
-                origin.unwrap_or("origin")
+                effect_disp.as_deref().unwrap_or("action"),
+                origin_disp.as_deref().unwrap_or("origin")
             ),
             detail: Some("Grants this origin + effect for the current task and session".into()),
             variant: Some(ButtonVariant::Default),
@@ -937,15 +1150,22 @@ fn handle_tyler_approval(
         variant: Some(ButtonVariant::Danger),
     });
 
-    let picked = host
-        .prompt_select(
-            &format!("Tyler · {}", profile_label(&profile)),
-            "Approval Required",
-            &lines,
-            &options,
-            None,
-        )?
-        .unwrap_or_else(|| "deny".to_string());
+    let picked_res = host.prompt_select(
+        &format!("Tyler · {}", profile_label(&profile)),
+        "Approval Required",
+        &lines,
+        &options,
+        None,
+    );
+    let picked = match picked_res {
+        Ok(choice) => choice.unwrap_or_else(|| "deny".to_string()),
+        Err(e) => {
+            if let Some(mut pw) = precollected_reauth.take() {
+                pw.clear();
+            }
+            return Err(e);
+        }
+    };
 
     let wire_decision = match picked.as_str() {
         "approve_session" if can_grant_task => "approve_for_task",
@@ -953,26 +1173,284 @@ fn handle_tyler_approval(
         _ => "deny",
     };
 
-    host.show_busy("Tyler", "Submitting decision…", &format!("Sending {wire_decision}"));
-    let res = run_vault_ctl_call(
-        &profile,
-        "decide_action",
-        &json!({ "request_id": request_id, "decision": wire_decision }),
-    );
+    let res = if wire_decision == "deny" {
+        if let Some(mut pw) = precollected_reauth.take() {
+            pw.clear();
+        }
+        host.show_busy("Tyler", "Submitting decision…", &format!("Sending {wire_decision}"));
+        run_vault_ctl_call(
+            &profile,
+            "decide_action",
+            &json!({ "request_id": request_id, "decision": wire_decision }),
+        )
+    } else if let Some(mut pw) = precollected_reauth.take() {
+        submit_decide_action_with_secret(host, &profile, request_id, wire_decision, &mut pw)?
+    } else {
+        let status = run_vault_ctl_read(&profile, "status");
+        let screen_locked = status.ok
+            && status.data.get("screen_locked").and_then(|v| v.as_bool()) == Some(true);
+        let unattended_unlocked = status.ok
+            && status
+                .data
+                .get("unattended_unlocked")
+                .and_then(|v| v.as_bool())
+                == Some(true);
+        if screen_locked && unattended_unlocked {
+            match submit_decide_action_with_reauth(host, &profile, request_id, wire_decision)? {
+                Some(r) => r,
+                None => {
+                    return Ok(InteractionResponse {
+                        id: req_id.to_string(),
+                        ok: false,
+                        cancelled: true,
+                        text: "Approval cancelled.".to_string(),
+                        error: Some("Approval cancelled.".to_string()),
+                        data: json!({
+                            "decision": "cancelled",
+                            "wireDecision": wire_decision,
+                            "requestId": request_id,
+                            "profile": profile,
+                            "status": "cancelled",
+                        }),
+                    });
+                }
+            }
+        } else {
+            host.show_busy("Tyler", "Submitting decision…", &format!("Sending {wire_decision}"));
+            let first = run_vault_ctl_call(
+                &profile,
+                "decide_action",
+                &json!({ "request_id": request_id, "decision": wire_decision }),
+            );
+            if !first.ok
+                && first
+                    .error
+                    .as_deref()
+                    .map(is_reauth_required_error)
+                    .unwrap_or(false)
+            {
+                match submit_decide_action_with_reauth(host, &profile, request_id, wire_decision)? {
+                    Some(r) => r,
+                    None => {
+                        return Ok(InteractionResponse {
+                            id: req_id.to_string(),
+                            ok: false,
+                            cancelled: true,
+                            text: "Approval cancelled.".to_string(),
+                            error: Some("Approval cancelled.".to_string()),
+                            data: json!({
+                                "decision": "cancelled",
+                                "wireDecision": wire_decision,
+                                "requestId": request_id,
+                                "profile": profile,
+                                "status": "cancelled",
+                            }),
+                        });
+                    }
+                }
+            } else {
+                first
+            }
+        }
+    };
+    let task_grant_applied = if res.ok {
+        res.data.get("task_grant_applied").and_then(|v| v.as_bool())
+    } else {
+        None
+    };
     let (text, is_error) = format_decide_action_outcome(res);
+    let reported_decision = if is_error { "error" } else { picked.as_str() };
+    let mut data = json!({
+        "decision": reported_decision,
+        "wireDecision": wire_decision,
+        "requestId": request_id,
+        "profile": profile,
+    });
+    if let Some(applied) = task_grant_applied {
+        data["taskGrantApplied"] = json!(applied);
+    }
     Ok(InteractionResponse {
-        id: req.id.clone(),
+        id: req_id.to_string(),
         ok: !is_error,
-        cancelled: picked == "deny",
-        text,
-        error: None,
-        data: json!({
-            "decision": picked,
-            "wireDecision": wire_decision,
-            "requestId": request_id,
-            "profile": profile,
-        }),
+        cancelled: !is_error && picked == "deny",
+        text: text.clone(),
+        error: is_error.then_some(text),
+        data,
     })
+}
+
+fn vault_decide_action_flow(
+    host: &mut TspHost,
+    req_id: &str,
+    cwd: &str,
+    profile: &str,
+    defaults: &Value,
+) -> Result<InteractionResponse, String> {
+    let expected_request_id = match parse_decide_action_defaults(defaults) {
+        Ok(id) => id,
+        Err(err) => {
+            return Ok(InteractionResponse {
+                id: req_id.to_string(),
+                ok: false,
+                cancelled: false,
+                text: err.clone(),
+                error: Some(err),
+                data: json!({ "status": "invalid_args", "profile": profile }),
+            });
+        }
+    };
+
+    let status = run_vault_ctl_read(profile, "status");
+    let screen_locked = status.ok
+        && status.data.get("screen_locked").and_then(|v| v.as_bool()) == Some(true);
+    let unattended_unlocked = status.ok
+        && status
+            .data
+            .get("unattended_unlocked")
+            .and_then(|v| v.as_bool())
+            == Some(true);
+
+    let mut precollected_reauth: Option<SecretBuf> = None;
+    if screen_locked && unattended_unlocked {
+        match prompt_reauth_password_for_approval(host, profile, expected_request_id, None)? {
+            Some(pw) => precollected_reauth = Some(pw),
+            None => {
+                return Ok(InteractionResponse {
+                    id: req_id.to_string(),
+                    ok: false,
+                    cancelled: true,
+                    text: "Approval cancelled.".to_string(),
+                    error: Some("Approval cancelled.".to_string()),
+                    data: json!({ "status": "cancelled", "profile": profile }),
+                });
+            }
+        }
+    }
+
+    let fetch_pending_with_reauth = |pw: &SecretBuf| -> Result<crate::vault::VaultCallResult, String> {
+        let mut payload = build_secret_json_payload(
+            &serde_json::Map::new(),
+            &[("reauth_password", pw)],
+            None,
+        )?;
+        let res = run_vault_ctl_call_secret(profile, "pending_approval", &mut payload);
+        payload.clear();
+        Ok(res)
+    };
+
+    let pending_res = if let Some(ref pw) = precollected_reauth {
+        host.show_busy("Tyler", "Loading approval…", "Fetching pending browser approval");
+        fetch_pending_with_reauth(pw)?
+    } else {
+        host.show_busy("Tyler", "Loading approval…", "Fetching pending browser approval");
+        let first = run_vault_ctl_read(profile, "pending_approval");
+        if !first.ok
+            && first
+                .error
+                .as_deref()
+                .map(is_reauth_required_error)
+                .unwrap_or(false)
+        {
+            match prompt_reauth_password_for_approval(host, profile, expected_request_id, None)? {
+                Some(pw) => {
+                    let res = fetch_pending_with_reauth(&pw)?;
+                    precollected_reauth = Some(pw);
+                    res
+                }
+                None => {
+                    return Ok(InteractionResponse {
+                        id: req_id.to_string(),
+                        ok: false,
+                        cancelled: true,
+                        text: "Approval cancelled.".to_string(),
+                        error: Some("Approval cancelled.".to_string()),
+                        data: json!({ "status": "cancelled", "profile": profile }),
+                    });
+                }
+            }
+        } else {
+            first
+        }
+    };
+
+    if !pending_res.ok {
+        if let Some(mut pw) = precollected_reauth.take() {
+            pw.clear();
+        }
+        return Ok(vault_call_to_response(
+            req_id,
+            pending_res,
+            "Failed to read pending browser approval.",
+        ));
+    }
+
+    let Some(pending) = pending_res.data.get("pending").and_then(|v| v.as_object()) else {
+        if let Some(mut pw) = precollected_reauth.take() {
+            pw.clear();
+        }
+        let msg = "No pending browser approval prompt is active.".to_string();
+        return Ok(InteractionResponse {
+            id: req_id.to_string(),
+            ok: false,
+            cancelled: false,
+            text: msg.clone(),
+            error: Some(msg),
+            data: json!({ "status": "empty", "profile": profile }),
+        });
+    };
+
+    let Some(request_id) = pending
+        .get("request_id")
+        .and_then(|v| v.as_u64())
+        .filter(|&id| id > 0)
+    else {
+        if let Some(mut pw) = precollected_reauth.take() {
+            pw.clear();
+        }
+        let msg = "pending_approval response missing valid request_id.".to_string();
+        return Ok(InteractionResponse {
+            id: req_id.to_string(),
+            ok: false,
+            cancelled: false,
+            text: msg.clone(),
+            error: Some(msg),
+            data: json!({ "status": "error", "profile": profile }),
+        });
+    };
+
+    if let Some(expected) = expected_request_id {
+        if expected != request_id {
+            if let Some(mut pw) = precollected_reauth.take() {
+                pw.clear();
+            }
+            let msg = format!(
+                "Pending browser approval request_id ({request_id}) does not match defaults.request_id ({expected})."
+            );
+            return Ok(InteractionResponse {
+                id: req_id.to_string(),
+                ok: false,
+                cancelled: false,
+                text: msg.clone(),
+                error: Some(msg),
+                data: json!({ "status": "mismatch", "profile": profile }),
+            });
+        }
+    }
+
+    let authoritative = json!({
+        "request_id": request_id,
+        "tab_id": pending.get("tab_id").and_then(|v| v.as_u64()),
+        "kind": pending.get("kind").and_then(|v| v.as_str()),
+        "origin": pending.get("origin").and_then(|v| v.as_str()),
+        "effect": pending.get("effect").and_then(|v| v.as_str()),
+        "summary": pending.get("summary").and_then(|v| v.as_str()),
+        "reason": pending.get("reason").and_then(|v| v.as_str()),
+        "expires_in_secs": pending.get("expires_in_secs").and_then(|v| v.as_u64()),
+        "can_approve_for_task": pending.get("can_approve_for_task").and_then(|v| v.as_bool()),
+        "profile": pending.get("profile").and_then(|v| v.as_str()).unwrap_or(profile),
+    });
+
+    handle_tyler_approval_with_payload(host, req_id, cwd, &authoritative, precollected_reauth)
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,6 +1490,7 @@ fn handle_tyler_vault(
         "save_item" | "create_login" => vault_save_login_flow(host, &req.id, &profile, &defaults),
         "update_login" => vault_update_login_flow(host, &req.id, &profile),
         "decide_request" => vault_decide_request_flow(host, &req.id, &profile, &defaults),
+        "decide_action" => vault_decide_action_flow(host, &req.id, &req.cwd, &profile, &defaults),
         "submit_card" => vault_submit_card_flow(host, &req.id, &profile, &defaults),
         "mode" => vault_mode_flow(host, &req.id, &profile),
         "lock" => {
@@ -2965,5 +3444,39 @@ mod tests {
     #[test]
     fn base64_encodes_osc_titles() {
         assert_eq!(base64_encode(b"Tyler Approval"), "VHlsZXIgQXBwcm92YWw=");
+    }
+
+    #[test]
+    fn sanitize_approval_display_strips_controls_bidi_and_caps_length() {
+        let dirty = "Click\r\n\x1b[31m\u{202E}Save\u{200B}\u{2066}\u{FEFF}\u{00AD}\u{180E}\u{FFF9}\u{2028}Now";
+        let clean = sanitize_approval_display(dirty);
+        assert_eq!(clean, "Click [31mSave Now");
+
+        let long = "a".repeat(250);
+        let capped = sanitize_approval_display(&long);
+        assert_eq!(capped.chars().count(), MAX_APPROVAL_DISPLAY_CHARS);
+        assert!(capped.ends_with('…'));
+    }
+
+    #[test]
+    fn parse_decide_action_defaults_rejects_decision_scope_and_invalid_id() {
+        assert!(parse_decide_action_defaults(&json!({ "decision": "approve" })).is_err());
+        assert!(parse_decide_action_defaults(&json!({ "scope": "task" })).is_err());
+        assert!(parse_decide_action_defaults(&json!({ "request_id": 0 })).is_err());
+        assert!(parse_decide_action_defaults(&json!({ "request_id": "abc" })).is_err());
+        assert_eq!(parse_decide_action_defaults(&json!({})).unwrap(), None);
+        assert_eq!(
+            parse_decide_action_defaults(&json!({
+                "request_id": 42,
+                "origin": "https://spoof.example",
+                "summary": "forged"
+            }))
+            .unwrap(),
+            Some(42)
+        );
+        assert_eq!(
+            parse_decide_action_defaults(&json!({ "request_id": "17" })).unwrap(),
+            Some(17)
+        );
     }
 }

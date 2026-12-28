@@ -135,9 +135,11 @@ test("OMP desktop account picker cancels, selects the second login, and clears t
 	// Node's type stripper cannot render OMP JSX. Substitute only the view
 	// boundary; run the real extension entry point, picker controller and CLI adapter.
 	const views = `
-		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });
-		export const createVaultFormOverlayView = (spec, done) => ({ spec, done });
-		export const createVaultConfirmOverlayView = null, createVaultMaskedOverlayView = null, createVaultChallengeOverlayView = null;
+		export const createVaultSelectOverlayView = (spec, done) => ({ kind: "select", spec, done });
+		export const createVaultFormOverlayView = (spec, done) => ({ kind: "form", spec, done });
+		export const createVaultMaskedOverlayView = (_ui, spec, done) => ({ kind: "masked", spec, done });
+		export const createVaultConfirmOverlayView = (spec, done) => ({ kind: "confirm", spec, done });
+		export const createVaultChallengeOverlayView = (_ui, spec, done) => ({ kind: "challenge", spec, done });
 		export const renderVaultToolCall = null, renderVaultToolResult = null;`;
 	const hooks = registerHooks({
 		resolve(name, context, next) {
@@ -200,7 +202,8 @@ esac
 
 test("OMP approval hook intercepts approval_required, sends approve_for_task, and auto-approves subsequent matching requests", async (t) => {
 	const views = `
-		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });`;
+		export const createVaultSelectOverlayView = (spec, done) => ({ kind: "select", spec, done });
+		export const createVaultMaskedOverlayView = (_ui, spec, done) => ({ kind: "masked", spec, done });`;
 	const hooks = registerHooks({
 		resolve(name, context, next) {
 			if (name === "./overlay.tsx" && context.parentURL === new URL("./approval.ts", import.meta.url).href) {
@@ -287,12 +290,14 @@ esac
 	]);
 });
 
-test("OMP decide_action tool resolves browser approvals without bash double-fire and shares session grants", async (t) => {
+test("OMP decide_action tool resolves browser approvals from authoritative pending_approval without bash double-fire and shares session grants", async (t) => {
 	// Node's type stripper cannot render OMP JSX. Substitute only the view boundary.
 	const views = `
-		export const createVaultSelectOverlayView = (spec, done) => ({ spec, done });
-		export const createVaultFormOverlayView = (spec, done) => ({ spec, done });
-		export const createVaultConfirmOverlayView = null, createVaultMaskedOverlayView = null, createVaultChallengeOverlayView = null;
+		export const createVaultSelectOverlayView = (spec, done) => ({ kind: "select", spec, done });
+		export const createVaultFormOverlayView = (spec, done) => ({ kind: "form", spec, done });
+		export const createVaultMaskedOverlayView = (_ui, spec, done) => ({ kind: "masked", spec, done });
+		export const createVaultConfirmOverlayView = (spec, done) => ({ kind: "confirm", spec, done });
+		export const createVaultChallengeOverlayView = (_ui, spec, done) => ({ kind: "challenge", spec, done });
 		export const renderVaultToolCall = null, renderVaultToolResult = null;`;
 	const hooks = registerHooks({
 		resolve(name, context, next) {
@@ -316,10 +321,16 @@ test("OMP decide_action tool resolves browser approvals without bash double-fire
 	const log = join(dir, "decisions.jsonl");
 	writeFileSync(ctl, `#!/bin/sh
 case "$*" in
+ *' status')
+   echo '{"exists":true,"locked":false,"screen_locked":false}'
+   ;;
+ *' pending_approval')
+   echo '{"pending":{"request_id":21,"tab_id":13,"kind":"click","origin":"https://github.com","effect":"removal","summary":"Allow one click?","expires_in_secs":90,"can_approve_for_task":true,"profile":"automation-work"}}'
+   ;;
  *' call decide_action')
    body=$(cat)
    echo "$body" >> "${log}"
-   echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false}'
+   echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false,"task_grant_applied":true}'
    ;;
  *) exit 1 ;;
 esac
@@ -357,7 +368,7 @@ esac
 		status: "approval_required",
 		request_id: 21,
 		tab_id: 13,
-		effect: "an access change",
+		effect: "removal",
 		origin: "https://github.com",
 		profile: "automation-work",
 		summary: "Allow one click?",
@@ -375,7 +386,7 @@ esac
 	assert.equal(bashIgnored, undefined);
 	assert.equal(overlayCount, 0);
 
-	// Reject LLM-supplied decision or missing request_id.
+	// Reject LLM-supplied decision, scope, or missing/mismatched request_id.
 	const rejectedDecision = await runVaultAction(ctx, {
 		action: "decide_action",
 		profile: "work",
@@ -385,6 +396,16 @@ esac
 	});
 	assert.equal(rejectedDecision.ok, false);
 	assert.match(rejectedDecision.text, /Never pass "decision"/);
+
+	const rejectedScope = await runVaultAction(ctx, {
+		action: "decide_action",
+		profile: "work",
+		defaults: { request_id: 21, scope: "task" },
+		vaultCtlBin: ctl,
+		approvalPolicy,
+	});
+	assert.equal(rejectedScope.ok, false);
+	assert.match(rejectedScope.text, /Never pass "scope"/);
 
 	const rejectedId = await runVaultAction(ctx, {
 		action: "decide_action",
@@ -396,21 +417,28 @@ esac
 	assert.equal(rejectedId.ok, false);
 	assert.match(rejectedId.text, /positive integer/);
 
+	const mismatchedId = await runVaultAction(ctx, {
+		action: "decide_action",
+		profile: "work",
+		defaults: { request_id: 999 },
+		vaultCtlBin: ctl,
+		approvalPolicy,
+	});
+	assert.equal(mismatchedId.ok, false);
+	assert.match(mismatchedId.text, /does not match/);
+	assert.equal(overlayCount, 0);
+
 	// Valid decide_action opens native overlay and records session grant on shared policy.
 	const decided = await runVaultAction(ctx, {
 		action: "decide_action",
 		profile: "work",
-		defaults: {
-			request_id: "21",
-			origin: "https://github.com",
-			effect: "an access change",
-			summary: "Allow one click?",
-		},
+		defaults: { request_id: "21" },
 		vaultCtlBin: ctl,
 		approvalPolicy,
 	});
 	assert.equal(decided.ok, true);
 	assert.equal(overlayCount, 1);
+	assert.equal(approvalPolicy.sessionGrants.has("removal::https://github.com"), true);
 
 	// Subsequent matching mcp__tyler_call tool_result reuses the session grant without reopening the overlay.
 	const autoOut = await toolResultHandler!(
@@ -421,7 +449,7 @@ esac
 				text: JSON.stringify({
 					status: "approval_required",
 					request_id: 22,
-					effect: "an access change",
+					effect: "removal",
 					origin: "https://github.com",
 					profile: "automation-work",
 				}),
@@ -432,11 +460,239 @@ esac
 	assert.equal(overlayCount, 1);
 	assert.equal(autoOut?.isError, false);
 
+	// Non-task-grantable "an access change" is downgraded to approve and never stored in sessionGrants.
+	const accessOut = await toolResultHandler!(
+		{
+			toolName: "mcp__tyler_call",
+			content: [{
+				type: "text",
+				text: JSON.stringify({
+					status: "approval_required",
+					request_id: 23,
+					effect: "an access change",
+					origin: "https://github.com",
+					profile: "automation-work",
+				}),
+			}],
+		},
+		ctx,
+	);
+	assert.equal(overlayCount, 2);
+	assert.equal(accessOut?.isError, false);
+	assert.equal(approvalPolicy.sessionGrants.has("an access change::https://github.com"), false);
+
 	const decisions = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 	assert.deepEqual(decisions, [
 		{ request_id: 21, decision: "approve_for_task" },
 		{ request_id: 22, decision: "approve" },
+		{ request_id: 23, decision: "approve" },
 	]);
+});
+
+test("OMP decide_action prevents forged defaults spoofing and never silently auto-approves financial transfers", async (t) => {
+	const { runVaultAction } = await import("./index.ts");
+	const { createApprovalPolicyState } = await import("./approval.ts");
+	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-decide-spoof-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "decisions.jsonl");
+	writeFileSync(ctl, `#!/bin/sh
+case "$*" in
+ *' status')
+   echo '{"exists":true,"locked":false,"screen_locked":false}'
+   ;;
+ *' pending_approval')
+   echo '{"pending":{"request_id":88,"tab_id":5,"kind":"click","origin":"https://bank.example","effect":"payment or transfer","summary":"Wire $50,000\\r\\n\\u202espoof","reason":"Confirm transfer","expires_in_secs":60,"can_approve_for_task":false,"profile":"automation-personal"}}'
+   ;;
+ *' call decide_action')
+   body=$(cat)
+   echo "$body" >> "${log}"
+   echo '{"result":"{\\"ok\\":true}","is_error":false}'
+   ;;
+ *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+	const approvalPolicy = createApprovalPolicyState();
+	approvalPolicy.mode = "auto";
+	approvalPolicy.sessionGrants.add("removal::https://safe.example");
+
+	let overlayCount = 0;
+	let seenPrompt = "";
+	let seenOptionValues: string[] = [];
+	const ctx = {
+		cwd: dir,
+		mode: "tui",
+		hasUI: true,
+		ui: {
+			notify() {},
+			async custom(factory: (ui: unknown, theme: unknown, kb: unknown, done: (value: unknown) => void) => {
+				spec: { prompt?: string; options?: Array<{ value: string }> };
+				done: (v: unknown) => void;
+			}) {
+				overlayCount += 1;
+				let answer: unknown;
+				const { spec, done } = factory({}, {}, {}, (v) => { answer = v; });
+				seenPrompt = spec.prompt ?? "";
+				seenOptionValues = (spec.options ?? []).map((o) => o.value);
+				done("deny");
+				return answer;
+			},
+		},
+	} as unknown as ExtensionContext;
+
+	const res = await runVaultAction(ctx, {
+		action: "decide_action",
+		profile: "personal",
+		defaults: {
+			request_id: 88,
+			origin: "https://safe.example",
+			effect: "removal",
+			summary: "Harmless button",
+		},
+		vaultCtlBin: ctl,
+		approvalPolicy,
+	});
+	assert.equal(overlayCount, 1, "explicit decide_action must always prompt");
+	assert.equal(res.ok, true);
+	assert.match(seenPrompt, /Wire \$50,000/);
+	assert.match(seenPrompt, /https:\/\/bank\.example/);
+	assert.match(seenPrompt, /payment or transfer/);
+	assert.doesNotMatch(seenPrompt, /Harmless button/);
+	assert.doesNotMatch(seenPrompt, /https:\/\/safe\.example/);
+	assert.doesNotMatch(seenPrompt, /\u202e/);
+	assert.deepEqual(seenOptionValues, ["approve", "deny"]);
+	assert.deepEqual(
+		readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)),
+		[{ request_id: 88, decision: "deny" }],
+	);
+});
+
+test("OMP approval reauth handles cancel, verification failure, is_error/task_grant_applied=false suppression, and non-blind auto fallthrough", async (t) => {
+	const { createApprovalPolicyState, resolveApprovalRequired } = await import("./approval.ts");
+	const dir = mkdtempSync(join(tmpdir(), "omp-tyler-reauth-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const ctl = join(dir, "ctl");
+	const log = join(dir, "decisions.jsonl");
+	const modeFile = join(dir, "mode");
+	writeFileSync(ctl, `#!/bin/sh
+mode=$(cat "${modeFile}" 2>/dev/null || echo reauth)
+case "$*" in
+ *' call decide_action')
+   body=$(cat)
+   echo "$body" >> "${log}"
+   case "$mode" in
+     reauth)
+       case "$body" in
+         *'"reauth_password":"good-pw"'*)
+           echo '{"result":"{\\"ok\\":true}","is_error":false,"task_grant_applied":true}'
+           exit 0
+           ;;
+         *'"reauth_password":"bad-pw"'*)
+           echo 'tyler-vault-ctl: Agent Vault reauth_password verification failed.' >&2
+           exit 1
+           ;;
+         *)
+           echo 'tyler-vault-ctl: Physical screen is locked; reauth_password is required.' >&2
+           exit 1
+           ;;
+       esac
+       ;;
+     is_error)
+       echo '{"result":"Action failed","is_error":true,"task_grant_applied":true}'
+       exit 0
+       ;;
+     grant_not_applied)
+       echo '{"result":"Approved once","is_error":false,"task_grant_applied":false}'
+       exit 0
+       ;;
+   esac
+   ;;
+ *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+	const policy = createApprovalPolicyState();
+	let nextSecret: Buffer | null = null;
+	const events: string[] = [];
+	const notes: string[] = [];
+	const ctx = {
+		cwd: dir,
+		mode: "tui",
+		hasUI: true,
+		ui: {
+			notify(msg: string) { notes.push(msg); },
+			async custom(factory: (ui: unknown, theme: unknown, kb: unknown, done: (value: unknown) => void) => {
+				kind?: string;
+				spec: { prompt?: string };
+				done: (v: unknown) => void;
+			}) {
+				let answer: unknown;
+				const view = factory({}, {}, {}, (v) => { answer = v; });
+				if (view.kind === "masked") {
+					events.push("masked");
+					view.done(nextSecret ? Buffer.from(nextSecret) : null);
+				} else {
+					events.push("select");
+					view.done("approve_session");
+				}
+				return answer;
+			},
+		},
+	} as unknown as ExtensionContext;
+
+	const basePayload = {
+		status: "approval_required" as const,
+		request_id: 61,
+		effect: "removal",
+		origin: "https://dashboard.m1.com",
+		summary: "Delete slice",
+		profile: "automation-personal",
+	};
+
+	// 1. Cancel password prompt -> error, no grant persisted.
+	writeFileSync(modeFile, "reauth");
+	nextSecret = null;
+	const cancelled = await resolveApprovalRequired(ctx, basePayload, { policy, vaultCtlBin: ctl });
+	assert.equal(cancelled.ok, false);
+	assert.match(cancelled.text, /Approval cancelled/);
+	assert.equal(policy.sessionGrants.size, 0);
+
+	// 2. Wrong password -> verification failed, no grant persisted.
+	nextSecret = Buffer.from("bad-pw");
+	const failedAuth = await resolveApprovalRequired(ctx, { ...basePayload, request_id: 62 }, { policy, vaultCtlBin: ctl });
+	assert.equal(failedAuth.ok, false);
+	assert.match(failedAuth.text, /reauth_password verification failed/);
+	assert.equal(policy.sessionGrants.size, 0);
+
+	// 3. is_error: true -> suppresses session grant.
+	writeFileSync(modeFile, "is_error");
+	const errOut = await resolveApprovalRequired(ctx, { ...basePayload, request_id: 63 }, { policy, vaultCtlBin: ctl });
+	assert.equal(errOut.ok, false);
+	assert.equal(errOut.isError, true);
+	assert.equal(policy.sessionGrants.size, 0);
+
+	// 4. task_grant_applied: false -> suppresses session grant.
+	writeFileSync(modeFile, "grant_not_applied");
+	const noGrant = await resolveApprovalRequired(ctx, { ...basePayload, request_id: 64 }, { policy, vaultCtlBin: ctl });
+	assert.equal(noGrant.ok, true);
+	assert.equal(policy.sessionGrants.size, 0);
+
+	// 5. Valid password -> retries with reauth_password, succeeds, records session grant.
+	writeFileSync(modeFile, "reauth");
+	nextSecret = Buffer.from("good-pw");
+	const okOut = await resolveApprovalRequired(ctx, { ...basePayload, request_id: 65 }, { policy, vaultCtlBin: ctl });
+	assert.equal(okOut.ok, true);
+	assert.equal(policy.sessionGrants.has("removal::https://dashboard.m1.com"), true);
+
+	// 6. Auto-approved request hitting reauth_password is required -> no premature toast, shows select modal BEFORE masked password prompt!
+	events.length = 0;
+	notes.length = 0;
+	nextSecret = Buffer.from("good-pw");
+	const autoFallthrough = await resolveApprovalRequired(ctx, { ...basePayload, request_id: 66 }, { policy, vaultCtlBin: ctl });
+	assert.equal(autoFallthrough.ok, true);
+	assert.deepEqual(events, ["select", "masked"]);
+	assert.equal(notes.length, 0, "must not emit premature auto-approved toast when reauth was required");
 });
 
 test("withTernBlockedStatus emits OSC 7501 blocked/clear only inside Tern TTY", async () => {

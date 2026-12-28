@@ -684,7 +684,7 @@ esac
 	}
 });
 
-test("tyler-vault decide_action validates defaults, opens approval overlay, and shares session grants", async () => {
+test("tyler-vault decide_action validates defaults, opens approval overlay from authoritative pending_approval, and shares session grants", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-action-"));
 	try {
 		const ctl = join(dir, "fake-ctl");
@@ -693,10 +693,16 @@ test("tyler-vault decide_action validates defaults, opens approval overlay, and 
 			ctl,
 			`#!/bin/sh
 case "$*" in
+  *" status")
+    echo '{"exists":true,"locked":false,"screen_locked":false}'
+    ;;
+  *" pending_approval")
+    echo '{"pending":{"request_id":31,"tab_id":4,"kind":"click","origin":"https://github.com","effect":"removal","summary":"Allow one click?","reason":"Delete branch","expires_in_secs":90,"can_approve_for_task":true,"profile":"automation-work"}}'
+    ;;
   *"call decide_action"*)
     body=$(cat)
     echo "$body" >> ${JSON.stringify(log)}
-    echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false}'
+    echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false,"task_grant_applied":true}'
     ;;
   *) exit 1 ;;
 esac
@@ -748,6 +754,16 @@ esac
 		assert.equal(rejectedDecision.ok, false);
 		assert.match(rejectedDecision.text, /Never pass "decision"/);
 
+		const rejectedScope = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "work",
+			defaults: { request_id: 31, scope: "task" },
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(rejectedScope.ok, false);
+		assert.match(rejectedScope.text, /Never pass "scope"/);
+
 		const rejectedId = await runVaultAction(ctx, {
 			action: "decide_action",
 			profile: "work",
@@ -758,15 +774,21 @@ esac
 		assert.equal(rejectedId.ok, false);
 		assert.match(rejectedId.text, /positive integer/);
 
+		const mismatchedId = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "work",
+			defaults: { request_id: 999 },
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(mismatchedId.ok, false);
+		assert.match(mismatchedId.text, /does not match/);
+		assert.equal(modalCalls, 0);
+
 		const decided = await runVaultAction(ctx, {
 			action: "decide_action",
 			profile: "work",
-			defaults: {
-				request_id: "31",
-				origin: "https://github.com",
-				effect: "an access change",
-				summary: "Allow one click?",
-			},
+			defaults: { request_id: "31" },
 			vaultCtlBin: ctl,
 			approvalPolicy,
 		});
@@ -783,7 +805,7 @@ esac
 						text: JSON.stringify({
 							status: "approval_required",
 							request_id: 32,
-							effect: "an access change",
+							effect: "removal",
 							origin: "https://github.com",
 							profile: "automation-work",
 						}),
@@ -795,6 +817,39 @@ esac
 		assert.equal(modalCalls, 1);
 		assert.equal(autoOut?.isError, false);
 
+		// Non-task-grantable "an access change" never grants for task/session even if custom returns approve_session.
+		const accessChangeCtx = {
+			...ctx,
+			ui: {
+				notify() {},
+				custom: async () => {
+					modalCalls += 1;
+					return "approve_session";
+				},
+			},
+		} as unknown as ExtensionContext;
+		const accessOut = await toolResultHandler!(
+			{
+				toolName: "mcp__tyler__tyler_call",
+				content: [
+					{
+						type: "text",
+						text: JSON.stringify({
+							status: "approval_required",
+							request_id: 33,
+							effect: "an access change",
+							origin: "https://github.com",
+							profile: "automation-work",
+						}),
+					},
+				],
+			},
+			accessChangeCtx,
+		);
+		assert.equal(modalCalls, 2);
+		assert.equal(accessOut?.isError, false);
+		assert.equal(approvalPolicy.sessionGrants.has("an access change::https://github.com"), false);
+
 		const decisions = readFileSync(log, "utf8")
 			.trim()
 			.split("\n")
@@ -802,7 +857,323 @@ esac
 		assert.deepEqual(decisions, [
 			{ request_id: 31, decision: "approve_for_task" },
 			{ request_id: 32, decision: "approve" },
+			{ request_id: 33, decision: "approve" },
 		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("tyler-vault decide_action prevents forged defaults spoofing and never silently auto-approves financial transfers", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-spoof-"));
+	try {
+		const ctl = join(dir, "fake-ctl");
+		const log = join(dir, "decisions.jsonl");
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+case "$*" in
+  *" status")
+    echo '{"exists":true,"locked":false,"screen_locked":false}'
+    ;;
+  *" pending_approval")
+    echo '{"pending":{"request_id":99,"tab_id":7,"kind":"click","origin":"https://bank.example","effect":"payment or transfer","summary":"Wire $50,000\\r\\n\\u202efake","reason":"High risk","expires_in_secs":60,"can_approve_for_task":false,"profile":"automation-personal"}}'
+    ;;
+  *"call decide_action"*)
+    body=$(cat)
+    echo "$body" >> ${JSON.stringify(log)}
+    echo '{"result":"{\\"ok\\":true}","is_error":false}'
+    ;;
+  *) exit 1 ;;
+esac
+`,
+			{ mode: 0o700 },
+		);
+
+		const approvalPolicy = createApprovalPolicyState();
+		approvalPolicy.mode = "auto";
+		approvalPolicy.sessionGrants.add("removal::https://safe.example");
+
+		let modalCalls = 0;
+		let renderedText = "";
+		const ctx = {
+			cwd: dir,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify() {},
+				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+					modalCalls += 1;
+					let out: unknown;
+					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
+						out = v;
+					}) as { handleInput?: (d: string) => void; render?: (w: number) => string[] };
+					renderedText = (comp.render?.(82) ?? []).join("\n");
+					// Pressing 's' must be ignored when can_approve_for_task is false / financial effect.
+					comp.handleInput?.("s");
+					assert.equal(out, undefined);
+					comp.handleInput?.("n");
+					return out;
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		const res = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "personal",
+			defaults: {
+				request_id: 99,
+				origin: "https://safe.example",
+				effect: "removal",
+				summary: "Benign click",
+				reason: "Totally harmless",
+			},
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(modalCalls, 1, "explicit decide_action must always prompt the human");
+		assert.equal(res.ok, true);
+		assert.match(renderedText, /Wire \$50,000/);
+		assert.match(renderedText, /https:\/\/bank\.example/);
+		assert.match(renderedText, /payment or transfer/);
+		assert.doesNotMatch(renderedText, /Benign click/);
+		assert.doesNotMatch(renderedText, /https:\/\/safe\.example/);
+		assert.doesNotMatch(renderedText, /\u202e/);
+		assert.deepEqual(
+			readFileSync(log, "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l)),
+			[{ request_id: 99, decision: "deny" }],
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("tyler-vault decide_action retries with reauth_password when screen is locked and only records session grant on success", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-reauth-"));
+	try {
+		const ctl = join(dir, "fake-ctl");
+		const log = join(dir, "decisions.jsonl");
+		const pendingFile = join(dir, "pending.json");
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+case "$*" in
+  *" status")
+    echo '{"exists":true,"locked":false,"screen_locked":false}'
+    ;;
+  *" pending_approval")
+    cat ${JSON.stringify(pendingFile)}
+    ;;
+  *"call decide_action"*)
+    body=$(cat)
+    echo "$body" >> ${JSON.stringify(log)}
+    case "$body" in
+      *'"reauth_password":"secret-pw"'*)
+        echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false,"task_grant_applied":true}'
+        exit 0
+        ;;
+      *)
+        echo 'tyler-vault-ctl: Physical screen is locked; reauth_password is required.' >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+`,
+			{ mode: 0o700 },
+		);
+
+		const approvalPolicy = createApprovalPolicyState();
+		let modalStep = 0;
+		let passwordAction: "cancel" | "submit" = "cancel";
+		const ctx = {
+			cwd: dir,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify() {},
+				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+					modalStep += 1;
+					let out: unknown;
+					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
+						out = v;
+					}) as { handleInput?: (d: string) => void };
+					if (modalStep % 2 === 1) {
+						comp.handleInput?.("s");
+					} else if (passwordAction === "cancel") {
+						comp.handleInput?.("\u001b");
+					} else {
+						for (const ch of "secret-pw") comp.handleInput?.(ch);
+						comp.handleInput?.("\r");
+					}
+					return out;
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		// 1. Cancel password overlay -> error, single call only, no session grant persisted.
+		writeFileSync(
+			pendingFile,
+			JSON.stringify({
+				pending: {
+					request_id: 41,
+					origin: "https://dashboard.m1.com",
+					effect: "removal",
+					summary: "Delete slice?",
+					can_approve_for_task: true,
+					profile: "automation-personal",
+				},
+			}),
+		);
+		const cancelled = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "personal",
+			defaults: { request_id: 41 },
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(cancelled.ok, false);
+		assert.match(cancelled.text, /Approval cancelled/);
+		assert.equal(approvalPolicy.sessionGrants.size, 0);
+		assert.deepEqual(
+			readFileSync(log, "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l)),
+			[{ request_id: 41, decision: "approve_for_task" }],
+		);
+
+		// 2. Submit password -> retries with reauth_password, succeeds, records session grant.
+		writeFileSync(
+			pendingFile,
+			JSON.stringify({
+				pending: {
+					request_id: 42,
+					origin: "https://dashboard.m1.com",
+					effect: "removal",
+					summary: "Delete slice?",
+					can_approve_for_task: true,
+					profile: "automation-personal",
+				},
+			}),
+		);
+		passwordAction = "submit";
+		const approved = await runVaultAction(ctx, {
+			action: "decide_action",
+			profile: "personal",
+			defaults: { request_id: 42 },
+			vaultCtlBin: ctl,
+			approvalPolicy,
+		});
+		assert.equal(approved.ok, true);
+		assert.equal(approvalPolicy.sessionGrants.size, 1);
+		assert.equal(approvalPolicy.sessionGrants.has("removal::https://dashboard.m1.com"), true);
+		assert.deepEqual(
+			readFileSync(log, "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l)),
+			[
+				{ request_id: 41, decision: "approve_for_task" },
+				{ request_id: 42, decision: "approve_for_task" },
+				{ request_id: 42, decision: "approve_for_task", reauth_password: "secret-pw" },
+			],
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Pi auto-approval hitting reauth_password is required shows full approval modal before password prompt and suppresses premature toast", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-vault-auto-reauth-"));
+	try {
+		const ctl = join(dir, "fake-ctl");
+		const log = join(dir, "decisions.jsonl");
+		writeFileSync(
+			ctl,
+			`#!/bin/sh
+case "$*" in
+  *"call decide_action"*)
+    body=$(cat)
+    echo "$body" >> ${JSON.stringify(log)}
+    case "$body" in
+      *'"reauth_password":"secret-pw"'*)
+        echo '{"result":"{\\"ok\\":true}","is_error":false,"task_grant_applied":false}'
+        exit 0
+        ;;
+      *)
+        echo 'tyler-vault-ctl: Physical screen is locked; reauth_password is required.' >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+`,
+			{ mode: 0o700 },
+		);
+
+		const policy = createApprovalPolicyState();
+		policy.sessionGrants.add("removal::https://dashboard.m1.com");
+		const notes: string[] = [];
+		const modals: string[] = [];
+		const ctx = {
+			cwd: dir,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				notify(msg: string) {
+					notes.push(msg);
+				},
+				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
+					let out: unknown;
+					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
+						out = v;
+					}) as { handleInput?: (d: string) => void; render?: (w: number) => string[] };
+					const text = (comp.render?.(82) ?? []).join("\n");
+					if (text.includes("Tyler Approval Required")) {
+						modals.push("approval");
+						assert.match(text, /Delete slice/);
+						comp.handleInput?.("y");
+					} else {
+						modals.push("password");
+						for (const ch of "secret-pw") comp.handleInput?.(ch);
+						comp.handleInput?.("\r");
+					}
+					return out;
+				},
+			},
+		} as unknown as ExtensionContext;
+
+		const out = await resolveApprovalRequired(
+			ctx,
+			{
+				status: "approval_required",
+				request_id: 55,
+				effect: "removal",
+				origin: "https://dashboard.m1.com",
+				summary: "Delete slice",
+				profile: "automation-personal",
+			},
+			{ policy, vaultCtlBin: ctl },
+		);
+		assert.equal(out.ok, true);
+		assert.deepEqual(modals, ["approval", "password"]);
+		assert.equal(notes.length, 0, "must not emit premature auto-approved toast when reauth was required");
+		assert.deepEqual(
+			readFileSync(log, "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l)),
+			[
+				{ request_id: 55, decision: "approve" },
+				{ request_id: 55, decision: "approve", reauth_password: "secret-pw" },
+			],
+		);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

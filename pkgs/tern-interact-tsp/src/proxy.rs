@@ -8,17 +8,27 @@ use serde_json::{json, Value};
 
 use crate::queue::{enqueue_and_wait, resolve_tern_pane, InteractionKind};
 use crate::secret::assert_no_secret_keys;
-use crate::vault::{normalize_profile, run_vault_ctl_call, VAULT_ACTIONS};
+use crate::vault::{
+    format_vault_ctl_prompt_command, normalize_profile, run_vault_ctl_call, VAULT_ACTIONS,
+};
 
 #[derive(Debug, Clone)]
 pub struct ApprovalRequiredPayload {
     pub request_id: u64,
+    pub tab_id: Option<u64>,
+    pub kind: Option<String>,
     pub profile: String,
     pub origin: Option<String>,
     pub effect: Option<String>,
     pub summary: Option<String>,
     pub reason: Option<String>,
     pub expires_in_secs: Option<u64>,
+    pub can_approve_for_task: Option<bool>,
+}
+
+pub fn is_reauth_required_error(err: &str) -> bool {
+    err.to_ascii_lowercase()
+        .contains("reauth_password is required")
 }
 
 pub fn is_financial_effect(effect: Option<&str>) -> bool {
@@ -27,6 +37,19 @@ pub fn is_financial_effect(effect: Option<&str>) -> bool {
     matches!(
         lower.as_str(),
         "payment or transfer" | "payment" | "transfer"
+    ) || lower.contains("payment")
+        || lower.contains("transfer")
+}
+
+pub fn is_task_grantable_effect(effect: Option<&str>) -> bool {
+    let Some(e) = effect else { return false };
+    let lower = e.trim().to_ascii_lowercase();
+    if lower.is_empty() || is_financial_effect(Some(&lower)) {
+        return false;
+    }
+    !matches!(
+        lower.as_str(),
+        "an access change" | "several possible effects"
     )
 }
 
@@ -55,12 +78,15 @@ pub fn parse_approval_required(val: &Value) -> Option<ApprovalRequiredPayload> {
     let profile = normalize_profile(obj.get("profile").and_then(|v| v.as_str()), &cwd);
     Some(ApprovalRequiredPayload {
         request_id,
+        tab_id: obj.get("tab_id").and_then(|v| v.as_u64()),
+        kind: obj.get("kind").and_then(|v| v.as_str()).map(str::to_string),
         profile,
         origin: obj.get("origin").and_then(|v| v.as_str()).map(str::to_string),
         effect: obj.get("effect").and_then(|v| v.as_str()).map(str::to_string),
         summary: obj.get("summary").and_then(|v| v.as_str()).map(str::to_string),
         reason: obj.get("reason").and_then(|v| v.as_str()).map(str::to_string),
         expires_in_secs: obj.get("expires_in_secs").and_then(|v| v.as_u64()),
+        can_approve_for_task: obj.get("can_approve_for_task").and_then(|v| v.as_bool()),
     })
 }
 
@@ -83,11 +109,11 @@ fn extract_approval_from_mcp_result(result: &Value) -> Option<ApprovalRequiredPa
 }
 
 /// Transparent stdio MCP proxy around `tyler-browser-mcp`.
-/// When running inside a Tern pane, appends `--async-approvals` to the child `tyler-browser-mcp`
-/// and intercepts:
-///   1. `tyler_call` responses carrying `status: "approval_required"` -> native Tern TSP approval drawer
-///   2. `tyler_call` invocations of `vault_prompt_action` -> native Tern TSP vault drawer
-/// Outside Tern, forwards transparently without changing behavior.
+/// Unconditionally appends `--async-approvals` to the child `tyler-browser-mcp` and intercepts:
+///   1. `tyler_call` responses carrying `status: "approval_required"`:
+///      - Inside a Tern pane -> native Tern TSP approval drawer
+///      - Outside Tern -> structured JSON + actionable `tyler-vault-ctl --auto-spawn --tty prompt decide_action` command
+///   2. Inside a Tern pane, `tyler_call` invocations of `vault_prompt_action` -> native Tern TSP vault drawer
 pub fn run_tyler_proxy(agent: &str, child_cmd: &[String]) -> Result<(), String> {
     let tern_pane = resolve_tern_pane();
     let stdin = io::stdin();
@@ -118,7 +144,7 @@ where
         return Err("tyler-proxy requires a child command after `--`".to_string());
     }
     let mut args: Vec<String> = child_cmd[1..].to_vec();
-    if tern_pane.is_some() && !args.iter().any(|a| a == "--async-approvals") {
+    if !args.iter().any(|a| a == "--async-approvals") {
         args.push("--async-approvals".to_string());
     }
 
@@ -177,8 +203,8 @@ where
                 }
                 continue;
             }
-            record_pending_call(&line, &pending_tyler_calls);
         }
+        record_pending_call(&line, &pending_tyler_calls);
         if writeln!(child_stdin, "{line}").is_err() || child_stdin.flush().is_err() {
             break;
         }
@@ -325,9 +351,6 @@ fn maybe_rewrite_response(
     pane: Option<&str>,
     agent: &str,
 ) -> String {
-    let Some(pane) = pane else {
-        return line.to_string();
-    };
     let Ok(mut msg) = serde_json::from_str::<Value>(line) else {
         return line.to_string();
     };
@@ -349,69 +372,144 @@ fn maybe_rewrite_response(
         return line.to_string();
     };
 
-    // Check session grant for non-financial actions first.
-    let gkey = grant_key(approval.effect.as_deref(), approval.origin.as_deref());
-    let auto_granted = !is_financial_effect(approval.effect.as_deref())
-        && gkey
-            .as_ref()
-            .and_then(|k| session_grants.lock().ok().map(|s| s.contains(k)))
-            .unwrap_or(false);
-
-    let (result_text, is_error) = if auto_granted {
-        let res = run_vault_ctl_call(
+    let Some(pane) = pane else {
+        let command = format_vault_ctl_prompt_command(
             &approval.profile,
             "decide_action",
-            &json!({ "request_id": approval.request_id, "decision": "approve" }),
+            &json!({ "request_id": approval.request_id }),
         );
-        format_decide_action_outcome(res)
-    } else {
-        let cwd = std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| "/tmp".to_string());
         let payload = json!({
+            "status": "approval_required",
             "request_id": approval.request_id,
-            "profile": approval.profile,
+            "tab_id": approval.tab_id,
+            "kind": approval.kind,
             "origin": approval.origin,
             "effect": approval.effect,
             "summary": approval.summary,
             "reason": approval.reason,
             "expires_in_secs": approval.expires_in_secs,
+            "profile": approval.profile,
+            "command": command,
         });
-        match enqueue_and_wait(
-            pane,
-            agent,
-            InteractionKind::TylerApproval,
-            "Tyler Approval Required",
-            &cwd,
-            payload,
-            approval.expires_in_secs.unwrap_or(120) + 15,
-        ) {
-            Ok(resp) => {
-                if resp.data.get("decision").and_then(|v| v.as_str()) == Some("approve_session")
-                    && !is_financial_effect(approval.effect.as_deref())
-                {
-                    if let (Some(k), Ok(mut set)) = (gkey, session_grants.lock()) {
-                        set.insert(k);
-                    }
-                }
-                let text = if !resp.text.is_empty() {
-                    resp.text
-                } else if let Some(err) = resp.error {
-                    err
-                } else {
-                    serde_json::to_string(&resp.data).unwrap_or_default()
-                };
-                (text, !resp.ok)
-            }
-            Err(e) => (e, true),
-        }
+        let payload_text =
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+        let text = format!(
+            "{payload_text}\n\nHuman browser approval required. Do NOT issue any mutating browser tool calls on this tab until the human runs the command above in an interactive terminal (works remotely even while the physical screen is locked — no screen unlock needed) to approve or deny, then observe_page to confirm the outcome."
+        );
+        msg["result"] = json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": false
+        });
+        return serde_json::to_string(&msg).unwrap_or_else(|_| line.to_string());
     };
+
+    let (result_text, is_error) = resolve_tern_approval_with(
+        &approval,
+        session_grants,
+        |profile, request_id| {
+            run_vault_ctl_call(
+                profile,
+                "decide_action",
+                &json!({ "request_id": request_id, "decision": "approve" }),
+            )
+        },
+        |payload| {
+            let cwd = std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "/tmp".to_string());
+            enqueue_and_wait(
+                pane,
+                agent,
+                InteractionKind::TylerApproval,
+                "Tyler Approval Required",
+                &cwd,
+                payload,
+                approval.expires_in_secs.unwrap_or(120) + 15,
+            )
+        },
+    );
 
     msg["result"] = json!({
         "content": [{ "type": "text", "text": result_text }],
         "isError": is_error
     });
     serde_json::to_string(&msg).unwrap_or_else(|_| line.to_string())
+}
+
+fn resolve_tern_approval_with<FAuto, FEnqueue>(
+    approval: &ApprovalRequiredPayload,
+    session_grants: &Arc<Mutex<HashSet<String>>>,
+    auto_decide: FAuto,
+    enqueue_prompt: FEnqueue,
+) -> (String, bool)
+where
+    FAuto: FnOnce(&str, u64) -> crate::vault::VaultCallResult,
+    FEnqueue: FnOnce(Value) -> Result<crate::queue::InteractionResponse, String>,
+{
+    let can_grant = approval.can_approve_for_task != Some(false)
+        && is_task_grantable_effect(approval.effect.as_deref());
+    let gkey = grant_key(approval.effect.as_deref(), approval.origin.as_deref());
+    let auto_granted = can_grant
+        && gkey
+            .as_ref()
+            .and_then(|k| session_grants.lock().ok().map(|s| s.contains(k)))
+            .unwrap_or(false);
+
+    let auto_outcome = if auto_granted {
+        let res = auto_decide(&approval.profile, approval.request_id);
+        if !res.ok
+            && res
+                .error
+                .as_deref()
+                .map(is_reauth_required_error)
+                .unwrap_or(false)
+        {
+            None
+        } else {
+            Some(format_decide_action_outcome(res))
+        }
+    } else {
+        None
+    };
+
+    match auto_outcome {
+        Some(outcome) => outcome,
+        None => {
+            let payload = json!({
+                "request_id": approval.request_id,
+                "profile": approval.profile,
+                "origin": approval.origin,
+                "effect": approval.effect,
+                "summary": approval.summary,
+                "reason": approval.reason,
+                "expires_in_secs": approval.expires_in_secs,
+                "can_approve_for_task": approval.can_approve_for_task,
+            });
+            match enqueue_prompt(payload) {
+                Ok(resp) => {
+                    if resp.ok
+                        && resp.data.get("decision").and_then(|v| v.as_str())
+                            == Some("approve_session")
+                        && resp.data.get("taskGrantApplied") != Some(&Value::Bool(false))
+                        && can_grant
+                    {
+                        if let (Some(k), Ok(mut set)) = (gkey, session_grants.lock()) {
+                            set.insert(k);
+                        }
+                    }
+                    let text = if !resp.text.is_empty() {
+                        resp.text
+                    } else if let Some(err) = resp.error {
+                        err
+                    } else {
+                        serde_json::to_string(&resp.data).unwrap_or_default()
+                    };
+                    (text, !resp.ok)
+                }
+                Err(e) => (e, true),
+            }
+        }
+    }
 }
 
 pub fn format_decide_action_outcome(res: crate::vault::VaultCallResult) -> (String, bool) {
@@ -463,6 +561,189 @@ mod tests {
         assert!(is_financial_effect(Some("payment or transfer")));
         assert!(is_financial_effect(Some("Transfer")));
         assert!(!is_financial_effect(Some("submit form")));
+        assert!(!is_task_grantable_effect(Some("payment or transfer")));
+        assert!(!is_task_grantable_effect(Some("an access change")));
+        assert!(!is_task_grantable_effect(Some("several possible effects")));
+        assert!(!is_task_grantable_effect(Some("")));
+        assert!(!is_task_grantable_effect(None));
+        assert!(is_task_grantable_effect(Some("removal")));
+        assert!(is_task_grantable_effect(Some("submit form")));
+    }
+
+    #[test]
+    fn is_reauth_required_error_matches_only_reauth_password_required() {
+        assert!(is_reauth_required_error(
+            "tyler-vault-ctl: Physical screen is locked; reauth_password is required."
+        ));
+        assert!(!is_reauth_required_error(
+            "tyler-vault-ctl: Agent Vault reauth_password verification failed."
+        ));
+        assert!(!is_reauth_required_error(
+            "tyler-vault-ctl: Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first."
+        ));
+    }
+
+    #[test]
+    fn auto_granted_falls_through_on_reauth_password_required_and_never_poisons_grants() {
+        use crate::queue::InteractionResponse;
+        use crate::vault::VaultCallResult;
+
+        let grants = Arc::new(Mutex::new(HashSet::from([
+            "removal@https://app.example.com".to_string(),
+        ])));
+        let approval = ApprovalRequiredPayload {
+            request_id: 50,
+            tab_id: Some(2),
+            kind: Some("click".into()),
+            profile: "automation-personal".into(),
+            origin: Some("https://app.example.com".into()),
+            effect: Some("removal".into()),
+            summary: Some("Delete item".into()),
+            reason: None,
+            expires_in_secs: Some(90),
+            can_approve_for_task: Some(true),
+        };
+
+        let mut prompted = false;
+        let (text, is_err) = resolve_tern_approval_with(
+            &approval,
+            &grants,
+            |_, _| VaultCallResult {
+                ok: false,
+                data: Value::Null,
+                error: Some(
+                    "tyler-vault-ctl: Physical screen is locked; reauth_password is required."
+                        .into(),
+                ),
+            },
+            |payload| {
+                prompted = true;
+                assert_eq!(payload["request_id"], json!(50));
+                Ok(InteractionResponse {
+                    id: "r1".into(),
+                    ok: true,
+                    cancelled: false,
+                    text: "Approved with reauth".into(),
+                    error: None,
+                    data: json!({ "decision": "approve" }),
+                })
+            },
+        );
+        assert!(prompted, "auto_granted must fall through to TSP prompt on reauth_password is required");
+        assert!(!is_err);
+        assert_eq!(text, "Approved with reauth");
+
+        // Non-reauth screen-locked error must NOT fall through to a doomed prompt.
+        let mut prompted_unattended = false;
+        let (unattended_text, unattended_err) = resolve_tern_approval_with(
+            &approval,
+            &grants,
+            |_, _| VaultCallResult {
+                ok: false,
+                data: Value::Null,
+                error: Some(
+                    "Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first."
+                        .into(),
+                ),
+            },
+            |_| {
+                prompted_unattended = true;
+                unreachable!("must not prompt when unattended vault is not unlocked");
+            },
+        );
+        assert!(!prompted_unattended);
+        assert!(unattended_err);
+        assert!(unattended_text.contains("unlock an unattended vault first"));
+    }
+
+    #[test]
+    fn failed_or_unapplied_or_ineligible_response_never_inserts_into_session_grants() {
+        use crate::queue::InteractionResponse;
+        use crate::vault::VaultCallResult;
+
+        let make_approval = |effect: &str, can_approve_for_task: Option<bool>| ApprovalRequiredPayload {
+            request_id: 60,
+            tab_id: Some(1),
+            kind: Some("click".into()),
+            profile: "automation-personal".into(),
+            origin: Some("https://app.example.com".into()),
+            effect: Some(effect.into()),
+            summary: Some("Action".into()),
+            reason: None,
+            expires_in_secs: Some(90),
+            can_approve_for_task,
+        };
+
+        // 1. resp.ok == false (e.g., failed reauth) MUST NOT insert into session_grants.
+        let grants = Arc::new(Mutex::new(HashSet::new()));
+        let (_, is_err) = resolve_tern_approval_with(
+            &make_approval("removal", Some(true)),
+            &grants,
+            |_, _| unreachable!(),
+            |_| {
+                Ok(InteractionResponse {
+                    id: "r1".into(),
+                    ok: false,
+                    cancelled: false,
+                    text: "Agent Vault reauth_password verification failed.".into(),
+                    error: Some("Agent Vault reauth_password verification failed.".into()),
+                    data: json!({ "decision": "approve_session" }),
+                })
+            },
+        );
+        assert!(is_err);
+        assert!(grants.lock().unwrap().is_empty());
+
+        // 2. resp.data["taskGrantApplied"] == false MUST NOT insert into session_grants.
+        let (_, is_err) = resolve_tern_approval_with(
+            &make_approval("removal", Some(true)),
+            &grants,
+            |_, _| unreachable!(),
+            |_| {
+                Ok(InteractionResponse {
+                    id: "r2".into(),
+                    ok: true,
+                    cancelled: false,
+                    text: "Approved once".into(),
+                    error: None,
+                    data: json!({ "decision": "approve_session", "taskGrantApplied": false }),
+                })
+            },
+        );
+        assert!(!is_err);
+        assert!(grants.lock().unwrap().is_empty());
+
+        // 3. Ineligible effects ("an access change", "several possible effects") or can_approve_for_task: false MUST NOT insert.
+        for (effect, flag) in [
+            ("an access change", Some(true)),
+            ("several possible effects", Some(true)),
+            ("removal", Some(false)),
+        ] {
+            let (_, is_err) = resolve_tern_approval_with(
+                &make_approval(effect, flag),
+                &grants,
+                |_, _| VaultCallResult {
+                    ok: true,
+                    data: json!({}),
+                    error: None,
+                },
+                |_| {
+                    Ok(InteractionResponse {
+                        id: "r3".into(),
+                        ok: true,
+                        cancelled: false,
+                        text: "Approved".into(),
+                        error: None,
+                        data: json!({ "decision": "approve_session", "taskGrantApplied": true }),
+                    })
+                },
+            );
+            assert!(!is_err);
+            assert!(
+                grants.lock().unwrap().is_empty(),
+                "must not insert grant for effect={effect}, flag={flag:?}"
+            );
+        }
     }
 
     #[test]
@@ -617,5 +898,123 @@ done
 
         assert_eq!(by_id[&3]["result"]["isError"], json!(true));
         assert!(!by_id.contains_key(&999), "vault_prompt_action leaked to child");
+    }
+
+    #[test]
+    fn non_tern_proxy_appends_async_approvals_and_rewrites_approval_required() {
+        use std::io::Cursor;
+
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let child_script = r#"
+seen_async=0
+for arg in "$@"; do
+  if [ "$arg" = "--async-approvals" ]; then seen_async=1; fi
+done
+while IFS= read -r line; do
+  if [ "$seen_async" = "1" ]; then
+    printf '{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"{\"status\":\"approval_required\",\"request_id\":77,\"tab_id\":3,\"kind\":\"click\",\"profile\":\"automation-personal\",\"origin\":\"https://app.example.com\",\"effect\":\"submit form\",\"summary\":\"Click Save\",\"reason\":\"Form submit\",\"expires_in_secs\":90}"}],"isError":false}}\n'
+  else
+    printf '{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"MISSING_ASYNC_FLAG"}],"isError":true}}\n'
+  fi
+done
+"#;
+
+        let client_lines = r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"tyler_call","arguments":{"tool":"locator_action","arguments":{"tab_id":3}}}}"#.to_string() + "\n";
+        let out_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let grants = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let child_cmd = vec!["/bin/sh".into(), "-c".into(), child_script.into(), "mock".into()];
+
+        run_tyler_proxy_with_io(
+            "codex",
+            &child_cmd,
+            None,
+            Cursor::new(client_lines.into_bytes()),
+            SharedBuf(Arc::clone(&out_bytes)),
+            grants,
+        )
+        .unwrap();
+
+        let raw_out = String::from_utf8(out_bytes.lock().unwrap().clone()).unwrap();
+        let msg: Value = serde_json::from_str(raw_out.trim()).unwrap();
+        assert_eq!(msg["id"], json!(10));
+        assert_eq!(msg["result"]["isError"], json!(false));
+        let text = msg["result"]["content"][0]["text"].as_str().unwrap();
+        let json_part = text.split("\n\n").next().unwrap();
+        let info: Value = serde_json::from_str(json_part).unwrap();
+        let expected_cmd =
+            "tyler-vault-ctl --profile automation-personal --auto-spawn --tty prompt decide_action --defaults-json '{\"request_id\":77}'";
+        assert_eq!(info["command"], json!(expected_cmd));
+        assert_eq!(info["tab_id"], json!(3));
+        assert_eq!(info["kind"], json!("click"));
+        assert_eq!(info["expires_in_secs"], json!(90));
+        assert!(text.contains("Do NOT issue any mutating browser tool calls"), "got: {text}");
+        assert!(text.contains("no screen unlock needed"), "got: {text}");
+    }
+
+    #[test]
+    fn maybe_rewrite_response_without_pane_includes_actionable_command() {
+        let pending = Arc::new(Mutex::new(HashMap::from([(
+            "n:42".to_string(),
+            "tyler_call".to_string(),
+        )])));
+        let grants = Arc::new(Mutex::new(HashSet::new()));
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "result": {
+                "content": [{
+                    "type": "text",
+                    "text": json!({
+                        "status": "approval_required",
+                        "request_id": 7,
+                        "tab_id": 5,
+                        "kind": "submit",
+                        "profile": "automation-work",
+                        "origin": "https://work.example.com",
+                        "effect": "payment or transfer",
+                        "summary": "Confirm payout",
+                        "reason": "Needs human approval",
+                        "expires_in_secs": 120
+                    }).to_string()
+                }],
+                "isError": false
+            }
+        })
+        .to_string();
+
+        let rewritten = maybe_rewrite_response(&line, &pending, &grants, None, "agy");
+        let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(parsed["result"]["isError"], json!(false));
+        let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
+        let json_part = text.split("\n\n").next().unwrap();
+        let info: Value = serde_json::from_str(json_part).unwrap();
+        assert_eq!(info["status"], json!("approval_required"));
+        assert_eq!(info["request_id"], json!(7));
+        assert_eq!(info["tab_id"], json!(5));
+        assert_eq!(info["kind"], json!("submit"));
+        assert_eq!(info["origin"], json!("https://work.example.com"));
+        assert_eq!(info["effect"], json!("payment or transfer"));
+        assert_eq!(info["summary"], json!("Confirm payout"));
+        assert_eq!(info["reason"], json!("Needs human approval"));
+        assert_eq!(info["expires_in_secs"], json!(120));
+        assert_eq!(info["profile"], json!("automation-work"));
+        assert_eq!(
+            info["command"],
+            json!("tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt decide_action --defaults-json '{\"request_id\":7}'")
+        );
+        assert!(
+            text.contains("Do NOT issue any mutating browser tool calls on this tab until the human runs the command above"),
+            "got: {text}"
+        );
     }
 }

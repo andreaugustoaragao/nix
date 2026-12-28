@@ -148,7 +148,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "tyler_vault_status",
-            "description": "Read non-secret Tyler Agent Vault state (status, items, agents, requests, activity, accounts, invitations, generation) for automation-work or automation-personal.",
+            "description": "Read non-secret Tyler Agent Vault state (status, items, agents, requests, pending_approval, activity, accounts, invitations, generation) for automation-work or automation-personal.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -158,12 +158,12 @@ pub fn tool_definitions() -> Value {
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["status", "items", "agents", "requests", "activity", "accounts", "invitations", "generation"]
+                        "enum": ["status", "items", "agents", "requests", "pending_approval", "activity", "accounts", "invitations", "generation"]
                     },
                     "passwordFile": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Absolute path to a 0600 reauth_password file (e.g. from T3 Code request_secret with delivery: 'file') for reading non-status views (items, agents, requests, activity, accounts, invitations, generation) remotely while screen_locked is true in unattended mode. Never pass a literal password."
+                        "description": "Absolute path to a 0600 reauth_password file (e.g. from T3 Code request_secret with delivery: 'file') for reading non-status views (items, agents, requests, pending_approval, activity, accounts, invitations, generation) remotely while screen_locked is true in unattended mode. Never pass a literal password."
                     }
                 }
             }
@@ -482,6 +482,53 @@ fn handle_vault_action(args: &Value, agent: &str) -> Value {
     )
 }
 
+fn canonicalize_decide_action_defaults(defaults: &Value) -> Result<Value, String> {
+    if defaults
+        .get("decision")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err(
+            "Never pass `defaults.decision` for `decide_action`; the owner chooses in the interactive prompt."
+                .to_string(),
+        );
+    }
+    if defaults.get("scope").is_some_and(|v| !v.is_null()) {
+        return Err(
+            "Never pass `defaults.scope` for `decide_action`; the owner chooses in the interactive prompt."
+                .to_string(),
+        );
+    }
+    match defaults.get("request_id") {
+        None | Some(Value::Null) => Ok(json!({})),
+        Some(Value::Number(n)) => match n.as_u64().filter(|&id| id > 0) {
+            Some(id) => Ok(json!({ "request_id": id })),
+            None => Err(
+                "`defaults.request_id` for `decide_action` must be a positive integer.".to_string(),
+            ),
+        },
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                match trimmed.parse::<u64>().ok().filter(|&id| id > 0) {
+                    Some(id) => Ok(json!({ "request_id": id })),
+                    None => Err(
+                        "`defaults.request_id` for `decide_action` must be a positive integer."
+                            .to_string(),
+                    ),
+                }
+            } else {
+                Err(
+                    "`defaults.request_id` for `decide_action` must be a positive integer."
+                        .to_string(),
+                )
+            }
+        }
+        Some(_) => Err(
+            "`defaults.request_id` for `decide_action` must be a positive integer.".to_string(),
+        ),
+    }
+}
+
 fn handle_vault_action_with_env(
     args: &Value,
     agent: &str,
@@ -496,12 +543,18 @@ fn handle_vault_action_with_env(
     if !VAULT_ACTIONS.contains(&action) {
         return tool_text(&format!("Unsupported tyler_vault_action: {action}"), true);
     }
-    let defaults = args.get("defaults").cloned().unwrap_or_else(|| json!({}));
+    let mut defaults = args.get("defaults").cloned().unwrap_or_else(|| json!({}));
     if !defaults.is_object() {
         return tool_text("tyler_vault_action `defaults` must be a JSON object.", true);
     }
     if let Err(err) = assert_no_secret_keys(&defaults, "defaults") {
         return tool_text(&err, true);
+    }
+    if action == "decide_action" {
+        defaults = match canonicalize_decide_action_defaults(&defaults) {
+            Ok(d) => d,
+            Err(err) => return tool_text(&err, true),
+        };
     }
     if let Err(err) = assert_no_secret_keys_except_top_level(
         args,
@@ -2443,7 +2496,7 @@ mod tests {
                 !allowed_explicit.contains(a) && !(READ_OPS.contains(a) && *a != "status")
             })
             .collect();
-        assert_eq!(rejected_actions.len(), 29);
+        assert_eq!(rejected_actions.len(), 30);
         for action in rejected_actions {
             let res_pw = handle_vault_action_with_env(
                 &json!({
@@ -4226,6 +4279,202 @@ mod tests {
         assert!(is_err(&res));
         assert!(result_text(&res).contains("single line"));
         assert!(runner.take_calls().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decide_action_refuses_secret_files_and_returns_tty_prompt_fallback() {
+        let dir = make_temp_dir("decide-action");
+        let pw_path = write_secret_file(&dir, "reauth", b"remote-reauth-pw\n");
+        let runner = MockVaultCtlRunner::new();
+
+        // 1. Agents must never be able to pass passwordFile or secretFiles to decide_action.
+        let res_pw = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": { "request_id": 7 },
+                "passwordFile": pw_path
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_pw));
+        assert!(result_text(&res_pw).contains("not accepted"), "got: {}", result_text(&res_pw));
+        assert!(runner.take_calls().is_empty());
+
+        let res_sf = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": { "request_id": 7 },
+                "secretFiles": { "reauth_password": pw_path }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_sf));
+        assert!(result_text(&res_sf).contains("not accepted"), "got: {}", result_text(&res_sf));
+        assert!(runner.take_calls().is_empty());
+
+        // 2. Reject defaults.decision, defaults.scope, and invalid request_id upfront.
+        let res_decision = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": { "request_id": 7, "decision": "approve" }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_decision));
+        assert!(
+            result_text(&res_decision).contains("defaults.decision"),
+            "got: {}",
+            result_text(&res_decision)
+        );
+
+        let res_scope = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": { "request_id": 7, "scope": "task" }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_scope));
+        assert!(
+            result_text(&res_scope).contains("defaults.scope"),
+            "got: {}",
+            result_text(&res_scope)
+        );
+
+        let res_zero = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": { "request_id": 0 }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_zero));
+        assert!(
+            result_text(&res_zero).contains("positive integer"),
+            "got: {}",
+            result_text(&res_zero)
+        );
+
+        // 3. Extra unvalidated keys are stripped and prompt fallback canonicalizes --defaults-json.
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": {
+                    "request_id": 7,
+                    "origin": "https://spoof.example",
+                    "summary": "forged summary",
+                    "effect": "removal"
+                }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res));
+        let txt = result_text(&res);
+        assert!(
+            txt.contains(
+                "tyler-vault-ctl --profile automation-personal --auto-spawn --tty prompt decide_action --defaults-json '{\"request_id\":7}'"
+            ),
+            "got: {txt}"
+        );
+        assert!(!txt.contains("spoof.example"), "unvalidated keys leaked into --defaults-json: {txt}");
+        assert!(!txt.contains("forged summary"), "unvalidated keys leaked into --defaults-json: {txt}");
+        assert!(runner.take_calls().is_empty());
+
+        // 4. Without request_id, canonicalizes to {} (no --defaults-json flag).
+        let res_empty = handle_vault_action_with_env(
+            &json!({
+                "action": "decide_action",
+                "profile": "personal",
+                "defaults": { "summary": "forged" }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_empty));
+        let txt_empty = result_text(&res_empty);
+        assert!(
+            txt_empty.contains(
+                "tyler-vault-ctl --profile automation-personal --auto-spawn --tty prompt decide_action"
+            ),
+            "got: {txt_empty}"
+        );
+        assert!(!txt_empty.contains("--defaults-json"), "got: {txt_empty}");
+        assert!(!txt_empty.contains("forged"), "got: {txt_empty}");
+        assert!(runner.take_calls().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_approval_status_supports_reauth_password_file() {
+        let dir = make_temp_dir("pending-approval");
+        let pw_path = write_secret_file(&dir, "reauth", b"remote-reauth-pw\n");
+        let runner = MockVaultCtlRunner::new().with_call_secret_response(
+            "pending_approval",
+            VaultCallResult {
+                ok: true,
+                data: json!({ "pending": [{ "request_id": 7 }] }),
+                error: None,
+            },
+        );
+
+        let defs = tool_definitions();
+        let status_tool = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "tyler_vault_status")
+            .unwrap();
+        let kinds = status_tool["inputSchema"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(kinds.iter().any(|k| k == "pending_approval"));
+
+        let res = handle_vault_status_with_runner(
+            &json!({
+                "profile": "personal",
+                "kind": "pending_approval",
+                "passwordFile": pw_path
+            }),
+            &runner,
+        );
+        assert!(!is_err(&res), "pending_approval failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-personal".to_string(),
+                op: "pending_approval".to_string(),
+                payload: json!({ "reauth_password": "remote-reauth-pw" }),
+            }]
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

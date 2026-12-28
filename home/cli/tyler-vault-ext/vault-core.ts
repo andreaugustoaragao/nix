@@ -26,6 +26,7 @@ export const READ_OPS = [
 	"list",
 	"agents",
 	"requests",
+	"pending_approval",
 	"activity",
 	"accounts",
 	"invitations",
@@ -37,6 +38,7 @@ export const VAULT_ACTIONS = [
 	"list",
 	"agents",
 	"requests",
+	"pending_approval",
 	"activity",
 	"accounts",
 	"invitations",
@@ -1356,7 +1358,34 @@ function classifyVaultCtlCallError(op: string, res: ExecResult): { error: string
 				return { error: msg };
 			}
 		}
+		if (op === "decide_action") {
+			const decideActionErrors: Record<string, string> = {
+				"No matching pending approval.": "No matching pending approval.",
+				"Approval prompt is no longer active.": "Approval prompt is no longer active.",
+				"Timed out waiting for approved action result.":
+					"Timed out waiting for approved action result.",
+				"This approval prompt cannot be approved remotely; use Tyler's interactive prompt.":
+					"This approval prompt cannot be approved remotely; use Tyler's interactive prompt.",
+				"Only external agent approval prompts can be decided via decide_action.":
+					"Only external agent approval prompts can be decided via decide_action.",
+				"Agent Vault is locked": "Agent Vault is locked.",
+				"Agent Vault is locked.": "Agent Vault is locked.",
+			};
+			if (decideActionErrors[msg]) {
+				return { error: decideActionErrors[msg]! };
+			}
+		}
 		const pinnedKnownErrors: Record<string, string> = {
+			"Physical screen is locked; reauth_password is required.":
+				"Physical screen is locked; reauth_password is required.",
+			"Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first.":
+				"Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first.",
+			"Agent Vault reauth_password verification failed.":
+				"Agent Vault reauth_password verification failed.",
+			"Agent Vault status is unavailable; cannot verify screen lock state.":
+				"Agent Vault status is unavailable; cannot verify screen lock state.",
+			"Desktop screen lock monitor is unavailable; cannot verify screen lock state.":
+				"Desktop screen lock monitor is unavailable; cannot verify screen lock state.",
 			"Agent Vault is not created yet": "Agent Vault is not created yet.",
 			"Agent Vault service unavailable": "Agent Vault service unavailable.",
 			"Desktop secure storage is locked or unavailable": "Desktop secure storage is locked or unavailable.",

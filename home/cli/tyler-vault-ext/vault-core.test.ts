@@ -1311,3 +1311,83 @@ exit 1
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("runVaultCtlCall decide_action and pending_approval pin reauth/screen-locked errors and redacts unknown stderr", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "tyler-decide-errors-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const fakeCtl = join(dir, "fake-ctl");
+	writeFileSync(
+		fakeCtl,
+		`#!/bin/sh
+cat >/dev/null
+case "$ERR_MODE" in
+  reauth_required) echo 'tyler-vault-ctl: Physical screen is locked; reauth_password is required.' >&2; exit 1 ;;
+  reauth_failed) echo 'tyler-vault-ctl: Agent Vault reauth_password verification failed.' >&2; exit 1 ;;
+  unattended_locked) echo 'tyler-vault-ctl: Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first.' >&2; exit 1 ;;
+  status_unavail) echo 'tyler-vault-ctl: Agent Vault status is unavailable; cannot verify screen lock state.' >&2; exit 1 ;;
+  monitor_unavail) echo 'tyler-vault-ctl: Desktop screen lock monitor is unavailable; cannot verify screen lock state.' >&2; exit 1 ;;
+  not_remote) echo "tyler-vault-ctl: This approval prompt cannot be approved remotely; use Tyler's interactive prompt." >&2; exit 1 ;;
+  only_external) echo 'tyler-vault-ctl: Only external agent approval prompts can be decided via decide_action.' >&2; exit 1 ;;
+  no_match) echo 'tyler-vault-ctl: No matching pending approval.' >&2; exit 1 ;;
+  inactive) echo 'tyler-vault-ctl: Approval prompt is no longer active.' >&2; exit 1 ;;
+  timeout) echo 'tyler-vault-ctl: Timed out waiting for approved action result.' >&2; exit 1 ;;
+  locked) echo 'tyler-vault-ctl: Agent Vault is locked' >&2; exit 1 ;;
+  secret_leak) echo 'tyler-vault-ctl: unexpected token super-secret-xyz' >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`,
+		{ mode: 0o700 },
+	);
+
+	const decideCases: Array<[string, string]> = [
+		["reauth_required", "Physical screen is locked; reauth_password is required."],
+		["reauth_failed", "Agent Vault reauth_password verification failed."],
+		[
+			"unattended_locked",
+			"Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first.",
+		],
+		["status_unavail", "Agent Vault status is unavailable; cannot verify screen lock state."],
+		["monitor_unavail", "Desktop screen lock monitor is unavailable; cannot verify screen lock state."],
+		["not_remote", "This approval prompt cannot be approved remotely; use Tyler's interactive prompt."],
+		["only_external", "Only external agent approval prompts can be decided via decide_action."],
+		["no_match", "No matching pending approval."],
+		["inactive", "Approval prompt is no longer active."],
+		["timeout", "Timed out waiting for approved action result."],
+		["locked", "Agent Vault is locked."],
+		["secret_leak", "Vault operation decide_action failed."],
+	];
+
+	for (const [mode, expected] of decideCases) {
+		const res = await runVaultCtlCall(
+			"decide_action",
+			{ request_id: 9, decision: "approve" },
+			{ profile: "automation-personal", vaultCtlBin: fakeCtl, env: { ...process.env, ERR_MODE: mode } },
+		);
+		assert.equal(res.ok, false, `expected failure for ${mode}`);
+		assert.equal(res.error, expected, `unexpected error for ${mode}`);
+		assert.doesNotMatch(res.error ?? "", /super-secret-xyz/);
+	}
+
+	// Verify require_reauth_if_screen_locked errors are pinned globally (e.g., pending_approval).
+	const globalReauthCases: Array<[string, string]> = [
+		["reauth_required", "Physical screen is locked; reauth_password is required."],
+		["reauth_failed", "Agent Vault reauth_password verification failed."],
+		[
+			"unattended_locked",
+			"Agent Vault is locked while the physical screen is locked (unattended mode is not unlocked); unlock an unattended vault first.",
+		],
+		["status_unavail", "Agent Vault status is unavailable; cannot verify screen lock state."],
+		["monitor_unavail", "Desktop screen lock monitor is unavailable; cannot verify screen lock state."],
+		["secret_leak", "Vault operation pending_approval failed."],
+	];
+	for (const [mode, expected] of globalReauthCases) {
+		const res = await runVaultCtlCall(
+			"pending_approval",
+			{},
+			{ profile: "automation-personal", vaultCtlBin: fakeCtl, env: { ...process.env, ERR_MODE: mode } },
+		);
+		assert.equal(res.ok, false, `expected failure for pending_approval ${mode}`);
+		assert.equal(res.error, expected, `unexpected error for pending_approval ${mode}`);
+		assert.doesNotMatch(res.error ?? "", /super-secret-xyz/);
+	}
+});

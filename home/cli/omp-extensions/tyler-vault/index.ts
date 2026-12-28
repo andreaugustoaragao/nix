@@ -45,8 +45,10 @@ import {
 	renderVaultToolResult,
 } from "./overlay.tsx";
 import {
+	buildAuthoritativeApprovalPayload,
 	createApprovalPolicyState,
 	parseApprovalActionDefaults,
+	REAUTH_REQUIRED_RE,
 	registerTylerApprovalHooks,
 	resolveApprovalRequired,
 	type ApprovalPolicyState,
@@ -104,10 +106,17 @@ async function collectReauthPassword(
 				{ overlay: true, signal },
 			),
 	);
-	if (!secret) return null;
-	const password = secret.toString("utf8");
-	secret.fill(0);
-	return password;
+	if (!secret || secret.length === 0 || signal?.aborted) {
+		if (secret) secret.fill(0);
+		return null;
+	}
+	let password = "";
+	try {
+		password = secret.toString("utf8");
+	} finally {
+		secret.fill(0);
+	}
+	return password || null;
 }
 
 async function collectConfirmedPassword(
@@ -761,37 +770,146 @@ export async function runVaultAction(
 			}, opts, reauth);
 		}
 		case "decide_action": {
-			const parsed = parseApprovalActionDefaults(defaults, profile, params.reason);
+			const parsed = parseApprovalActionDefaults(defaults);
 			if (!parsed.ok) {
 				return { ok: false, text: parsed.error, details: { status: "invalid_args", profile } };
 			}
-			const outcome = await resolveApprovalRequired(
-				ctx,
-				parsed.payload,
-				{
-					policy: params.approvalPolicy ?? createApprovalPolicyState(),
-					vaultCtlBin: params.vaultCtlBin,
-					env: params.env,
-				},
-				params.signal,
-			);
-			if (!outcome.handled) {
+			const expectedRequestId = parsed.requestId;
+			let reauthPassword: string | undefined;
+			try {
+				const status = await runVaultCtlRead("status", opts).catch(() => ({
+					ok: false as const,
+					data: undefined,
+					error: undefined,
+				}));
+				if (
+					status.ok &&
+					status.data?.screen_locked === true &&
+					status.data?.unattended_unlocked === true
+				) {
+					const pw = await collectReauthPassword(
+						ctx,
+						profile,
+						`Screen is locked; enter your master password to inspect and decide browser approval #${expectedRequestId}.`,
+						params.signal,
+					);
+					if (!pw) {
+						return {
+							ok: false,
+							text: "Approval cancelled.",
+							details: { status: "cancelled", profile, request_id: expectedRequestId },
+						};
+					}
+					reauthPassword = pw;
+				}
+				let pendingRes =
+					reauthPassword !== undefined
+						? await runVaultCtlCall("pending_approval", { reauth_password: reauthPassword }, opts)
+						: await runVaultCtlRead("pending_approval", opts);
+				if (
+					!pendingRes.ok &&
+					reauthPassword === undefined &&
+					REAUTH_REQUIRED_RE.test(pendingRes.error ?? "")
+				) {
+					const pw = await collectReauthPassword(
+						ctx,
+						profile,
+						`Screen is locked; enter your master password to inspect and decide browser approval #${expectedRequestId}.`,
+						params.signal,
+					);
+					if (!pw) {
+						return {
+							ok: false,
+							text: "Approval cancelled.",
+							details: { status: "cancelled", profile, request_id: expectedRequestId },
+						};
+					}
+					reauthPassword = pw;
+					pendingRes = await runVaultCtlCall(
+						"pending_approval",
+						{ reauth_password: reauthPassword },
+						opts,
+					);
+				}
+				if (!pendingRes.ok) {
+					return {
+						ok: false,
+						text: pendingRes.error ?? "Failed to read pending browser approval.",
+						details: { status: "error", profile, request_id: expectedRequestId },
+					};
+				}
+				const rawPending = pendingRes.data?.pending;
+				if (!rawPending || typeof rawPending !== "object" || Array.isArray(rawPending)) {
+					return {
+						ok: false,
+						text: "No pending browser approval prompt is active.",
+						details: { status: "empty", profile, request_id: expectedRequestId },
+					};
+				}
+				const authoritative = buildAuthoritativeApprovalPayload(
+					rawPending as Record<string, unknown>,
+					profile,
+				);
+				if (!authoritative) {
+					return {
+						ok: false,
+						text: "pending_approval response missing valid request_id.",
+						details: { status: "error", profile, request_id: expectedRequestId },
+					};
+				}
+				if (authoritative.request_id !== expectedRequestId) {
+					return {
+						ok: false,
+						text: `Pending browser approval request_id (${authoritative.request_id}) does not match defaults.request_id (${expectedRequestId}).`,
+						details: { status: "mismatch", profile, request_id: expectedRequestId },
+					};
+				}
+				const outcome = await resolveApprovalRequired(
+					ctx,
+					authoritative,
+					{
+						policy: params.approvalPolicy ?? createApprovalPolicyState(),
+						vaultCtlBin: params.vaultCtlBin,
+						env: params.env,
+						allowAutoApprove: false,
+						precollectedReauth: reauthPassword,
+					},
+					params.signal,
+				);
+				if (!outcome.handled) {
+					return {
+						ok: false,
+						text: "Interactive TUI required to decide Tyler browser action approval.",
+						details: { status: "ui_required", profile, request_id: authoritative.request_id },
+					};
+				}
+				return {
+					ok: outcome.ok,
+					text: outcome.text,
+					details: {
+						status: outcome.ok ? outcome.decision : "error",
+						profile,
+						request_id: authoritative.request_id,
+						decision: outcome.decision,
+					},
+				};
+			} catch (err) {
 				return {
 					ok: false,
-					text: "Interactive TUI required to decide Tyler browser action approval.",
-					details: { status: "ui_required", profile, request_id: parsed.payload.request_id },
+					text: params.signal?.aborted
+						? "Approval cancelled."
+						: err instanceof Error
+							? err.message
+							: "Failed to decide browser approval.",
+					details: {
+						status: params.signal?.aborted ? "cancelled" : "error",
+						profile,
+						request_id: expectedRequestId,
+					},
 				};
+			} finally {
+				reauthPassword = undefined;
 			}
-			return {
-				ok: outcome.ok,
-				text: outcome.text,
-				details: {
-					status: outcome.ok ? outcome.decision : "error",
-					profile,
-					request_id: parsed.payload.request_id,
-					decision: outcome.decision,
-				},
-			};
 		}
 		case "create_login":
 			return createLogin(
@@ -965,10 +1083,10 @@ export default function (pi: ExtensionAPI) {
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
 		loadMode: "essential",
-		description: "Read non-secret Tyler Agent Vault state (status, items, agents, requests, activity, accounts, invitations, generation) for automation-work or automation-personal.",
+		description: "Read non-secret Tyler Agent Vault state (status, items, agents, requests, pending_approval, activity, accounts, invitations, generation) for automation-work or automation-personal.",
 		parameters: z.object({
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),
-			kind: z.enum(["status", "items", "agents", "requests", "activity", "accounts", "invitations", "generation"]).optional(),
+			kind: z.enum(["status", "items", "agents", "requests", "pending_approval", "activity", "accounts", "invitations", "generation"]).optional(),
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const outcome = await runVaultAction(ctx, {
@@ -991,7 +1109,7 @@ export default function (pi: ExtensionAPI) {
 		name: "tyler_vault_action",
 		label: "Tyler Agent Vault Action",
 		loadMode: "essential",
-		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh'|'sudo') and save_oauth collect input privately. sudo_leases and sudo_revoke inspect or revoke local sudo elevation leases. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending vault request use decide_request with defaults.request_id on the same profile, then poll the original tool. For a pending browser approval_required result use decide_action with defaults {request_id, origin?, effect?, summary?, reason?} on the same profile. Never pass secrets or decisions.",
+		description: "Shared Tyler desktop: prepare_login with explicit profile and defaults {origin, step} checks an exact HTTPS origin, offers private setup, everyday-vault import, masked entry, or same-tab handoff when needed. Wait for verified readiness; on handoff_required use desktop_task handoff. Never treat setup as sign-in. submit_challenge with defaults {tab_id, origin, prompt?} collects a one-time SMS/email/app verification code in a masked in-TUI overlay and blind-fills it directly into that active desktop_task tab without leaving the terminal or exposing the code. choose_login lets the owner change/clear that preference. import lets the owner copy one login or SSH item (defaults.kind: 'ssh') from the paired everyday Vault via masked password preview/commit (optional defaults.origin, defaults.query, defaults.kind). save_item (supports defaults.kind: 'ssh'|'sudo') and save_oauth collect input privately. sudo_leases and sudo_revoke inspect or revoke local sudo elevation leases. update_login lets the owner update a saved password or TOTP seed in place (no defaults). For a pending vault request use decide_request with defaults.request_id on the same profile, then poll the original tool. For a pending browser approval_required result use decide_action with defaults {request_id} on the same profile. Never pass secrets or decisions.",
 		parameters: z.object({
 			action: z.enum(VAULT_ACTIONS as unknown as [string, ...string[]]),
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),

@@ -95,6 +95,7 @@ export interface VaultMaskedSpec {
 	label: string;
 	reason: string;
 	errorMessage?: string;
+	signal?: AbortSignal;
 }
 
 export class VaultMaskedOverlay implements Component, Focusable {
@@ -108,6 +109,7 @@ export class VaultMaskedOverlay implements Component, Focusable {
 	private localError: string | undefined;
 	private readonly paste = new VaultPaste();
 	private settled = false;
+	private readonly onAbort = () => this.finish(null);
 
 	constructor(tui: TUI, theme: Theme, spec: VaultMaskedSpec, done: (secret: Buffer | null) => void) {
 		this.tui = tui;
@@ -115,6 +117,8 @@ export class VaultMaskedOverlay implements Component, Focusable {
 		this.spec = spec;
 		this.done = done;
 		this.localError = spec.errorMessage;
+		spec.signal?.addEventListener("abort", this.onAbort, { once: true });
+		if (spec.signal?.aborted) queueMicrotask(this.onAbort);
 	}
 
 	private clearSecret(): void {
@@ -126,6 +130,7 @@ export class VaultMaskedOverlay implements Component, Focusable {
 	private finish(secret: Buffer | null): void {
 		if (this.settled) return;
 		this.settled = true;
+		this.spec.signal?.removeEventListener("abort", this.onAbort);
 		this.clearSecret();
 		this.done(secret);
 	}
@@ -191,6 +196,7 @@ export class VaultMaskedOverlay implements Component, Focusable {
 
 	invalidate(): void {}
 	dispose(): void {
+		this.spec.signal?.removeEventListener("abort", this.onAbort);
 		this.clearSecret();
 	}
 
