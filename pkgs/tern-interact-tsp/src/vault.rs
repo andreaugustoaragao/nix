@@ -16,6 +16,7 @@ pub const READ_OPS: &[&str] = &[
     "agents",
     "requests",
     "pending_approval",
+    "action_grants",
     "activity",
     "accounts",
     "invitations",
@@ -28,6 +29,7 @@ pub const VAULT_ACTIONS: &[&str] = &[
     "agents",
     "requests",
     "pending_approval",
+    "action_grants",
     "activity",
     "accounts",
     "invitations",
@@ -51,6 +53,7 @@ pub const VAULT_ACTIONS: &[&str] = &[
     "revoke",
     "decide_request",
     "decide_action",
+    "clear_action_grants",
     "submit_challenge",
     "submit_card",
     "list_identities",
@@ -622,5 +625,13 @@ mod tests {
                 "{unsupported} must not map to tyler-vault-ctl prompt"
             );
         }
+    }
+
+    #[test]
+    fn action_grants_and_clear_action_grants_are_registered_properly() {
+        assert!(READ_OPS.contains(&"action_grants"));
+        assert!(VAULT_ACTIONS.contains(&"action_grants"));
+        assert!(!READ_OPS.contains(&"clear_action_grants"));
+        assert!(VAULT_ACTIONS.contains(&"clear_action_grants"));
     }
 }

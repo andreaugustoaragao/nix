@@ -13,19 +13,139 @@ let
 
   ompEnabled = config.my.agentHarness.omp.enable or false;
   grokEnabled = config.my.agentHarness.grokBuild.enable or false;
+  hasLocalLlm = config.services.piModels.providers ? llama-cpp;
   antigravityEnabled = builtins.elem hostName [
     "workstation"
     "mac-work"
   ];
 
+  personalOrchestratorPrompt = ./t3code/orchestrator-personal.md;
+  workOrchestratorPrompt = ./t3code/orchestrator-work.md;
+
+  makeOrchestratorSkill =
+    {
+      name,
+      description,
+      promptFile,
+    }:
+    pkgs.writeText "${name}-SKILL.md" ''
+      ---
+      name: ${name}
+      description: ${description}
+      ---
+
+      ${builtins.readFile promptFile}
+    '';
+
+  personalOrchestratorSkill = makeOrchestratorSkill {
+    name = "orchestrate-personal";
+    description = "Activate T3 Code Personal Orchestrator mode (Antigravity Neon/Helium/Carbon/Opus, plus Pi Local llama-cpp/local-default and OMP google-ai-ultra/gemini-4-neon).";
+    promptFile = personalOrchestratorPrompt;
+  };
+
+  workOrchestratorSkill = makeOrchestratorSkill {
+    name = "orchestrate-work";
+    description = "Activate T3 Code Work Orchestrator mode (OMP litellm/*, Cursor Agent / Grok Build, and Pi litellm/*).";
+    promptFile = workOrchestratorPrompt;
+  };
+
+  # T3-Code-only skill directory loaded exclusively via T3 Code provider
+  # launchArgs (never installed into ~/.pi, ~/.omp, ~/.gemini, or ~/.agents).
+  t3OrchestratorSkillsDir = pkgs.runCommand "t3code-orchestrator-skills" { } ''
+    mkdir -p "$out/orchestrate-personal" "$out/orchestrate-work"
+    cp ${personalOrchestratorSkill} "$out/orchestrate-personal/SKILL.md"
+    cp ${workOrchestratorSkill} "$out/orchestrate-work/SKILL.md"
+  '';
+
+  # Dedicated always-on Antigravity plugin installed ONLY inside T3 Code's
+  # isolated profile dir for `orchestrator-personal`.
+  agyPersonalOrchestratorPlugin = pkgs.runCommand "t3code-agy-personal-orchestrator-plugin" { } ''
+    mkdir -p "$out/rules" "$out/skills/orchestrate-personal"
+    cat > "$out/plugin.json" <<'EOF'
+    {
+      "name": "t3-personal-orchestrator",
+      "displayName": "T3 Personal Orchestrator",
+      "version": "1.0.0",
+      "description": "Always-on personal orchestration rules for T3 Code's Personal Orchestrator Antigravity instance."
+    }
+    EOF
+    cp ${personalOrchestratorPrompt} "$out/rules/AGENTS.md"
+    cp ${personalOrchestratorSkill} "$out/skills/orchestrate-personal/SKILL.md"
+  '';
+
+  # Skills-only Antigravity plugin installed ONLY inside T3 Code's default
+  # `antigravity` profile dir so regular threads stay unchanged unless the user
+  # explicitly invokes `/orchestrate-personal`.
+  agyOrchestratorSkillsPlugin = pkgs.runCommand "t3code-agy-orchestrator-skills-plugin" { } ''
+    mkdir -p "$out/skills/orchestrate-personal"
+    cat > "$out/plugin.json" <<'EOF'
+    {
+      "name": "t3-orchestrator-skills",
+      "displayName": "T3 Orchestrator Skills",
+      "version": "1.0.0",
+      "description": "On-demand T3 Code personal orchestration skill."
+    }
+    EOF
+    cp ${personalOrchestratorSkill} "$out/skills/orchestrate-personal/SKILL.md"
+  '';
+
+  agyDefaultProfileHash = builtins.hashString "sha256" "antigravity";
+  agyPersonalOrchProfileHash = builtins.hashString "sha256" "orchestrator-personal";
+
+  piLocalDir = "${homeDir}/.t3/userdata/providers/pi-local";
+  piLocalAgentDir = "${piLocalDir}/agent";
+  piLocalThinkingLevel =
+    config.services.piModels.modelThinkingLevels."llama-cpp/local-default" or "low";
+  piLocalModelsJson =
+    if hasLocalLlm then
+      pkgs.writeText "t3code-pi-local-models.json" (
+        builtins.toJSON {
+          providers = {
+            "llama-cpp" = config.services.piModels.providers.llama-cpp;
+          };
+        }
+      )
+    else
+      null;
+  piLocalSettingsJson = pkgs.writeText "t3code-pi-local-settings.json" (
+    builtins.toJSON {
+      quietStartup = true;
+      defaultProvider = "llama-cpp";
+      defaultModel = "local-default";
+      defaultThinkingLevel = piLocalThinkingLevel;
+      enabledModels = [ "llama-cpp/local-default" ];
+      defaultProjectTrust = "always";
+      modelThinkingLevels = {
+        "llama-cpp/local-default" = piLocalThinkingLevel;
+      };
+      defaultTools = [ "+tool_search" ];
+    }
+  );
+
   providerInstances = {
     pi = {
       driver = "pi";
       enabled = true;
+      config = {
+        launchArgs = "--skill ${t3OrchestratorSkillsDir}";
+      };
     };
     codex = {
       driver = "codex";
       enabled = true;
+    };
+  }
+  // lib.optionalAttrs hasLocalLlm {
+    # Dedicated local-only Pi instance isolated via `--agent-dir` so its model
+    # registry contains ONLY `llama-cpp/local-default` (no `litellm/*`, no
+    # cloud `auth.json`, and no `orchestrator` extension registering `pi/orchestrator`).
+    pi-local = {
+      driver = "pi";
+      displayName = "Pi (Local)";
+      enabled = true;
+      config = {
+        launchArgs = "--agent-dir ${piLocalAgentDir} --model llama-cpp/local-default --models llama-cpp/local-default --skill ${t3OrchestratorSkillsDir}";
+      };
     };
   }
   // lib.optionalAttrs ompEnabled {
@@ -35,6 +155,17 @@ let
       enabled = true;
       config = {
         binaryPath = "${homeDir}/.local/bin/omp";
+        launchArgs = "--skill ${t3OrchestratorSkillsDir}";
+      };
+    };
+    orchestrator-work = {
+      driver = "pi";
+      displayName = "Work Orchestrator";
+      accentColor = appearance.dark.blue;
+      enabled = true;
+      config = {
+        binaryPath = "${homeDir}/.local/bin/omp";
+        launchArgs = "--append-system-prompt ${workOrchestratorPrompt} --skill ${t3OrchestratorSkillsDir}";
       };
     };
   }
@@ -51,6 +182,12 @@ let
   // lib.optionalAttrs antigravityEnabled {
     antigravity = {
       driver = "antigravity";
+      enabled = true;
+    };
+    orchestrator-personal = {
+      driver = "antigravity";
+      displayName = "Personal Orchestrator";
+      accentColor = appearance.dark.green;
       enabled = true;
     };
   };
@@ -319,11 +456,16 @@ in
           existing_settings='{}'
         fi
         printf '%s' "$existing_settings" \
-          | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedSettingsJson} '
+          | ${pkgs.jq}/bin/jq -s \
+              --slurpfile managed ${lib.escapeShellArg managedSettingsJson} \
+              --argjson hasLocalLlm ${if hasLocalLlm then "true" else "false"} '
               .[0] as $cur
               | $managed[0] as $m
               | ($cur * $m)
-              | .providerInstances = (($cur.providerInstances // {}) * $m.providerInstances)
+              | .providerInstances = (
+                  (($cur.providerInstances // {}) * $m.providerInstances)
+                  | if $hasLocalLlm then . else del(.["pi-local"]) end
+                )
             ' \
           > "$settings_target.tmp"
         mv "$settings_target.tmp" "$settings_target"
@@ -342,6 +484,174 @@ in
           > "$client_target.tmp"
         mv "$client_target.tmp" "$client_target"
         chmod 0600 "$client_target"
+      ''
+      + (
+        if hasLocalLlm then
+          ''
+            # Materialize isolated agent dir for `pi-local` containing ONLY the
+            # local `llama-cpp` provider (no cloud `models.json`, `auth.json`,
+            # `mcp.json`, or `orchestrator` extension).
+            pi_local_agent=${lib.escapeShellArg piLocalAgentDir}
+            pi_shared_agent="${homeDir}/.pi/agent"
+            mkdir -p "$pi_local_agent" "$pi_local_agent/sessions"
+            chmod 0700 "$pi_local_agent" "$pi_local_agent/sessions"
+
+            install -m 0600 ${lib.escapeShellArg piLocalModelsJson} "$pi_local_agent/models.json.tmp.$$"
+            mv -f "$pi_local_agent/models.json.tmp.$$" "$pi_local_agent/models.json"
+            install -m 0600 ${lib.escapeShellArg piLocalSettingsJson} "$pi_local_agent/settings.json.tmp.$$"
+            mv -f "$pi_local_agent/settings.json.tmp.$$" "$pi_local_agent/settings.json"
+
+            # Never expose cloud auth, work MCP servers, or cached cloud models to pi-local.
+            rm -f "$pi_local_agent/auth.json" "$pi_local_agent/mcp.json" "$pi_local_agent/mcp-auth.json" "$pi_local_agent/models-store.json"
+
+            for shared_entry in AGENTS.md agents docs node_modules skills themes webcache; do
+              dst="$pi_local_agent/$shared_entry"
+              if [[ -e "$pi_shared_agent/$shared_entry" ]]; then
+                if [[ -d "$dst" && ! -L "$dst" ]]; then
+                  chmod -R u+w "$dst" 2>/dev/null || true
+                  rm -rf "$dst"
+                fi
+                ln -sfnT "$pi_shared_agent/$shared_entry" "$dst"
+              elif [[ -L "$dst" ]]; then
+                rm -f "$dst"
+              fi
+            done
+
+            if [[ -d "$pi_shared_agent/extensions" ]]; then
+              (
+                set -euo pipefail
+                shopt -s nullglob
+                ext_target="$pi_local_agent/extensions"
+                ext_tmp="$pi_local_agent/.extensions.tmp.$$"
+                ext_backup="$pi_local_agent/.extensions.bak.$$"
+                cleanup_ext() {
+                  if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
+                    chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                  fi
+                  rm -rf "$ext_tmp"
+                  if [[ ( -e "$ext_backup" || -L "$ext_backup" ) && ! -e "$ext_target" && ! -L "$ext_target" ]]; then
+                    mv -T "$ext_backup" "$ext_target" || true
+                  fi
+                }
+                trap cleanup_ext EXIT
+
+                for stale_ext in "$pi_local_agent/.extensions.tmp."* "$pi_local_agent/.extensions.bak."*; do
+                  if [[ -d "$stale_ext" && ! -L "$stale_ext" ]]; then
+                    chmod -R u+w "$stale_ext" 2>/dev/null || true
+                  fi
+                  rm -rf "$stale_ext"
+                done
+                if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
+                  chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                fi
+                if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
+                  chmod -R u+w "$ext_backup" 2>/dev/null || true
+                fi
+                rm -rf "$ext_tmp" "$ext_backup"
+                mkdir -p "$ext_tmp"
+                for ext_path in "$pi_shared_agent/extensions"/*; do
+                  ext_name="$(basename "$ext_path")"
+                  if [[ "$ext_name" == "orchestrator" ]]; then
+                    continue
+                  fi
+                  ln -sfnT "$ext_path" "$ext_tmp/$ext_name"
+                done
+
+                if [[ -e "$ext_target" || -L "$ext_target" ]]; then
+                  mv -T "$ext_target" "$ext_backup"
+                  if ! mv -T "$ext_tmp" "$ext_target"; then
+                    mv -T "$ext_backup" "$ext_target"
+                    exit 1
+                  fi
+                  if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
+                    chmod -R u+w "$ext_backup" 2>/dev/null || true
+                  fi
+                  rm -rf "$ext_backup"
+                else
+                  mv -T "$ext_tmp" "$ext_target"
+                fi
+              )
+            else
+              if [[ -d "$pi_local_agent/extensions" && ! -L "$pi_local_agent/extensions" ]]; then
+                chmod -R u+w "$pi_local_agent/extensions" 2>/dev/null || true
+              fi
+              rm -rf "$pi_local_agent/extensions"
+            fi
+          ''
+        else
+          ''
+            if [[ -d ${lib.escapeShellArg piLocalDir} && ! -L ${lib.escapeShellArg piLocalDir} ]]; then
+              chmod -R u+w ${lib.escapeShellArg piLocalDir} 2>/dev/null || true
+            fi
+            rm -rf ${lib.escapeShellArg piLocalDir}
+          ''
+      )
+      + lib.optionalString antigravityEnabled ''
+        install_t3_agy_plugin() {
+          local profile_hash="$1"
+          local plugin_name="$2"
+          local plugin_src="$3"
+          local plugins_dir="$userdata_dir/providers/antigravity/$profile_hash/config/plugins"
+          local target_dir="$plugins_dir/$plugin_name"
+          local tmp_dir="$plugins_dir/.$plugin_name.tmp.$$"
+          local backup_dir="$plugins_dir/.$plugin_name.bak.$$"
+
+          mkdir -p "$plugins_dir"
+          (
+            set -euo pipefail
+            shopt -s nullglob
+            cleanup_plugin() {
+              if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
+                chmod -R u+w "$tmp_dir" 2>/dev/null || true
+              fi
+              rm -rf "$tmp_dir"
+              if [[ ( -e "$backup_dir" || -L "$backup_dir" ) && ! -e "$target_dir" && ! -L "$target_dir" ]]; then
+                mv -T "$backup_dir" "$target_dir" || true
+              fi
+            }
+            trap cleanup_plugin EXIT
+
+            for stale_dir in "$plugins_dir/.$plugin_name.tmp."* "$plugins_dir/.$plugin_name.bak."*; do
+              if [[ -d "$stale_dir" && ! -L "$stale_dir" ]]; then
+                chmod -R u+w "$stale_dir" 2>/dev/null || true
+              fi
+              rm -rf "$stale_dir"
+            done
+            if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
+              chmod -R u+w "$tmp_dir" 2>/dev/null || true
+            fi
+            if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
+              chmod -R u+w "$backup_dir" 2>/dev/null || true
+            fi
+            rm -rf "$tmp_dir" "$backup_dir"
+
+            cp -rL "$plugin_src" "$tmp_dir"
+            chmod -R u+w "$tmp_dir"
+
+            if [[ -e "$target_dir" || -L "$target_dir" ]]; then
+              mv -T "$target_dir" "$backup_dir"
+              if ! mv -T "$tmp_dir" "$target_dir"; then
+                mv -T "$backup_dir" "$target_dir"
+                exit 1
+              fi
+              if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
+                chmod -R u+w "$backup_dir" 2>/dev/null || true
+              fi
+              rm -rf "$backup_dir"
+            else
+              mv -T "$tmp_dir" "$target_dir"
+            fi
+          )
+        }
+
+        install_t3_agy_plugin \
+          ${lib.escapeShellArg agyDefaultProfileHash} \
+          "t3-orchestrator-skills" \
+          ${lib.escapeShellArg agyOrchestratorSkillsPlugin}
+        install_t3_agy_plugin \
+          ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+          "t3-personal-orchestrator" \
+          ${lib.escapeShellArg agyPersonalOrchestratorPlugin}
       ''
       + lib.optionalString (hostName == "workstation") ''
         desktop_target="$userdata_dir/desktop-settings.json"

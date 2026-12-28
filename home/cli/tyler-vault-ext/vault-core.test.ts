@@ -12,7 +12,10 @@ import {
 	isSecretKey,
 	isTernPane,
 	isTtyRequiredError,
+	parseApprovalActionDefaults,
+	parseApprovalPayload,
 	prepareLogin,
+	READ_OPS,
 	runLoginWorkflow,
 	redactSecrets,
 	resolveProfile,
@@ -1330,6 +1333,7 @@ case "$ERR_MODE" in
   only_external) echo 'tyler-vault-ctl: Only external agent approval prompts can be decided via decide_action.' >&2; exit 1 ;;
   no_match) echo 'tyler-vault-ctl: No matching pending approval.' >&2; exit 1 ;;
   inactive) echo 'tyler-vault-ctl: Approval prompt is no longer active.' >&2; exit 1 ;;
+  nonce_mismatch) echo 'tyler-vault-ctl: Approval nonce mismatch or prompt superseded.' >&2; exit 1 ;;
   timeout) echo 'tyler-vault-ctl: Timed out waiting for approved action result.' >&2; exit 1 ;;
   locked) echo 'tyler-vault-ctl: Agent Vault is locked' >&2; exit 1 ;;
   secret_leak) echo 'tyler-vault-ctl: unexpected token super-secret-xyz' >&2; exit 1 ;;
@@ -1352,6 +1356,7 @@ esac
 		["only_external", "Only external agent approval prompts can be decided via decide_action."],
 		["no_match", "No matching pending approval."],
 		["inactive", "Approval prompt is no longer active."],
+		["nonce_mismatch", "Approval nonce mismatch or prompt superseded."],
 		["timeout", "Timed out waiting for approved action result."],
 		["locked", "Agent Vault is locked."],
 		["secret_leak", "Vault operation decide_action failed."],
@@ -1390,4 +1395,195 @@ esac
 		assert.equal(res.error, expected, `unexpected error for pending_approval ${mode}`);
 		assert.doesNotMatch(res.error ?? "", /super-secret-xyz/);
 	}
+});
+
+test("READ_OPS and VAULT_ACTIONS include action_grants and clear_action_grants", () => {
+	assert.equal(READ_OPS.includes("action_grants"), true);
+	assert.equal(VAULT_ACTIONS.includes("action_grants"), true);
+	assert.equal(VAULT_ACTIONS.includes("clear_action_grants"), true);
+});
+
+test("parseApprovalPayload supports v2 payloads, legacy v1 deny-first fallback, and pending_approval mode", () => {
+	// v2 JSON string payload preserves display_lines, nonce, flags, and normalizes allowed_decisions deny-first
+	const v2 = parseApprovalPayload(
+		JSON.stringify({
+			status: "approval_required",
+			request_id: 42,
+			approval_nonce: "nonce-v2-xyz",
+			profile: "automation-work",
+			tab_id: 7,
+			kind: "click",
+			origin: "https://github.com",
+			effect: "removal",
+			summary: "Delete branch",
+			reason: "Irreversible delete",
+			display_lines: ["Click Delete branch", "Origin: https://github.com", "Effect: removal"],
+			allowed_decisions: ["approve", "approve_for_task", "deny", "approve"],
+			is_financial: false,
+			requires_reauth: true,
+			expires_in_secs: 90,
+		}),
+	);
+	assert.ok(v2);
+	assert.equal(v2.request_id, 42);
+	assert.equal(v2.approval_nonce, "nonce-v2-xyz");
+	assert.equal(v2.profile, "automation-work");
+	assert.equal(v2.tab_id, 7);
+	assert.equal(v2.kind, "click");
+	assert.deepEqual(v2.display_lines, [
+		"Click Delete branch",
+		"Origin: https://github.com",
+		"Effect: removal",
+	]);
+	assert.deepEqual(v2.allowed_decisions, ["deny", "approve", "approve_for_task"]);
+	assert.equal(v2.is_financial, false);
+	assert.equal(v2.requires_reauth, true);
+	assert.equal(v2.expires_in_secs, 90);
+
+	// Financial deny+approve only
+	const fin = parseApprovalPayload({
+		status: "approval_required",
+		request_id: 43,
+		approval_nonce: "nonce-fin",
+		display_lines: ["Wire $10,000", "Origin: https://bank.example"],
+		allowed_decisions: ["deny", "approve"],
+		is_financial: true,
+		requires_reauth: true,
+	});
+	assert.ok(fin);
+	assert.equal(fin.is_financial, true);
+	assert.equal(fin.requires_reauth, true);
+	assert.deepEqual(fin.allowed_decisions, ["deny", "approve"]);
+
+	// Deny-only server restriction preserved
+	const denyOnly = parseApprovalPayload({
+		status: "approval_required",
+		request_id: 44,
+		display_lines: ["Blocked"],
+		allowed_decisions: ["deny"],
+	});
+	assert.deepEqual(denyOnly?.allowed_decisions, ["deny"]);
+
+	// Legacy v1 payload omits display_lines/allowed_decisions/flags (even with legacy can_approve_for_task: true)
+	const v1 = parseApprovalPayload({
+		status: "approval_required",
+		request_id: 7,
+		origin: "https://bank.example",
+		effect: "removal",
+		summary: "Click `Delete`\r\n\u202espoof",
+		reason: "Confirm",
+		can_approve_for_task: true,
+	});
+	assert.ok(v1);
+	assert.equal(v1.request_id, 7);
+	assert.equal(v1.approval_nonce, undefined);
+	assert.deepEqual(v1.allowed_decisions, ["deny", "approve"]);
+	assert.equal(v1.is_financial, false);
+	assert.equal(v1.requires_reauth, false);
+	assert.deepEqual(v1.display_lines, [
+		"Click `Delete` spoof",
+		"Origin: https://bank.example",
+		"Effect: removal",
+		"Reason: Confirm",
+	]);
+	for (const l of v1.display_lines) {
+		assert.doesNotMatch(l, /\u202e|\r|\n/);
+	}
+
+	// Missing status rejected by default, accepted with requireStatus: false (pending_approval)
+	const pendingObj = {
+		request_id: 55,
+		approval_nonce: "nonce-pending",
+		display_lines: ["Submit form"],
+		allowed_decisions: ["deny", "approve"],
+	};
+	assert.equal(parseApprovalPayload(pendingObj), null);
+	const parsedPending = parseApprovalPayload(pendingObj, {
+		requireStatus: false,
+		fallbackProfile: "automation-personal",
+	});
+	assert.ok(parsedPending);
+	assert.equal(parsedPending.profile, "automation-personal");
+	assert.equal(parsedPending.approval_nonce, "nonce-pending");
+
+	// Invalid inputs rejected
+	assert.equal(parseApprovalPayload("not-json"), null);
+	assert.equal(parseApprovalPayload({ status: "ok", request_id: 1 }), null);
+	assert.equal(parseApprovalPayload({ status: "approval_required", request_id: 0 }), null);
+	assert.equal(parseApprovalPayload({ status: "approval_required", request_id: -3 }), null);
+	assert.equal(parseApprovalPayload({ status: "approval_required", request_id: 1.5 }), null);
+});
+
+test("parseApprovalActionDefaults accepts only positive integer request_id and rejects decision/scope", () => {
+	assert.deepEqual(parseApprovalActionDefaults({ request_id: 12 }), { ok: true, requestId: 12 });
+	assert.deepEqual(
+		parseApprovalActionDefaults({
+			request_id: "31",
+			origin: "https://spoof.example",
+			effect: "harmless",
+			summary: "Forged summary",
+			reason: "Forged reason",
+		}),
+		{ ok: true, requestId: 31 },
+	);
+	assert.equal(parseApprovalActionDefaults({ request_id: 12, decision: "approve" }).ok, false);
+	assert.equal(parseApprovalActionDefaults({ request_id: 12, scope: "task" }).ok, false);
+	assert.equal(parseApprovalActionDefaults({}).ok, false);
+	assert.equal(parseApprovalActionDefaults({ request_id: 0 }).ok, false);
+	assert.equal(parseApprovalActionDefaults({ request_id: -5 }).ok, false);
+	assert.equal(parseApprovalActionDefaults({ request_id: "abc" }).ok, false);
+});
+
+test("parseApprovalPayload collapses tabs to spaces in legacy values and strips C0/C1 control and BiDi chars on display_lines", () => {
+	// High #1: tabs in legacy fallback values collapse to spaces instead of concatenating words.
+	const legacyTab = parseApprovalPayload({
+		status: "approval_required",
+		request_id: 101,
+		summary: "Submit\tWire",
+		origin: "https://bank.example",
+		reason: "Confirm\t\r\nnow\u202e\x1b[31m",
+	});
+	assert.ok(legacyTab);
+	assert.deepEqual(legacyTab.display_lines, [
+		"Submit Wire",
+		"Origin: https://bank.example",
+		"Reason: Confirm now[31m",
+	]);
+	for (const line of legacyTab.display_lines) {
+		assert.doesNotMatch(line, /[\p{Cc}\p{Cf}]/u);
+	}
+
+	// Low #7: explicit display_lines are sanitized defense-in-depth (control & BiDi chars stripped, tabs collapsed, empty lines dropped).
+	const v2Sanitized = parseApprovalPayload({
+		status: "approval_required",
+		request_id: 102,
+		display_lines: [
+			"Submit\tWire\u202e\x07\x1b[31m",
+			"Origin:\u2066 https://bank.example\r\n\u200fnext\x9b",
+			"\u202e\x00\r\n",
+		],
+		allowed_decisions: ["deny", "approve"],
+	});
+	assert.ok(v2Sanitized);
+	assert.deepEqual(v2Sanitized.display_lines, [
+		"Submit Wire[31m",
+		"Origin: https://bank.example next",
+	]);
+	for (const line of v2Sanitized.display_lines) {
+		assert.doesNotMatch(line, /[\p{Cc}\p{Cf}]/u);
+	}
+
+	// Control-only display_lines fall back cleanly to sanitized legacy fields.
+	const allControlFallback = parseApprovalPayload({
+		status: "approval_required",
+		request_id: 103,
+		display_lines: ["\u202e\r\n", "\x00\x1b\u2066"],
+		summary: "Approve\tTransfer",
+		origin: "https://bank.example",
+	});
+	assert.ok(allControlFallback);
+	assert.deepEqual(allControlFallback.display_lines, [
+		"Approve Transfer",
+		"Origin: https://bank.example",
+	]);
 });

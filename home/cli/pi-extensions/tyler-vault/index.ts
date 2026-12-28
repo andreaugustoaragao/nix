@@ -18,8 +18,11 @@ import {
 	listCards,
 	listIdentities,
 	loginPasswordFields,
+	parseApprovalActionDefaults,
+	parseApprovalPayload,
 	passwordConfirmed,
 	prepareLogin,
+	REAUTH_REQUIRED_RE,
 	runLoginWorkflow,
 	submitCard,
 	type VaultOutcome,
@@ -46,13 +49,8 @@ import {
 	VaultSelectOverlay,
 } from "./overlay.ts";
 import {
-	buildAuthoritativeApprovalPayload,
-	createApprovalPolicyState,
-	parseApprovalActionDefaults,
-	REAUTH_REQUIRED_RE,
 	registerTylerApprovalHooks,
 	resolveApprovalRequired,
-	type ApprovalPolicyState,
 } from "./approval.ts";
 
 export type { VaultOutcome };
@@ -192,7 +190,6 @@ export async function runVaultAction(
 		vaultPairBin?: string;
 		env?: NodeJS.ProcessEnv;
 		allowInteractiveReauth?: boolean;
-		approvalPolicy?: ApprovalPolicyState;
 	},
 ): Promise<VaultOutcome> {
 	if (params.defaults !== undefined) {
@@ -829,10 +826,10 @@ export async function runVaultAction(
 						details: { status: "empty", profile, request_id: expectedRequestId },
 					};
 				}
-				const authoritative = buildAuthoritativeApprovalPayload(
-					rawPending as Record<string, unknown>,
-					profile,
-				);
+				const authoritative = parseApprovalPayload(rawPending, {
+					requireStatus: false,
+					fallbackProfile: profile,
+				});
 				if (!authoritative) {
 					return {
 						ok: false,
@@ -851,10 +848,8 @@ export async function runVaultAction(
 					ctx,
 					authoritative,
 					{
-						policy: params.approvalPolicy ?? createApprovalPolicyState(),
 						vaultCtlBin: params.vaultCtlBin,
 						env: params.env,
-						allowAutoApprove: false,
 						precollectedReauth: reauthPassword,
 					},
 					params.signal,
@@ -893,6 +888,24 @@ export async function runVaultAction(
 			} finally {
 				reauthPassword = undefined;
 			}
+		}
+		case "clear_action_grants": {
+			let res = await runVaultCtlCall("clear_action_grants", {}, opts);
+			if (!res.ok && REAUTH_REQUIRED_RE.test(res.error ?? "")) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					"Screen is locked; enter your master password to clear Tyler action grants.",
+					params.signal,
+				);
+				if (!reauth) {
+					return { ok: false, text: "Clear action grants cancelled.", details: { status: "cancelled", profile } };
+				}
+				res = await runVaultCtlCall("clear_action_grants", { reauth_password: reauth }, opts);
+			}
+			return res.ok
+				? { ok: true, text: `Cleared Tyler action grants in ${profile}.`, details: { status: "cleared", profile, data: res.data } }
+				: { ok: false, text: res.error ?? "Failed to clear Tyler action grants.", details: { status: "error", profile } };
 		}
 		case "submit_challenge":
 			return submitChallenge(defaults, (spec) => ctx.ui.custom<Buffer | null>(
@@ -1077,8 +1090,7 @@ export async function runVaultAction(
 }
 
 export default function (pi: ExtensionAPI) {
-	const approvalPolicy = createApprovalPolicyState();
-	registerTylerApprovalHooks(pi, { policy: approvalPolicy });
+	registerTylerApprovalHooks(pi);
 	pi.registerTool({
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
@@ -1100,6 +1112,7 @@ export default function (pi: ExtensionAPI) {
 					"agents",
 					"requests",
 					"pending_approval",
+					"action_grants",
 					"activity",
 					"accounts",
 					"invitations",
@@ -1156,7 +1169,6 @@ export default function (pi: ExtensionAPI) {
 				defaults: params.defaults as Record<string, unknown> | undefined,
 				signal,
 				allowInteractiveReauth: true,
-				approvalPolicy,
 			});
 			return {
 				content: [{ type: "text", text: outcome.text }],

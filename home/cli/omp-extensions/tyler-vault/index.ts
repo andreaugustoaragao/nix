@@ -13,8 +13,11 @@ import {
 	listCards,
 	listIdentities,
 	loginPasswordFields,
+	parseApprovalActionDefaults,
+	parseApprovalPayload,
 	passwordConfirmed,
 	prepareLogin,
+	REAUTH_REQUIRED_RE,
 	runLoginWorkflow,
 	submitCard,
 	type VaultOutcome,
@@ -45,13 +48,8 @@ import {
 	renderVaultToolResult,
 } from "./overlay.tsx";
 import {
-	buildAuthoritativeApprovalPayload,
-	createApprovalPolicyState,
-	parseApprovalActionDefaults,
-	REAUTH_REQUIRED_RE,
 	registerTylerApprovalHooks,
 	resolveApprovalRequired,
-	type ApprovalPolicyState,
 } from "./approval.ts";
 
 export type { VaultOutcome };
@@ -186,7 +184,6 @@ export async function runVaultAction(
 		vaultPairBin?: string;
 		env?: NodeJS.ProcessEnv;
 		allowInteractiveReauth?: boolean;
-		approvalPolicy?: ApprovalPolicyState;
 	},
 ): Promise<VaultOutcome> {
 	if (params.defaults !== undefined) {
@@ -846,10 +843,10 @@ export async function runVaultAction(
 						details: { status: "empty", profile, request_id: expectedRequestId },
 					};
 				}
-				const authoritative = buildAuthoritativeApprovalPayload(
-					rawPending as Record<string, unknown>,
-					profile,
-				);
+				const authoritative = parseApprovalPayload(rawPending, {
+					requireStatus: false,
+					fallbackProfile: profile,
+				});
 				if (!authoritative) {
 					return {
 						ok: false,
@@ -868,10 +865,8 @@ export async function runVaultAction(
 					ctx,
 					authoritative,
 					{
-						policy: params.approvalPolicy ?? createApprovalPolicyState(),
 						vaultCtlBin: params.vaultCtlBin,
 						env: params.env,
-						allowAutoApprove: false,
 						precollectedReauth: reauthPassword,
 					},
 					params.signal,
@@ -910,6 +905,24 @@ export async function runVaultAction(
 			} finally {
 				reauthPassword = undefined;
 			}
+		}
+		case "clear_action_grants": {
+			let res = await runVaultCtlCall("clear_action_grants", {}, opts);
+			if (!res.ok && REAUTH_REQUIRED_RE.test(res.error ?? "")) {
+				const reauth = await collectReauthPassword(
+					ctx,
+					profile,
+					"Screen is locked; enter your master password to clear Tyler action grants.",
+					params.signal,
+				);
+				if (!reauth) {
+					return { ok: false, text: "Clear action grants cancelled.", details: { status: "cancelled", profile } };
+				}
+				res = await runVaultCtlCall("clear_action_grants", { reauth_password: reauth }, opts);
+			}
+			return res.ok
+				? { ok: true, text: `Cleared Tyler action grants in ${profile}.`, details: { status: "cleared", profile, data: res.data } }
+				: { ok: false, text: res.error ?? "Failed to clear Tyler action grants.", details: { status: "error", profile } };
 		}
 		case "create_login":
 			return createLogin(
@@ -1078,15 +1091,14 @@ export async function runVaultAction(
 
 export default function (pi: ExtensionAPI) {
 	const z = pi.zod;
-	const approvalPolicy = createApprovalPolicyState();
 	pi.registerTool({
 		name: "tyler_vault_status",
 		label: "Tyler Agent Vault Status",
 		loadMode: "essential",
-		description: "Read non-secret Tyler Agent Vault state (status, items, agents, requests, pending_approval, activity, accounts, invitations, generation) for automation-work or automation-personal.",
+		description: "Read non-secret Tyler Agent Vault state (status, items, agents, requests, pending_approval, action_grants, activity, accounts, invitations, generation) for automation-work or automation-personal.",
 		parameters: z.object({
 			profile: z.enum(["work", "personal", "automation-work", "automation-personal"]).optional(),
-			kind: z.enum(["status", "items", "agents", "requests", "pending_approval", "activity", "accounts", "invitations", "generation"]).optional(),
+			kind: z.enum(["status", "items", "agents", "requests", "pending_approval", "action_grants", "activity", "accounts", "invitations", "generation"]).optional(),
 		}),
 		async execute(_id, params, signal, _onUpdate, ctx) {
 			const outcome = await runVaultAction(ctx, {
@@ -1124,7 +1136,6 @@ export default function (pi: ExtensionAPI) {
 				defaults: params.defaults,
 				signal,
 				allowInteractiveReauth: true,
-				approvalPolicy,
 			});
 			return { content: [{ type: "text", text: outcome.text }], details: outcome.details, isError: !outcome.ok };
 		},
@@ -1212,5 +1223,5 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	registerTylerApprovalHooks(pi, { policy: approvalPolicy });
+	registerTylerApprovalHooks(pi);
 }

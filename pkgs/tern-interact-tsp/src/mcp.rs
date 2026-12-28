@@ -18,7 +18,7 @@ use crate::vault::{
     VAULT_ACTIONS,
 };
 
-const SAFE_DEFENSIVE_VAULT_ACTIONS: &[&str] = &["lock", "lockdown"];
+const SAFE_DEFENSIVE_VAULT_ACTIONS: &[&str] = &["lock", "lockdown", "clear_action_grants"];
 
 const MAX_HEADLESS_IMPORT_SELECTED: usize = 16;
 
@@ -148,7 +148,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "tyler_vault_status",
-            "description": "Read non-secret Tyler Agent Vault state (status, items, agents, requests, pending_approval, activity, accounts, invitations, generation) for automation-work or automation-personal.",
+            "description": "Read non-secret Tyler Agent Vault state (status, items, agents, requests, pending_approval, action_grants, activity, accounts, invitations, generation) for automation-work or automation-personal.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -158,12 +158,12 @@ pub fn tool_definitions() -> Value {
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["status", "items", "agents", "requests", "pending_approval", "activity", "accounts", "invitations", "generation"]
+                        "enum": ["status", "items", "agents", "requests", "pending_approval", "action_grants", "activity", "accounts", "invitations", "generation"]
                     },
                     "passwordFile": {
                         "type": "string",
                         "minLength": 1,
-                        "description": "Absolute path to a 0600 reauth_password file (e.g. from T3 Code request_secret with delivery: 'file') for reading non-status views (items, agents, requests, pending_approval, activity, accounts, invitations, generation) remotely while screen_locked is true in unattended mode. Never pass a literal password."
+                        "description": "Absolute path to a 0600 reauth_password file (e.g. from T3 Code request_secret with delivery: 'file') for reading non-status views (items, agents, requests, pending_approval, action_grants, activity, accounts, invitations, generation) remotely while screen_locked is true in unattended mode. Never pass a literal password."
                     }
                 }
             }
@@ -627,6 +627,13 @@ fn handle_vault_action_with_env(
         );
     }
 
+    // Immediate no-arg defensive actions execute directly without opening a TSP drawer;
+    // always pass `&json!({})` rather than raw `&defaults`.
+    if matches!(action, "lock" | "clear_action_grants") {
+        let res = runner.call(&profile, action, &json!({}));
+        return vault_result_to_tool_text(res, &format!("tyler-vault-ctl {action} failed"));
+    }
+
     // Inside Tern with no explicit passwordFile/secretFiles, preserve existing TSP drawer flow.
     if let Some(pane) = in_tern_pane {
         if password_file.is_none() && secret_files.is_empty() {
@@ -668,7 +675,7 @@ fn handle_vault_action_with_env(
 
     // Unconditionally defensive actions (no privilege expansion).
     if SAFE_DEFENSIVE_VAULT_ACTIONS.contains(&action) {
-        let res = runner.call(&profile, action, &defaults);
+        let res = runner.call(&profile, action, &json!({}));
         return vault_result_to_tool_text(res, &format!("tyler-vault-ctl {action} failed"));
     }
 
@@ -2496,7 +2503,7 @@ mod tests {
                 !allowed_explicit.contains(a) && !(READ_OPS.contains(a) && *a != "status")
             })
             .collect();
-        assert_eq!(rejected_actions.len(), 30);
+        assert_eq!(rejected_actions.len(), 31);
         for action in rejected_actions {
             let res_pw = handle_vault_action_with_env(
                 &json!({
@@ -4477,5 +4484,193 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn action_grants_read_and_clear_action_grants_defensive_action_work() {
+        let dir = make_temp_dir("action-grants");
+        let pw_path = write_secret_file(&dir, "reauth", b"remote-reauth-pw\n");
+        let runner = MockVaultCtlRunner::new()
+            .with_read_response(
+                "action_grants",
+                VaultCallResult {
+                    ok: true,
+                    data: json!({ "grants": [{ "origin": "https://app.example.com", "effect": "submit form" }] }),
+                    error: None,
+                },
+            )
+            .with_call_secret_response(
+                "action_grants",
+                VaultCallResult {
+                    ok: true,
+                    data: json!({ "grants": [] }),
+                    error: None,
+                },
+            )
+            .with_call_response(
+                "clear_action_grants",
+                VaultCallResult {
+                    ok: true,
+                    data: json!({ "cleared": 2 }),
+                    error: None,
+                },
+            );
+
+        // 1. tyler_vault_status schema exposes action_grants
+        let defs = tool_definitions();
+        let status_tool = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "tyler_vault_status")
+            .unwrap();
+        let kinds = status_tool["inputSchema"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(kinds.iter().any(|k| k == "action_grants"));
+        assert!(status_tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("action_grants"));
+
+        // 2. tyler_vault_status(kind: "action_grants") works directly and with passwordFile
+        let res = handle_vault_status_with_runner(
+            &json!({ "profile": "personal", "kind": "action_grants" }),
+            &runner,
+        );
+        assert!(!is_err(&res), "action_grants read failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::Read {
+                profile: "automation-personal".to_string(),
+                op: "action_grants".to_string(),
+            }]
+        );
+
+        let res_reauth = handle_vault_status_with_runner(
+            &json!({
+                "profile": "personal",
+                "kind": "action_grants",
+                "passwordFile": pw_path
+            }),
+            &runner,
+        );
+        assert!(!is_err(&res_reauth), "action_grants reauth failed: {}", result_text(&res_reauth));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-personal".to_string(),
+                op: "action_grants".to_string(),
+                payload: json!({ "reauth_password": "remote-reauth-pw" }),
+            }]
+        );
+
+        // 3. tyler_vault_action(action: "clear_action_grants") executes directly as a safe defensive action without passwordFile
+        let res_clear = handle_vault_action_with_env(
+            &json!({
+                "action": "clear_action_grants",
+                "profile": "work"
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res_clear), "clear_action_grants failed: {}", result_text(&res_clear));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::Call {
+                profile: "automation-work".to_string(),
+                op: "clear_action_grants".to_string(),
+                params: json!({}),
+            }]
+        );
+
+        // 4. clear_action_grants rejects passwordFile/secretFiles (no-secret defensive action like lock)
+        let res_clear_pw = handle_vault_action_with_env(
+            &json!({
+                "action": "clear_action_grants",
+                "profile": "work",
+                "passwordFile": pw_path
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res_clear_pw));
+        assert!(result_text(&res_clear_pw).contains("not accepted"));
+        assert!(runner.take_calls().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lock_and_clear_action_grants_bypass_tern_drawer_and_ignore_raw_defaults() {
+        let runner = MockVaultCtlRunner::new()
+            .with_call_response(
+                "lock",
+                VaultCallResult {
+                    ok: true,
+                    data: json!({ "locked": true }),
+                    error: None,
+                },
+            )
+            .with_call_response(
+                "clear_action_grants",
+                VaultCallResult {
+                    ok: true,
+                    data: json!({ "cleared": 3 }),
+                    error: None,
+                },
+            );
+
+        // Even with an active Tern pane and arbitrary defaults, lock and clear_action_grants
+        // execute directly via runner.call with empty `{}` params instead of enqueuing a drawer.
+        let res_lock = handle_vault_action_with_env(
+            &json!({
+                "action": "lock",
+                "profile": "personal",
+                "defaults": { "unexpected": "ignored" }
+            }),
+            "codex",
+            Some("tern-pane-99".to_string()),
+            true,
+            &runner,
+        );
+        assert!(!is_err(&res_lock), "lock failed: {}", result_text(&res_lock));
+
+        let res_clear = handle_vault_action_with_env(
+            &json!({
+                "action": "clear_action_grants",
+                "profile": "work",
+                "defaults": { "scope": "all", "extra": 123 }
+            }),
+            "codex",
+            Some("tern-pane-99".to_string()),
+            true,
+            &runner,
+        );
+        assert!(
+            !is_err(&res_clear),
+            "clear_action_grants failed: {}",
+            result_text(&res_clear)
+        );
+
+        assert_eq!(
+            runner.take_calls(),
+            vec![
+                RecordedCall::Call {
+                    profile: "automation-personal".to_string(),
+                    op: "lock".to_string(),
+                    params: json!({}),
+                },
+                RecordedCall::Call {
+                    profile: "automation-work".to_string(),
+                    op: "clear_action_grants".to_string(),
+                    params: json!({}),
+                },
+            ]
+        );
     }
 }

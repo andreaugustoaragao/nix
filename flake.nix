@@ -525,6 +525,10 @@
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
           vault-checkpoint = pkgs.callPackage ./pkgs/vault-checkpoint.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
+          ship-tyler = pkgs.callPackage ./pkgs/ship-tyler.nix {
+            git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
+          };
+          t3-hygiene = pkgs.callPackage ./pkgs/t3-hygiene.nix { };
           flake-bump = pkgs.callPackage ./pkgs/flake-bump.nix { };
           hc-close-session = pkgs.callPackage ./pkgs/hc-close-session.nix { };
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
@@ -957,6 +961,16 @@
             type = "app";
             program = "${self.packages.${system}.repo-check}/bin/repo-check";
             meta.description = "Run fast repository checks, pi-extensions tests, or Nix builds.";
+          };
+          ship-tyler = {
+            type = "app";
+            program = "${self.packages.${system}.ship-tyler}/bin/ship-tyler";
+            meta.description = "Verify and push Tyler, update Nix flake, switch workstation, recycle automation-personal, and run MCP smoke checks.";
+          };
+          t3-hygiene = {
+            type = "app";
+            program = "${self.packages.${system}.t3-hygiene}/bin/t3-hygiene";
+            meta.description = "Read-only diagnostic for stuck T3 Code subtasks (>24h) and orphaned git worktrees.";
           };
         }
       );
@@ -1670,8 +1684,28 @@
                 PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
               }
               ''
-                node --experimental-strip-types --test ${self.outPath}/home/cli/tyler-vault-ext/vault-core.test.ts
-                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/tyler-vault/tyler-vault.test.ts
+                set -euo pipefail
+                tyler_vault_test_dirs=(
+                  "${self.outPath}/home/cli/tyler-vault-ext"
+                  "${self.outPath}/home/cli/omp-extensions/tyler-vault"
+                )
+                for dir in "''${tyler_vault_test_dirs[@]}"; do
+                  if [ ! -d "$dir" ]; then
+                    echo "ERROR: missing tyler-vault test directory: $dir" >&2
+                    exit 1
+                  fi
+                done
+                tyler_vault_tests_raw="$(
+                  {
+                    find "${self.outPath}/home/cli/tyler-vault-ext" -name '*.test.ts' -not -path '*/node_modules/*'
+                    find "${self.outPath}/home/cli/omp-extensions/tyler-vault" -name '*.test.ts' -not -path '*/node_modules/*'
+                  } | sort -u
+                )"
+                mapfile -t tyler_vault_tests <<<"$tyler_vault_tests_raw"
+                test "''${#tyler_vault_tests[@]}" -gt 0 && test -n "''${tyler_vault_tests[0]}"
+                for t in "''${tyler_vault_tests[@]}"; do
+                  node --experimental-strip-types --test "$t"
+                done
                 cat > omp-ambient.d.ts <<'EOF'
                 declare module "@oh-my-pi/pi-tui" {
                   export function onCleanup(fn: () => void): void;
@@ -2264,6 +2298,20 @@
               self.checks.${system}.workstation-display-gpu
               self.checks.${system}.workstation-encrypted-eval
               self.checks.${system}.workstation-encrypt-migrate-guards
+              self.checks.${system}.tyler-agent-config-parity
+            ];
+          } ''touch "$out"'';
+          vault = pkgs.runCommand "check-vault" {
+            checks = [
+              self.checks.${system}.tyler-vault-ext
+              self.checks.${system}.pi-extensions
+            ]
+            ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
+              self.checks.${system}.tern-interact-tsp
+              self.checks.${system}.tyler-desktop-login
+              self.checks.${system}.tyler-config
+            ]
+            ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.tyler-agent-config-parity
             ];
           } ''touch "$out"'';

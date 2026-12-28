@@ -27,6 +27,7 @@ export const READ_OPS = [
 	"agents",
 	"requests",
 	"pending_approval",
+	"action_grants",
 	"activity",
 	"accounts",
 	"invitations",
@@ -39,6 +40,7 @@ export const VAULT_ACTIONS = [
 	"agents",
 	"requests",
 	"pending_approval",
+	"action_grants",
 	"activity",
 	"accounts",
 	"invitations",
@@ -62,6 +64,7 @@ export const VAULT_ACTIONS = [
 	"revoke",
 	"decide_request",
 	"decide_action",
+	"clear_action_grants",
 	"submit_challenge",
 	"submit_card",
 	"list_identities",
@@ -1362,6 +1365,8 @@ function classifyVaultCtlCallError(op: string, res: ExecResult): { error: string
 			const decideActionErrors: Record<string, string> = {
 				"No matching pending approval.": "No matching pending approval.",
 				"Approval prompt is no longer active.": "Approval prompt is no longer active.",
+				"Approval nonce mismatch or prompt superseded.":
+					"Approval nonce mismatch or prompt superseded.",
 				"Timed out waiting for approved action result.":
 					"Timed out waiting for approved action result.",
 				"This approval prompt cannot be approved remotely; use Tyler's interactive prompt.":
@@ -2105,4 +2110,184 @@ export function formatVaultSummary(status: Record<string, unknown>, profile: Vau
 		return `Agent Vault (${profile}): ${reason} (mode: ${mode}).`;
 	}
 	return `Agent Vault (${profile}): unlocked (mode: ${mode}).`;
+}
+
+export type ApprovalDecision = "deny" | "approve" | "approve_for_task";
+
+export interface ApprovalPayload {
+	request_id: number;
+	approval_nonce?: string;
+	profile?: string;
+	tab_id?: number;
+	kind?: string;
+	origin?: string;
+	effect?: string;
+	summary?: string;
+	reason?: string;
+	display_lines: string[];
+	allowed_decisions: ApprovalDecision[];
+	is_financial: boolean;
+	requires_reauth: boolean;
+	expires_in_secs?: number;
+}
+
+export interface ParseApprovalPayloadOptions {
+	requireStatus?: boolean;
+	fallbackProfile?: VaultProfile;
+}
+
+export const REAUTH_REQUIRED_RE = /reauth_password is required/i;
+
+const VALID_APPROVAL_DECISIONS = new Set<ApprovalDecision>(["deny", "approve", "approve_for_task"]);
+const MAX_FALLBACK_DISPLAY_CHARS = 200;
+
+function sanitizeDisplayLine(raw: string): string {
+	return raw
+		.replace(/[\t\r\n\u2028\u2029]+/g, " ")
+		.replace(/[\p{Cc}\p{Cf}]/gu, "")
+		.trim();
+}
+
+function cleanLegacyDisplayValue(raw: string | undefined): string | undefined {
+	if (raw === undefined) return undefined;
+	const cleaned = sanitizeDisplayLine(raw);
+	if (!cleaned) return undefined;
+	const chars = Array.from(cleaned);
+	if (chars.length <= MAX_FALLBACK_DISPLAY_CHARS) return cleaned;
+	return `${chars.slice(0, MAX_FALLBACK_DISPLAY_CHARS - 1).join("")}…`;
+}
+
+export function buildFallbackApprovalDisplayLines(payload: {
+	summary?: string;
+	origin?: string;
+	effect?: string;
+	reason?: string;
+}): string[] {
+	const lines: string[] = [];
+	lines.push(cleanLegacyDisplayValue(payload.summary) ?? "Action requires approval");
+	const origin = cleanLegacyDisplayValue(payload.origin);
+	if (origin) lines.push(`Origin: ${origin}`);
+	const effect = cleanLegacyDisplayValue(payload.effect);
+	if (effect) lines.push(`Effect: ${effect}`);
+	const reason = cleanLegacyDisplayValue(payload.reason);
+	if (reason) lines.push(`Reason: ${reason}`);
+	return lines;
+}
+
+export function parseApprovalPayload(
+	raw: unknown,
+	opts: ParseApprovalPayloadOptions = {},
+): ApprovalPayload | null {
+	let obj: unknown = raw;
+	if (typeof raw === "string") {
+		try {
+			obj = JSON.parse(raw);
+		} catch {
+			return null;
+		}
+	}
+	if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+	const rec = obj as Record<string, unknown>;
+	const requireStatus = opts.requireStatus ?? true;
+	if (requireStatus) {
+		if (rec.status !== "approval_required") return null;
+	} else if (rec.status !== undefined && rec.status !== "approval_required") {
+		return null;
+	}
+
+	const rawId = rec.request_id;
+	const reqId =
+		typeof rawId === "number"
+			? rawId
+			: typeof rawId === "string" && /^\d+$/.test(rawId.trim())
+				? Number(rawId.trim())
+				: NaN;
+	if (!Number.isSafeInteger(reqId) || reqId <= 0) return null;
+
+	const approval_nonce =
+		typeof rec.approval_nonce === "string" && rec.approval_nonce.trim().length > 0
+			? rec.approval_nonce
+			: undefined;
+	const profile =
+		typeof rec.profile === "string" && rec.profile.trim().length > 0
+			? rec.profile.trim()
+			: opts.fallbackProfile;
+	const tab_id =
+		typeof rec.tab_id === "number" && Number.isInteger(rec.tab_id) ? rec.tab_id : undefined;
+	const kind = typeof rec.kind === "string" ? rec.kind : undefined;
+	const origin = typeof rec.origin === "string" ? rec.origin : undefined;
+	const effect = typeof rec.effect === "string" ? rec.effect : undefined;
+	const summary = typeof rec.summary === "string" ? rec.summary : undefined;
+	const reason = typeof rec.reason === "string" ? rec.reason : undefined;
+	const expires_in_secs =
+		typeof rec.expires_in_secs === "number" && Number.isFinite(rec.expires_in_secs)
+			? rec.expires_in_secs
+			: undefined;
+
+	const rawDisplayLines = Array.isArray(rec.display_lines)
+		? rec.display_lines
+				.filter((l): l is string => typeof l === "string")
+				.map(sanitizeDisplayLine)
+				.filter((l) => l.length > 0)
+		: [];
+	const display_lines =
+		rawDisplayLines.length > 0
+			? rawDisplayLines
+			: buildFallbackApprovalDisplayLines({ summary, origin, effect, reason });
+
+	let allowed_decisions: ApprovalDecision[];
+	if (Array.isArray(rec.allowed_decisions)) {
+		const seen = new Set<ApprovalDecision>();
+		for (const item of rec.allowed_decisions) {
+			if (typeof item === "string" && VALID_APPROVAL_DECISIONS.has(item as ApprovalDecision)) {
+				seen.add(item as ApprovalDecision);
+			}
+		}
+		if (seen.size === 0) {
+			allowed_decisions = ["deny", "approve"];
+		} else {
+			allowed_decisions = ["deny", ...Array.from(seen).filter((d) => d !== "deny")];
+		}
+	} else {
+		allowed_decisions = ["deny", "approve"];
+	}
+
+	return {
+		request_id: reqId,
+		approval_nonce,
+		profile,
+		tab_id,
+		kind,
+		origin,
+		effect,
+		summary,
+		reason,
+		display_lines,
+		allowed_decisions,
+		is_financial: rec.is_financial === true,
+		requires_reauth: rec.requires_reauth === true,
+		expires_in_secs,
+	};
+}
+
+export function parseApprovalActionDefaults(
+	defaults: Record<string, unknown>,
+): { ok: true; requestId: number } | { ok: false; error: string } {
+	if ("decision" in defaults && defaults.decision !== undefined) {
+		return { ok: false, error: 'Never pass "decision" in defaults; the owner chooses in the overlay.' };
+	}
+	if ("scope" in defaults && defaults.scope !== undefined) {
+		return { ok: false, error: 'Never pass "scope" in defaults; the owner chooses in the overlay.' };
+	}
+	const rawId = defaults.request_id;
+	const reqId =
+		typeof rawId === "number"
+			? rawId
+			: typeof rawId === "string" && /^\d+$/.test(rawId.trim())
+				? Number(rawId.trim())
+				: NaN;
+	if (!Number.isSafeInteger(reqId) || reqId <= 0) {
+		return { ok: false, error: "decide_action requires a positive integer defaults.request_id." };
+	}
+	return { ok: true, requestId: reqId };
 }

@@ -261,7 +261,7 @@ func verifyRemoteTips(repoDir, remoteName, remoteURL string, updates []pushUpdat
 
 func acquireGuardLock(repoDir string) (func(), error) {
 	lockDir := repoDir
-	if out, err := gitOutput(repoDir, "rev-parse", "--git-common-dir"); err == nil {
+	if out, err := gitOutputCleanEnv(repoDir, "rev-parse", "--git-common-dir"); err == nil {
 		cd := strings.TrimSpace(out)
 		if !filepath.IsAbs(cd) {
 			cd = filepath.Join(repoDir, cd)
@@ -283,13 +283,237 @@ func acquireGuardLock(repoDir string) (func(), error) {
 	}, nil
 }
 
+const (
+	verifiedTreeStampFile  = "nix-last-verified-tree"
+	verifiedTreeStampScope = "nix-flake-check"
+)
+
+func isValidOID(oid string) bool {
+	if len(oid) != 40 && len(oid) != 64 {
+		return false
+	}
+	for i := range len(oid) {
+		c := oid[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func gitOutputCleanEnv(repoDir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+	cmd.Env = envWithoutGit()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return stdout.String(), nil
+}
+
+func resolveGitDir(repoDir string) (string, error) {
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return "", err
+	}
+	out, err := gitOutputCleanEnv(absRepo, "rev-parse", "--git-dir")
+	if err != nil {
+		return "", err
+	}
+	gitDir := strings.TrimSpace(out)
+	if gitDir == "" {
+		return "", fmt.Errorf("empty git-dir for %s", absRepo)
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(absRepo, gitDir)
+	}
+	return gitDir, nil
+}
+
+func isWorktreeClean(repoDir string) (bool, error) {
+	out, err := gitOutputCleanEnv(repoDir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) == "", nil
+}
+
+func resolveTreeOID(repoDir, rev string) (string, error) {
+	out, err := gitOutputCleanEnv(repoDir, "rev-parse", "--verify", "--quiet", rev+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	treeOID := strings.TrimSpace(out)
+	if !isValidOID(treeOID) {
+		return "", fmt.Errorf("unexpected tree OID %q for %s", treeOID, rev)
+	}
+	return treeOID, nil
+}
+
+func resolveCommitOID(repoDir, rev string) (string, error) {
+	out, err := gitOutputCleanEnv(repoDir, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	commitOID := strings.TrimSpace(out)
+	if !isValidOID(commitOID) {
+		return "", fmt.Errorf("unexpected commit OID %q for %s", commitOID, rev)
+	}
+	return commitOID, nil
+}
+
+func writeVerifiedTreeStamp(repoDir, expectTree string, stderr io.Writer, flakeCheck flakeCheckFunc) error {
+	if flakeCheck == nil {
+		flakeCheck = defaultFlakeCheck
+	}
+	if expectTree != "" && !isValidOID(expectTree) {
+		return fmt.Errorf("pre-push guard: invalid --expect-tree OID %q", expectTree)
+	}
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return err
+	}
+	unlock, err := acquireGuardLock(absRepo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	clean, err := isWorktreeClean(absRepo)
+	if err != nil {
+		return fmt.Errorf("pre-push guard: check worktree cleanliness: %w", err)
+	}
+	if !clean {
+		return fmt.Errorf("pre-push guard: refusing --write-stamp on dirty worktree (commit, stash, or clean untracked files first)")
+	}
+	headCommit, err := resolveCommitOID(absRepo, "HEAD")
+	if err != nil {
+		return fmt.Errorf("pre-push guard: resolve HEAD: %w", err)
+	}
+	treeBefore, err := resolveTreeOID(absRepo, "HEAD")
+	if err != nil {
+		return fmt.Errorf("pre-push guard: resolve HEAD^{tree}: %w", err)
+	}
+	if expectTree != "" && treeBefore != expectTree {
+		return fmt.Errorf("pre-push guard: refusing --write-stamp because HEAD^{tree} (%s) does not match --expect-tree (%s)", shortOID(treeBefore), shortOID(expectTree))
+	}
+
+	if err := flakeCheck(absRepo, headCommit, stderr); err != nil {
+		return fmt.Errorf("pre-push guard: --write-stamp check failed for %s: %w", shortOID(headCommit), err)
+	}
+
+	cleanAfter, err := isWorktreeClean(absRepo)
+	if err != nil {
+		return fmt.Errorf("pre-push guard: re-check worktree cleanliness: %w", err)
+	}
+	if !cleanAfter {
+		return fmt.Errorf("pre-push guard: refusing --write-stamp because worktree became dirty during check")
+	}
+	treeAfter, err := resolveTreeOID(absRepo, "HEAD")
+	if err != nil {
+		return fmt.Errorf("pre-push guard: re-resolve HEAD^{tree}: %w", err)
+	}
+	if treeAfter != treeBefore {
+		return fmt.Errorf("pre-push guard: refusing --write-stamp because HEAD^{tree} changed during check (%s -> %s)", shortOID(treeBefore), shortOID(treeAfter))
+	}
+
+	gitDir, err := resolveGitDir(absRepo)
+	if err != nil {
+		return fmt.Errorf("pre-push guard: resolve git dir: %w", err)
+	}
+	stampPath := filepath.Join(gitDir, verifiedTreeStampFile)
+	tmpFile, err := os.CreateTemp(gitDir, verifiedTreeStampFile+".tmp.*")
+	if err != nil {
+		return fmt.Errorf("pre-push guard: create temp stamp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.WriteString(treeBefore + " " + verifiedTreeStampScope + "\n"); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("pre-push guard: write stamp: %w", err)
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("pre-push guard: chmod stamp: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("pre-push guard: close stamp: %w", err)
+	}
+	if err := os.Rename(tmpPath, stampPath); err != nil {
+		return fmt.Errorf("pre-push guard: install stamp %s: %w", stampPath, err)
+	}
+	cleanupTmp = false
+	fmt.Fprintf(stderr, "pre-push guard: recorded verified HEAD tree %s (%s) in %s\n", shortOID(treeBefore), verifiedTreeStampScope, stampPath)
+	return nil
+}
+
+// matchesVerifiedTreeStamp returns true only when the worktree is clean and
+// <git-dir>/nix-last-verified-tree contains exact "<treeOID> nix-flake-check"
+// matching both HEAD^{tree} and oid^{tree}.
+// Any error, dirty file, missing stamp, wrong scope, or tree mismatch fails closed (false).
+func matchesVerifiedTreeStamp(repoDir, oid string) (string, bool) {
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return "", false
+	}
+	clean, err := isWorktreeClean(absRepo)
+	if err != nil || !clean {
+		return "", false
+	}
+	gitDir, err := resolveGitDir(absRepo)
+	if err != nil {
+		return "", false
+	}
+	raw, err := os.ReadFile(filepath.Join(gitDir, verifiedTreeStampFile))
+	if err != nil {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return "", false
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) != 2 || !isValidOID(fields[0]) || fields[1] != verifiedTreeStampScope {
+		return "", false
+	}
+	stamped := fields[0]
+	headTree, err := resolveTreeOID(absRepo, "HEAD")
+	if err != nil || stamped != headTree {
+		return "", false
+	}
+	oidTree, err := resolveTreeOID(absRepo, oid)
+	if err != nil || stamped != oidTree {
+		return "", false
+	}
+	return oidTree, true
+}
+
 func runWithDeps(args []string, stdin io.Reader, stderr io.Writer, flakeCheck flakeCheckFunc, lsRemote lsRemoteFunc) error {
 	fs := flag.NewFlagSet("git-pre-push-guard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repoDir := fs.String("C", ".", "repository directory")
 	protectedCSV := fs.String("protected", "refs/heads/main,refs/heads/master", "comma-separated protected refs")
+	writeStamp := fs.Bool("write-stamp", false, "run nix-flake-check on clean HEAD and record scoped verified-tree stamp")
+	expectTree := fs.String("expect-tree", "", "require HEAD^{tree} to match this exact OID when using --write-stamp")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *expectTree != "" && !*writeStamp {
+		return fmt.Errorf("pre-push guard: --expect-tree requires --write-stamp")
+	}
+	if *writeStamp {
+		return writeVerifiedTreeStamp(*repoDir, *expectTree, stderr, flakeCheck)
 	}
 
 	remoteName := "origin"
@@ -428,23 +652,25 @@ func defaultFlakeCheck(repoDir, oid string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if stampedTree, ok := matchesVerifiedTreeStamp(absRepo, oid); ok {
+		fmt.Fprintf(stderr, "pre-push guard: HEAD tree %s already verified by %s (skipping nix flake check)\n", shortOID(stampedTree), verifiedTreeStampFile)
+		return nil
+	}
 	var treeOID string
 	var receiptPath string
-	if commonDirRaw, err := exec.Command("git", "-C", absRepo, "rev-parse", "--git-common-dir").Output(); err == nil {
-		commonDir := strings.TrimSpace(string(commonDirRaw))
+	if commonDirRaw, err := gitOutputCleanEnv(absRepo, "rev-parse", "--git-common-dir"); err == nil {
+		commonDir := strings.TrimSpace(commonDirRaw)
 		if !filepath.IsAbs(commonDir) {
 			commonDir = filepath.Join(absRepo, commonDir)
 		}
-		if treeRaw, err := exec.Command("git", "-C", absRepo, "rev-parse", oid+"^{tree}").Output(); err == nil {
-			treeOID = strings.TrimSpace(string(treeRaw))
-			if treeOID != "" {
-				nixPath, _ := exec.LookPath("nix")
-				nixSum := fmt.Sprintf("%x", sha256.Sum256([]byte(nixPath)))[:12]
-				receiptPath = filepath.Join(commonDir, "pre-push-verified", treeOID+"-"+nixSum)
-				if _, statErr := os.Stat(receiptPath); statErr == nil {
-					fmt.Fprintf(stderr, "pre-push guard: tree %s already verified (skipping nix flake check)\n", shortOID(treeOID))
-					return nil
-				}
+		if resolvedTree, err := resolveTreeOID(absRepo, oid); err == nil {
+			treeOID = resolvedTree
+			nixPath, _ := exec.LookPath("nix")
+			nixSum := fmt.Sprintf("%x", sha256.Sum256([]byte(nixPath)))[:12]
+			receiptPath = filepath.Join(commonDir, "pre-push-verified", treeOID+"-"+nixSum)
+			if _, statErr := os.Stat(receiptPath); statErr == nil {
+				fmt.Fprintf(stderr, "pre-push guard: tree %s already verified (skipping nix flake check)\n", shortOID(treeOID))
+				return nil
 			}
 		}
 	}

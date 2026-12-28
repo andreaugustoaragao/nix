@@ -498,3 +498,398 @@ func TestRejectsRemoteMovedDuringFlakeCheck(t *testing.T) {
 		t.Fatalf("expected flake check to run once before second tip check, got %v", checked)
 	}
 }
+
+func TestWriteStampRequiresCleanWorktree(t *testing.T) {
+	repo, _ := initRepoWithCommit(t)
+	headOID := writeAndCommit(t, repo, "flake.nix", "{ }\n", "add flake")
+	wantTree := gitTest(t, repo, "rev-parse", "HEAD^{tree}")
+	stampPath := filepath.Join(repo, ".git", verifiedTreeStampFile)
+
+	var checked []string
+	// Clean worktree runs checker and records "<HEAD^{tree}> nix-flake-check".
+	var stderr bytes.Buffer
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, recordingCheck(t, &checked)); err != nil {
+		t.Fatalf("expected --write-stamp on clean repo to succeed, got: %v", err)
+	}
+	if len(checked) != 1 || checked[0] != headOID {
+		t.Fatalf("expected --write-stamp to invoke flakeCheck for %s, got %v", headOID, checked)
+	}
+	got, err := os.ReadFile(stampPath)
+	if err != nil {
+		t.Fatalf("read stamp: %v", err)
+	}
+	wantContent := wantTree + " " + verifiedTreeStampScope
+	if strings.TrimSpace(string(got)) != wantContent {
+		t.Fatalf("stamp = %q, want %q", strings.TrimSpace(string(got)), wantContent)
+	}
+
+	// Untracked file must fail closed without invoking checker.
+	checked = nil
+	untracked := filepath.Join(repo, "untracked.txt")
+	if err := os.WriteFile(untracked, []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, recordingCheck(t, &checked)); err == nil || !strings.Contains(err.Error(), "dirty worktree") {
+		t.Fatalf("expected --write-stamp to fail on untracked file, got: %v", err)
+	}
+	if len(checked) != 0 {
+		t.Fatalf("checker should not run on dirty worktree, got %v", checked)
+	}
+	if err := os.Remove(untracked); err != nil {
+		t.Fatal(err)
+	}
+
+	// Modified tracked file must fail closed.
+	if err := os.WriteFile(filepath.Join(repo, "flake.nix"), []byte("{ modified = true; }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, recordingCheck(t, &checked)); err == nil || !strings.Contains(err.Error(), "dirty worktree") {
+		t.Fatalf("expected --write-stamp to fail on modified file, got: %v", err)
+	}
+
+	// Staged change must fail closed.
+	gitTest(t, repo, "add", "flake.nix")
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, recordingCheck(t, &checked)); err == nil || !strings.Contains(err.Error(), "dirty worktree") {
+		t.Fatalf("expected --write-stamp to fail on staged change, got: %v", err)
+	}
+}
+
+func TestWriteStampRunsCheckerAndHonorsExpectTree(t *testing.T) {
+	repo, _ := initRepoWithCommit(t)
+	headOID := writeAndCommit(t, repo, "flake.nix", "{ }\n", "add flake")
+	wantTree := gitTest(t, repo, "rev-parse", "HEAD^{tree}")
+	stampPath := filepath.Join(repo, ".git", verifiedTreeStampFile)
+
+	// 1. Failing checker must return non-zero and NOT write any stamp.
+	var stderr bytes.Buffer
+	err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, func(repoDir, oid string, _ io.Writer) error {
+		if oid != headOID {
+			t.Fatalf("checker received oid %s, want %s", oid, headOID)
+		}
+		return fmt.Errorf("boom")
+	})
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected failing checker to fail --write-stamp, got: %v", err)
+	}
+	if _, statErr := os.Stat(stampPath); !os.IsNotExist(statErr) {
+		t.Fatalf("stamp file must not exist after failed check, stat err: %v", statErr)
+	}
+
+	// 2. --expect-tree mismatch refuses before running checker and writes no stamp.
+	wrongTree := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if wrongTree == wantTree {
+		wrongTree = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	}
+	checkerCalled := false
+	err = runWith([]string{"-C", repo, "--write-stamp", "--expect-tree", wrongTree}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		checkerCalled = true
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "--expect-tree") {
+		t.Fatalf("expected --expect-tree mismatch error, got: %v", err)
+	}
+	if checkerCalled {
+		t.Fatal("checker must not run when --expect-tree mismatches")
+	}
+	if _, statErr := os.Stat(stampPath); !os.IsNotExist(statErr) {
+		t.Fatalf("stamp file must not exist after --expect-tree mismatch, stat err: %v", statErr)
+	}
+
+	// 3. Invalid --expect-tree OID and --expect-tree without --write-stamp fail closed.
+	if err := runWith([]string{"-C", repo, "--write-stamp", "--expect-tree", "not-an-oid"}, strings.NewReader(""), &stderr, nil); err == nil || !strings.Contains(err.Error(), "invalid --expect-tree") {
+		t.Fatalf("expected invalid --expect-tree error, got: %v", err)
+	}
+	if err := runWith([]string{"-C", repo, "--expect-tree", wantTree}, strings.NewReader(""), &stderr, nil); err == nil || !strings.Contains(err.Error(), "--expect-tree requires --write-stamp") {
+		t.Fatalf("expected --expect-tree without --write-stamp error, got: %v", err)
+	}
+
+	// 4. Worktree dirtied during check must refuse to write stamp.
+	dirtyDuring := filepath.Join(repo, "created-during-check.txt")
+	err = runWith([]string{"-C", repo, "--write-stamp", "--expect-tree", wantTree}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		return os.WriteFile(dirtyDuring, []byte("race\n"), 0o644)
+	})
+	if err == nil || !strings.Contains(err.Error(), "became dirty during check") {
+		t.Fatalf("expected dirty-during-check error, got: %v", err)
+	}
+	if _, statErr := os.Stat(stampPath); !os.IsNotExist(statErr) {
+		t.Fatalf("stamp file must not exist when worktree dirtied during check, stat err: %v", statErr)
+	}
+	if err := os.Remove(dirtyDuring); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Passing checker with matching --expect-tree writes exact scoped stamp.
+	passBin := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "nix.log")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" > %q\n", logPath)
+	if err := os.WriteFile(filepath.Join(passBin, "nix"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", passBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stderr.Reset()
+	if err := run([]string{"-C", repo, "--write-stamp", "--expect-tree", wantTree}, strings.NewReader(""), &stderr); err != nil {
+		t.Fatalf("expected --write-stamp with passing nix to succeed, got: %v\n%s", err, stderr.String())
+	}
+	rawStamp, err := os.ReadFile(stampPath)
+	if err != nil {
+		t.Fatalf("read stamp: %v", err)
+	}
+	if string(rawStamp) != wantTree+" "+verifiedTreeStampScope+"\n" {
+		t.Fatalf("stamp = %q, want %q", string(rawStamp), wantTree+" "+verifiedTreeStampScope+"\n")
+	}
+	nixLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read nix log: %v", err)
+	}
+	if strings.TrimSpace(string(nixLog)) != "run .#nix-flake-check" {
+		t.Fatalf("expected defaultFlakeCheck to run nix-flake-check, got %q", strings.TrimSpace(string(nixLog)))
+	}
+}
+
+func TestMatchesVerifiedTreeStampRejectsBareAndWrongScope(t *testing.T) {
+	repo, _ := initRepoWithCommit(t)
+	oid := writeAndCommit(t, repo, "flake.nix", "{ }\n", "add flake")
+	tree := gitTest(t, repo, "rev-parse", "HEAD^{tree}")
+	stampPath := filepath.Join(repo, ".git", verifiedTreeStampFile)
+
+	rejectCases := []struct {
+		name    string
+		content string
+	}{
+		{"bare oid", tree + "\n"},
+		{"wrong scope checks.vault", tree + " checks.vault\n"},
+		{"wrong scope empty extra", tree + " nix-flake-check extra\n"},
+		{"multiline injection", tree + " nix-flake-check\n" + tree + " checks.vault\n"},
+		{"invalid oid with valid scope", "not-a-valid-oid nix-flake-check\n"},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(stampPath, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if gotTree, ok := matchesVerifiedTreeStamp(repo, oid); ok {
+				t.Fatalf("expected stamp %q to be rejected, but matched tree %s", tc.content, gotTree)
+			}
+		})
+	}
+
+	// Exact "<oid> nix-flake-check\n" must be accepted.
+	if err := os.WriteFile(stampPath, []byte(tree+" "+verifiedTreeStampScope+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotTree, ok := matchesVerifiedTreeStamp(repo, oid)
+	if !ok || gotTree != tree {
+		t.Fatalf("expected exact scoped stamp to match %s, got (%q, %v)", tree, gotTree, ok)
+	}
+}
+
+func TestLinkedWorktreeStampIsolation(t *testing.T) {
+	mainRepo, _ := initRepoWithCommit(t)
+	oid := writeAndCommit(t, mainRepo, "flake.nix", "{ }\n", "add flake")
+	tree := gitTest(t, mainRepo, "rev-parse", "HEAD^{tree}")
+
+	wtDir := filepath.Join(t.TempDir(), "linked-wt")
+	gitTest(t, mainRepo, "worktree", "add", "--detach", wtDir, oid)
+
+	var stderr bytes.Buffer
+	if err := runWith([]string{"-C", wtDir, "--write-stamp"}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("write stamp in linked worktree: %v", err)
+	}
+
+	// Stamp must live in the linked worktree's own --git-dir, NOT in mainRepo/.git.
+	wtGitDir := gitTest(t, wtDir, "rev-parse", "--git-dir")
+	if !filepath.IsAbs(wtGitDir) {
+		wtGitDir = filepath.Join(wtDir, wtGitDir)
+	}
+	if _, err := os.Stat(filepath.Join(wtGitDir, verifiedTreeStampFile)); err != nil {
+		t.Fatalf("expected stamp in linked worktree git-dir %s: %v", wtGitDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(mainRepo, ".git", verifiedTreeStampFile)); !os.IsNotExist(err) {
+		t.Fatalf("linked worktree stamp must not pollute main .git dir, stat err: %v", err)
+	}
+
+	if gotTree, ok := matchesVerifiedTreeStamp(wtDir, oid); !ok || gotTree != tree {
+		t.Fatalf("expected linked worktree stamp to match %s, got (%q, %v)", tree, gotTree, ok)
+	}
+	if _, ok := matchesVerifiedTreeStamp(mainRepo, oid); ok {
+		t.Fatal("main worktree must NOT match stamp written in linked worktree")
+	}
+}
+
+func TestRunWithDepsMultiRefPushPartialStampMatch(t *testing.T) {
+	repo, baseOID := initRepoWithCommit(t)
+	firstOID := writeAndCommit(t, repo, "flake.nix", "{ v = 1; }\n", "v1")
+	gitTest(t, repo, "branch", "other", firstOID)
+	secondOID := writeAndCommit(t, repo, "flake.nix", "{ v = 2; }\n", "v2")
+
+	// Stamp HEAD (secondOID) using a passing check.
+	var stderr bytes.Buffer
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("write stamp: %v", err)
+	}
+
+	// Switch PATH to a fake nix that logs every invocation and fails.
+	logPath := filepath.Join(t.TempDir(), "nix-calls.log")
+	failBin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ngit rev-parse HEAD >> %q\nexit 17\n", logPath)
+	if err := os.WriteFile(filepath.Join(failBin, "nix"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", failBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Multi-ref push: main (matches stamped HEAD tree) + other (different tree).
+	input := fmt.Sprintf(
+		"refs/heads/main %s refs/heads/main %s\nrefs/heads/other %s refs/heads/other %s\n",
+		secondOID, baseOID,
+		firstOID, zeroOID,
+	)
+	stderr.Reset()
+	err := runWithDeps([]string{"-C", repo, "origin"}, strings.NewReader(input), &stderr, defaultFlakeCheck, nil)
+	if err == nil || !strings.Contains(err.Error(), shortOID(firstOID)) {
+		t.Fatalf("expected multi-ref push with non-matching ref to run full check and fail on %s, got: %v", shortOID(firstOID), err)
+	}
+	calls, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("expected nix to run for non-matching ref %s: %v", firstOID, readErr)
+	}
+	if strings.TrimSpace(string(calls)) != firstOID {
+		t.Fatalf("expected nix to run only for %s, got calls:\n%s", firstOID, calls)
+	}
+}
+
+func TestAnnotatedTagDereferencesToCommitTree(t *testing.T) {
+	repo, _ := initRepoWithCommit(t)
+	commitOID := writeAndCommit(t, repo, "flake.nix", "{ tag = true; }\n", "release")
+	gitTest(t, repo, "tag", "-a", "v1.0.0", "-m", "annotated release tag")
+	tagOID := gitTest(t, repo, "rev-parse", "refs/tags/v1.0.0")
+	if tagOID == commitOID {
+		t.Fatalf("expected annotated tag OID to differ from commit OID %s", commitOID)
+	}
+	wantTree := gitTest(t, repo, "rev-parse", "HEAD^{tree}")
+
+	// Stamp HEAD commit, then verify annotated tag OID matches and skips failing nix.
+	var stderr bytes.Buffer
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("write stamp: %v", err)
+	}
+	if gotTree, ok := matchesVerifiedTreeStamp(repo, tagOID); !ok || gotTree != wantTree {
+		t.Fatalf("expected annotated tag %s to dereference to stamped tree %s, got (%q, %v)", tagOID, wantTree, gotTree, ok)
+	}
+
+	failBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(failBin, "nix"), []byte("#!/bin/sh\nexit 42\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", failBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, tagOID, &stderr); err != nil {
+		t.Fatalf("expected stamped annotated tag to skip nix check, got: %v\n%s", err, stderr.String())
+	}
+
+	// Remove stamp and verify defaultFlakeCheck checks out and runs nix for the annotated tag.
+	if err := os.Remove(filepath.Join(repo, ".git", verifiedTreeStampFile)); err != nil {
+		t.Fatal(err)
+	}
+	passBin := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "tag-nix.log")
+	script := fmt.Sprintf("#!/bin/sh\ngit rev-parse HEAD > %q\n", logPath)
+	if err := os.WriteFile(filepath.Join(passBin, "nix"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", passBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, tagOID, &stderr); err != nil {
+		t.Fatalf("expected unstamped annotated tag check to succeed, got: %v\n%s", err, stderr.String())
+	}
+	checkedOut, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read tag nix log: %v", err)
+	}
+	if strings.TrimSpace(string(checkedOut)) != commitOID {
+		t.Fatalf("expected annotated tag checkout HEAD=%s, got %q", commitOID, strings.TrimSpace(string(checkedOut)))
+	}
+}
+
+func TestHeadTreeStampSkipsOnlyWhenCleanAndMatching(t *testing.T) {
+	repo, _ := initRepoWithCommit(t)
+	firstOID := writeAndCommit(t, repo, "flake.nix", "{ a = 1; }\n", "first flake")
+
+	// Install a fake nix binary that always fails so we can distinguish skip vs run.
+	failBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(failBin, "nix"), []byte("#!/bin/sh\necho fake-nix-ran >&2\nexit 42\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", failBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// 1. Missing stamp -> fails closed (runs nix and fails).
+	var stderr bytes.Buffer
+	if err := defaultFlakeCheck(repo, firstOID, &stderr); err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
+		t.Fatalf("missing stamp must run nix check, got: %v", err)
+	}
+
+	// 2. Write valid stamp on clean repo -> skips nix check cleanly.
+	stderr.Reset()
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("write stamp: %v", err)
+	}
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, firstOID, &stderr); err != nil {
+		t.Fatalf("expected clean matching HEAD tree stamp to skip nix check, got: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "already verified by "+verifiedTreeStampFile) {
+		t.Fatalf("expected stamp skip message, got: %s", stderr.String())
+	}
+
+	// 3. Dirty worktree -> fails closed even though stamp matches HEAD^{tree}.
+	dirtyFile := filepath.Join(repo, "dirty.txt")
+	if err := os.WriteFile(dirtyFile, []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, firstOID, &stderr); err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
+		t.Fatalf("dirty worktree must bypass stamp and run nix check, got: %v", err)
+	}
+	if err := os.Remove(dirtyFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. New commit changes HEAD^{tree} -> stale stamp fails closed.
+	secondOID := writeAndCommit(t, repo, "flake.nix", "{ a = 2; }\n", "second flake")
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, secondOID, &stderr); err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
+		t.Fatalf("stale stamp after new commit must run nix check, got: %v", err)
+	}
+
+	// 5. Re-stamp at secondOID, then try pushing firstOID (tree differs from HEAD^{tree}) -> fails closed.
+	if err := runWith([]string{"-C", repo, "--write-stamp"}, strings.NewReader(""), &stderr, func(string, string, io.Writer) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("re-write stamp: %v", err)
+	}
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, firstOID, &stderr); err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
+		t.Fatalf("pushing commit with tree != HEAD^{tree} must run nix check, got: %v", err)
+	}
+	// Pushing secondOID itself still hits the fresh stamp.
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, secondOID, &stderr); err != nil {
+		t.Fatalf("expected fresh stamp for HEAD commit to skip nix check, got: %v", err)
+	}
+
+	// 6. Corrupt stamp -> fails closed.
+	if err := os.WriteFile(filepath.Join(repo, ".git", verifiedTreeStampFile), []byte("not-a-valid-oid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if err := defaultFlakeCheck(repo, secondOID, &stderr); err == nil || !strings.Contains(err.Error(), "nix run .#nix-flake-check") {
+		t.Fatalf("corrupt stamp must run nix check, got: %v", err)
+	}
+}

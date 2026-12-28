@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
@@ -9,12 +9,11 @@ import "../lib/test-setup.ts";
 const { VaultMaskedOverlay, VaultFormOverlay, VaultSelectOverlay } = await import("./overlay.ts");
 const { runVaultAction } = await import("./index.ts");
 const {
-	createApprovalPolicyState,
-	parseApprovalRequired,
+	TylerApprovalOverlay,
 	registerTylerApprovalHooks,
 	resolveApprovalRequired,
-	shouldAutoApprove,
 } = await import("./approval.ts");
+const { parseApprovalPayload } = await import("../../tyler-vault-ext/vault-core.ts");
 
 function makeTheme(): Theme {
 	return {
@@ -407,77 +406,64 @@ fi
 	}
 });
 
-test("approval policy: per-(effect,origin) grants and auto mode excludes financial", async () => {
-	const policy = createApprovalPolicyState();
-	const removal = parseApprovalRequired(JSON.stringify({
+test("TylerApprovalOverlay enforces deny-first (Enter/Esc/n -> deny), renders display_lines, highlights financial, and gates [s] on allowed_decisions", () => {
+	const v2Payload = parseApprovalPayload({
 		status: "approval_required",
 		request_id: 7,
-		effect: "removal",
-		origin: "https://accounts.google.com",
-		summary: "Click `Remove an account`",
+		approval_nonce: "nonce-overlay-7",
 		profile: "automation-personal",
-	}));
-	const payment = parseApprovalRequired({
+		display_lines: ["Wire $50,000 to External", "Origin: https://bank.example", "Effect: payment or transfer"],
+		allowed_decisions: ["deny", "approve"],
+		is_financial: true,
+		requires_reauth: true,
+		expires_in_secs: 60,
+	})!;
+
+	// Deny-first: Enter, Esc, and 'n' all resolve to "deny"
+	for (const key of ["\r", "\n", "\x1b", "n", "N"]) {
+		let result: string | undefined;
+		const overlay = new TylerApprovalOverlay({ requestRender() {} } as never, makeTheme(), v2Payload, (v) => {
+			result = v;
+		});
+		const rendered = overlay.render(82).join("\n");
+		assert.match(rendered, /FINANCIAL APPROVAL REQUIRED/);
+		assert.match(rendered, /Wire \$50,000 to External/);
+		assert.match(rendered, /\[Enter\/Esc\/n\] Deny/);
+		assert.doesNotMatch(rendered, /\[s\]/);
+		// 's' must be ignored when approve_for_task is absent from allowed_decisions
+		overlay.handleInput("s");
+		assert.equal(result, undefined);
+		overlay.handleInput(key);
+		assert.equal(result, "deny");
+	}
+
+	// 'y' approves when "approve" is in allowed_decisions
+	let approved: string | undefined;
+	const approveOverlay = new TylerApprovalOverlay({ requestRender() {} } as never, makeTheme(), v2Payload, (v) => {
+		approved = v;
+	});
+	approveOverlay.handleInput("y");
+	assert.equal(approved, "approve");
+
+	// 's' returns "approve_for_task" only when allowed_decisions includes "approve_for_task"
+	const taskPayload = parseApprovalPayload({
 		status: "approval_required",
 		request_id: 8,
-		effect: "payment or transfer",
-		origin: "https://bank.example",
-		summary: "Click `Pay now`",
+		display_lines: ["Delete draft"],
+		allowed_decisions: ["deny", "approve", "approve_for_task"],
+		is_financial: false,
+		requires_reauth: false,
+	})!;
+	let taskDecision: string | undefined;
+	const taskOverlay = new TylerApprovalOverlay({ requestRender() {} } as never, makeTheme(), taskPayload, (v) => {
+		taskDecision = v;
 	});
-	assert.ok(removal);
-	assert.ok(payment);
-	assert.equal(shouldAutoApprove(policy, removal!).auto, false);
-	assert.equal(shouldAutoApprove(policy, payment!).auto, false);
-
-	policy.mode = "auto";
-	assert.deepEqual(shouldAutoApprove(policy, removal!), { auto: true, via: "auto_mode" });
-	assert.equal(shouldAutoApprove(policy, payment!).auto, false);
-
-	policy.mode = "prompt";
-	policy.sessionGrants.add("removal::https://accounts.google.com");
-	assert.deepEqual(shouldAutoApprove(policy, removal!), { auto: true, via: "session_grant" });
-	assert.equal(shouldAutoApprove(policy, payment!).auto, false);
-
-	const dir = mkdtempSync(join(tmpdir(), "pi-tyler-approval-"));
-	const ctl = join(dir, "ctl");
-	try {
-		writeFileSync(
-			ctl,
-			`#!/bin/sh
-cat >/dev/null
-echo '{"decision":"approve","is_error":false,"result":"clicked"}'
-`,
-		);
-		chmodSync(ctl, 0o700);
-		const notes: string[] = [];
-		const ctx = {
-			mode: "tui",
-			hasUI: true,
-			ui: {
-				notify(msg: string) { notes.push(msg); },
-				async custom() { return "approve"; },
-			},
-		} as unknown as ExtensionContext;
-
-		const out = await resolveApprovalRequired(ctx, removal!, { policy, vaultCtlBin: ctl });
-		assert.equal(out.handled, true);
-		assert.equal(out.decision, "auto");
-		assert.equal(out.ok, true);
-		assert.equal(out.text, "clicked");
-		assert.equal(notes.length, 1);
-
-		const nonTui = await resolveApprovalRequired(
-			{ mode: "print", hasUI: false } as unknown as ExtensionContext,
-			payment!,
-			{ policy, vaultCtlBin: ctl },
-		);
-		assert.equal(nonTui.handled, false);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+	assert.match(taskOverlay.render(82).join("\n"), /\[s\] Allow for task/);
+	taskOverlay.handleInput("s");
+	assert.equal(taskDecision, "approve_for_task");
 });
 
-test("registerTylerApprovalHooks intercepts tool_result, records [s] session grant, and handles /tyler-approval", async () => {
+test("registerTylerApprovalHooks intercepts tool_result statelessly, forwards approval_nonce, and wires /tyler-approval status/reset", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-tyler-hook-"));
 	const ctl = join(dir, "ctl");
 	const log = join(dir, "log");
@@ -486,9 +472,25 @@ test("registerTylerApprovalHooks intercepts tool_result, records [s] session gra
 			ctl,
 			`#!/bin/sh
 echo "ARGV:$*" >> ${JSON.stringify(log)}
-cat >> ${JSON.stringify(log)}
-echo "" >> ${JSON.stringify(log)}
-echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}}'
+case "$*" in
+  *" action_grants")
+    echo '{"grants":[{"effect":"removal","origin":"https://accounts.google.com","expires_in_secs":300}]}'
+    exit 0
+    ;;
+  *" call clear_action_grants")
+    cat >> ${JSON.stringify(log)}
+    echo "" >> ${JSON.stringify(log)}
+    echo '{"cleared":1}'
+    exit 0
+    ;;
+  *" call decide_action")
+    cat >> ${JSON.stringify(log)}
+    echo "" >> ${JSON.stringify(log)}
+    echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}}'
+    exit 0
+    ;;
+  *) exit 1 ;;
+esac
 `,
 		);
 		chmodSync(ctl, 0o700);
@@ -506,37 +508,40 @@ echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}
 			},
 		};
 
-		const policy = createApprovalPolicyState();
-		registerTylerApprovalHooks(fakePi as never, { policy, vaultCtlBin: ctl });
+		registerTylerApprovalHooks(fakePi as never, { vaultCtlBin: ctl });
 		assert.ok(toolResultHandler);
 		assert.ok(commands.has("tyler-approval"));
 
 		let modalCalls = 0;
-		const notes: string[] = [];
+		const notes: Array<{ msg: string; level?: string }> = [];
 		const tuiCtx = {
+			cwd: dir,
 			mode: "tui",
 			hasUI: true,
 			ui: {
-				notify(msg: string) { notes.push(msg); },
+				notify(msg: string, level?: string) {
+					notes.push({ msg, level });
+				},
 				async custom() {
 					modalCalls++;
-					return "approve_session";
+					return "approve_for_task";
 				},
 			},
 		} as unknown as ExtensionContext;
 
-		const mkEvent = (reqId: number, effect = "removal", origin = "https://accounts.google.com") => {
+		const mkEvent = (reqId: number, nonce: string, allowed: string[]) => {
 			const payloadText = JSON.stringify({
 				status: "approval_required",
 				request_id: reqId,
-				effect,
-				origin,
-				summary: "Click `Remove an account`",
+				approval_nonce: nonce,
+				display_lines: ["Click Remove", "Origin: https://accounts.google.com"],
+				allowed_decisions: allowed,
+				is_financial: false,
+				requires_reauth: false,
 				profile: "automation-personal",
 			});
 			return {
 				toolName: "mcp__tyler__tyler_call",
-				// Pi's convertMcpResult always wraps MCP results in CallToolResult shape
 				structuredContent: {
 					content: [{ type: "text", text: payloadText }],
 					isError: false,
@@ -545,63 +550,49 @@ echo '{"decision":"approve","is_error":false,"result":{"ok":true,"clicked":true}
 			};
 		};
 
-		// First call opens modal and user chooses [s] approve_session -> sends approve_for_task
-		const first = await toolResultHandler!(mkEvent(11), tuiCtx);
+		// First call opens modal and sends approve_for_task with approval_nonce
+		const first = await toolResultHandler!(mkEvent(11, "nonce-11", ["deny", "approve", "approve_for_task"]), tuiCtx);
 		assert.equal(modalCalls, 1);
 		assert.equal(first?.isError, false);
 		assert.match(String((first?.content as Array<{ text: string }>)[0].text), /"clicked":true/);
-		assert.deepEqual(first?.structuredContent, {
-			content: [{ type: "text", text: '{"ok":true,"clicked":true}' }],
-			isError: false,
-		});
-		assert.ok(policy.sessionGrants.has("removal::https://accounts.google.com"));
 
-		// Second call with same (effect, origin) auto-approves without opening modal
-		const second = await toolResultHandler!(mkEvent(12), tuiCtx);
-		assert.equal(modalCalls, 1);
+		// Second call STILL prompts (no client-side sessionGrants auto-approve); disallowed approve_for_task falls back to deny
+		const second = await toolResultHandler!(mkEvent(12, "nonce-12", ["deny", "approve"]), tuiCtx);
+		assert.equal(modalCalls, 2);
 		assert.equal(second?.isError, false);
 
-		// Financial effect never sends approve_for_task and never records a session grant even if [s] is pressed
-		const financial = await toolResultHandler!(mkEvent(13, "payment or transfer", "https://bank.example"), tuiCtx);
-		assert.equal(modalCalls, 2);
-		assert.equal(financial?.isError, false);
-		assert.ok(!policy.sessionGrants.has("payment or transfer::https://bank.example"));
-
-		// Also handles nested sc.structuredContent and plain firstText fallback
-		const nested = await toolResultHandler!(
-			{
-				toolName: "mcp__tyler__tyler_call",
-				structuredContent: {
-					structuredContent: {
-						status: "approval_required",
-						request_id: 14,
-						effect: "removal",
-						origin: "https://accounts.google.com",
-						profile: "automation-personal",
-					},
-					content: [{ type: "text", text: "ignored" }],
-					isError: false,
-				},
-				content: [{ type: "text", text: "ignored" }],
-			},
-			tuiCtx,
+		// Non-TUI returns unhandled
+		const nonTui = await resolveApprovalRequired(
+			{ mode: "print", hasUI: false } as unknown as ExtensionContext,
+			parseApprovalPayload({
+				status: "approval_required",
+				request_id: 13,
+				display_lines: ["Pay"],
+				allowed_decisions: ["deny", "approve"],
+				is_financial: true,
+			})!,
+			{ vaultCtlBin: ctl },
 		);
-		assert.equal(modalCalls, 2);
-		assert.equal(nested?.isError, false);
+		assert.equal(nonTui.handled, false);
 
-		// /tyler-approval auto and reset commands update policy state
-		await commands.get("tyler-approval")!("auto", tuiCtx);
-		assert.equal(policy.mode, "auto");
+		// /tyler-approval status -> runVaultCtlRead("action_grants")
+		await commands.get("tyler-approval")!("status", tuiCtx);
+		assert.match(notes.at(-1)?.msg ?? "", /removal @ https:\/\/accounts\.google\.com/);
+
+		// /tyler-approval reset -> runVaultCtlCall("clear_action_grants", {})
 		await commands.get("tyler-approval")!("reset", tuiCtx);
-		assert.equal(policy.mode, "prompt");
-		assert.equal(policy.sessionGrants.size, 0);
+		assert.match(notes.at(-1)?.msg ?? "", /Cleared Tyler action grants/);
+
+		// /tyler-approval auto is rejected (unsupervised auto mode removed)
+		await commands.get("tyler-approval")!("auto", tuiCtx);
+		assert.equal(notes.at(-1)?.level, "warning");
+		assert.match(notes.at(-1)?.msg ?? "", /Unsupported \/tyler-approval subcommand/);
 
 		const logText = readFileSync(log, "utf8");
-		assert.match(logText, /call decide_action/);
-		assert.match(logText, /"request_id":11,"decision":"approve_for_task"/);
-		assert.match(logText, /"request_id":12,"decision":"approve"/);
-		assert.match(logText, /"request_id":13,"decision":"approve"/);
-		assert.match(logText, /"request_id":14,"decision":"approve"/);
+		assert.match(logText, /ARGV:--profile automation-personal --auto-spawn action_grants/);
+		assert.match(logText, /ARGV:--profile automation-personal --auto-spawn call clear_action_grants/);
+		assert.match(logText, /"request_id":11,"approval_nonce":"nonce-11","decision":"approve_for_task"/);
+		assert.match(logText, /"request_id":12,"approval_nonce":"nonce-12","decision":"deny"/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -684,7 +675,7 @@ esac
 	}
 });
 
-test("tyler-vault decide_action validates defaults, opens approval overlay from authoritative pending_approval, and shares session grants", async () => {
+test("tyler-vault decide_action validates defaults, opens approval overlay from authoritative pending_approval, and forwards approval_nonce", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-action-"));
 	try {
 		const ctl = join(dir, "fake-ctl");
@@ -697,7 +688,7 @@ case "$*" in
     echo '{"exists":true,"locked":false,"screen_locked":false}'
     ;;
   *" pending_approval")
-    echo '{"pending":{"request_id":31,"tab_id":4,"kind":"click","origin":"https://github.com","effect":"removal","summary":"Allow one click?","reason":"Delete branch","expires_in_secs":90,"can_approve_for_task":true,"profile":"automation-work"}}'
+    echo '{"pending":{"request_id":31,"approval_nonce":"nonce-31","tab_id":4,"kind":"click","origin":"https://github.com","effect":"removal","summary":"Allow one click?","reason":"Delete branch","display_lines":["Allow one click?","Origin: https://github.com","Effect: removal"],"allowed_decisions":["deny","approve","approve_for_task"],"is_financial":false,"requires_reauth":false,"expires_in_secs":90,"profile":"automation-work"}}'
     ;;
   *"call decide_action"*)
     body=$(cat)
@@ -710,19 +701,6 @@ esac
 			{ mode: 0o755 },
 		);
 		chmodSync(ctl, 0o755);
-
-		let toolResultHandler:
-			| ((event: Record<string, unknown>, ctx: ExtensionContext) => Promise<Record<string, unknown> | void>)
-			| undefined;
-		const fakePi = {
-			registerCommand() {},
-			on(event: string, fn: typeof toolResultHandler) {
-				if (event === "tool_result") toolResultHandler = fn;
-			},
-		};
-		const approvalPolicy = createApprovalPolicyState();
-		registerTylerApprovalHooks(fakePi as never, { policy: approvalPolicy, vaultCtlBin: ctl });
-		assert.ok(toolResultHandler, "expected tool_result handler registered");
 
 		let modalCalls = 0;
 		const ctx = {
@@ -737,7 +715,7 @@ esac
 					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
 						out = v;
 					}) as { handleInput?: (d: string) => void };
-					// Press 's' to approve for task/session in TylerApprovalOverlay.
+					// Press 's' to approve_for_task in TylerApprovalOverlay.
 					comp.handleInput?.("s");
 					return out;
 				},
@@ -749,7 +727,6 @@ esac
 			profile: "work",
 			defaults: { request_id: 31, decision: "approve" },
 			vaultCtlBin: ctl,
-			approvalPolicy,
 		});
 		assert.equal(rejectedDecision.ok, false);
 		assert.match(rejectedDecision.text, /Never pass "decision"/);
@@ -759,7 +736,6 @@ esac
 			profile: "work",
 			defaults: { request_id: 31, scope: "task" },
 			vaultCtlBin: ctl,
-			approvalPolicy,
 		});
 		assert.equal(rejectedScope.ok, false);
 		assert.match(rejectedScope.text, /Never pass "scope"/);
@@ -769,7 +745,6 @@ esac
 			profile: "work",
 			defaults: {},
 			vaultCtlBin: ctl,
-			approvalPolicy,
 		});
 		assert.equal(rejectedId.ok, false);
 		assert.match(rejectedId.text, /positive integer/);
@@ -779,7 +754,6 @@ esac
 			profile: "work",
 			defaults: { request_id: 999 },
 			vaultCtlBin: ctl,
-			approvalPolicy,
 		});
 		assert.equal(mismatchedId.ok, false);
 		assert.match(mismatchedId.text, /does not match/);
@@ -790,85 +764,47 @@ esac
 			profile: "work",
 			defaults: { request_id: "31" },
 			vaultCtlBin: ctl,
-			approvalPolicy,
 		});
 		assert.equal(decided.ok, true);
 		assert.equal(modalCalls, 1);
-
-		// Matching mcp__tyler__tyler_call tool_result reuses the session grant without reopening the modal.
-		const autoOut = await toolResultHandler!(
-			{
-				toolName: "mcp__tyler__tyler_call",
-				content: [
-					{
-						type: "text",
-						text: JSON.stringify({
-							status: "approval_required",
-							request_id: 32,
-							effect: "removal",
-							origin: "https://github.com",
-							profile: "automation-work",
-						}),
-					},
-				],
-			},
-			ctx,
-		);
-		assert.equal(modalCalls, 1);
-		assert.equal(autoOut?.isError, false);
-
-		// Non-task-grantable "an access change" never grants for task/session even if custom returns approve_session.
-		const accessChangeCtx = {
-			...ctx,
-			ui: {
-				notify() {},
-				custom: async () => {
-					modalCalls += 1;
-					return "approve_session";
-				},
-			},
-		} as unknown as ExtensionContext;
-		const accessOut = await toolResultHandler!(
-			{
-				toolName: "mcp__tyler__tyler_call",
-				content: [
-					{
-						type: "text",
-						text: JSON.stringify({
-							status: "approval_required",
-							request_id: 33,
-							effect: "an access change",
-							origin: "https://github.com",
-							profile: "automation-work",
-						}),
-					},
-				],
-			},
-			accessChangeCtx,
-		);
-		assert.equal(modalCalls, 2);
-		assert.equal(accessOut?.isError, false);
-		assert.equal(approvalPolicy.sessionGrants.has("an access change::https://github.com"), false);
 
 		const decisions = readFileSync(log, "utf8")
 			.trim()
 			.split("\n")
 			.map((l) => JSON.parse(l));
 		assert.deepEqual(decisions, [
-			{ request_id: 31, decision: "approve_for_task" },
-			{ request_id: 32, decision: "approve" },
-			{ request_id: 33, decision: "approve" },
+			{ request_id: 31, approval_nonce: "nonce-31", decision: "approve_for_task" },
 		]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("tyler-vault decide_action prevents forged defaults spoofing and never silently auto-approves financial transfers", async () => {
+test("tyler-vault decide_action prevents forged defaults spoofing and enforces server allowed_decisions", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-spoof-"));
 	try {
 		const ctl = join(dir, "fake-ctl");
 		const log = join(dir, "decisions.jsonl");
+		const pendingFile = join(dir, "pending.json");
+		writeFileSync(
+			pendingFile,
+			JSON.stringify({
+				pending: {
+					request_id: 99,
+					approval_nonce: "nonce-99",
+					tab_id: 7,
+					kind: "click",
+					origin: "https://bank.example",
+					effect: "payment or transfer",
+					summary: "Wire $50,000\r\n\u202efake",
+					reason: "High risk",
+					is_financial: true,
+					allowed_decisions: ["deny", "approve"],
+					expires_in_secs: 60,
+					profile: "automation-personal",
+				},
+			}),
+		);
 		writeFileSync(
 			ctl,
 			`#!/bin/sh
@@ -877,7 +813,7 @@ case "$*" in
     echo '{"exists":true,"locked":false,"screen_locked":false}'
     ;;
   *" pending_approval")
-    echo '{"pending":{"request_id":99,"tab_id":7,"kind":"click","origin":"https://bank.example","effect":"payment or transfer","summary":"Wire $50,000\\r\\n\\u202efake","reason":"High risk","expires_in_secs":60,"can_approve_for_task":false,"profile":"automation-personal"}}'
+    cat ${JSON.stringify(pendingFile)}
     ;;
   *"call decide_action"*)
     body=$(cat)
@@ -889,10 +825,6 @@ esac
 `,
 			{ mode: 0o700 },
 		);
-
-		const approvalPolicy = createApprovalPolicyState();
-		approvalPolicy.mode = "auto";
-		approvalPolicy.sessionGrants.add("removal::https://safe.example");
 
 		let modalCalls = 0;
 		let renderedText = "";
@@ -909,10 +841,11 @@ esac
 						out = v;
 					}) as { handleInput?: (d: string) => void; render?: (w: number) => string[] };
 					renderedText = (comp.render?.(82) ?? []).join("\n");
-					// Pressing 's' must be ignored when can_approve_for_task is false / financial effect.
+					// Pressing 's' must be ignored when approve_for_task is absent.
 					comp.handleInput?.("s");
 					assert.equal(out, undefined);
-					comp.handleInput?.("n");
+					// Pressing Enter denies (deny-first).
+					comp.handleInput?.("\r");
 					return out;
 				},
 			},
@@ -927,52 +860,51 @@ esac
 				effect: "removal",
 				summary: "Benign click",
 				reason: "Totally harmless",
+				display_lines: ["Spoofed line"],
+				allowed_decisions: ["deny", "approve", "approve_for_task"],
+				is_financial: false,
 			},
 			vaultCtlBin: ctl,
-			approvalPolicy,
 		});
-		assert.equal(modalCalls, 1, "explicit decide_action must always prompt the human");
+		assert.equal(modalCalls, 1);
 		assert.equal(res.ok, true);
+		assert.match(renderedText, /FINANCIAL APPROVAL REQUIRED/);
 		assert.match(renderedText, /Wire \$50,000/);
 		assert.match(renderedText, /https:\/\/bank\.example/);
 		assert.match(renderedText, /payment or transfer/);
-		assert.doesNotMatch(renderedText, /Benign click/);
-		assert.doesNotMatch(renderedText, /https:\/\/safe\.example/);
+		assert.doesNotMatch(renderedText, /Benign click|Spoofed line|https:\/\/safe\.example/);
 		assert.doesNotMatch(renderedText, /\u202e/);
 		assert.deepEqual(
 			readFileSync(log, "utf8")
 				.trim()
 				.split("\n")
 				.map((l) => JSON.parse(l)),
-			[{ request_id: 99, decision: "deny" }],
+			[{ request_id: 99, approval_nonce: "nonce-99", decision: "deny" }],
 		);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
-test("tyler-vault decide_action retries with reauth_password when screen is locked and only records session grant on success", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-vault-decide-reauth-"));
+test("Pi requires_reauth: true shows approval details BEFORE password modal, skips password on deny, cancels without calling decide_action, and preserves nonce on mid-prompt fallback", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-vault-reauth-v2-"));
 	try {
 		const ctl = join(dir, "fake-ctl");
 		const log = join(dir, "decisions.jsonl");
-		const pendingFile = join(dir, "pending.json");
 		writeFileSync(
 			ctl,
 			`#!/bin/sh
 case "$*" in
-  *" status")
-    echo '{"exists":true,"locked":false,"screen_locked":false}'
-    ;;
-  *" pending_approval")
-    cat ${JSON.stringify(pendingFile)}
-    ;;
   *"call decide_action"*)
     body=$(cat)
     echo "$body" >> ${JSON.stringify(log)}
     case "$body" in
+      *'"decision":"deny"'*)
+        echo '{"result":"denied","is_error":false}'
+        exit 0
+        ;;
       *'"reauth_password":"secret-pw"'*)
-        echo '{"result":"{\\"ok\\":true,\\"clicked\\":1}","is_error":false,"task_grant_applied":true}'
+        echo '{"result":"{\\"ok\\":true}","is_error":false}'
         exit 0
         ;;
       *)
@@ -987,8 +919,8 @@ esac
 			{ mode: 0o700 },
 		);
 
-		const approvalPolicy = createApprovalPolicyState();
-		let modalStep = 0;
+		const modals: string[] = [];
+		let approvalKey = "y";
 		let passwordAction: "cancel" | "submit" = "cancel";
 		const ctx = {
 			cwd: dir,
@@ -997,90 +929,93 @@ esac
 			ui: {
 				notify() {},
 				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
-					modalStep += 1;
 					let out: unknown;
 					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
 						out = v;
-					}) as { handleInput?: (d: string) => void };
-					if (modalStep % 2 === 1) {
-						comp.handleInput?.("s");
-					} else if (passwordAction === "cancel") {
-						comp.handleInput?.("\u001b");
+					}) as { handleInput?: (d: string) => void; render?: (w: number) => string[] };
+					const text = (comp.render?.(82) ?? []).join("\n");
+					if (text.includes("Approval Required") || text.includes("APPROVAL REQUIRED")) {
+						modals.push("approval");
+						assert.match(text, /Delete production bucket/);
+						comp.handleInput?.(approvalKey);
 					} else {
-						for (const ch of "secret-pw") comp.handleInput?.(ch);
-						comp.handleInput?.("\r");
+						modals.push("password");
+						if (passwordAction === "cancel") {
+							comp.handleInput?.("\x1b");
+						} else {
+							for (const ch of "secret-pw") comp.handleInput?.(ch);
+							comp.handleInput?.("\r");
+						}
 					}
 					return out;
 				},
 			},
 		} as unknown as ExtensionContext;
 
-		// 1. Cancel password overlay -> error, single call only, no session grant persisted.
-		writeFileSync(
-			pendingFile,
-			JSON.stringify({
-				pending: {
-					request_id: 41,
-					origin: "https://dashboard.m1.com",
-					effect: "removal",
-					summary: "Delete slice?",
-					can_approve_for_task: true,
-					profile: "automation-personal",
-				},
-			}),
-		);
-		const cancelled = await runVaultAction(ctx, {
-			action: "decide_action",
-			profile: "personal",
-			defaults: { request_id: 41 },
-			vaultCtlBin: ctl,
-			approvalPolicy,
-		});
+		const reauthPayload = parseApprovalPayload({
+			status: "approval_required",
+			request_id: 51,
+			approval_nonce: "nonce-51",
+			display_lines: ["Delete production bucket", "Origin: https://console.example"],
+			allowed_decisions: ["deny", "approve"],
+			is_financial: false,
+			requires_reauth: true,
+			profile: "automation-personal",
+		})!;
+
+		// 1. Cancel masked password modal -> returns cancelled WITHOUT calling decide_action!
+		approvalKey = "y";
+		passwordAction = "cancel";
+		const cancelled = await resolveApprovalRequired(ctx, reauthPayload, { vaultCtlBin: ctl });
 		assert.equal(cancelled.ok, false);
 		assert.match(cancelled.text, /Approval cancelled/);
-		assert.equal(approvalPolicy.sessionGrants.size, 0);
-		assert.deepEqual(
-			readFileSync(log, "utf8")
-				.trim()
-				.split("\n")
-				.map((l) => JSON.parse(l)),
-			[{ request_id: 41, decision: "approve_for_task" }],
-		);
+		assert.deepEqual(modals, ["approval", "password"]);
+		assert.throws(() => readFileSync(log), /ENOENT/);
 
-		// 2. Submit password -> retries with reauth_password, succeeds, records session grant.
-		writeFileSync(
-			pendingFile,
-			JSON.stringify({
-				pending: {
-					request_id: 42,
-					origin: "https://dashboard.m1.com",
-					effect: "removal",
-					summary: "Delete slice?",
-					can_approve_for_task: true,
-					profile: "automation-personal",
-				},
-			}),
-		);
+		// 2. Deny skips password modal completely and sends deny with approval_nonce
+		modals.length = 0;
+		approvalKey = "\r"; // Enter -> deny
+		const denied = await resolveApprovalRequired(ctx, reauthPayload, { vaultCtlBin: ctl });
+		assert.equal(denied.ok, true);
+		assert.equal(denied.decision, "deny");
+		assert.deepEqual(modals, ["approval"]);
+
+		// 3. Approve with requires_reauth: true shows approval BEFORE password and calls decide_action ONCE with nonce + reauth_password
+		modals.length = 0;
+		approvalKey = "y";
 		passwordAction = "submit";
-		const approved = await runVaultAction(ctx, {
-			action: "decide_action",
-			profile: "personal",
-			defaults: { request_id: 42 },
-			vaultCtlBin: ctl,
-			approvalPolicy,
-		});
+		const approved = await resolveApprovalRequired(ctx, { ...reauthPayload, request_id: 52, approval_nonce: "nonce-52" }, { vaultCtlBin: ctl });
 		assert.equal(approved.ok, true);
-		assert.equal(approvalPolicy.sessionGrants.size, 1);
-		assert.equal(approvalPolicy.sessionGrants.has("removal::https://dashboard.m1.com"), true);
+		assert.equal(approved.decision, "approve");
+		assert.deepEqual(modals, ["approval", "password"]);
+
+		// 4. Mid-prompt screen lock fallback (requires_reauth: false) retries with approval_nonce + reauth_password
+		modals.length = 0;
+		approvalKey = "y";
+		passwordAction = "submit";
+		const fallbackPayload = parseApprovalPayload({
+			status: "approval_required",
+			request_id: 53,
+			approval_nonce: "nonce-53",
+			display_lines: ["Delete production bucket"],
+			allowed_decisions: ["deny", "approve"],
+			requires_reauth: false,
+			profile: "automation-personal",
+		})!;
+		const retried = await resolveApprovalRequired(ctx, fallbackPayload, { vaultCtlBin: ctl });
+		assert.equal(retried.ok, true);
+		assert.deepEqual(modals, ["approval", "password"]);
+
 		assert.deepEqual(
 			readFileSync(log, "utf8")
 				.trim()
 				.split("\n")
 				.map((l) => JSON.parse(l)),
 			[
-				{ request_id: 41, decision: "approve_for_task" },
-				{ request_id: 42, decision: "approve_for_task" },
-				{ request_id: 42, decision: "approve_for_task", reauth_password: "secret-pw" },
+				{ request_id: 51, approval_nonce: "nonce-51", decision: "deny" },
+				{ request_id: 52, approval_nonce: "nonce-52", decision: "approve", reauth_password: "secret-pw" },
+				{ request_id: 53, approval_nonce: "nonce-53", decision: "approve" },
+				{ request_id: 53, approval_nonce: "nonce-53", decision: "approve", reauth_password: "secret-pw" },
 			],
 		);
 	} finally {
@@ -1088,22 +1023,49 @@ esac
 	}
 });
 
-test("Pi auto-approval hitting reauth_password is required shows full approval modal before password prompt and suppresses premature toast", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-vault-auto-reauth-"));
+test("Pi /tyler-approval status & reset prompt masked reauth_password under screen_locked, zero buffers on all paths, and resolve profile from ctx.cwd", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-tyler-approval-reauth-"));
 	try {
 		const ctl = join(dir, "fake-ctl");
-		const log = join(dir, "decisions.jsonl");
+		const log = join(dir, "ctl.log");
 		writeFileSync(
 			ctl,
 			`#!/bin/sh
+echo "ARGV:$*" >> ${JSON.stringify(log)}
 case "$*" in
-  *"call decide_action"*)
+  *" status")
+    echo '{"exists":true,"locked":true,"screen_locked":true,"unattended_unlocked":true,"mode":"unattended"}'
+    exit 0
+    ;;
+  *" call action_grants")
     body=$(cat)
-    echo "$body" >> ${JSON.stringify(log)}
+    echo "STDIN:$body" >> ${JSON.stringify(log)}
     case "$body" in
-      *'"reauth_password":"secret-pw"'*)
-        echo '{"result":"{\\"ok\\":true}","is_error":false,"task_grant_applied":false}'
+      *'"reauth_password":"good-pw"'*)
+        echo '{"grants":[{"effect":"removal","origin":"https://github.com","expires_in_secs":120}]}'
         exit 0
+        ;;
+      *)
+        echo 'tyler-vault-ctl: Agent Vault reauth_password verification failed.' >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *" action_grants")
+    echo 'tyler-vault-ctl: vault locked' >&2
+    exit 1
+    ;;
+  *" call clear_action_grants")
+    body=$(cat)
+    echo "STDIN:$body" >> ${JSON.stringify(log)}
+    case "$body" in
+      *'"reauth_password":"good-pw"'*)
+        echo '{"cleared":2}'
+        exit 0
+        ;;
+      *'"reauth_password":"bad-pw"'*)
+        echo 'tyler-vault-ctl: Agent Vault reauth_password verification failed.' >&2
+        exit 1
         ;;
       *)
         echo 'tyler-vault-ctl: Physical screen is locked; reauth_password is required.' >&2
@@ -1111,69 +1073,157 @@ case "$*" in
         ;;
     esac
     ;;
+  *" call decide_action")
+    body=$(cat)
+    echo "STDIN:$body" >> ${JSON.stringify(log)}
+    echo '{"result":"{\\"ok\\":true}","is_error":false}'
+    exit 0
+    ;;
   *) exit 1 ;;
 esac
 `,
 			{ mode: 0o700 },
 		);
 
-		const policy = createApprovalPolicyState();
-		policy.sessionGrants.add("removal::https://dashboard.m1.com");
-		const notes: string[] = [];
-		const modals: string[] = [];
-		const ctx = {
-			cwd: dir,
+		const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<void>>();
+		const fakePi = {
+			registerCommand(name: string, def: { handler: (args: string, ctx: ExtensionContext) => Promise<void> }) {
+				commands.set(name, def.handler);
+			},
+			on() {},
+		};
+		registerTylerApprovalHooks(fakePi as never, { vaultCtlBin: ctl });
+		const cmd = commands.get("tyler-approval")!;
+
+		const notes: Array<{ msg: string; level?: string }> = [];
+		const buffers: Buffer[] = [];
+		let nextSecret: string | null = null;
+		const makeCtx = (cwd: string, signal?: AbortSignal) =>
+			({
+				cwd,
+				mode: "tui",
+				hasUI: true,
+				signal,
+				ui: {
+					notify(msg: string, level?: string) {
+						notes.push({ msg, level });
+					},
+					async custom() {
+						if (nextSecret === null) return null;
+						const buf = Buffer.from(nextSecret, "utf8");
+						buffers.push(buf);
+						return buf;
+					},
+				},
+			}) as unknown as ExtensionContext;
+
+		const ctx = makeCtx(dir);
+
+		// 1. /tyler-approval status under screen_locked: true -> success path zeroes secret buffer
+		nextSecret = "good-pw";
+		await cmd("status", ctx);
+		assert.equal(notes.at(-1)?.level, "info");
+		assert.match(notes.at(-1)?.msg ?? "", /removal @ https:\/\/github\.com/);
+		assert.equal(buffers.length, 1);
+		assert.ok(buffers.every((b) => b.every((v) => v === 0)));
+
+		// 2. /tyler-approval status -> cancel path notifies warning
+		nextSecret = null;
+		await cmd("status", ctx);
+		assert.equal(notes.at(-1)?.level, "warning");
+		assert.match(notes.at(-1)?.msg ?? "", /cancelled/i);
+
+		// 3. /tyler-approval status -> error path (wrong password) zeroes secret buffer
+		nextSecret = "bad-pw";
+		await cmd("status", ctx);
+		assert.equal(notes.at(-1)?.level, "error");
+		assert.match(notes.at(-1)?.msg ?? "", /reauth_password verification failed/);
+		assert.equal(buffers.length, 2);
+		assert.ok(buffers.every((b) => b.every((v) => v === 0)));
+
+		// 4. /tyler-approval reset -> reauth-required triggers masked prompt and zeroes buffer on success
+		nextSecret = "good-pw";
+		await cmd("reset", ctx);
+		assert.equal(notes.at(-1)?.level, "info");
+		assert.match(notes.at(-1)?.msg ?? "", /Cleared Tyler action grants.*2 cleared/);
+		assert.equal(buffers.length, 3);
+		assert.ok(buffers.every((b) => b.every((v) => v === 0)));
+
+		// 5. /tyler-approval reset -> cancel path
+		nextSecret = null;
+		await cmd("reset", ctx);
+		assert.equal(notes.at(-1)?.level, "warning");
+		assert.match(notes.at(-1)?.msg ?? "", /cancelled/i);
+
+		// 6. /tyler-approval reset -> error path (wrong password) zeroes buffer
+		nextSecret = "bad-pw";
+		await cmd("reset", ctx);
+		assert.equal(notes.at(-1)?.level, "error");
+		assert.match(notes.at(-1)?.msg ?? "", /reauth_password verification failed/);
+		assert.equal(buffers.length, 4);
+		assert.ok(buffers.every((b) => b.every((v) => v === 0)));
+
+		// 7. Aborted signal with non-null Buffer still zeroes buffer on cancel path
+		const abortedController = new AbortController();
+		abortedController.abort();
+		const abortedCtx = makeCtx(dir, abortedController.signal);
+		const preAbortedBuf = Buffer.from("must-zero-on-abort", "utf8");
+		abortedCtx.ui.custom = async () => preAbortedBuf as never;
+		const legacyAborted = parseApprovalPayload({
+			status: "approval_required",
+			request_id: 70,
+			display_lines: ["Delete"],
+			allowed_decisions: ["deny", "approve"],
+			requires_reauth: true,
+		})!;
+		let callIdx = 0;
+		abortedCtx.ui.custom = async () => {
+			callIdx += 1;
+			if (callIdx === 1) return "approve" as never;
+			return preAbortedBuf as never;
+		};
+		const abortOutcome = await resolveApprovalRequired(
+			abortedCtx,
+			legacyAborted,
+			{ vaultCtlBin: ctl },
+			abortedController.signal,
+		);
+		assert.equal(abortOutcome.ok, false);
+		assert.ok(preAbortedBuf.every((v) => v === 0));
+
+		// 8. Profile resolution uses ctx.cwd when payload.profile is omitted or invalid (~/projects/work/...)
+		const home = process.env.HOME || homedir();
+		const workCwd = join(home, "projects", "work", "some-service");
+		const workCtx = {
+			cwd: workCwd,
 			mode: "tui",
 			hasUI: true,
 			ui: {
-				notify(msg: string) {
-					notes.push(msg);
-				},
-				custom: async (factory: (tui: unknown, theme: Theme, kb: unknown, done: (v: unknown) => void) => unknown) => {
-					let out: unknown;
-					const comp = factory({ requestRender() {} }, makeTheme(), {}, (v) => {
-						out = v;
-					}) as { handleInput?: (d: string) => void; render?: (w: number) => string[] };
-					const text = (comp.render?.(82) ?? []).join("\n");
-					if (text.includes("Tyler Approval Required")) {
-						modals.push("approval");
-						assert.match(text, /Delete slice/);
-						comp.handleInput?.("y");
-					} else {
-						modals.push("password");
-						for (const ch of "secret-pw") comp.handleInput?.(ch);
-						comp.handleInput?.("\r");
-					}
-					return out;
+				notify() {},
+				async custom() {
+					return "deny";
 				},
 			},
 		} as unknown as ExtensionContext;
 
-		const out = await resolveApprovalRequired(
-			ctx,
-			{
-				status: "approval_required",
-				request_id: 55,
-				effect: "removal",
-				origin: "https://dashboard.m1.com",
-				summary: "Delete slice",
-				profile: "automation-personal",
-			},
-			{ policy, vaultCtlBin: ctl },
-		);
-		assert.equal(out.ok, true);
-		assert.deepEqual(modals, ["approval", "password"]);
-		assert.equal(notes.length, 0, "must not emit premature auto-approved toast when reauth was required");
-		assert.deepEqual(
-			readFileSync(log, "utf8")
-				.trim()
-				.split("\n")
-				.map((l) => JSON.parse(l)),
-			[
-				{ request_id: 55, decision: "approve" },
-				{ request_id: 55, decision: "approve", reauth_password: "secret-pw" },
-			],
-		);
+		const v1NoProfile = parseApprovalPayload({
+			status: "approval_required",
+			request_id: 71,
+			origin: "https://internal.example",
+			summary: "Click Deploy",
+		})!;
+		assert.equal(v1NoProfile.profile, undefined);
+		const workRes = await resolveApprovalRequired(workCtx, v1NoProfile, { vaultCtlBin: ctl });
+		assert.equal(workRes.ok, true);
+
+		const invalidProfilePayload = { ...v1NoProfile, request_id: 72, profile: "not-a-profile" };
+		const fallbackWorkRes = await resolveApprovalRequired(workCtx, invalidProfilePayload, { vaultCtlBin: ctl });
+		assert.equal(fallbackWorkRes.ok, true);
+
+		const logText = readFileSync(log, "utf8");
+		assert.match(logText, /ARGV:--profile automation-work --auto-spawn call decide_action/);
+		assert.match(logText, /STDIN:\{"request_id":71,"decision":"deny"\}/);
+		assert.match(logText, /STDIN:\{"request_id":72,"decision":"deny"\}/);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

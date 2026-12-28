@@ -5,8 +5,11 @@ mod outline;
 mod proxy;
 mod queue;
 mod secret;
+mod supervisor;
 mod ui;
 mod vault;
+
+use std::path::PathBuf;
 
 use serde_json::json;
 
@@ -20,6 +23,8 @@ fn print_help() {
            tern-interact-tsp mcp [--agent <codex|agy|cursor>] Run stdio MCP server (tyler_vault, elevate, gpg_unlock)\n\
            tern-interact-tsp tyler-proxy [--agent <name>] -- <cmd> [args...]\n\
                                                              Wrap tyler-browser-mcp with Tern TSP approvals & vault prompts\n\
+           tern-interact-tsp stdio-supervisor [--watch <path>...] -- <cmd> [args...]\n\
+                                                             Zero-drop stdio MCP supervisor with SIGHUP/path hot-reload\n\
            tern-interact-tsp watch-queue [--timeout-ms <ms>] Long-poll for pending interaction requests (JSON)\n\
            tern-interact-tsp outline-sync --agent <codex|agy|cursor> --pane <id> [--cwd <dir>] [--session <id>]\n\
                                                              Write v1 Outline snapshot for pi-outline/outline.panel\n\
@@ -40,6 +45,44 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
         i += 1;
     }
     None
+}
+
+fn parse_stdio_supervisor_args(rest: &[String]) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+    let sep = rest
+        .iter()
+        .position(|a| a == "--")
+        .ok_or_else(|| "stdio-supervisor requires `-- <cmd> [args...]`".to_string())?;
+    let opts = &rest[..sep];
+    let child_cmd = rest[sep + 1..].to_vec();
+    if child_cmd.is_empty() {
+        return Err("stdio-supervisor requires a child command after `--`".to_string());
+    }
+    let mut watch_paths = Vec::new();
+    let mut i = 0;
+    while i < opts.len() {
+        if opts[i] == "--watch" {
+            let val = opts
+                .get(i + 1)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "stdio-supervisor --watch requires a non-empty <path>".to_string())?;
+            if val.starts_with('-') {
+                return Err(format!(
+                    "stdio-supervisor --watch path cannot start with `-` (got `{val}`; use `--watch={val}` if intentional)"
+                ));
+            }
+            watch_paths.push(PathBuf::from(val));
+            i += 2;
+        } else if let Some(val) = opts[i].strip_prefix("--watch=") {
+            if val.trim().is_empty() {
+                return Err("stdio-supervisor --watch requires a non-empty <path>".to_string());
+            }
+            watch_paths.push(PathBuf::from(val));
+            i += 1;
+        } else {
+            return Err(format!("Unknown stdio-supervisor option: {}", opts[i]));
+        }
+    }
+    Ok((watch_paths, child_cmd))
 }
 
 fn run() -> Result<(), String> {
@@ -79,6 +122,10 @@ fn run() -> Result<(), String> {
                 .position(|a| a == "--")
                 .ok_or_else(|| "tyler-proxy requires `-- <cmd> [args...]`".to_string())?;
             proxy::run_tyler_proxy(&agent, &rest[sep + 1..])
+        }
+        "stdio-supervisor" => {
+            let (watch_paths, child_cmd) = parse_stdio_supervisor_args(rest)?;
+            supervisor::run_stdio_supervisor(&watch_paths, &child_cmd)
         }
         "watch-queue" => {
             let timeout_ms = flag_value(rest, "--timeout-ms")
@@ -128,5 +175,53 @@ fn main() {
     if let Err(err) = run() {
         eprintln!("tern-interact-tsp: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_stdio_supervisor_args_handles_multiple_watch_flags_and_errors() {
+        let args: Vec<String> = vec![
+            "--watch",
+            "/nix/store/a",
+            "--watch=/nix/store/b",
+            "--",
+            "tyler-browser-mcp",
+            "--profile",
+            "automation-work",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let (watches, cmd) = parse_stdio_supervisor_args(&args).unwrap();
+        assert_eq!(
+            watches,
+            vec![PathBuf::from("/nix/store/a"), PathBuf::from("/nix/store/b")]
+        );
+        assert_eq!(
+            cmd,
+            vec!["tyler-browser-mcp", "--profile", "automation-work"]
+        );
+
+        assert!(parse_stdio_supervisor_args(&["--watch".into(), "/tmp/x".into()]).is_err());
+        assert!(parse_stdio_supervisor_args(&["--".into()]).is_err());
+        assert!(parse_stdio_supervisor_args(&["--watch".into(), "--".into(), "cmd".into()]).is_err());
+        assert!(parse_stdio_supervisor_args(&["--bogus".into(), "--".into(), "cmd".into()]).is_err());
+
+        // Reject whitespace-only --watch paths
+        assert!(parse_stdio_supervisor_args(&["--watch".into(), "   ".into(), "--".into(), "cmd".into()]).is_err());
+        assert!(parse_stdio_supervisor_args(&["--watch=".into(), "--".into(), "cmd".into()]).is_err());
+        assert!(parse_stdio_supervisor_args(&["--watch= \t ".into(), "--".into(), "cmd".into()]).is_err());
+
+        // Reject --watch arguments starting with `-` unless passed explicitly as `--watch=-foo`
+        assert!(parse_stdio_supervisor_args(&["--watch".into(), "-foo".into(), "--".into(), "cmd".into()]).is_err());
+        assert!(parse_stdio_supervisor_args(&["--watch".into(), "--other".into(), "--".into(), "cmd".into()]).is_err());
+        let (dash_watches, dash_cmd) =
+            parse_stdio_supervisor_args(&["--watch=-foo".into(), "--".into(), "cmd".into()]).unwrap();
+        assert_eq!(dash_watches, vec![PathBuf::from("-foo")]);
+        assert_eq!(dash_cmd, vec!["cmd"]);
     }
 }

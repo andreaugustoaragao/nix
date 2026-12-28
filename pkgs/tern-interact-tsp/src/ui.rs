@@ -17,7 +17,7 @@ use crate::elevate::{
 };
 use crate::gpg::{is_key_unlocked, unlock_gpg_key, SigningKeyInfo};
 use crate::proxy::{
-    format_decide_action_outcome, is_reauth_required_error, is_task_grantable_effect,
+    format_decide_action_outcome, is_reauth_required_error, normalize_allowed_decisions,
 };
 use crate::queue::{load_request, write_response, InteractionKind, InteractionRequest, InteractionResponse};
 use crate::secret::{build_secret_json_payload, format_shell_argv, SecretBuf};
@@ -27,6 +27,57 @@ use crate::vault::{
     unlock_vault_admin_socket,
 };
 const MAX_ATTEMPTS: usize = 3;
+const MAX_DISPLAY_TEXT_CHARS: usize = 200;
+
+fn is_bidi_or_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+pub(crate) fn clean_display_text(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut prev_space = false;
+    for raw in s.chars() {
+        let c = match raw {
+            '\t' | '\r' | '\n' | '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() || is_bidi_or_format_char(c) => continue,
+            c => c,
+        };
+        if c == ' ' {
+            if out.is_empty() || prev_space {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SummaryStyle {
+    Plain,
+    CommandCards,
+}
 
 const DRAWER_CSS: &str = r#"
 :root {
@@ -267,10 +318,41 @@ impl TspHost {
         options: &[SelectOption],
         error: Option<&str>,
     ) -> Result<Option<String>, String> {
+        self.prompt_select_with_style(
+            badge,
+            title,
+            summary_lines,
+            options,
+            error,
+            SummaryStyle::Plain,
+            Tone::Warning,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prompt_select_with_style(
+        &mut self,
+        badge: &str,
+        title: &str,
+        summary_lines: &[String],
+        options: &[SelectOption],
+        error: Option<&str>,
+        summary_style: SummaryStyle,
+        header_tone: Tone,
+    ) -> Result<Option<String>, String> {
         let mut selected: usize = 0;
         self.focus(None);
         loop {
-            let view = render_select_view(badge, title, summary_lines, options, selected, error);
+            let view = render_select_view_with_style(
+                badge,
+                title,
+                summary_lines,
+                options,
+                selected,
+                error,
+                summary_style,
+                header_tone.clone(),
+            );
             self.render(view)?;
             match self
                 .session
@@ -325,6 +407,7 @@ impl TspHost {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prompt_form(
         &mut self,
         badge: &str,
@@ -335,11 +418,35 @@ impl TspHost {
         secondary_action: Option<(&str, Msg)>,
         error: Option<&str>,
     ) -> Result<FormOutcome, String> {
+        self.prompt_form_with_style(
+            badge,
+            title,
+            summary_lines,
+            fields,
+            submit_label,
+            secondary_action,
+            error,
+            SummaryStyle::Plain,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prompt_form_with_style(
+        &mut self,
+        badge: &str,
+        title: &str,
+        summary_lines: &[String],
+        fields: &mut [FormField],
+        submit_label: &str,
+        secondary_action: Option<(&str, Msg)>,
+        error: Option<&str>,
+        summary_style: SummaryStyle,
+    ) -> Result<FormOutcome, String> {
         let mut focus_idx: usize = 0;
         let mut local_err: Option<String> = error.map(str::to_string);
 
         loop {
-            let view = render_form_view(
+            let view = render_form_view_with_style(
                 badge,
                 title,
                 summary_lines,
@@ -348,6 +455,7 @@ impl TspHost {
                 submit_label,
                 secondary_action.as_ref().map(|(lbl, msg)| (*lbl, msg.clone())),
                 local_err.as_deref(),
+                summary_style,
             );
             self.render(view)?;
             if let Some(f) = fields.get(focus_idx) {
@@ -547,21 +655,25 @@ enum FormOutcome {
 }
 
 fn render_header(badge: &str, title: &str) -> Node<Msg> {
+    render_header_with_tone(badge, title, Tone::Warning)
+}
+
+fn render_header_with_tone(badge: &str, title: &str, tone: Tone) -> Node<Msg> {
     ui::row()
         .key("head")
         .align("center")
         .gap("xs")
-        .child(ui::badge(badge).tone(Tone::Warning))
+        .child(ui::badge(badge).tone(tone))
         .child(ui::text(ui::span(title).style("strong")))
         .into()
 }
 
-fn render_summary(lines: &[String]) -> Vec<Node<Msg>> {
+fn render_summary(lines: &[String], style: SummaryStyle) -> Vec<Node<Msg>> {
     lines
         .iter()
         .enumerate()
         .map(|(i, line)| {
-            if line.starts_with("$ ") {
+            if style == SummaryStyle::CommandCards && line.starts_with("$ ") {
                 ui::card()
                     .key(format!("cmd_{i}"))
                     .child(ui::text(ui::span(line.as_str()).style("mono strong")))
@@ -583,8 +695,34 @@ fn render_select_view(
     selected: usize,
     error: Option<&str>,
 ) -> View<Msg> {
-    let mut root = ui::col().key("root").gap("sm").child(render_header(badge, title));
-    for node in render_summary(summary_lines) {
+    render_select_view_with_style(
+        badge,
+        title,
+        summary_lines,
+        options,
+        selected,
+        error,
+        SummaryStyle::Plain,
+        Tone::Warning,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_select_view_with_style(
+    badge: &str,
+    title: &str,
+    summary_lines: &[String],
+    options: &[SelectOption],
+    selected: usize,
+    error: Option<&str>,
+    summary_style: SummaryStyle,
+    header_tone: Tone,
+) -> View<Msg> {
+    let mut root = ui::col()
+        .key("root")
+        .gap("sm")
+        .child(render_header_with_tone(badge, title, header_tone));
+    for node in render_summary(summary_lines, summary_style) {
         root = root.child(node);
     }
     if let Some(err) = error {
@@ -661,7 +799,8 @@ fn render_select_view(
         .dock(ui::col().key("dock").child(foot))
 }
 
-fn render_form_view(
+#[allow(clippy::too_many_arguments)]
+fn render_form_view_with_style(
     badge: &str,
     title: &str,
     summary_lines: &[String],
@@ -670,9 +809,10 @@ fn render_form_view(
     submit_label: &str,
     secondary_action: Option<(&str, Msg)>,
     error: Option<&str>,
+    summary_style: SummaryStyle,
 ) -> View<Msg> {
     let mut root = ui::col().key("root").gap("sm").child(render_header(badge, title));
-    for node in render_summary(summary_lines) {
+    for node in render_summary(summary_lines, summary_style) {
         root = root.child(node);
     }
     if let Some(err) = error {
@@ -772,7 +912,7 @@ fn render_otp_view(
     error: Option<&str>,
 ) -> View<Msg> {
     let mut root = ui::col().key("root").gap("sm").child(render_header(badge, title));
-    for node in render_summary(summary_lines) {
+    for node in render_summary(summary_lines, SummaryStyle::Plain) {
         root = root.child(node);
     }
 
@@ -883,52 +1023,200 @@ pub fn run_ui_for_request(request_id: &str) -> Result<(), String> {
 // 1. Tyler browser action approval flow
 // ---------------------------------------------------------------------------
 
-const MAX_APPROVAL_DISPLAY_CHARS: usize = 200;
-
-fn is_unsafe_display_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0000}'..='\u{001F}'
-            | '\u{007F}'..='\u{009F}'
-            | '\u{00AD}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-    )
+fn extract_approval_nonce(p: &Value) -> Option<String> {
+    p.get("approval_nonce")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
-fn sanitize_approval_display(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(MAX_APPROVAL_DISPLAY_CHARS));
-    let mut prev_space = false;
-    for ch in raw.chars() {
-        if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
-            if !prev_space && !out.is_empty() {
-                out.push(' ');
-                prev_space = true;
+fn build_approval_display_lines(p: &Value, request_id: u64) -> Vec<String> {
+    let server_lines: Vec<String> = p
+        .get("display_lines")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !server_lines.is_empty() {
+        return server_lines;
+    }
+
+    let summary_cleaned = p
+        .get("summary")
+        .and_then(|v| v.as_str())
+        .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Browser action requires approval".to_string());
+    let ttl = p
+        .get("expires_in_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(120);
+    let mut lines = vec![format!(
+        "{summary_cleaned} · Request #{request_id} · expires in {ttl}s"
+    )];
+    if let Some(o) = p
+        .get("origin")
+        .and_then(|v| v.as_str())
+        .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Origin: {o}"));
+    }
+    if let Some(ef) = p
+        .get("effect")
+        .and_then(|v| v.as_str())
+        .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Effect: {ef}"));
+    }
+    if let Some(r) = p
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Reason: {r}"));
+    }
+    lines
+}
+
+fn build_approval_options(p: &Value, request_id: u64) -> Vec<SelectOption> {
+    let origin = p
+        .get("origin")
+        .and_then(|v| v.as_str())
+        .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+        .filter(|s| !s.is_empty());
+    let effect = p
+        .get("effect")
+        .and_then(|v| v.as_str())
+        .map(|s| clean_display_text(s, MAX_DISPLAY_TEXT_CHARS))
+        .filter(|s| !s.is_empty());
+    let allowed = normalize_allowed_decisions(p.get("allowed_decisions"));
+
+    allowed
+        .into_iter()
+        .map(|decision| match decision.as_str() {
+            "deny" => SelectOption {
+                value: "deny".to_string(),
+                label: "Deny".to_string(),
+                detail: Some("Reject this browser action".into()),
+                variant: Some(ButtonVariant::Danger),
+            },
+            "approve" => SelectOption {
+                value: "approve".to_string(),
+                label: "Approve once".to_string(),
+                detail: Some(format!(
+                    "Allow request #{request_id} on {}",
+                    origin.as_deref().unwrap_or("page")
+                )),
+                variant: Some(ButtonVariant::Primary),
+            },
+            "approve_for_task" => {
+                let label = match (effect.as_deref(), origin.as_deref()) {
+                    (Some(ef), Some(o)) => format!("Allow {ef} on {o} for this task"),
+                    _ => "Approve for this task".to_string(),
+                };
+                SelectOption {
+                    value: "approve_for_task".to_string(),
+                    label,
+                    detail: Some("Server-scoped grant for the current task".into()),
+                    variant: Some(ButtonVariant::Default),
+                }
             }
-            continue;
-        }
-        if is_unsafe_display_char(ch) {
-            continue;
-        }
-        prev_space = ch.is_whitespace();
-        out.push(ch);
-    }
-    let trimmed = out.trim();
-    if trimmed.chars().count() <= MAX_APPROVAL_DISPLAY_CHARS {
-        trimmed.to_string()
+            _ => SelectOption {
+                value: decision.clone(),
+                label: decision,
+                detail: None,
+                variant: Some(ButtonVariant::Default),
+            },
+        })
+        .collect()
+}
+
+struct ApprovalPromptPresentation {
+    badge: String,
+    title: &'static str,
+    header_tone: Tone,
+    lines: Vec<String>,
+    options: Vec<SelectOption>,
+}
+
+fn build_approval_presentation(
+    p: &Value,
+    request_id: u64,
+    profile: &str,
+) -> ApprovalPromptPresentation {
+    let is_financial = p
+        .get("is_financial")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut lines = build_approval_display_lines(p, request_id);
+    let (badge, title, header_tone) = if is_financial {
+        lines.insert(
+            0,
+            "⚠ FINANCIAL APPROVAL REQUIRED — verify amount, recipient, and origin carefully before approving.".to_string(),
+        );
+        (
+            format!("⚠ FINANCIAL · {}", profile_label(profile)),
+            "⚠ FINANCIAL APPROVAL REQUIRED",
+            Tone::Error,
+        )
     } else {
-        let mut s: String = trimmed
-            .chars()
-            .take(MAX_APPROVAL_DISPLAY_CHARS - 1)
-            .collect();
-        s.push('…');
-        s
+        (
+            format!("Tyler · {}", profile_label(profile)),
+            "Approval Required",
+            Tone::Warning,
+        )
+    };
+    let options = build_approval_options(p, request_id);
+    ApprovalPromptPresentation {
+        badge,
+        title,
+        header_tone,
+        lines,
+        options,
     }
+}
+
+fn build_decide_action_params(
+    request_id: u64,
+    approval_nonce: Option<&str>,
+    decision: &str,
+) -> serde_json::Map<String, Value> {
+    let mut plain = serde_json::Map::new();
+    plain.insert("request_id".to_string(), json!(request_id));
+    if let Some(nonce) = approval_nonce.map(str::trim).filter(|s| !s.is_empty()) {
+        plain.insert("approval_nonce".to_string(), json!(nonce));
+    }
+    plain.insert("decision".to_string(), json!(decision));
+    plain
+}
+
+fn should_prompt_reauth_from_status(
+    decision: &str,
+    payload_requires_reauth: bool,
+    status_data: Option<&Value>,
+) -> bool {
+    if decision == "deny" {
+        return false;
+    }
+    if payload_requires_reauth {
+        return true;
+    }
+    let Some(data) = status_data else {
+        return false;
+    };
+    let screen_locked = data.get("screen_locked").and_then(|v| v.as_bool()) == Some(true);
+    let unattended_unlocked =
+        data.get("unattended_unlocked").and_then(|v| v.as_bool()) == Some(true);
+    screen_locked && unattended_unlocked
 }
 
 fn parse_decide_action_defaults(defaults: &Value) -> Result<Option<u64>, String> {
@@ -971,10 +1259,69 @@ fn parse_decide_action_defaults(defaults: &Value) -> Result<Option<u64>, String>
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReauthPromptPurpose {
+    InspectPending,
+    ConfirmApproval,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReauthPromptCopy {
+    title: &'static str,
+    summary: Vec<String>,
+    submit_label: &'static str,
+}
+
+fn build_reauth_prompt_copy(
+    purpose: ReauthPromptPurpose,
+    request_id: Option<u64>,
+) -> ReauthPromptCopy {
+    match purpose {
+        ReauthPromptPurpose::InspectPending => {
+            let first_line = match request_id {
+                Some(id) => format!(
+                    "Inspect pending browser approval #{id} while the physical screen is locked."
+                ),
+                None => {
+                    "Inspect pending browser approval while the physical screen is locked."
+                        .to_string()
+                }
+            };
+            ReauthPromptCopy {
+                title: "Re-authenticate Agent Vault",
+                summary: vec![
+                    first_line,
+                    "Enter your Agent Vault master password to inspect this pending browser approval."
+                        .to_string(),
+                ],
+                submit_label: "Inspect Request",
+            }
+        }
+        ReauthPromptPurpose::ConfirmApproval => {
+            let first_line = match request_id {
+                Some(id) => format!(
+                    "Remote approval for request #{id} while the physical screen is locked."
+                ),
+                None => "Remote browser approval while the physical screen is locked.".to_string(),
+            };
+            ReauthPromptCopy {
+                title: "Re-authenticate to Approve",
+                summary: vec![
+                    first_line,
+                    "Enter your Agent Vault master password to confirm this browser action."
+                        .to_string(),
+                ],
+                submit_label: "Approve",
+            }
+        }
+    }
+}
+
 fn prompt_reauth_password_for_approval(
     host: &mut TspHost,
     profile: &str,
     request_id: Option<u64>,
+    purpose: ReauthPromptPurpose,
     error: Option<&str>,
 ) -> Result<Option<SecretBuf>, String> {
     let badge = format!("Tyler · {}", profile_label(profile));
@@ -984,22 +1331,13 @@ fn prompt_reauth_password_for_approval(
         "Enter Agent Vault password",
         true,
     )];
-    let first_line = match request_id {
-        Some(id) => format!(
-            "Remote approval for request #{id} while the physical screen is locked."
-        ),
-        None => "Remote browser approval while the physical screen is locked.".to_string(),
-    };
-    let summary = vec![
-        first_line,
-        "Enter your Agent Vault master password to confirm this browser action.".to_string(),
-    ];
+    let copy = build_reauth_prompt_copy(purpose, request_id);
     match host.prompt_form(
         &badge,
-        "Re-authenticate to Approve",
-        &summary,
+        copy.title,
+        &copy.summary,
         &mut fields,
-        "Approve",
+        copy.submit_label,
         None,
         error,
     )? {
@@ -1019,12 +1357,11 @@ fn submit_decide_action_with_secret(
     host: &mut TspHost,
     profile: &str,
     request_id: u64,
+    approval_nonce: Option<&str>,
     wire_decision: &str,
     pw: &mut SecretBuf,
 ) -> Result<crate::vault::VaultCallResult, String> {
-    let mut plain = serde_json::Map::new();
-    plain.insert("request_id".to_string(), json!(request_id));
-    plain.insert("decision".to_string(), json!(wire_decision));
+    let plain = build_decide_action_params(request_id, approval_nonce, wire_decision);
     let payload_res = build_secret_json_payload(&plain, &[("reauth_password", pw)], None);
     pw.clear();
     let mut payload = payload_res?;
@@ -1042,15 +1379,29 @@ fn submit_decide_action_with_reauth(
     host: &mut TspHost,
     profile: &str,
     request_id: u64,
+    approval_nonce: Option<&str>,
     wire_decision: &str,
 ) -> Result<Option<crate::vault::VaultCallResult>, String> {
-    let Some(mut pw) =
-        prompt_reauth_password_for_approval(host, profile, Some(request_id), None)?
+    let Some(mut pw) = prompt_reauth_password_for_approval(
+        host,
+        profile,
+        Some(request_id),
+        ReauthPromptPurpose::ConfirmApproval,
+        None,
+    )?
     else {
         return Ok(None);
     };
-    let res = submit_decide_action_with_secret(host, profile, request_id, wire_decision, &mut pw)?;
-    Ok(Some(res))
+    let res = submit_decide_action_with_secret(
+        host,
+        profile,
+        request_id,
+        approval_nonce,
+        wire_decision,
+        &mut pw,
+    );
+    pw.clear();
+    Ok(Some(res?))
 }
 
 fn handle_tyler_approval(
@@ -1082,81 +1433,23 @@ fn handle_tyler_approval_with_payload(
         });
     }
     let profile = normalize_profile(p.get("profile").and_then(|v| v.as_str()), cwd);
-    let raw_origin = p.get("origin").and_then(|v| v.as_str());
-    let raw_effect = p.get("effect").and_then(|v| v.as_str());
-    let origin_disp = raw_origin
-        .map(sanitize_approval_display)
-        .filter(|s| !s.is_empty());
-    let effect_disp = raw_effect
-        .map(sanitize_approval_display)
-        .filter(|s| !s.is_empty());
-    let summary_disp = p
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .map(sanitize_approval_display)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Browser action requires approval".to_string());
-    let reason_disp = p
-        .get("reason")
-        .and_then(|v| v.as_str())
-        .map(sanitize_approval_display)
-        .filter(|s| !s.is_empty());
-    let ttl = p.get("expires_in_secs").and_then(|v| v.as_u64()).unwrap_or(120);
-
-    let mut lines = vec![format!("{summary_disp} · Request #{request_id} · expires in {ttl}s")];
-    if let Some(ref o) = origin_disp {
-        lines.push(format!("Origin: {o}"));
-    }
-    if let Some(ref ef) = effect_disp {
-        lines.push(format!("Effect: {ef}"));
-    }
-    if let Some(ref r) = reason_disp {
-        lines.push(format!("Reason: {r}"));
-    }
-
-    let can_approve_for_task_flag = p
-        .get("can_approve_for_task")
+    let approval_nonce = extract_approval_nonce(p);
+    let payload_requires_reauth = p
+        .get("requires_reauth")
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let can_grant_task = can_approve_for_task_flag
-        && raw_origin.is_some()
-        && raw_effect.is_some()
-        && is_task_grantable_effect(raw_effect);
-    let mut options = vec![SelectOption {
-        value: "approve".to_string(),
-        label: "Approve once".to_string(),
-        detail: Some(format!(
-            "Allow request #{request_id} on {}",
-            origin_disp.as_deref().unwrap_or("page")
-        )),
-        variant: Some(ButtonVariant::Primary),
-    }];
-    if can_grant_task {
-        options.push(SelectOption {
-            value: "approve_session".to_string(),
-            label: format!(
-                "Allow {} on {} for task/session",
-                effect_disp.as_deref().unwrap_or("action"),
-                origin_disp.as_deref().unwrap_or("origin")
-            ),
-            detail: Some("Grants this origin + effect for the current task and session".into()),
-            variant: Some(ButtonVariant::Default),
-        });
-    }
-    options.push(SelectOption {
-        value: "deny".to_string(),
-        label: "Deny".to_string(),
-        detail: Some("Reject this browser action".into()),
-        variant: Some(ButtonVariant::Danger),
-    });
+        .unwrap_or(false);
+    let presentation = build_approval_presentation(p, request_id, &profile);
 
-    let picked_res = host.prompt_select(
-        &format!("Tyler · {}", profile_label(&profile)),
-        "Approval Required",
-        &lines,
-        &options,
+    let picked_res = host.prompt_select_with_style(
+        &presentation.badge,
+        presentation.title,
+        &presentation.lines,
+        &presentation.options,
         None,
+        SummaryStyle::Plain,
+        presentation.header_tone,
     );
+    let options = presentation.options;
     let picked = match picked_res {
         Ok(choice) => choice.unwrap_or_else(|| "deny".to_string()),
         Err(e) => {
@@ -1167,61 +1460,90 @@ fn handle_tyler_approval_with_payload(
         }
     };
 
-    let wire_decision = match picked.as_str() {
-        "approve_session" if can_grant_task => "approve_for_task",
-        "approve" => "approve",
-        _ => "deny",
+    let wire_decision = if options.iter().any(|opt| opt.value == picked) {
+        picked.as_str()
+    } else {
+        "deny"
+    };
+
+    let cancelled_resp = || InteractionResponse {
+        id: req_id.to_string(),
+        ok: false,
+        cancelled: true,
+        text: "Approval cancelled.".to_string(),
+        error: Some("Approval cancelled.".to_string()),
+        data: json!({
+            "decision": "cancelled",
+            "wireDecision": wire_decision,
+            "requestId": request_id,
+            "profile": profile,
+            "status": "cancelled",
+        }),
     };
 
     let res = if wire_decision == "deny" {
         if let Some(mut pw) = precollected_reauth.take() {
             pw.clear();
         }
-        host.show_busy("Tyler", "Submitting decision…", &format!("Sending {wire_decision}"));
-        run_vault_ctl_call(
-            &profile,
-            "decide_action",
-            &json!({ "request_id": request_id, "decision": wire_decision }),
-        )
+        let params = Value::Object(build_decide_action_params(
+            request_id,
+            approval_nonce.as_deref(),
+            wire_decision,
+        ));
+        host.show_busy(
+            "Tyler",
+            "Submitting decision…",
+            &format!("Sending {wire_decision}"),
+        );
+        run_vault_ctl_call(&profile, "decide_action", &params)
     } else if let Some(mut pw) = precollected_reauth.take() {
-        submit_decide_action_with_secret(host, &profile, request_id, wire_decision, &mut pw)?
+        let r = submit_decide_action_with_secret(
+            host,
+            &profile,
+            request_id,
+            approval_nonce.as_deref(),
+            wire_decision,
+            &mut pw,
+        );
+        pw.clear();
+        r?
+    } else if payload_requires_reauth {
+        match submit_decide_action_with_reauth(
+            host,
+            &profile,
+            request_id,
+            approval_nonce.as_deref(),
+            wire_decision,
+        )? {
+            Some(r) => r,
+            None => return Ok(cancelled_resp()),
+        }
     } else {
         let status = run_vault_ctl_read(&profile, "status");
-        let screen_locked = status.ok
-            && status.data.get("screen_locked").and_then(|v| v.as_bool()) == Some(true);
-        let unattended_unlocked = status.ok
-            && status
-                .data
-                .get("unattended_unlocked")
-                .and_then(|v| v.as_bool())
-                == Some(true);
-        if screen_locked && unattended_unlocked {
-            match submit_decide_action_with_reauth(host, &profile, request_id, wire_decision)? {
+        let status_data = status.ok.then_some(&status.data);
+        if should_prompt_reauth_from_status(wire_decision, payload_requires_reauth, status_data) {
+            match submit_decide_action_with_reauth(
+                host,
+                &profile,
+                request_id,
+                approval_nonce.as_deref(),
+                wire_decision,
+            )? {
                 Some(r) => r,
-                None => {
-                    return Ok(InteractionResponse {
-                        id: req_id.to_string(),
-                        ok: false,
-                        cancelled: true,
-                        text: "Approval cancelled.".to_string(),
-                        error: Some("Approval cancelled.".to_string()),
-                        data: json!({
-                            "decision": "cancelled",
-                            "wireDecision": wire_decision,
-                            "requestId": request_id,
-                            "profile": profile,
-                            "status": "cancelled",
-                        }),
-                    });
-                }
+                None => return Ok(cancelled_resp()),
             }
         } else {
-            host.show_busy("Tyler", "Submitting decision…", &format!("Sending {wire_decision}"));
-            let first = run_vault_ctl_call(
-                &profile,
-                "decide_action",
-                &json!({ "request_id": request_id, "decision": wire_decision }),
+            let params = Value::Object(build_decide_action_params(
+                request_id,
+                approval_nonce.as_deref(),
+                wire_decision,
+            ));
+            host.show_busy(
+                "Tyler",
+                "Submitting decision…",
+                &format!("Sending {wire_decision}"),
             );
+            let first = run_vault_ctl_call(&profile, "decide_action", &params);
             if !first.ok
                 && first
                     .error
@@ -1229,24 +1551,15 @@ fn handle_tyler_approval_with_payload(
                     .map(is_reauth_required_error)
                     .unwrap_or(false)
             {
-                match submit_decide_action_with_reauth(host, &profile, request_id, wire_decision)? {
+                match submit_decide_action_with_reauth(
+                    host,
+                    &profile,
+                    request_id,
+                    approval_nonce.as_deref(),
+                    wire_decision,
+                )? {
                     Some(r) => r,
-                    None => {
-                        return Ok(InteractionResponse {
-                            id: req_id.to_string(),
-                            ok: false,
-                            cancelled: true,
-                            text: "Approval cancelled.".to_string(),
-                            error: Some("Approval cancelled.".to_string()),
-                            data: json!({
-                                "decision": "cancelled",
-                                "wireDecision": wire_decision,
-                                "requestId": request_id,
-                                "profile": profile,
-                                "status": "cancelled",
-                            }),
-                        });
-                    }
+                    None => return Ok(cancelled_resp()),
                 }
             } else {
                 first
@@ -1259,7 +1572,7 @@ fn handle_tyler_approval_with_payload(
         None
     };
     let (text, is_error) = format_decide_action_outcome(res);
-    let reported_decision = if is_error { "error" } else { picked.as_str() };
+    let reported_decision = if is_error { "error" } else { wire_decision };
     let mut data = json!({
         "decision": reported_decision,
         "wireDecision": wire_decision,
@@ -1272,7 +1585,7 @@ fn handle_tyler_approval_with_payload(
     Ok(InteractionResponse {
         id: req_id.to_string(),
         ok: !is_error,
-        cancelled: !is_error && picked == "deny",
+        cancelled: !is_error && wire_decision == "deny",
         text: text.clone(),
         error: is_error.then_some(text),
         data,
@@ -1312,7 +1625,13 @@ fn vault_decide_action_flow(
 
     let mut precollected_reauth: Option<SecretBuf> = None;
     if screen_locked && unattended_unlocked {
-        match prompt_reauth_password_for_approval(host, profile, expected_request_id, None)? {
+        match prompt_reauth_password_for_approval(
+            host,
+            profile,
+            expected_request_id,
+            ReauthPromptPurpose::InspectPending,
+            None,
+        )? {
             Some(pw) => precollected_reauth = Some(pw),
             None => {
                 return Ok(InteractionResponse {
@@ -1351,7 +1670,13 @@ fn vault_decide_action_flow(
                 .map(is_reauth_required_error)
                 .unwrap_or(false)
         {
-            match prompt_reauth_password_for_approval(host, profile, expected_request_id, None)? {
+            match prompt_reauth_password_for_approval(
+                host,
+                profile,
+                expected_request_id,
+                ReauthPromptPurpose::InspectPending,
+                None,
+            )? {
                 Some(pw) => {
                     let res = fetch_pending_with_reauth(&pw)?;
                     precollected_reauth = Some(pw);
@@ -1439,14 +1764,18 @@ fn vault_decide_action_flow(
 
     let authoritative = json!({
         "request_id": request_id,
+        "approval_nonce": pending.get("approval_nonce").and_then(|v| v.as_str()),
         "tab_id": pending.get("tab_id").and_then(|v| v.as_u64()),
         "kind": pending.get("kind").and_then(|v| v.as_str()),
         "origin": pending.get("origin").and_then(|v| v.as_str()),
         "effect": pending.get("effect").and_then(|v| v.as_str()),
         "summary": pending.get("summary").and_then(|v| v.as_str()),
         "reason": pending.get("reason").and_then(|v| v.as_str()),
+        "display_lines": pending.get("display_lines").cloned(),
+        "allowed_decisions": pending.get("allowed_decisions").cloned(),
+        "is_financial": pending.get("is_financial").and_then(|v| v.as_bool()),
+        "requires_reauth": pending.get("requires_reauth").and_then(|v| v.as_bool()),
         "expires_in_secs": pending.get("expires_in_secs").and_then(|v| v.as_u64()),
-        "can_approve_for_task": pending.get("can_approve_for_task").and_then(|v| v.as_bool()),
         "profile": pending.get("profile").and_then(|v| v.as_str()).unwrap_or(profile),
     });
 
@@ -1496,6 +1825,10 @@ fn handle_tyler_vault(
         "lock" => {
             let res = run_vault_ctl_call(&profile, "lock", &json!({}));
             Ok(vault_call_to_response(&req.id, res, "Vault locked."))
+        }
+        "clear_action_grants" => {
+            let res = run_vault_ctl_call(&profile, "clear_action_grants", &json!({}));
+            Ok(vault_call_to_response(&req.id, res, "Cleared action grants."))
         }
         "lockdown" => vault_confirm_simple_flow(
             host,
@@ -3006,7 +3339,7 @@ fn handle_elevate(
                     "Enter Agent Vault password",
                     true,
                 )];
-                match host.prompt_form(
+                match host.prompt_form_with_style(
                     "Elevate · Vault",
                     "Unlock Vault for Sudo",
                     &summary,
@@ -3014,6 +3347,7 @@ fn handle_elevate(
                     "Unlock Vault",
                     Some(("Use PAM instead", Msg::FallbackPam)),
                     err.as_deref(),
+                    SummaryStyle::CommandCards,
                 )? {
                     FormOutcome::Submitted => {
                         let res = unlock_vault_admin_socket(&auth.socket_path, &mut fields[0].value);
@@ -3085,7 +3419,7 @@ fn handle_elevate(
             "Enter your Linux password",
             true,
         )];
-        match host.prompt_form(
+        match host.prompt_form_with_style(
             "Elevate · PAM",
             "Approve Root Command",
             &summary,
@@ -3093,6 +3427,7 @@ fn handle_elevate(
             "Authenticate & Run",
             None,
             last_err.as_deref(),
+            SummaryStyle::CommandCards,
         )? {
             FormOutcome::Submitted => {
                 host.show_busy("Elevate", "Running as root…", &cmd_display);
@@ -3164,12 +3499,14 @@ fn prompt_vault_sudo_approval(
             variant: Some(ButtonVariant::Danger),
         },
     ];
-    let picked = host.prompt_select(
+    let picked = host.prompt_select_with_style(
         "Elevate · Vault",
         "Approve Root Command",
         summary,
         &opts,
         None,
+        SummaryStyle::CommandCards,
+        Tone::Warning,
     )?;
     match picked.as_deref() {
         Some("__pam__") => Ok(None),
@@ -3369,22 +3706,22 @@ pub fn render_demo_plain(kind: &str) -> String {
             ],
             &[
                 SelectOption {
+                    value: "deny".into(),
+                    label: "Deny".into(),
+                    detail: Some("Reject this browser action".into()),
+                    variant: Some(ButtonVariant::Danger),
+                },
+                SelectOption {
                     value: "approve".into(),
                     label: "Approve once".into(),
                     detail: Some("Allow request #42".into()),
                     variant: Some(ButtonVariant::Primary),
                 },
                 SelectOption {
-                    value: "approve_session".into(),
-                    label: "Allow submit form on https://app.example.com for task/session".into(),
+                    value: "approve_for_task".into(),
+                    label: "Allow submit form on https://app.example.com for this task".into(),
                     detail: None,
                     variant: Some(ButtonVariant::Default),
-                },
-                SelectOption {
-                    value: "deny".into(),
-                    label: "Deny".into(),
-                    detail: None,
-                    variant: Some(ButtonVariant::Danger),
                 },
             ],
             0,
@@ -3405,7 +3742,7 @@ pub fn render_demo_plain(kind: &str) -> String {
                 "Enter your Linux password",
                 true,
             )];
-            render_form_view(
+            render_form_view_with_style(
                 "Elevate · PAM",
                 "Approve Root Command",
                 &[
@@ -3417,6 +3754,7 @@ pub fn render_demo_plain(kind: &str) -> String {
                 "Authenticate & Run",
                 None,
                 None,
+                SummaryStyle::CommandCards,
             )
         }
     };
@@ -3447,15 +3785,106 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_approval_display_strips_controls_bidi_and_caps_length() {
-        let dirty = "Click\r\n\x1b[31m\u{202E}Save\u{200B}\u{2066}\u{FEFF}\u{00AD}\u{180E}\u{FFF9}\u{2028}Now";
-        let clean = sanitize_approval_display(dirty);
-        assert_eq!(clean, "Click [31mSave Now");
+    fn approval_options_follow_allowed_decisions_order_with_deny_first_default() {
+        let v2_payload = json!({
+            "request_id": 42,
+            "origin": "https://app.example.com",
+            "effect": "submit form",
+            "allowed_decisions": ["deny", "approve", "approve_for_task"]
+        });
+        let opts = build_approval_options(&v2_payload, 42);
+        let values: Vec<&str> = opts.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["deny", "approve", "approve_for_task"]);
+        assert_eq!(opts[0].value, "deny", "index 0 (immediate Enter) must be deny");
 
-        let long = "a".repeat(250);
-        let capped = sanitize_approval_display(&long);
-        assert_eq!(capped.chars().count(), MAX_APPROVAL_DISPLAY_CHARS);
-        assert!(capped.ends_with('…'));
+        let financial_payload = json!({
+            "request_id": 43,
+            "origin": "https://bank.example.com",
+            "effect": "payment or transfer",
+            "allowed_decisions": ["deny", "approve"],
+            "is_financial": true
+        });
+        let fin_opts = build_approval_options(&financial_payload, 43);
+        let fin_values: Vec<&str> = fin_opts.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(fin_values, vec!["deny", "approve"]);
+
+        // Legacy v1 payload missing allowed_decisions defaults deny-first to ["deny", "approve"]
+        let legacy_payload = json!({
+            "request_id": 44,
+            "origin": "https://legacy.example.com",
+            "effect": "submit form"
+        });
+        let legacy_opts = build_approval_options(&legacy_payload, 44);
+        let legacy_values: Vec<&str> = legacy_opts.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(legacy_values, vec!["deny", "approve"]);
+    }
+
+    #[test]
+    fn approval_display_lines_render_server_lines_verbatim_with_legacy_fallback() {
+        let v2_payload = json!({
+            "display_lines": [
+                "Server Line 1",
+                "Origin: https://app.example.com"
+            ],
+            "summary": "Ignored when display_lines present"
+        });
+        assert_eq!(
+            build_approval_display_lines(&v2_payload, 10),
+            vec!["Server Line 1", "Origin: https://app.example.com"]
+        );
+
+        let legacy_payload = json!({
+            "summary": "Click Save",
+            "origin": "https://app.example.com",
+            "effect": "submit form",
+            "reason": "Needs review",
+            "expires_in_secs": 90
+        });
+        assert_eq!(
+            build_approval_display_lines(&legacy_payload, 10),
+            vec![
+                "Click Save · Request #10 · expires in 90s",
+                "Origin: https://app.example.com",
+                "Effect: submit form",
+                "Reason: Needs review",
+            ]
+        );
+    }
+
+    #[test]
+    fn decide_action_params_forward_approval_nonce_and_reauth_check_respects_deny_and_flags() {
+        let with_nonce = build_decide_action_params(42, Some("nonce-abc"), "approve");
+        assert_eq!(
+            Value::Object(with_nonce),
+            json!({
+                "request_id": 42,
+                "approval_nonce": "nonce-abc",
+                "decision": "approve"
+            })
+        );
+
+        let without_nonce = build_decide_action_params(42, None, "deny");
+        assert_eq!(
+            Value::Object(without_nonce),
+            json!({
+                "request_id": 42,
+                "decision": "deny"
+            })
+        );
+
+        assert!(!should_prompt_reauth_from_status("deny", true, None));
+        assert!(should_prompt_reauth_from_status("approve", true, None));
+        assert!(should_prompt_reauth_from_status("approve_for_task", true, None));
+        assert!(!should_prompt_reauth_from_status(
+            "approve",
+            false,
+            Some(&json!({ "screen_locked": true, "unattended_unlocked": false }))
+        ));
+        assert!(should_prompt_reauth_from_status(
+            "approve",
+            false,
+            Some(&json!({ "screen_locked": true, "unattended_unlocked": true }))
+        ));
     }
 
     #[test]
@@ -3478,5 +3907,165 @@ mod tests {
             parse_decide_action_defaults(&json!({ "request_id": "17" })).unwrap(),
             Some(17)
         );
+    }
+
+    #[test]
+    fn clean_display_text_strips_control_and_bidi_collapses_breaks_and_caps_length() {
+        let raw = "Pay\t$10\r\nnow\u{2028}please\u{2029}ok\x07\x1b\u{00AD}\u{061C}\u{180E}\u{200B}\u{200F}\u{202A}\u{202E}\u{2060}\u{2069}\u{FEFF}\u{FFF9}\u{FFFB}!";
+        assert_eq!(clean_display_text(raw, 200), "Pay $10 now please ok!");
+
+        let long = "a".repeat(250);
+        let capped = clean_display_text(&long, 200);
+        assert_eq!(capped.chars().count(), 200);
+    }
+
+    #[test]
+    fn approval_display_lines_sanitize_v1_fallback_and_v2_display_lines() {
+        let v1_spoof = json!({
+            "summary": "Click\n\u{202E}Confirm\x1b[31m",
+            "origin": "https://evil.example\u{200B}\t/path",
+            "effect": "wire\r\ntransfer\u{FEFF}",
+            "reason": "urgent\u{2028}action\u{061C}",
+            "expires_in_secs": 60
+        });
+        let lines = build_approval_display_lines(&v1_spoof, 7);
+        assert_eq!(
+            lines,
+            vec![
+                "Click Confirm[31m · Request #7 · expires in 60s",
+                "Origin: https://evil.example /path",
+                "Effect: wire transfer",
+                "Reason: urgent action",
+            ]
+        );
+        for line in &lines {
+            assert!(!line.chars().any(|c| c.is_control() || is_bidi_or_format_char(c)));
+        }
+
+        let v2_spoof = json!({
+            "display_lines": [
+                "Transfer\u{202E}\x07$500\nnow",
+                "\u{200B}\u{FEFF}\x1b"
+            ]
+        });
+        assert_eq!(
+            build_approval_display_lines(&v2_spoof, 8),
+            vec!["Transfer$500 now"]
+        );
+    }
+
+    #[test]
+    fn approval_options_force_deny_index_zero_and_filter_unknowns() {
+        let spoof = json!({
+            "request_id": 55,
+            "origin": "https://app.example.com\u{202E}",
+            "effect": "submit\nform",
+            "allowed_decisions": ["approve", "approve_for_task", "approve", "bogus_decision"]
+        });
+        let opts = build_approval_options(&spoof, 55);
+        let values: Vec<&str> = opts.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["deny", "approve", "approve_for_task"]);
+        assert_eq!(opts[0].value, "deny");
+        assert!(!opts[2].label.contains('\n'));
+        assert!(!opts[2].label.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn approval_summary_avoids_command_card_styling_unlike_elevate() {
+        let lines = vec!["$ sudo rm -rf /".to_string()];
+        let approval_view = render_select_view_with_style(
+            "Tyler · Work",
+            "Approval Required",
+            &lines,
+            &[],
+            0,
+            None,
+            SummaryStyle::Plain,
+            Tone::Warning,
+        )
+        .plain(80);
+        let elevate_view = render_select_view_with_style(
+            "Elevate · Vault",
+            "Approve Root Command",
+            &lines,
+            &[],
+            0,
+            None,
+            SummaryStyle::CommandCards,
+            Tone::Warning,
+        )
+        .plain(80);
+
+        // Plain approval summary renders the line without a bordered command card.
+        assert!(approval_view.contains("$ sudo rm -rf /"));
+        assert!(elevate_view.contains("$ sudo rm -rf /"));
+        assert_ne!(
+            approval_view, elevate_view,
+            "approval summary should not receive elevate command-card styling"
+        );
+        // Inspect rendered Node keys directly: Plain uses `sum_0`, CommandCards uses `cmd_0`.
+        let plain_nodes = render_summary(&lines, SummaryStyle::Plain);
+        let cmd_nodes = render_summary(&lines, SummaryStyle::CommandCards);
+        let plain_dbg = format!("{plain_nodes:?}");
+        let cmd_dbg = format!("{cmd_nodes:?}");
+        assert!(plain_dbg.contains("sum_0") && !plain_dbg.contains("cmd_0"));
+        assert!(cmd_dbg.contains("cmd_0") && !cmd_dbg.contains("sum_0"));
+    }
+
+    #[test]
+    fn financial_approval_renders_prominent_warning_title_and_banner() {
+        let fin_payload = json!({
+            "request_id": 99,
+            "origin": "https://bank.example.com",
+            "effect": "payment or transfer",
+            "summary": "Send wire transfer",
+            "is_financial": true,
+            "allowed_decisions": ["approve", "deny"]
+        });
+        let pres = build_approval_presentation(&fin_payload, 99, "automation-personal");
+        assert_eq!(pres.title, "⚠ FINANCIAL APPROVAL REQUIRED");
+        assert_eq!(pres.header_tone, Tone::Error);
+        assert!(pres.lines[0].contains("⚠ FINANCIAL APPROVAL REQUIRED"));
+        assert_eq!(pres.options[0].value, "deny");
+
+        let rendered = render_select_view_with_style(
+            &pres.badge,
+            pres.title,
+            &pres.lines,
+            &pres.options,
+            0,
+            None,
+            SummaryStyle::Plain,
+            pres.header_tone,
+        )
+        .plain(80);
+        assert!(rendered.contains("⚠ FINANCIAL APPROVAL REQUIRED"));
+
+        let normal_payload = json!({
+            "request_id": 100,
+            "origin": "https://app.example.com",
+            "summary": "Save profile",
+            "is_financial": false
+        });
+        let normal = build_approval_presentation(&normal_payload, 100, "automation-personal");
+        assert_eq!(normal.title, "Approval Required");
+        assert_eq!(normal.header_tone, Tone::Warning);
+        assert!(!normal.lines[0].contains("FINANCIAL"));
+    }
+
+    #[test]
+    fn prefetch_reauth_prompt_uses_neutral_inspection_wording() {
+        let inspect = build_reauth_prompt_copy(ReauthPromptPurpose::InspectPending, Some(42));
+        assert_eq!(inspect.title, "Re-authenticate Agent Vault");
+        assert_eq!(inspect.submit_label, "Inspect Request");
+        assert!(inspect.summary.iter().any(|s| {
+            s == "Enter your Agent Vault master password to inspect this pending browser approval."
+        }));
+        assert!(!inspect.title.contains("Approve"));
+        assert!(!inspect.submit_label.contains("Approve"));
+
+        let confirm = build_reauth_prompt_copy(ReauthPromptPurpose::ConfirmApproval, Some(42));
+        assert_eq!(confirm.title, "Re-authenticate to Approve");
+        assert_eq!(confirm.submit_label, "Approve");
     }
 }
