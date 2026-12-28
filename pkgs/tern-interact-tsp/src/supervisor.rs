@@ -29,6 +29,7 @@ struct SupervisorConfig {
     max_queued_lines: usize,
     max_queued_bytes: usize,
     max_drain_timeout: Duration,
+    require_nix_store: bool,
 }
 
 impl Default for SupervisorConfig {
@@ -39,6 +40,7 @@ impl Default for SupervisorConfig {
             max_queued_lines: DEFAULT_MAX_QUEUED_LINES,
             max_queued_bytes: DEFAULT_MAX_QUEUED_BYTES,
             max_drain_timeout: DEFAULT_MAX_DRAIN_TIMEOUT,
+            require_nix_store: false,
         }
     }
 }
@@ -268,8 +270,55 @@ impl Drop for ChildHandle {
     }
 }
 
+fn check_nix_store_canonical_and_uid(
+    original: &Path,
+    canonical: &Path,
+    uid: u32,
+    label: &str,
+) -> Result<(), String> {
+    let canon_str = canonical.to_string_lossy();
+    if !canon_str.starts_with("/nix/store/") || canon_str.len() <= "/nix/store/".len() {
+        return Err(format!(
+            "--require-nix-store: refusing {label} `{}` (canonical `{}`) outside /nix/store/",
+            original.display(),
+            canonical.display()
+        ));
+    }
+    if uid != 0 {
+        return Err(format!(
+            "--require-nix-store: refusing {label} `{}` (canonical `{}`) owned by uid {uid} (must be uid 0)",
+            original.display(),
+            canonical.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_nix_store_path(path: &Path, label: &str) -> Result<PathBuf, io::Error> {
+    let canonical = fs::canonicalize(path)?;
+    let meta = fs::metadata(&canonical)?;
+    check_nix_store_canonical_and_uid(path, &canonical, meta.uid(), label)
+        .map_err(|msg| io::Error::new(io::ErrorKind::PermissionDenied, msg))?;
+    Ok(canonical)
+}
+
+fn validate_nix_store_targets(
+    child_cmd: &[String],
+    watch_paths: &[PathBuf],
+) -> Result<PathBuf, io::Error> {
+    let canonical_cmd = validate_nix_store_path(Path::new(&child_cmd[0]), "child command")?;
+    for wp in watch_paths {
+        if fs::symlink_metadata(wp).is_ok() {
+            validate_nix_store_path(wp, "--watch path")?;
+        }
+    }
+    Ok(canonical_cmd)
+}
+
 fn spawn_child_raw(
     child_cmd: &[String],
+    watch_paths: &[PathBuf],
+    require_nix_store: bool,
 ) -> Result<(Child, ChildStdin, BufReader<std::process::ChildStdout>), String> {
     if child_cmd.is_empty() {
         return Err("stdio-supervisor requires a child command after `--`".to_string());
@@ -277,8 +326,28 @@ fn spawn_child_raw(
     let mut spawned: Option<Child> = None;
     let mut last_err: Option<io::Error> = None;
     for attempt in 0..=SPAWN_ENOENT_MAX_RETRIES {
-        let mut cmd = Command::new(&child_cmd[0]);
+        let exec_program: PathBuf = if require_nix_store {
+            match validate_nix_store_targets(child_cmd, watch_paths) {
+                Ok(canonical) => canonical,
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        && attempt < SPAWN_ENOENT_MAX_RETRIES =>
+                {
+                    last_err = Some(e);
+                    thread::sleep(SPAWN_ENOENT_RETRY_DELAY);
+                    continue;
+                }
+                Err(e) => {
+                    return Err(format!("spawn {}: {e}", child_cmd[0]));
+                }
+            }
+        } else {
+            PathBuf::from(&child_cmd[0])
+        };
+        let mut cmd = Command::new(&exec_program);
         cmd.args(&child_cmd[1..])
+            .env_remove("TYLER_VAULT_CTL_BIN")
+            .env_remove("PI_ELEVATE_ASKPASS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -510,7 +579,8 @@ fn perform_reload<W: Write>(
     // 2. Spawn new `<cmd> [args...]` and immediately wrap in `ChildHandle` guard so any early `?`
     // kills and reaps v2 and its process group instead of leaking it.
     let next_gen = child.gen + 1;
-    let (process, new_stdin, new_reader) = spawn_child_raw(child_cmd)?;
+    let (process, new_stdin, new_reader) =
+        spawn_child_raw(child_cmd, watch_paths, config.require_nix_store)?;
     let mut new_child = ChildHandle {
         gen: next_gen,
         process,
@@ -640,10 +710,18 @@ fn perform_reload<W: Write>(
 }
 
 /// Zero-drop stdio JSON-RPC MCP supervisor with SIGHUP and watch-path hot-reload.
-pub fn run_stdio_supervisor(watch_paths: &[PathBuf], child_cmd: &[String]) -> Result<(), String> {
+pub fn run_stdio_supervisor(
+    watch_paths: &[PathBuf],
+    child_cmd: &[String],
+    require_nix_store: bool,
+) -> Result<(), String> {
     install_signal_handlers();
     let stdin = io::stdin();
     let stdout = io::stdout();
+    let config = SupervisorConfig {
+        require_nix_store,
+        ..SupervisorConfig::default()
+    };
     run_stdio_supervisor_with_config(
         watch_paths,
         child_cmd,
@@ -651,7 +729,7 @@ pub fn run_stdio_supervisor(watch_paths: &[PathBuf], child_cmd: &[String]) -> Re
         stdout,
         None,
         None,
-        SupervisorConfig::default(),
+        config,
     )
 }
 
@@ -725,7 +803,8 @@ where
     warn_missing_watch_paths(watch_paths, &watch_snapshot, &mut io::stderr());
     let (tx, rx) = mpsc::channel::<SupervisorEvent>();
 
-    let (process, stdin, reader) = spawn_child_raw(child_cmd)?;
+    let (process, stdin, reader) =
+        spawn_child_raw(child_cmd, watch_paths, config.require_nix_store)?;
     let reader_thread = spawn_child_reader(0, reader, tx.clone());
     let mut child = ChildHandle {
         gen: 0,
@@ -1853,6 +1932,7 @@ done
                 max_queued_lines: 1,
                 max_queued_bytes: 1024 * 1024,
                 max_drain_timeout: Duration::from_secs(10),
+                require_nix_store: false,
             };
             let sup_handle = thread::spawn(move || {
                 let sup_in = BufReader::new(sup_sock.try_clone().unwrap());
@@ -1974,6 +2054,7 @@ done
                 max_queued_lines: 16,
                 max_queued_bytes: 1024 * 1024,
                 max_drain_timeout: Duration::from_millis(150),
+                require_nix_store: false,
             };
             let sup_handle = thread::spawn(move || {
                 let sup_in = BufReader::new(sup_sock.try_clone().unwrap());
@@ -2632,6 +2713,144 @@ sleep 30
             0,
             "child must be terminated and reaped when supervisor receives SIGTERM/SIGINT"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn require_nix_store_rejects_non_store_and_non_root_paths() {
+        let dir = make_temp_dir("require-nix-store");
+        let tmp_script = dir.join("evil.sh");
+        write_exec_script(&tmp_script, "#!/bin/sh\necho hi\n");
+
+        // Direct validation rejects /tmp path (outside /nix/store/ and non-root).
+        let err = validate_nix_store_path(&tmp_script, "child command").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            err.to_string().contains("outside /nix/store/"),
+            "unexpected err: {err}"
+        );
+
+        // Symlink pointing to /tmp is also rejected after canonicalization.
+        let link = dir.join("link_to_evil");
+        symlink(&tmp_script, &link).unwrap();
+        let link_err = validate_nix_store_path(&link, "child command").unwrap_err();
+        assert!(
+            link_err.to_string().contains("outside /nix/store/"),
+            "unexpected err: {link_err}"
+        );
+
+        // Core predicate enforces both strict `/nix/store/` prefix and `uid == 0`.
+        assert!(check_nix_store_canonical_and_uid(
+            Path::new("/home/user/link"),
+            Path::new("/nix/store/abc-pkg/bin/tool"),
+            0,
+            "child command",
+        )
+        .is_ok());
+        let uid_err = check_nix_store_canonical_and_uid(
+            Path::new("/home/user/link"),
+            Path::new("/nix/store/abc-pkg/bin/tool"),
+            1000,
+            "child command",
+        )
+        .unwrap_err();
+        assert!(uid_err.contains("owned by uid 1000"), "got: {uid_err}");
+        assert!(check_nix_store_canonical_and_uid(
+            Path::new("/nix/store-evil/bin/tool"),
+            Path::new("/nix/store-evil/bin/tool"),
+            0,
+            "child command",
+        )
+        .is_err());
+        assert!(check_nix_store_canonical_and_uid(
+            Path::new("/nix/store"),
+            Path::new("/nix/store"),
+            0,
+            "child command",
+        )
+        .is_err());
+
+        // End-to-end spawn refusal via supervisor config with require_nix_store=true.
+        let (parent_sock, sup_sock) = UnixStream::pair().unwrap();
+        let child_cmd = vec![tmp_script.to_string_lossy().to_string()];
+        let cfg = SupervisorConfig {
+            require_nix_store: true,
+            ..SupervisorConfig::default()
+        };
+        let sup_in = BufReader::new(sup_sock.try_clone().unwrap());
+        let res = run_stdio_supervisor_with_config(
+            &[link.clone()],
+            &child_cmd,
+            sup_in,
+            sup_sock,
+            None,
+            None,
+            cfg,
+        );
+        drop(parent_sock);
+        let msg = res.unwrap_err();
+        assert!(
+            msg.contains("--require-nix-store"),
+            "expected --require-nix-store refusal, got: {msg}"
+        );
+
+        // Also reject an existing non-store --watch path even when child_cmd is checked first.
+        if Path::new("/nix/store").exists() {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Ok(canon) = fs::canonicalize(&exe) {
+                    if canon.to_string_lossy().starts_with("/nix/store/")
+                        && fs::metadata(&canon).map(|m| m.uid() == 0).unwrap_or(false)
+                    {
+                        let watch_err = validate_nix_store_targets(
+                            &[canon.to_string_lossy().to_string()],
+                            &[tmp_script.clone()],
+                        )
+                        .unwrap_err();
+                        assert!(
+                            watch_err.to_string().contains("--watch path"),
+                            "got: {watch_err}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_child_raw_clears_inherited_wrapper_env_vars() {
+        let dir = make_temp_dir("clean-env");
+        let script = dir.join("print_env.sh");
+        write_exec_script(
+            &script,
+            "#!/bin/sh\nprintf 'TYLER=%s|ASKPASS=%s\\n' \"${TYLER_VAULT_CTL_BIN-UNSET}\" \"${PI_ELEVATE_ASKPASS-UNSET}\"\n",
+        );
+
+        let prev_tyler = std::env::var("TYLER_VAULT_CTL_BIN").ok();
+        let prev_askpass = std::env::var("PI_ELEVATE_ASKPASS").ok();
+        std::env::set_var("TYLER_VAULT_CTL_BIN", "/nix/store/stale-tyler-vault-ctl");
+        std::env::set_var("PI_ELEVATE_ASKPASS", "/nix/store/stale-askpass");
+
+        let child_cmd = vec![script.to_string_lossy().to_string()];
+        let spawn_res = spawn_child_raw(&child_cmd, &[], false);
+
+        match prev_tyler {
+            Some(v) => std::env::set_var("TYLER_VAULT_CTL_BIN", v),
+            None => std::env::remove_var("TYLER_VAULT_CTL_BIN"),
+        }
+        match prev_askpass {
+            Some(v) => std::env::set_var("PI_ELEVATE_ASKPASS", v),
+            None => std::env::remove_var("PI_ELEVATE_ASKPASS"),
+        }
+
+        let (mut child, stdin, mut reader) = spawn_res.unwrap();
+        drop(stdin);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let _ = child.wait();
+        assert_eq!(line.trim(), "TYLER=UNSET|ASKPASS=UNSET");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

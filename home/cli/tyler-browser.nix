@@ -11,6 +11,7 @@
   inputs,
   lib,
   pkgs,
+  hostName ? "",
   useTyler ? false,
   ...
 }:
@@ -25,20 +26,34 @@ let
       pkgs.callPackage ../../pkgs/tern-interact-tsp/package.nix {
         inherit piElevateAskpass;
         tylerVaultCtlBin = "${tylerPkg}/bin/tyler-vault-ctl";
+        mobileApproveUrl = if hostName == "workstation" then "https://tyler-approve.faragao.net" else null;
       }
     else
       null;
+  tylerTaskWindow =
+    if isLinux && useTyler then import ../desktop/tyler-task-window.nix { inherit pkgs; } else null;
+
   # Stable PATH launcher used across Codex, OMP, Grok Build, Cursor, Pi, and
   # Antigravity CLI. Uses `--compact` progressive disclosure (2 tools, ~450
   # tokens), project-specific `--desktop`, silent `--background` (auto-falls
   # back to `--headless` when WAYLAND_DISPLAY is unset), and on-demand spawn.
+  # Wrapped in a single `stdio-supervisor` watching `~/.local/state/tyler-mcp/targets/tyler-mcp`.
   tylerBrowserMcp =
     if isLinux then
       pkgs.writeShellApplication {
         name = "tyler-browser-mcp";
-        runtimeInputs = lib.optional useTyler (import ../desktop/tyler-task-window.nix { inherit pkgs; });
+        runtimeInputs = lib.optional (tylerTaskWindow != null) tylerTaskWindow;
         text = ''
-          exec ${tylerPkg}/bin/tyler-mcp \
+          tyler_mcp_target="''${HOME}/.local/state/tyler-mcp/targets/tyler-mcp"
+          if [[ ! -x "$tyler_mcp_target" ]]; then
+            echo "tyler-browser-mcp: missing executable target: $tyler_mcp_target" >&2
+            exit 1
+          fi
+          exec ${lib.getExe ternInteractTsp} stdio-supervisor \
+            --require-nix-store \
+            --watch "$tyler_mcp_target" \
+            -- \
+            "$tyler_mcp_target" \
             --compact \
             ${if useTyler then "--desktop" else "--profile=automation"} \
             --auto-spawn \
@@ -49,21 +64,56 @@ let
     else
       null;
 
-  # Wrapper around `tyler-browser-mcp` for extension-less agents (Codex, Cursor,
+  # Wrapper around `tyler-mcp` for extension-less agents (Codex, Cursor,
   # Antigravity) that transparently intercepts `approval_required` and
   # `vault_prompt_action` into Tern's native TSP drawer when running in Tern.
+  # Uses a SINGLE outer `stdio-supervisor` watching all targets and invoking
+  # `targets/tyler-mcp` directly inside `tyler-proxy` (no nested supervision).
+  #
+  # Reload caveat (L7): `stdio-supervisor` waits up to its 2s graceful shutdown
+  # timeout before terminating an idle/draining child; triggering a reload while
+  # an interactive Tern TSP approval/vault drawer is mid-prompt can drop that
+  # in-flight drawer session after drain/shutdown timeout (the agent can retry
+  # once reloaded).
   tylerBrowserMcpTern =
     if isLinux then
       pkgs.writeShellApplication {
         name = "tyler-browser-mcp-tern";
+        runtimeInputs = lib.optional (tylerTaskWindow != null) tylerTaskWindow;
         text = ''
           agent="agent"
           if [[ $# -ge 2 && "$1" == "--agent" ]]; then
             agent="$2"
             shift 2
           fi
-          exec ${lib.getExe ternInteractTsp} tyler-proxy --agent "$agent" -- \
-            ${tylerBrowserMcp}/bin/tyler-browser-mcp "$@"
+          tern_target="''${HOME}/.local/state/tyler-mcp/targets/tern-interact-tsp"
+          if [[ ! -x "$tern_target" ]]; then
+            echo "tyler-browser-mcp-tern: missing executable target: $tern_target" >&2
+            exit 1
+          fi
+          tyler_mcp_target="''${HOME}/.local/state/tyler-mcp/targets/tyler-mcp"
+          if [[ ! -x "$tyler_mcp_target" ]]; then
+            echo "tyler-browser-mcp-tern: missing executable target: $tyler_mcp_target" >&2
+            exit 1
+          fi
+          tyler_vault_ctl_target="''${HOME}/.local/state/tyler-mcp/targets/tyler-vault-ctl"
+          if [[ ! -x "$tyler_vault_ctl_target" ]]; then
+            echo "tyler-browser-mcp-tern: missing executable target: $tyler_vault_ctl_target" >&2
+            exit 1
+          fi
+          exec ${lib.getExe ternInteractTsp} stdio-supervisor \
+            --require-nix-store \
+            --watch "$tern_target" \
+            --watch "$tyler_mcp_target" \
+            --watch "$tyler_vault_ctl_target" \
+            -- \
+            "$tern_target" tyler-proxy --agent "$agent" -- \
+            "$tyler_mcp_target" \
+            --compact \
+            ${if useTyler then "--desktop" else "--profile=automation"} \
+            --auto-spawn \
+            --background \
+            "$@"
         '';
       }
     else
@@ -72,12 +122,29 @@ let
   # Companion MCP server exposing `tyler_vault_status`, `tyler_vault_action`,
   # `elevate`, and `gpg_unlock` via Tern's native TSP drawer for Codex, Cursor,
   # and Antigravity (OMP and Pi use their built-in native TUI extensions).
+  # See reload caveat (L7) above: reloading while a Tern TSP drawer is open can
+  # drop that in-flight drawer prompt once the 2s graceful shutdown timeout elapses.
   ternAgentInteractMcp =
     if isLinux then
       pkgs.writeShellApplication {
         name = "tern-agent-interact-mcp";
         text = ''
-          exec ${lib.getExe ternInteractTsp} mcp "$@"
+          tern_target="''${HOME}/.local/state/tyler-mcp/targets/tern-interact-tsp"
+          if [[ ! -x "$tern_target" ]]; then
+            echo "tern-agent-interact-mcp: missing executable target: $tern_target" >&2
+            exit 1
+          fi
+          tyler_vault_ctl_target="''${HOME}/.local/state/tyler-mcp/targets/tyler-vault-ctl"
+          if [[ ! -x "$tyler_vault_ctl_target" ]]; then
+            echo "tern-agent-interact-mcp: missing executable target: $tyler_vault_ctl_target" >&2
+            exit 1
+          fi
+          exec ${lib.getExe ternInteractTsp} stdio-supervisor \
+            --require-nix-store \
+            --watch "$tern_target" \
+            --watch "$tyler_vault_ctl_target" \
+            -- \
+            "$tern_target" mcp "$@"
         '';
       }
     else
@@ -85,24 +152,286 @@ let
 
   # Keep the registered connection separate from the general browser tools.
   # Only the registration ID appears in the individual client's configuration.
-  vaultMcp = pkgs.writeShellApplication {
-    name = "tyler-vault-mcp";
-    runtimeInputs = [ (import ../desktop/tyler-task-window.nix { inherit pkgs; }) ];
-    text = ''
-      if [[ $# == 1 && "$1" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
-        profile="automation-personal"
-        reg="$1"
-      elif [[ $# == 3 && "$1" == "--profile" && ("$2" == "automation-personal" || "$2" == "automation-work") && "$3" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
-        profile="$2"
-        reg="$3"
-      else
-        echo "Pair this client with tyler-vault-pair first." >&2
-        exit 2
-      fi
-      exec ${tylerPkg}/bin/tyler-mcp --profile "$profile" \
-        --registration "$reg" --auto-spawn --background
-    '';
-  };
+  vaultMcp =
+    if isLinux then
+      pkgs.writeShellApplication {
+        name = "tyler-vault-mcp";
+        runtimeInputs = lib.optional (tylerTaskWindow != null) tylerTaskWindow;
+        text = ''
+          if [[ $# == 1 && "$1" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+            profile="automation-personal"
+            reg="$1"
+          elif [[ $# == 3 && "$1" == "--profile" && ("$2" == "automation-personal" || "$2" == "automation-work") && "$3" =~ ^[A-Za-z0-9_-]{43}$ ]]; then
+            profile="$2"
+            reg="$3"
+          else
+            echo "Pair this client with tyler-vault-pair first." >&2
+            exit 2
+          fi
+          tyler_mcp_target="''${HOME}/.local/state/tyler-mcp/targets/tyler-mcp"
+          if [[ ! -x "$tyler_mcp_target" ]]; then
+            echo "tyler-vault-mcp: missing executable target: $tyler_mcp_target" >&2
+            exit 1
+          fi
+          exec ${lib.getExe ternInteractTsp} stdio-supervisor \
+            --require-nix-store \
+            --watch "$tyler_mcp_target" \
+            -- \
+            "$tyler_mcp_target" --profile "$profile" \
+            --registration "$reg" --auto-spawn --background
+        '';
+      }
+    else
+      null;
+
+  # Pure Bash + /proc hot-reload helper (ADR-0012 compliant; no pgrep -f, no Python).
+  tylerMcpReload =
+    if isLinux then
+      pkgs.writeShellApplication {
+        name = "tyler-mcp-reload";
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          my_uid="$(id -u)"
+
+          usage() {
+            cat <<'EOF'
+          Usage: tyler-mcp-reload [--dry-run] [--mcp | --thread <uuid>]
+
+            --mcp             Send SIGHUP to all UID-owned tern-interact-tsp stdio-supervisor processes (default)
+            --thread <uuid>   Send SIGTERM to the single UID-owned T3 ACP server child matching acp-server-t3-<uuid>.log
+            --dry-run         Print matching PID(s) and signal without sending any signal
+          EOF
+          }
+
+          mode=""
+          thread_id=""
+          dry_run=0
+
+          while (( $# > 0 )); do
+            case "$1" in
+              --mcp)
+                if [[ -n "$mode" && "$mode" != "mcp" ]]; then
+                  echo "tyler-mcp-reload: --mcp and --thread are mutually exclusive" >&2
+                  exit 2
+                fi
+                mode="mcp"
+                shift
+                ;;
+              --dry-run)
+                dry_run=1
+                shift
+                ;;
+              -h|--help)
+                usage
+                exit 0
+                ;;
+              --thread=*)
+                if [[ -n "$mode" ]]; then
+                  echo "tyler-mcp-reload: --thread cannot be combined with another mode flag" >&2
+                  exit 2
+                fi
+                mode="thread"
+                thread_id="''${1#--thread=}"
+                shift
+                ;;
+              --thread)
+                if [[ -n "$mode" ]]; then
+                  echo "tyler-mcp-reload: --thread cannot be combined with another mode flag" >&2
+                  exit 2
+                fi
+                if (( $# < 2 )); then
+                  echo "tyler-mcp-reload: --thread requires a valid <uuid>" >&2
+                  exit 2
+                fi
+                mode="thread"
+                thread_id="$2"
+                shift 2
+                ;;
+              *)
+                echo "tyler-mcp-reload: unknown flag: $1" >&2
+                usage >&2
+                exit 2
+                ;;
+            esac
+          done
+
+          if [[ -z "$mode" ]]; then
+            mode="mcp"
+          fi
+
+          proc_uid=""
+          proc_ppid=""
+          read_proc_status() {
+            local pid="$1"
+            local key val
+            proc_uid=""
+            proc_ppid=""
+            [[ -r "/proc/''${pid}/status" ]] || return 1
+            while IFS=$' \t' read -r key val _; do
+              case "$key" in
+                Uid:) proc_uid="$val" ;;
+                PPid:) proc_ppid="$val" ;;
+              esac
+              if [[ -n "$proc_uid" && -n "$proc_ppid" ]]; then
+                return 0
+              fi
+            done < "/proc/''${pid}/status" 2>/dev/null || return 1
+            [[ -n "$proc_uid" && -n "$proc_ppid" ]]
+          }
+
+          argv=()
+          read_proc_cmdline() {
+            local pid="$1"
+            argv=()
+            [[ -r "/proc/''${pid}/cmdline" ]] || return 1
+            mapfile -d "" -t argv < "/proc/''${pid}/cmdline" 2>/dev/null || return 1
+            (( ''${#argv[@]} > 0 ))
+          }
+
+          proc_starttime=""
+          read_proc_starttime() {
+            local pid="$1"
+            local stat_line rest
+            local -a fields
+            proc_starttime=""
+            [[ -r "/proc/''${pid}/stat" ]] || return 1
+            IFS= read -r stat_line < "/proc/''${pid}/stat" 2>/dev/null || return 1
+            [[ "$stat_line" == *") "* ]] || return 1
+            rest="''${stat_line##*) }"
+            read -r -a fields <<< "$rest"
+            (( ''${#fields[@]} > 19 )) || return 1
+            [[ "''${fields[19]}" =~ ^[0-9]+$ ]] || return 1
+            proc_starttime="''${fields[19]}"
+          }
+
+          is_supervisor_cmdline() {
+            (( ''${#argv[@]} >= 2 )) && [[ "''${argv[0]##*/}" == "tern-interact-tsp" && "''${argv[1]}" == "stdio-supervisor" ]]
+          }
+
+          matches_thread_log() {
+            local expected_log="$1"
+            local arg
+            for arg in "''${argv[@]}"; do
+              if [[ "''${arg##*/}" == "$expected_log" ]]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          if [[ "$mode" == "mcp" ]]; then
+            matched_pids=()
+            matched_starts=()
+            for proc_dir in /proc/[0-9]*; do
+              pid="''${proc_dir#/proc/}"
+              [[ "$pid" == "$$" ]] && continue
+              read_proc_status "$pid" || continue
+              [[ "$proc_uid" == "$my_uid" ]] || continue
+              read_proc_starttime "$pid" || continue
+              st="$proc_starttime"
+              read_proc_cmdline "$pid" || continue
+              if is_supervisor_cmdline; then
+                matched_pids+=("$pid")
+                matched_starts+=("$st")
+              fi
+            done
+
+            signaled=0
+            for idx in "''${!matched_pids[@]}"; do
+              pid="''${matched_pids[$idx]}"
+              expected_start="''${matched_starts[$idx]}"
+              # Re-verify UID, starttime, and cmdline right before signaling to avoid PID-reuse races.
+              read_proc_status "$pid" || continue
+              [[ "$proc_uid" == "$my_uid" ]] || continue
+              read_proc_starttime "$pid" || continue
+              [[ "$proc_starttime" == "$expected_start" ]] || continue
+              read_proc_cmdline "$pid" || continue
+              is_supervisor_cmdline || continue
+              if (( dry_run == 1 )); then
+                printf 'tyler-mcp-reload: [dry-run] would send SIGHUP to PID %s\n' "$pid"
+                signaled=$((signaled + 1))
+              elif kill -HUP "$pid" 2>/dev/null; then
+                signaled=$((signaled + 1))
+              fi
+            done
+            if (( dry_run == 1 )); then
+              printf 'tyler-mcp-reload: [dry-run] matched %d stdio-supervisor process(es)\n' "$signaled"
+            else
+              printf 'tyler-mcp-reload: sent SIGHUP to %d stdio-supervisor process(es)\n' "$signaled"
+            fi
+            exit 0
+          fi
+
+          uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+          if [[ -z "$thread_id" || ! "$thread_id" =~ $uuid_re ]]; then
+            echo "tyler-mcp-reload: invalid thread ID: ''${thread_id:-<empty>} (expected UUID ''${uuid_re})" >&2
+            exit 2
+          fi
+
+          target_log="acp-server-t3-''${thread_id}.log"
+          matches=()
+          match_starts=()
+
+          for proc_dir in /proc/[0-9]*; do
+            pid="''${proc_dir#/proc/}"
+            [[ "$pid" == "$$" ]] && continue
+            read_proc_status "$pid" || continue
+            [[ "$proc_uid" == "$my_uid" ]] || continue
+            ppid="$proc_ppid"
+            read_proc_starttime "$pid" || continue
+            st="$proc_starttime"
+            read_proc_cmdline "$pid" || continue
+
+            matches_thread_log "$target_log" || continue
+
+            read_proc_status "$ppid" || continue
+            [[ "$proc_uid" == "$my_uid" ]] || continue
+            read_proc_cmdline "$ppid" || continue
+
+            parent_matched=0
+            for parg in "''${argv[@]}"; do
+              if [[ "$parg" == *"__process-launcher"* ]]; then
+                parent_matched=1
+                break
+              fi
+            done
+            (( parent_matched == 1 )) || continue
+
+            matches+=("$pid")
+            match_starts+=("$st")
+          done
+
+          if (( ''${#matches[@]} == 0 )); then
+            echo "tyler-mcp-reload: no matching ACP thread process found for ''${thread_id}" >&2
+            exit 1
+          fi
+          if (( ''${#matches[@]} > 1 )); then
+            echo "tyler-mcp-reload: refusing ambiguous match (''${#matches[@]} processes: ''${matches[*]}) for ''${thread_id}" >&2
+            exit 1
+          fi
+
+          target_pid="''${matches[0]}"
+          target_start="''${match_starts[0]}"
+
+          # Re-verify UID, starttime, and exact cmdline basename right before SIGTERM.
+          if ! read_proc_status "$target_pid" || [[ "$proc_uid" != "$my_uid" ]] \
+            || ! read_proc_starttime "$target_pid" || [[ "$proc_starttime" != "$target_start" ]] \
+            || ! read_proc_cmdline "$target_pid" || ! matches_thread_log "$target_log"; then
+            echo "tyler-mcp-reload: refusing to signal PID ''${target_pid}; process identity changed during verification" >&2
+            exit 1
+          fi
+
+          if (( dry_run == 1 )); then
+            printf 'tyler-mcp-reload: [dry-run] would send SIGTERM to PID %s for thread %s\n' "$target_pid" "$thread_id"
+            exit 0
+          fi
+
+          kill -TERM "$target_pid"
+          printf 'tyler-mcp-reload: sent SIGTERM to PID %s for thread %s\n' "$target_pid" "$thread_id"
+        '';
+      }
+    else
+      null;
 
   vaultConfigure = pkgs.writeShellApplication {
     name = "tyler-vault-configure";
@@ -230,7 +559,7 @@ let
     ps.json5
   ]);
 
-  mcpCommand = if isLinux then "${tylerBrowserMcp}/bin/tyler-browser-mcp" else "";
+  mcpCommand = if isLinux then "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp" else "";
   mcpTernProxyCommand =
     if isLinux then "${config.home.homeDirectory}/.local/bin/tyler-browser-mcp-tern" else "";
   mcpInteractCommand =
@@ -437,7 +766,9 @@ in
       tylerBrowserMcpTern
       ternAgentInteractMcp
       ternInteractTsp
+      tylerMcpReload
       tylerOAuthLogin
+      pkgs.qrencode
     ]
     ++ lib.optionals enablePairing [ vaultPair ];
 
@@ -454,9 +785,13 @@ in
       ".pi/agent/extensions/tyler-vault".source = piTylerVaultExtension;
       ".omp/agent/extensions/tyler-vault".source = ompTylerVaultExtension;
       ".gemini/config/plugins/tyler-vault-guard".source = agyTylerVaultPlugin;
+      ".local/state/tyler-mcp/targets/tyler-mcp".source = "${tylerPkg}/bin/tyler-mcp";
+      ".local/state/tyler-mcp/targets/tyler-vault-ctl".source = "${tylerPkg}/bin/tyler-vault-ctl";
+      ".local/state/tyler-mcp/targets/tern-interact-tsp".source = lib.getExe ternInteractTsp;
       ".local/bin/tyler-browser-mcp".source = "${tylerBrowserMcp}/bin/tyler-browser-mcp";
       ".local/bin/tyler-browser-mcp-tern".source = "${tylerBrowserMcpTern}/bin/tyler-browser-mcp-tern";
       ".local/bin/tern-agent-interact-mcp".source = "${ternAgentInteractMcp}/bin/tern-agent-interact-mcp";
+      ".local/bin/tyler-mcp-reload".source = lib.getExe tylerMcpReload;
     }
     // lib.optionalAttrs enablePairing {
       ".local/bin/tyler-vault-mcp".source = lib.getExe vaultMcp;

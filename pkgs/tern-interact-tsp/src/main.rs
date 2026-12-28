@@ -23,7 +23,7 @@ fn print_help() {
            tern-interact-tsp mcp [--agent <codex|agy|cursor>] Run stdio MCP server (tyler_vault, elevate, gpg_unlock)\n\
            tern-interact-tsp tyler-proxy [--agent <name>] -- <cmd> [args...]\n\
                                                              Wrap tyler-browser-mcp with Tern TSP approvals & vault prompts\n\
-           tern-interact-tsp stdio-supervisor [--watch <path>...] -- <cmd> [args...]\n\
+           tern-interact-tsp stdio-supervisor [--require-nix-store] [--watch <path>...] -- <cmd> [args...]\n\
                                                              Zero-drop stdio MCP supervisor with SIGHUP/path hot-reload\n\
            tern-interact-tsp watch-queue [--timeout-ms <ms>] Long-poll for pending interaction requests (JSON)\n\
            tern-interact-tsp outline-sync --agent <codex|agy|cursor> --pane <id> [--cwd <dir>] [--session <id>]\n\
@@ -47,7 +47,13 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
     None
 }
 
-fn parse_stdio_supervisor_args(rest: &[String]) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+struct StdioSupervisorArgs {
+    watch_paths: Vec<PathBuf>,
+    child_cmd: Vec<String>,
+    require_nix_store: bool,
+}
+
+fn parse_stdio_supervisor_args(rest: &[String]) -> Result<StdioSupervisorArgs, String> {
     let sep = rest
         .iter()
         .position(|a| a == "--")
@@ -58,9 +64,13 @@ fn parse_stdio_supervisor_args(rest: &[String]) -> Result<(Vec<PathBuf>, Vec<Str
         return Err("stdio-supervisor requires a child command after `--`".to_string());
     }
     let mut watch_paths = Vec::new();
+    let mut require_nix_store = false;
     let mut i = 0;
     while i < opts.len() {
-        if opts[i] == "--watch" {
+        if opts[i] == "--require-nix-store" {
+            require_nix_store = true;
+            i += 1;
+        } else if opts[i] == "--watch" {
             let val = opts
                 .get(i + 1)
                 .filter(|s| !s.trim().is_empty())
@@ -82,7 +92,11 @@ fn parse_stdio_supervisor_args(rest: &[String]) -> Result<(Vec<PathBuf>, Vec<Str
             return Err(format!("Unknown stdio-supervisor option: {}", opts[i]));
         }
     }
-    Ok((watch_paths, child_cmd))
+    Ok(StdioSupervisorArgs {
+        watch_paths,
+        child_cmd,
+        require_nix_store,
+    })
 }
 
 fn run() -> Result<(), String> {
@@ -124,8 +138,12 @@ fn run() -> Result<(), String> {
             proxy::run_tyler_proxy(&agent, &rest[sep + 1..])
         }
         "stdio-supervisor" => {
-            let (watch_paths, child_cmd) = parse_stdio_supervisor_args(rest)?;
-            supervisor::run_stdio_supervisor(&watch_paths, &child_cmd)
+            let parsed = parse_stdio_supervisor_args(rest)?;
+            supervisor::run_stdio_supervisor(
+                &parsed.watch_paths,
+                &parsed.child_cmd,
+                parsed.require_nix_store,
+            )
         }
         "watch-queue" => {
             let timeout_ms = flag_value(rest, "--timeout-ms")
@@ -196,15 +214,31 @@ mod tests {
         .into_iter()
         .map(String::from)
         .collect();
-        let (watches, cmd) = parse_stdio_supervisor_args(&args).unwrap();
+        let parsed = parse_stdio_supervisor_args(&args).unwrap();
         assert_eq!(
-            watches,
+            parsed.watch_paths,
             vec![PathBuf::from("/nix/store/a"), PathBuf::from("/nix/store/b")]
         );
         assert_eq!(
-            cmd,
+            parsed.child_cmd,
             vec!["tyler-browser-mcp", "--profile", "automation-work"]
         );
+        assert!(!parsed.require_nix_store);
+
+        let strict_args: Vec<String> = vec![
+            "--require-nix-store",
+            "--watch",
+            "/nix/store/a",
+            "--",
+            "/nix/store/a",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let strict = parse_stdio_supervisor_args(&strict_args).unwrap();
+        assert!(strict.require_nix_store);
+        assert_eq!(strict.watch_paths, vec![PathBuf::from("/nix/store/a")]);
+        assert_eq!(strict.child_cmd, vec!["/nix/store/a"]);
 
         assert!(parse_stdio_supervisor_args(&["--watch".into(), "/tmp/x".into()]).is_err());
         assert!(parse_stdio_supervisor_args(&["--".into()]).is_err());
@@ -219,9 +253,10 @@ mod tests {
         // Reject --watch arguments starting with `-` unless passed explicitly as `--watch=-foo`
         assert!(parse_stdio_supervisor_args(&["--watch".into(), "-foo".into(), "--".into(), "cmd".into()]).is_err());
         assert!(parse_stdio_supervisor_args(&["--watch".into(), "--other".into(), "--".into(), "cmd".into()]).is_err());
-        let (dash_watches, dash_cmd) =
+        let dash =
             parse_stdio_supervisor_args(&["--watch=-foo".into(), "--".into(), "cmd".into()]).unwrap();
-        assert_eq!(dash_watches, vec![PathBuf::from("-foo")]);
-        assert_eq!(dash_cmd, vec!["cmd"]);
+        assert_eq!(dash.watch_paths, vec![PathBuf::from("-foo")]);
+        assert_eq!(dash.child_cmd, vec!["cmd"]);
+        assert!(!dash.require_nix_store);
     }
 }

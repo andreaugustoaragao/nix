@@ -5,6 +5,7 @@ use serde_json::{json, Map, Value};
 
 use crate::elevate::{probe_vault_sudo, run_elevated_pam, run_elevated_with_vault};
 use crate::gpg::{is_key_unlocked, resolve_signing_key, unlock_gpg_key};
+use crate::proxy::mobile_approve_url;
 use crate::queue::{enqueue_and_wait, resolve_tern_pane, InteractionKind};
 use crate::secret::{
     assert_no_secret_keys, assert_no_secret_keys_except_top_level, build_secret_json_payload,
@@ -536,6 +537,24 @@ fn handle_vault_action_with_env(
     has_gui: bool,
     runner: &dyn VaultCtlRunner,
 ) -> Value {
+    handle_vault_action_with_env_and_mobile_url(
+        args,
+        agent,
+        in_tern_pane,
+        has_gui,
+        runner,
+        mobile_approve_url(),
+    )
+}
+
+fn handle_vault_action_with_env_and_mobile_url(
+    args: &Value,
+    agent: &str,
+    in_tern_pane: Option<String>,
+    has_gui: bool,
+    runner: &dyn VaultCtlRunner,
+    mobile_url: Option<&str>,
+) -> Value {
     let cwd = current_cwd();
     let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
         return tool_text("tyler_vault_action requires string `action`.", true);
@@ -721,7 +740,14 @@ fn handle_vault_action_with_env(
             has_gui,
             runner,
         ),
-        _ => handle_vault_human_prompt_fallback(&profile, action, &defaults, has_gui, runner),
+        _ => handle_vault_human_prompt_fallback_with_mobile_url(
+            &profile,
+            action,
+            &defaults,
+            has_gui,
+            runner,
+            mobile_url,
+        ),
     }
 }
 
@@ -1688,6 +1714,24 @@ fn handle_vault_human_prompt_fallback(
     has_gui: bool,
     runner: &dyn VaultCtlRunner,
 ) -> Value {
+    handle_vault_human_prompt_fallback_with_mobile_url(
+        profile,
+        action,
+        defaults,
+        has_gui,
+        runner,
+        mobile_approve_url(),
+    )
+}
+
+fn handle_vault_human_prompt_fallback_with_mobile_url(
+    profile: &str,
+    action: &str,
+    defaults: &Value,
+    has_gui: bool,
+    runner: &dyn VaultCtlRunner,
+    mobile_url: Option<&str>,
+) -> Value {
     match normalize_prompt_action(action) {
         PromptFallbackTarget::VaultCtlPrompt(prompt_action) => {
             if has_gui {
@@ -1698,8 +1742,16 @@ fn handle_vault_human_prompt_fallback(
                         Some("tty_required" | "cancelled" | "screen_locked")
                     )
                 {
+                    let mut data = res.data;
+                    if matches!(prompt_action, "decide_action" | "decide_request") {
+                        if let Some(url) = mobile_url {
+                            if let Some(obj) = data.as_object_mut() {
+                                obj.insert("mobile_url".to_string(), json!(url));
+                            }
+                        }
+                    }
                     return tool_text(
-                        &serde_json::to_string_pretty(&res.data).unwrap_or_default(),
+                        &serde_json::to_string_pretty(&data).unwrap_or_default(),
                         true,
                     );
                 }
@@ -1709,6 +1761,16 @@ fn handle_vault_human_prompt_fallback(
                 );
             }
             let cmd = format_vault_ctl_prompt_command(profile, prompt_action, defaults);
+            if matches!(prompt_action, "decide_action" | "decide_request") {
+                if let Some(url) = mobile_url {
+                    return tool_text(
+                        &format!(
+                            "Interactive Tyler Agent Vault action `{action}` cannot be auto-approved outside Tern without a GUI display. End your turn and wait for the owner to approve on {url} (never attempt to self-approve or request secrets), or have the owner run this command in any interactive terminal (it works remotely even while the workstation physical screen is locked — no screen unlock needed):\n{cmd}"
+                        ),
+                        true,
+                    );
+                }
+            }
             tool_text(
                 &format!(
                     "Interactive Tyler Agent Vault action `{action}` cannot be auto-approved outside Tern without a GUI display. Run this command in any interactive terminal (it works remotely even while the workstation physical screen is locked — no screen unlock needed):\n{cmd}"
@@ -4409,6 +4471,17 @@ mod tests {
             ),
             "got: {txt}"
         );
+        if let Some(url) = mobile_approve_url() {
+            assert!(
+                txt.contains(url),
+                "decide_action fallback must surface mobile_url, got: {txt}"
+            );
+        } else {
+            assert!(
+                !txt.contains("approve on https://"),
+                "decide_action fallback must omit mobile_url when unconfigured, got: {txt}"
+            );
+        }
         assert!(!txt.contains("spoof.example"), "unvalidated keys leaked into --defaults-json: {txt}");
         assert!(!txt.contains("forged summary"), "unvalidated keys leaked into --defaults-json: {txt}");
         assert!(runner.take_calls().is_empty());
@@ -4433,11 +4506,173 @@ mod tests {
             ),
             "got: {txt_empty}"
         );
+        if let Some(url) = mobile_approve_url() {
+            assert!(
+                txt_empty.contains(url),
+                "decide_action fallback without request_id must surface mobile_url, got: {txt_empty}"
+            );
+        } else {
+            assert!(
+                !txt_empty.contains("approve on https://"),
+                "decide_action fallback without request_id must omit mobile_url when unconfigured, got: {txt_empty}"
+            );
+        }
         assert!(!txt_empty.contains("--defaults-json"), "got: {txt_empty}");
         assert!(!txt_empty.contains("forged"), "got: {txt_empty}");
         assert!(runner.take_calls().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decide_action_and_decide_request_surface_mobile_url_when_configured_and_omit_when_none() {
+        let test_url = "https://tyler-approve.faragao.net";
+        for action in ["decide_action", "decide_request"] {
+            let defaults = if action == "decide_action" {
+                json!({ "request_id": 12 })
+            } else {
+                json!({ "id": "req-12" })
+            };
+
+            // 1. Configured mobile URL: headless fallback includes both mobile URL and --tty command.
+            let runner = MockVaultCtlRunner::new();
+            let res_headless = handle_vault_action_with_env_and_mobile_url(
+                &json!({
+                    "action": action,
+                    "profile": "work",
+                    "defaults": defaults,
+                }),
+                "codex",
+                None,
+                false,
+                &runner,
+                Some(test_url),
+            );
+            assert!(is_err(&res_headless));
+            let txt = result_text(&res_headless);
+            assert!(
+                txt.contains(test_url),
+                "{action} headless fallback missing mobile URL: {txt}"
+            );
+            assert!(
+                txt.contains(&format!(
+                    "tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt {action}"
+                )),
+                "{action} headless fallback missing --tty command: {txt}"
+            );
+
+            // 2. Configured mobile URL: GUI non-completed JSON fallback injects "mobile_url".
+            let gui_runner = MockVaultCtlRunner::new().with_prompt_response(
+                action,
+                VaultCallResult {
+                    ok: true,
+                    data: json!({
+                        "status": "screen_locked",
+                        "command": format!("tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt {action}")
+                    }),
+                    error: None,
+                },
+            );
+            let res_gui = handle_vault_action_with_env_and_mobile_url(
+                &json!({
+                    "action": action,
+                    "profile": "work",
+                    "defaults": defaults,
+                }),
+                "codex",
+                None,
+                true,
+                &gui_runner,
+                Some(test_url),
+            );
+            assert!(is_err(&res_gui));
+            let parsed: Value = serde_json::from_str(&result_text(&res_gui)).unwrap();
+            assert_eq!(parsed["status"], json!("screen_locked"));
+            assert_eq!(parsed["mobile_url"], json!(test_url));
+
+            // 3. Unconfigured (None): headless fallback omits mobile URL & mobile guidance.
+            let runner_none = MockVaultCtlRunner::new();
+            let res_headless_none = handle_vault_action_with_env_and_mobile_url(
+                &json!({
+                    "action": action,
+                    "profile": "work",
+                    "defaults": defaults,
+                }),
+                "codex",
+                None,
+                false,
+                &runner_none,
+                None,
+            );
+            assert!(is_err(&res_headless_none));
+            let txt_none = result_text(&res_headless_none);
+            assert!(
+                !txt_none.contains(test_url) && !txt_none.contains("approve on "),
+                "{action} headless fallback must omit mobile guidance when None: {txt_none}"
+            );
+            assert!(
+                txt_none.contains(&format!(
+                    "tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt {action}"
+                )),
+                "{action} headless fallback missing --tty command when None: {txt_none}"
+            );
+
+            // 4. Unconfigured (None): GUI non-completed JSON fallback omits "mobile_url".
+            let gui_runner_none = MockVaultCtlRunner::new().with_prompt_response(
+                action,
+                VaultCallResult {
+                    ok: true,
+                    data: json!({
+                        "status": "screen_locked",
+                        "command": format!("tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt {action}")
+                    }),
+                    error: None,
+                },
+            );
+            let res_gui_none = handle_vault_action_with_env_and_mobile_url(
+                &json!({
+                    "action": action,
+                    "profile": "work",
+                    "defaults": defaults,
+                }),
+                "codex",
+                None,
+                true,
+                &gui_runner_none,
+                None,
+            );
+            assert!(is_err(&res_gui_none));
+            let parsed_none: Value = serde_json::from_str(&result_text(&res_gui_none)).unwrap();
+            assert_eq!(parsed_none["status"], json!("screen_locked"));
+            assert!(
+                parsed_none.get("mobile_url").is_none(),
+                "{action} GUI fallback must omit mobile_url when None: {parsed_none}"
+            );
+        }
+
+        // Non-approval actions (e.g. grant) do not surface mobile_url even when configured.
+        let grant_runner = MockVaultCtlRunner::new().with_prompt_response(
+            "grant",
+            VaultCallResult {
+                ok: true,
+                data: json!({ "status": "screen_locked" }),
+                error: None,
+            },
+        );
+        let grant_gui = handle_vault_action_with_env_and_mobile_url(
+            &json!({
+                "action": "grant",
+                "profile": "personal",
+                "defaults": { "agent": "codex" }
+            }),
+            "codex",
+            None,
+            true,
+            &grant_runner,
+            Some(test_url),
+        );
+        let parsed_grant: Value = serde_json::from_str(&result_text(&grant_gui)).unwrap();
+        assert!(parsed_grant.get("mobile_url").is_none());
     }
 
     #[test]

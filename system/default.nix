@@ -35,6 +35,7 @@
     ./workstation-kubernetes.nix
     ./workstation-worker.nix
     ./howdy.nix
+    ./tyler-mobile-approve.nix
   ]
   ++ lib.optionals (builtins.elem hostName [
     "workstation"

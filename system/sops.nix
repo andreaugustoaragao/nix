@@ -348,6 +348,15 @@
         group = "users";
         mode = "0400";
       };
+      # ACME — Cloudflare API token for DNS-01 certificate issuance (tyler-approve.faragao.net).
+      # Reuses secrets/maui.yaml which is already encrypted to *workstation_key.
+      "acme_cloudflare_env" = {
+        sopsFile = ../secrets/maui.yaml;
+        owner = "acme";
+        group = "acme";
+        mode = "0400";
+        restartUnits = [ "acme-tyler-approve.faragao.net.service" ];
+      };
     };
     templates = lib.mkIf (hostName == "workstation" && wirelessInterface != null) {
       "wifi_env_workstation" = {

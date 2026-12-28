@@ -10,6 +10,12 @@ use crate::queue::{enqueue_and_wait, resolve_tern_pane, InteractionKind};
 use crate::secret::assert_no_secret_keys;
 use crate::vault::{format_vault_ctl_prompt_command, normalize_profile, VAULT_ACTIONS};
 
+pub fn mobile_approve_url() -> Option<&'static str> {
+    option_env!("TYLER_MOBILE_APPROVE_URL")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequiredPayload {
     pub request_id: u64,
@@ -369,6 +375,16 @@ fn maybe_rewrite_response(
     pane: Option<&str>,
     agent: &str,
 ) -> String {
+    maybe_rewrite_response_with_mobile_url(line, pending, pane, agent, mobile_approve_url())
+}
+
+fn maybe_rewrite_response_with_mobile_url(
+    line: &str,
+    pending: &Arc<Mutex<HashMap<String, String>>>,
+    pane: Option<&str>,
+    agent: &str,
+    mobile_url: Option<&str>,
+) -> String {
     let Ok(mut msg) = serde_json::from_str::<Value>(line) else {
         return line.to_string();
     };
@@ -413,14 +429,23 @@ fn maybe_rewrite_response(
             "profile": approval.profile,
             "command": command,
         });
+        if let Some(url) = mobile_url {
+            payload["mobile_url"] = json!(url);
+        }
         if let Some(ref nonce) = approval.approval_nonce {
             payload["approval_nonce"] = json!(nonce);
         }
         let payload_text =
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
-        let text = format!(
-            "{payload_text}\n\nHuman browser approval required. Do NOT issue any mutating browser tool calls on this tab until the human runs the command above in an interactive terminal (works remotely even while the physical screen is locked — no screen unlock needed) to approve or deny, then observe_page to confirm the outcome."
-        );
+        let text = if let Some(url) = mobile_url {
+            format!(
+                "{payload_text}\n\nHuman browser approval required. End your turn and wait for the owner to approve on {url} (or run the `--tty` fallback command above in an interactive terminal — works remotely even while the physical screen is locked, no screen unlock needed). Do NOT issue any mutating browser tool calls on this tab, never attempt to self-approve, and never request secrets for this approval; once the owner responds, call observe_page to confirm the outcome."
+            )
+        } else {
+            format!(
+                "{payload_text}\n\nHuman browser approval required. End your turn and wait for the owner to run the `--tty` fallback command above in an interactive terminal (works remotely even while the physical screen is locked, no screen unlock needed). Do NOT issue any mutating browser tool calls on this tab, never attempt to self-approve, and never request secrets for this approval; once the owner responds, call observe_page to confirm the outcome."
+            )
+        };
         msg["result"] = json!({
             "content": [{ "type": "text", "text": text }],
             "isError": false
@@ -879,6 +904,13 @@ done
         let expected_cmd =
             "tyler-vault-ctl --profile automation-personal --auto-spawn --tty prompt decide_action --defaults-json '{\"request_id\":77}'";
         assert_eq!(info["command"], json!(expected_cmd));
+        if let Some(url) = mobile_approve_url() {
+            assert_eq!(info["mobile_url"], json!(url));
+            assert!(text.contains(url), "got: {text}");
+        } else {
+            assert!(info.get("mobile_url").is_none(), "got: {info}");
+            assert!(!text.contains("approve on https://"), "got: {text}");
+        }
         assert_eq!(info["approval_nonce"], json!("nonce-77"));
         assert_eq!(
             info["allowed_decisions"],
@@ -888,16 +920,15 @@ done
         assert_eq!(info["tab_id"], json!(3));
         assert_eq!(info["kind"], json!("click"));
         assert_eq!(info["expires_in_secs"], json!(90));
+        assert!(text.contains("End your turn and wait for the owner"), "got: {text}");
+        assert!(text.contains("never attempt to self-approve"), "got: {text}");
+        assert!(text.contains("never request secrets"), "got: {text}");
         assert!(text.contains("Do NOT issue any mutating browser tool calls"), "got: {text}");
         assert!(text.contains("no screen unlock needed"), "got: {text}");
     }
 
     #[test]
-    fn maybe_rewrite_response_without_pane_includes_actionable_command() {
-        let pending = Arc::new(Mutex::new(HashMap::from([(
-            "n:42".to_string(),
-            "tyler_call".to_string(),
-        )])));
+    fn maybe_rewrite_response_without_pane_handles_some_and_none_mobile_url() {
         let line = json!({
             "jsonrpc": "2.0",
             "id": 42,
@@ -927,8 +958,19 @@ done
         })
         .to_string();
 
-        let rewritten = maybe_rewrite_response(&line, &pending, None, "agy");
-        let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+        // When mobile_url is Some(...)
+        let pending_some = Arc::new(Mutex::new(HashMap::from([(
+            "n:42".to_string(),
+            "tyler_call".to_string(),
+        )])));
+        let rewritten_some = maybe_rewrite_response_with_mobile_url(
+            &line,
+            &pending_some,
+            None,
+            "agy",
+            Some("https://tyler-approve.faragao.net"),
+        );
+        let parsed: Value = serde_json::from_str(&rewritten_some).unwrap();
         assert_eq!(parsed["result"]["isError"], json!(false));
         let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
         let json_part = text.split("\n\n").next().unwrap();
@@ -948,13 +990,51 @@ done
         assert_eq!(info["requires_reauth"], json!(true));
         assert_eq!(info["expires_in_secs"], json!(120));
         assert_eq!(info["profile"], json!("automation-work"));
+        assert_eq!(info["mobile_url"], json!("https://tyler-approve.faragao.net"));
         assert_eq!(
             info["command"],
             json!("tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt decide_action --defaults-json '{\"request_id\":7}'")
         );
         assert!(
-            text.contains("Do NOT issue any mutating browser tool calls on this tab until the human runs the command above"),
+            text.contains("End your turn and wait for the owner to approve on https://tyler-approve.faragao.net"),
             "got: {text}"
+        );
+        assert!(
+            text.contains("Do NOT issue any mutating browser tool calls on this tab, never attempt to self-approve, and never request secrets"),
+            "got: {text}"
+        );
+
+        // When mobile_url is None, both JSON "mobile_url" and mobile guidance are omitted.
+        let pending_none = Arc::new(Mutex::new(HashMap::from([(
+            "n:42".to_string(),
+            "tyler_call".to_string(),
+        )])));
+        let rewritten_none =
+            maybe_rewrite_response_with_mobile_url(&line, &pending_none, None, "agy", None);
+        let parsed_none: Value = serde_json::from_str(&rewritten_none).unwrap();
+        assert_eq!(parsed_none["result"]["isError"], json!(false));
+        let text_none = parsed_none["result"]["content"][0]["text"].as_str().unwrap();
+        let json_part_none = text_none.split("\n\n").next().unwrap();
+        let info_none: Value = serde_json::from_str(json_part_none).unwrap();
+        assert!(
+            info_none.get("mobile_url").is_none(),
+            "mobile_url must be omitted when None, got: {info_none}"
+        );
+        assert_eq!(
+            info_none["command"],
+            json!("tyler-vault-ctl --profile automation-work --auto-spawn --tty prompt decide_action --defaults-json '{\"request_id\":7}'")
+        );
+        assert!(
+            !text_none.contains("tyler-approve.faragao.net"),
+            "mobile URL must not appear when None, got: {text_none}"
+        );
+        assert!(
+            text_none.contains("End your turn and wait for the owner to run the `--tty` fallback command above"),
+            "got: {text_none}"
+        );
+        assert!(
+            text_none.contains("Do NOT issue any mutating browser tool calls on this tab, never attempt to self-approve, and never request secrets"),
+            "got: {text_none}"
         );
     }
 
