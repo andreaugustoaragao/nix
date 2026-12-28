@@ -9,21 +9,45 @@ use crate::queue::{enqueue_and_wait, resolve_tern_pane, InteractionKind};
 use crate::secret::{
     assert_no_secret_keys, assert_no_secret_keys_except_top_level, build_secret_json_payload,
     extract_password_file_arg, extract_secret_files_arg, format_shell_argv, read_secret_file,
-    SecretBuf,
+    validate_single_line_secret, SecretBuf,
 };
 use crate::vault::{
-    format_vault_ctl_prompt_command, format_vault_summary, normalize_profile, run_vault_ctl_call,
-    run_vault_ctl_call_secret, run_vault_ctl_prompt, run_vault_ctl_read, VaultCallResult, READ_OPS,
+    format_vault_ctl_prompt_command, format_vault_pair_command, format_vault_summary,
+    normalize_profile, normalize_prompt_action, run_vault_ctl_call, run_vault_ctl_call_secret,
+    run_vault_ctl_prompt, run_vault_ctl_read, PromptFallbackTarget, VaultCallResult, READ_OPS,
     VAULT_ACTIONS,
 };
 
-const SAFE_DEFENSIVE_VAULT_ACTIONS: &[&str] = &[
-    "lock",
-    "lockdown",
-    "sudo_leases",
-    "sudo_revoke",
-    "revoke",
-];
+const SAFE_DEFENSIVE_VAULT_ACTIONS: &[&str] = &["lock", "lockdown", "sudo_leases"];
+
+const MAX_HEADLESS_IMPORT_SELECTED: usize = 16;
+
+trait VaultCtlRunner {
+    fn read(&self, profile: &str, op: &str) -> VaultCallResult;
+    fn call(&self, profile: &str, op: &str, params: &Value) -> VaultCallResult;
+    fn call_secret(&self, profile: &str, op: &str, stdin_json: &mut SecretBuf) -> VaultCallResult;
+    fn prompt(&self, profile: &str, action: &str, defaults: &Value) -> VaultCallResult;
+}
+
+struct RealVaultCtlRunner;
+
+impl VaultCtlRunner for RealVaultCtlRunner {
+    fn read(&self, profile: &str, op: &str) -> VaultCallResult {
+        run_vault_ctl_read(profile, op)
+    }
+
+    fn call(&self, profile: &str, op: &str, params: &Value) -> VaultCallResult {
+        run_vault_ctl_call(profile, op, params)
+    }
+
+    fn call_secret(&self, profile: &str, op: &str, stdin_json: &mut SecretBuf) -> VaultCallResult {
+        run_vault_ctl_call_secret(profile, op, stdin_json)
+    }
+
+    fn prompt(&self, profile: &str, action: &str, defaults: &Value) -> VaultCallResult {
+        run_vault_ctl_prompt(profile, action, defaults)
+    }
+}
 
 const SAVE_PLAIN_FIELDS: &[&str] = &[
     "username",
@@ -297,7 +321,13 @@ fn handle_vault_status(args: &Value) -> Value {
 }
 
 fn handle_vault_action(args: &Value, agent: &str) -> Value {
-    handle_vault_action_with_env(args, agent, resolve_tern_pane(), has_gui_display())
+    handle_vault_action_with_env(
+        args,
+        agent,
+        resolve_tern_pane(),
+        has_gui_display(),
+        &RealVaultCtlRunner,
+    )
 }
 
 fn handle_vault_action_with_env(
@@ -305,6 +335,7 @@ fn handle_vault_action_with_env(
     agent: &str,
     in_tern_pane: Option<String>,
     has_gui: bool,
+    runner: &dyn VaultCtlRunner,
 ) -> Value {
     let cwd = current_cwd();
     let Some(action) = args.get("action").and_then(|v| v.as_str()) else {
@@ -335,11 +366,22 @@ fn handle_vault_action_with_env(
         Ok(m) => m,
         Err(e) => return tool_text(&e, true),
     };
+
+    let accepts_secret_files = matches!(action, "unlock" | "import" | "save_item" | "create_login");
+    if !accepts_secret_files && (password_file.is_some() || !secret_files.is_empty()) {
+        return tool_text(
+            &format!(
+                "`passwordFile` and `secretFiles` are not accepted for `tyler_vault_action({action})` (only `unlock`, `import`, `save_item`, and `create_login` accept secret files)."
+            ),
+            true,
+        );
+    }
+
     let profile = normalize_profile(args.get("profile").and_then(|v| v.as_str()), &cwd);
 
     // Pure non-secret read actions need no drawer.
     if READ_OPS.contains(&action) {
-        let res = run_vault_ctl_read(&profile, action);
+        let res = runner.read(&profile, action);
         return vault_result_to_tool_text(res, "vault read failed");
     }
 
@@ -382,19 +424,22 @@ fn handle_vault_action_with_env(
         }
     }
 
-    // Safe defensive actions (no privilege expansion).
+    // Unconditionally defensive actions (no privilege expansion).
     if SAFE_DEFENSIVE_VAULT_ACTIONS.contains(&action) {
-        let res = run_vault_ctl_call(&profile, action, &defaults);
+        let res = runner.call(&profile, action, &defaults);
         return vault_result_to_tool_text(res, &format!("tyler-vault-ctl {action} failed"));
     }
 
     match action {
+        "revoke" => handle_vault_revoke_headless(&profile, &defaults, has_gui, runner),
+        "sudo_revoke" => handle_vault_sudo_revoke_headless(&profile, &defaults, has_gui, runner),
         "unlock" => handle_vault_unlock_headless(
             &profile,
             &defaults,
             password_file.as_deref(),
             &secret_files,
             has_gui,
+            runner,
         ),
         "import" => handle_vault_import_headless(
             &profile,
@@ -402,6 +447,7 @@ fn handle_vault_action_with_env(
             password_file.as_deref(),
             &secret_files,
             has_gui,
+            runner,
         ),
         "save_item" | "create_login" => handle_vault_save_headless(
             &profile,
@@ -410,9 +456,154 @@ fn handle_vault_action_with_env(
             password_file.as_deref(),
             &secret_files,
             has_gui,
+            runner,
         ),
-        _ => handle_vault_human_prompt_fallback(&profile, action, &defaults, has_gui),
+        _ => handle_vault_human_prompt_fallback(&profile, action, &defaults, has_gui, runner),
     }
+}
+
+fn handle_vault_revoke_headless(
+    profile: &str,
+    defaults: &Value,
+    has_gui: bool,
+    runner: &dyn VaultCtlRunner,
+) -> Value {
+    let id_opt = match defaults.get("id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        Some(_) => {
+            return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+        }
+    };
+    let grant_id_opt = match defaults.get("grant_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        Some(_) => {
+            return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+        }
+    };
+    let target_id = match (id_opt, grant_id_opt) {
+        (Some(a), Some(b)) if a == b => a,
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        _ => {
+            return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+        }
+    };
+
+    let agents_res = runner.read(profile, "agents");
+    if !agents_res.ok {
+        return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+    }
+    let Some(grants) = agents_res.data.get("grants").and_then(|v| v.as_array()) else {
+        return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+    };
+
+    let matches: Vec<&Value> = grants
+        .iter()
+        .filter(|g| g.get("id").and_then(|v| v.as_str()) == Some(target_id))
+        .collect();
+    if matches.len() != 1 {
+        return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+    }
+    let rule = matches[0].get("rule").and_then(|v| v.as_str());
+    if !matches!(rule, Some("allow" | "trust")) {
+        return handle_vault_human_prompt_fallback(profile, "revoke", defaults, has_gui, runner);
+    }
+
+    let res = runner.call(profile, "revoke", &json!({ "id": target_id }));
+    vault_result_to_tool_text(res, "tyler-vault-ctl revoke failed")
+}
+
+fn handle_vault_sudo_revoke_headless(
+    profile: &str,
+    defaults: &Value,
+    has_gui: bool,
+    runner: &dyn VaultCtlRunner,
+) -> Value {
+    let grant_id = match defaults.get("grant_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        Some(_) => {
+            return handle_vault_human_prompt_fallback(
+                profile,
+                "sudo_revoke",
+                defaults,
+                has_gui,
+                runner,
+            );
+        }
+    };
+    let task_id = match defaults.get("task") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        Some(_) => {
+            return handle_vault_human_prompt_fallback(
+                profile,
+                "sudo_revoke",
+                defaults,
+                has_gui,
+                runner,
+            );
+        }
+    };
+
+    let agents_res = runner.read(profile, "agents");
+    if !agents_res.ok {
+        return handle_vault_human_prompt_fallback(
+            profile,
+            "sudo_revoke",
+            defaults,
+            has_gui,
+            runner,
+        );
+    }
+    let Some(grants) = agents_res.data.get("grants").and_then(|v| v.as_array()) else {
+        return handle_vault_human_prompt_fallback(
+            profile,
+            "sudo_revoke",
+            defaults,
+            has_gui,
+            runner,
+        );
+    };
+
+    let local_sudo_grants: Vec<&Value> = grants
+        .iter()
+        .filter(|g| g.get("operation").and_then(|v| v.as_str()) == Some("local_sudo"))
+        .collect();
+
+    // Inspect targeted standing `local_sudo` grants: fail closed if any is not `allow`/`trust` (e.g. `deny` or `ask`).
+    let is_non_allow_rule = |g: &&Value| {
+        !matches!(
+            g.get("rule").and_then(|v| v.as_str()),
+            Some("allow" | "trust")
+        )
+    };
+    let targeted_has_restricted = if let Some(gid) = grant_id {
+        local_sudo_grants
+            .iter()
+            .any(|g| g.get("id").and_then(|v| v.as_str()) == Some(gid) && is_non_allow_rule(g))
+    } else if task_id.is_some() {
+        // Task-scoped sudo_revoke only clears task leases and pending requests, not standing grants.
+        false
+    } else {
+        // Blanket sudo_revoke removes all `local_sudo` grants; refuse if any is `deny`/`ask`/unknown.
+        local_sudo_grants.iter().any(is_non_allow_rule)
+    };
+
+    if targeted_has_restricted {
+        return handle_vault_human_prompt_fallback(
+            profile,
+            "sudo_revoke",
+            defaults,
+            has_gui,
+            runner,
+        );
+    }
+
+    let res = runner.call(profile, "sudo_revoke", defaults);
+    vault_result_to_tool_text(res, "tyler-vault-ctl sudo_revoke failed")
 }
 
 fn handle_vault_unlock_headless(
@@ -421,6 +612,7 @@ fn handle_vault_unlock_headless(
     password_file: Option<&str>,
     secret_files: &BTreeMap<String, String>,
     has_gui: bool,
+    runner: &dyn VaultCtlRunner,
 ) -> Value {
     if password_file.is_some() && secret_files.contains_key("password") {
         return tool_text(
@@ -440,6 +632,10 @@ fn handle_vault_unlock_headless(
             Ok(b) => b,
             Err(e) => return tool_text(&e, true),
         };
+        if let Err(e) = validate_single_line_secret(&pw, "Agent Vault password") {
+            pw.clear();
+            return tool_text(&e, true);
+        }
         let empty_plain = Map::new();
         let payload_res = build_secret_json_payload(&empty_plain, &[("password", &pw)], None);
         pw.clear();
@@ -447,12 +643,12 @@ fn handle_vault_unlock_headless(
             Ok(b) => b,
             Err(e) => return tool_text(&e, true),
         };
-        let res = run_vault_ctl_call_secret(profile, "unlock", &mut payload);
+        let res = runner.call_secret(profile, "unlock", &mut payload);
         payload.clear();
         return vault_result_to_tool_text(res, "Vault unlock failed.");
     }
     if has_gui {
-        let res = run_vault_ctl_prompt(profile, "unlock", defaults);
+        let res = runner.prompt(profile, "unlock", defaults);
         return vault_result_to_tool_text(res, "Vault unlock prompt failed.");
     }
     let cmd = format_vault_ctl_prompt_command(profile, "unlock", defaults);
@@ -470,26 +666,11 @@ fn handle_vault_import_headless(
     password_file: Option<&str>,
     secret_files: &BTreeMap<String, String>,
     has_gui: bool,
+    runner: &dyn VaultCtlRunner,
 ) -> Value {
     let has_preview = defaults.get("preview").is_some();
     let has_selected = defaults.get("selected").is_some();
-    if has_preview && has_selected {
-        let preview_ok = defaults
-            .get("preview")
-            .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
-        let selected_ok = defaults
-            .get("selected")
-            .and_then(|v| v.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
-        if !preview_ok || !selected_ok {
-            return tool_text(
-                "tyler_vault_action(import) commit requires non-empty string `defaults.preview` and non-empty array `defaults.selected`.",
-                true,
-            );
-        }
+    if has_preview || has_selected {
         if password_file.is_some() {
             return tool_text(
                 "Do not pass `passwordFile` during `import` commit (only optional `secretFiles.reauth_password` is accepted).",
@@ -505,6 +686,96 @@ fn handle_vault_import_headless(
                 true,
             );
         }
+        let Some(defaults_obj) = defaults.as_object() else {
+            return tool_text("tyler_vault_action `defaults` must be a JSON object.", true);
+        };
+        for key in defaults_obj.keys() {
+            if !matches!(key.as_str(), "preview" | "selected") {
+                return tool_text(
+                    &format!(
+                        "Unsupported key `{key}` in `defaults` for headless `import` commit (only `preview` and `selected` are allowed)."
+                    ),
+                    true,
+                );
+            }
+        }
+        let Some(preview) = defaults_obj
+            .get("preview")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return tool_text(
+                "tyler_vault_action(import) commit requires non-empty string `defaults.preview` and non-empty array `defaults.selected`.",
+                true,
+            );
+        };
+        let Some(selected_arr) = defaults_obj.get("selected").and_then(|v| v.as_array()) else {
+            return tool_text(
+                "tyler_vault_action(import) commit requires non-empty string `defaults.preview` and non-empty array `defaults.selected`.",
+                true,
+            );
+        };
+        if selected_arr.is_empty() {
+            return tool_text(
+                "tyler_vault_action(import) commit requires non-empty string `defaults.preview` and non-empty array `defaults.selected`.",
+                true,
+            );
+        }
+        if selected_arr.len() > MAX_HEADLESS_IMPORT_SELECTED {
+            return tool_text(
+                &format!(
+                    "tyler_vault_action(import) headless commit is bounded to at most {MAX_HEADLESS_IMPORT_SELECTED} selected items per call."
+                ),
+                true,
+            );
+        }
+
+        let prompt_cmd = format_vault_ctl_prompt_command(profile, "import", &json!({}));
+        let mut sanitized_selected: Vec<Value> = Vec::with_capacity(selected_arr.len());
+        for (idx, item) in selected_arr.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                return tool_text(
+                    &format!(
+                        "`defaults.selected[{idx}]` must be a JSON object with `row` (integer) and optional `alias` (non-empty string)."
+                    ),
+                    true,
+                );
+            };
+            for key in obj.keys() {
+                if !matches!(key.as_str(), "row" | "alias") {
+                    return tool_text(
+                        &format!(
+                            "Refused `defaults.selected[{idx}].{key}` during headless `import` commit. Only `row` and optional `alias` are allowed headlessly; use the human prompt fallback (`{prompt_cmd}` or the Tern drawer) for replacements or origin/host-key overrides."
+                        ),
+                        true,
+                    );
+                }
+            }
+            let Some(row) = obj.get("row").and_then(|v| v.as_u64()) else {
+                return tool_text(
+                    &format!("`defaults.selected[{idx}].row` must be a non-negative integer."),
+                    true,
+                );
+            };
+            let mut clean_item = Map::new();
+            clean_item.insert("row".to_string(), json!(row));
+            if let Some(alias_val) = obj.get("alias") {
+                let Some(alias) = alias_val
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return tool_text(
+                        &format!("`defaults.selected[{idx}].alias` must be a non-empty string."),
+                        true,
+                    );
+                };
+                clean_item.insert("alias".to_string(), json!(alias));
+            }
+            sanitized_selected.push(Value::Object(clean_item));
+        }
+
         let mut reauth: Option<SecretBuf> = match secret_files.get("reauth_password") {
             Some(p) => match read_secret_file(p) {
                 Ok(b) => Some(b),
@@ -512,7 +783,9 @@ fn handle_vault_import_headless(
             },
             None => None,
         };
-        let top_plain = defaults.as_object().cloned().unwrap_or_default();
+        let mut top_plain = Map::new();
+        top_plain.insert("preview".to_string(), json!(preview));
+        top_plain.insert("selected".to_string(), Value::Array(sanitized_selected));
         let top_secrets: Vec<(&str, &SecretBuf)> = reauth
             .as_ref()
             .map(|b| vec![("reauth_password", b)])
@@ -525,7 +798,7 @@ fn handle_vault_import_headless(
             Ok(b) => b,
             Err(e) => return tool_text(&e, true),
         };
-        let res = run_vault_ctl_call_secret(profile, "import_commit", &mut payload);
+        let res = runner.call_secret(profile, "import_commit", &mut payload);
         payload.clear();
         return vault_result_to_tool_text(res, "Vault import commit failed.");
     }
@@ -549,6 +822,41 @@ fn handle_vault_import_headless(
     let everyday_path =
         password_file.or_else(|| secret_files.get("everyday_password").map(String::as_str));
     if let Some(path) = everyday_path {
+        let origin_filter = match defaults.get("origin") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t)
+                }
+            }
+            Some(_) => {
+                return tool_text("`defaults.origin` must be a string.", true);
+            }
+        };
+        let query_filter = match defaults.get("query") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t)
+                }
+            }
+            Some(_) => {
+                return tool_text("`defaults.query` must be a string.", true);
+            }
+        };
+        if origin_filter.is_none() && query_filter.is_none() {
+            return tool_text(
+                "tyler_vault_action(import) headless preview requires a non-empty `defaults.origin` or `defaults.query` filter to prevent bulk vault snapshots.",
+                true,
+            );
+        }
+
         let mut everyday_pw = match read_secret_file(path) {
             Ok(b) => b,
             Err(e) => return tool_text(&e, true),
@@ -568,7 +876,13 @@ fn handle_vault_import_headless(
         top_plain.insert("format".to_string(), json!("backend"));
         top_plain.insert("paired".to_string(), json!(true));
         top_plain.insert("include_account".to_string(), json!(true));
-        for key in ["query", "origin", "sync", "target_kind"] {
+        if let Some(q) = query_filter {
+            top_plain.insert("query".to_string(), json!(q));
+        }
+        if let Some(o) = origin_filter {
+            top_plain.insert("origin".to_string(), json!(o));
+        }
+        for key in ["sync", "target_kind"] {
             if let Some(val) = defaults.get(key) {
                 if !val.is_null() {
                     top_plain.insert(key.to_string(), val.clone());
@@ -589,13 +903,20 @@ fn handle_vault_import_headless(
             Ok(b) => b,
             Err(e) => return tool_text(&e, true),
         };
-        let res = run_vault_ctl_call_secret(profile, "import_preview", &mut payload);
+        let res = runner.call_secret(profile, "import_preview", &mut payload);
         payload.clear();
         return vault_result_to_tool_text(res, "Vault import preview failed.");
     }
 
+    if !secret_files.is_empty() {
+        return tool_text(
+            "tyler_vault_action(import) requires `passwordFile`/`secretFiles.everyday_password` for preview or `defaults.preview` + `defaults.selected` for commit.",
+            true,
+        );
+    }
+
     if has_gui {
-        let res = run_vault_ctl_prompt(profile, "import", defaults);
+        let res = runner.prompt(profile, "import", defaults);
         return vault_result_to_tool_text(res, "Vault import prompt failed.");
     }
     let cmd = format_vault_ctl_prompt_command(profile, "import", defaults);
@@ -607,6 +928,58 @@ fn handle_vault_import_headless(
     )
 }
 
+fn derive_alias_from_origin(origin: &str) -> Option<String> {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = hostport.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    let host = host.trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+fn parse_save_plain_field(key: &str, val: &Value) -> Result<Value, String> {
+    if key == "sudo_same_as_login" {
+        match val {
+            Value::Bool(b) => Ok(Value::String(if *b { "true" } else { "false" }.to_string())),
+            Value::String(s) => match s.trim() {
+                "true" => Ok(Value::String("true".to_string())),
+                "false" => Ok(Value::String("false".to_string())),
+                _ => Err(
+                    "`sudo_same_as_login` in `defaults` must be a boolean or \"true\"/\"false\"."
+                        .to_string(),
+                ),
+            },
+            _ => Err(
+                "`sudo_same_as_login` in `defaults` must be a boolean or \"true\"/\"false\"."
+                    .to_string(),
+            ),
+        }
+    } else {
+        match val {
+            Value::String(s) => Ok(Value::String(s.clone())),
+            _ => Err(format!("`{key}` in `defaults` must be a string.")),
+        }
+    }
+}
+
 fn handle_vault_save_headless(
     profile: &str,
     action: &str,
@@ -614,19 +987,16 @@ fn handle_vault_save_headless(
     password_file: Option<&str>,
     secret_files: &BTreeMap<String, String>,
     has_gui: bool,
+    runner: &dyn VaultCtlRunner,
 ) -> Value {
-    let has_id = defaults
-        .get("id")
-        .map(|v| {
-            !v.is_null()
-                && v.as_str()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(true)
-        })
-        .unwrap_or(false);
+    let has_id = defaults.get("id").map(|v| !v.is_null()).unwrap_or(false);
 
     if has_id && (!secret_files.is_empty() || password_file.is_some()) {
-        let cmd = format_vault_ctl_prompt_command(profile, action, defaults);
+        let prompt_action = match normalize_prompt_action(action) {
+            PromptFallbackTarget::VaultCtlPrompt(a) => a,
+            _ => "save_item",
+        };
+        let cmd = format_vault_ctl_prompt_command(profile, prompt_action, defaults);
         return tool_text(
             &format!(
                 "Refused silent edit of existing vault item (`defaults.id` is present). Editing existing items or origins requires an interactive human prompt (run `{cmd}` in a terminal)."
@@ -635,13 +1005,14 @@ fn handle_vault_save_headless(
         );
     }
 
+    if password_file.is_some() {
+        return tool_text(
+            "For `save_item`/`create_login`, pass item secrets via `secretFiles` (e.g. `secretFiles.password`), not `passwordFile`.",
+            true,
+        );
+    }
+
     if !has_id && !secret_files.is_empty() {
-        if password_file.is_some() {
-            return tool_text(
-                "For `save_item`/`create_login`, pass item secrets via `secretFiles` (e.g. `secretFiles.password`), not `passwordFile`.",
-                true,
-            );
-        }
         if let Some(unexpected) = secret_files
             .keys()
             .find(|k| !SAVE_SECRET_FIELDS.contains(&k.as_str()) && k.as_str() != "reauth_password")
@@ -667,6 +1038,106 @@ fn handle_vault_save_headless(
             );
         }
 
+        let kind = match defaults.get("kind") {
+            None | Some(Value::Null) => "login",
+            Some(Value::String(s)) if !s.trim().is_empty() => s.trim(),
+            Some(_) => {
+                return tool_text("`defaults.kind` must be a non-empty string.", true);
+            }
+        };
+
+        let origins: Vec<String> = match defaults.get("origins") {
+            Some(Value::Array(arr)) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for (i, v) in arr.iter().enumerate() {
+                    let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        return tool_text(
+                            &format!("`defaults.origins[{i}]` must be a non-empty string."),
+                            true,
+                        );
+                    };
+                    out.push(s.to_string());
+                }
+                out
+            }
+            Some(Value::Null) | None => match defaults.get("origin") {
+                Some(Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+                Some(Value::Null) | None => Vec::new(),
+                Some(_) => {
+                    return tool_text("`defaults.origin` must be a non-empty string.", true);
+                }
+            },
+            Some(_) => {
+                return tool_text(
+                    "`defaults.origins` must be an array of non-empty strings.",
+                    true,
+                );
+            }
+        };
+
+        if matches!(kind, "login" | "ssh" | "sudo") && origins.is_empty() {
+            return tool_text(
+                &format!(
+                    "`{action}` for kind `{kind}` requires non-empty `defaults.origin` or `defaults.origins`."
+                ),
+                true,
+            );
+        }
+
+        let alias = match defaults.get("alias") {
+            Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+            Some(Value::Null) | None => match origins
+                .first()
+                .and_then(|o| derive_alias_from_origin(o))
+            {
+                Some(derived) => derived,
+                None => {
+                    return tool_text(
+                        &format!(
+                            "`{action}` requires a non-empty `defaults.alias` (or a valid origin host to derive one)."
+                        ),
+                        true,
+                    );
+                }
+            },
+            Some(_) => {
+                return tool_text("`defaults.alias` must be a non-empty string.", true);
+            }
+        };
+
+        let mut plain_fields = Map::new();
+        if let Some(nested_val) = defaults.get("fields") {
+            if !nested_val.is_null() {
+                let Some(nested) = nested_val.as_object() else {
+                    return tool_text("`defaults.fields` must be a JSON object.", true);
+                };
+                for &key in SAVE_PLAIN_FIELDS {
+                    if let Some(val) = nested.get(key) {
+                        if !val.is_null() {
+                            match parse_save_plain_field(key, val) {
+                                Ok(v) => {
+                                    plain_fields.insert(key.to_string(), v);
+                                }
+                                Err(e) => return tool_text(&e, true),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for &key in SAVE_PLAIN_FIELDS {
+            if let Some(val) = defaults.get(key) {
+                if !val.is_null() {
+                    match parse_save_plain_field(key, val) {
+                        Ok(v) => {
+                            plain_fields.insert(key.to_string(), v);
+                        }
+                        Err(e) => return tool_text(&e, true),
+                    }
+                }
+            }
+        }
+
         let mut loaded_field_secrets: Vec<(String, SecretBuf)> = Vec::new();
         let mut reauth: Option<SecretBuf> = None;
         for (k, path) in secret_files {
@@ -690,51 +1161,10 @@ fn handle_vault_save_headless(
             }
         }
 
-        let kind = defaults
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("login");
-
         let mut top_plain = Map::new();
         top_plain.insert("kind".to_string(), json!(kind));
-        if let Some(alias) = defaults
-            .get("alias")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            top_plain.insert("alias".to_string(), json!(alias));
-        }
-        if let Some(origins) = defaults.get("origins").filter(|v| v.is_array()) {
-            top_plain.insert("origins".to_string(), origins.clone());
-        } else if let Some(origin) = defaults
-            .get("origin")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            top_plain.insert("origins".to_string(), json!([origin]));
-        }
-
-        let mut plain_fields = Map::new();
-        if let Some(nested) = defaults.get("fields").and_then(|v| v.as_object()) {
-            for &key in SAVE_PLAIN_FIELDS {
-                if let Some(val) = nested.get(key) {
-                    if !val.is_null() {
-                        plain_fields.insert(key.to_string(), val.clone());
-                    }
-                }
-            }
-        }
-        for &key in SAVE_PLAIN_FIELDS {
-            if let Some(val) = defaults.get(key) {
-                if !val.is_null() {
-                    plain_fields.insert(key.to_string(), val.clone());
-                }
-            }
-        }
+        top_plain.insert("alias".to_string(), json!(alias));
+        top_plain.insert("origins".to_string(), json!(origins));
 
         let top_secrets: Vec<(&str, &SecretBuf)> = reauth
             .as_ref()
@@ -761,13 +1191,13 @@ fn handle_vault_save_headless(
             Ok(b) => b,
             Err(e) => return tool_text(&e, true),
         };
-        let res = run_vault_ctl_call_secret(profile, "save", &mut payload);
+        let res = runner.call_secret(profile, "save", &mut payload);
         payload.clear();
         return vault_result_to_tool_text(res, "Failed to save item in Agent Vault.");
     }
 
     // Never run `save` silently when defaults.id is present or secretFiles is empty.
-    handle_vault_human_prompt_fallback(profile, action, defaults, has_gui)
+    handle_vault_human_prompt_fallback(profile, action, defaults, has_gui, runner)
 }
 
 fn handle_vault_human_prompt_fallback(
@@ -775,18 +1205,41 @@ fn handle_vault_human_prompt_fallback(
     action: &str,
     defaults: &Value,
     has_gui: bool,
+    runner: &dyn VaultCtlRunner,
 ) -> Value {
-    if has_gui {
-        let res = run_vault_ctl_prompt(profile, action, defaults);
-        return vault_result_to_tool_text(res, &format!("tyler-vault-ctl prompt {action} failed"));
-    }
-    let cmd = format_vault_ctl_prompt_command(profile, action, defaults);
-    tool_text(
-        &format!(
-            "Interactive Tyler Agent Vault action `{action}` cannot be auto-approved outside Tern without a GUI display. Run this command in your terminal to complete it interactively:\n{cmd}"
+    match normalize_prompt_action(action) {
+        PromptFallbackTarget::VaultCtlPrompt(prompt_action) => {
+            if has_gui {
+                let res = runner.prompt(profile, prompt_action, defaults);
+                return vault_result_to_tool_text(
+                    res,
+                    &format!("tyler-vault-ctl prompt {prompt_action} failed"),
+                );
+            }
+            let cmd = format_vault_ctl_prompt_command(profile, prompt_action, defaults);
+            tool_text(
+                &format!(
+                    "Interactive Tyler Agent Vault action `{action}` cannot be auto-approved outside Tern without a GUI display. Run this command in your terminal to complete it interactively:\n{cmd}"
+                ),
+                true,
+            )
+        }
+        PromptFallbackTarget::VaultPair => {
+            let cmd = format_vault_pair_command(profile, defaults);
+            tool_text(
+                &format!(
+                    "Pairing a Tyler Agent Vault client outside Tern uses `tyler-vault-pair` (not `tyler-vault-ctl prompt`). Run this command in your terminal or use the Tern drawer:\n{cmd}"
+                ),
+                true,
+            )
+        }
+        PromptFallbackTarget::UnsupportedInVaultCtl => tool_text(
+            &format!(
+                "Interactive Tyler Agent Vault action `{action}` is not supported by `tyler-vault-ctl prompt` (profile `{profile}`). Complete it using the Tern drawer or `:agent-vault` in Tyler."
+            ),
+            true,
         ),
-        true,
-    )
+    }
 }
 
 fn handle_elevate(args: &Value, agent: &str) -> Value {
@@ -855,7 +1308,9 @@ fn handle_elevate_with_env(
 
     // Fast path: if Tyler Agent Vault already has an active lease approving this exact command,
     // execute immediately with zero UI interruption (matching OMP/Pi elevate).
-    if allow_vault_lease_fast_path {
+    // Skip probing when an explicit `passwordFile` was provided so we never create orphaned
+    // pending sudo requests and always validate `passwordFile`.
+    if allow_vault_lease_fast_path && password_file.is_none() {
         if let Some(auth) = probe_vault_sudo(&argv, &cwd, &reason, agent, None) {
             if auth.status == "approved" {
                 if let (Some(token), Some(digest)) = (auth.token.as_deref(), auth.digest.as_deref())
@@ -885,6 +1340,10 @@ fn handle_elevate_with_env(
             Ok(p) => p,
             Err(e) => return tool_text(&e, true),
         };
+        if let Err(e) = validate_single_line_secret(&password, "PAM sudo password") {
+            password.clear();
+            return tool_text(&e, true);
+        }
         let run_res = run_elevated_pam(&argv, &cwd, &mut password, timeout_sec);
         password.clear();
         return match run_res {
@@ -980,6 +1439,14 @@ fn handle_gpg_unlock_with_env(
         .trim()
         .to_string();
     let explicit_key = args.get("keyId").and_then(|v| v.as_str());
+    if let Some(k) = explicit_key {
+        if k.trim().starts_with('-') {
+            return tool_text(
+                "Invalid GPG signing key identifier (`keyId`): must not start with '-'.",
+                true,
+            );
+        }
+    }
     let cwd = current_cwd();
 
     let key = match probe {
@@ -1008,6 +1475,10 @@ fn handle_gpg_unlock_with_env(
             Ok(p) => p,
             Err(e) => return tool_text(&e, true),
         };
+        if let Err(e) = validate_single_line_secret(&password, "GPG passphrase") {
+            password.clear();
+            return tool_text(&e, true);
+        }
         let res = unlock_gpg_key(&key.key_id, &mut password);
         password.clear();
         return if res.ok {
@@ -1073,9 +1544,120 @@ fn handle_gpg_unlock_with_env(
 mod tests {
     use super::*;
     use crate::gpg::SigningKeyInfo;
-    use crate::secret::{random_hex, ALLOWED_SECRET_FILE_KEYS};
+    use crate::secret::{is_secret_key, random_hex, ALLOWED_SECRET_FILE_KEYS};
+    use std::cell::RefCell;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum RecordedCall {
+        Read {
+            profile: String,
+            op: String,
+        },
+        Call {
+            profile: String,
+            op: String,
+            params: Value,
+        },
+        CallSecret {
+            profile: String,
+            op: String,
+            payload: Value,
+        },
+        Prompt {
+            profile: String,
+            action: String,
+            defaults: Value,
+        },
+    }
+
+    struct MockVaultCtlRunner {
+        calls: RefCell<Vec<RecordedCall>>,
+        read_responses: RefCell<BTreeMap<String, VaultCallResult>>,
+    }
+
+    impl MockVaultCtlRunner {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                read_responses: RefCell::new(BTreeMap::new()),
+            }
+        }
+
+        fn with_read_response(self, op: &str, res: VaultCallResult) -> Self {
+            self.read_responses.borrow_mut().insert(op.to_string(), res);
+            self
+        }
+
+        fn take_calls(&self) -> Vec<RecordedCall> {
+            std::mem::take(&mut *self.calls.borrow_mut())
+        }
+    }
+
+    impl VaultCtlRunner for MockVaultCtlRunner {
+        fn read(&self, profile: &str, op: &str) -> VaultCallResult {
+            self.calls.borrow_mut().push(RecordedCall::Read {
+                profile: profile.to_string(),
+                op: op.to_string(),
+            });
+            if let Some(res) = self.read_responses.borrow().get(op).cloned() {
+                return res;
+            }
+            VaultCallResult {
+                ok: true,
+                data: json!({ "op": op }),
+                error: None,
+            }
+        }
+
+        fn call(&self, profile: &str, op: &str, params: &Value) -> VaultCallResult {
+            self.calls.borrow_mut().push(RecordedCall::Call {
+                profile: profile.to_string(),
+                op: op.to_string(),
+                params: params.clone(),
+            });
+            VaultCallResult {
+                ok: true,
+                data: json!({ "called": op }),
+                error: None,
+            }
+        }
+
+        fn call_secret(
+            &self,
+            profile: &str,
+            op: &str,
+            stdin_json: &mut SecretBuf,
+        ) -> VaultCallResult {
+            let parsed: Value = serde_json::from_slice(stdin_json.as_bytes())
+                .expect("call_secret must pass valid JSON");
+            stdin_json.clear();
+            self.calls.borrow_mut().push(RecordedCall::CallSecret {
+                profile: profile.to_string(),
+                op: op.to_string(),
+                payload: parsed,
+            });
+            VaultCallResult {
+                ok: true,
+                data: json!({ "called_secret": op }),
+                error: None,
+            }
+        }
+
+        fn prompt(&self, profile: &str, action: &str, defaults: &Value) -> VaultCallResult {
+            self.calls.borrow_mut().push(RecordedCall::Prompt {
+                profile: profile.to_string(),
+                action: action.to_string(),
+                defaults: defaults.clone(),
+            });
+            VaultCallResult {
+                ok: true,
+                data: json!({ "prompted": action }),
+                error: None,
+            }
+        }
+    }
 
     fn result_text(res: &Value) -> &str {
         res.get("content")
@@ -1106,6 +1688,13 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         dir
+    }
+
+    fn write_secret_file(dir: &std::path::Path, name: &str, content: &[u8]) -> String {
+        let p = dir.join(name);
+        fs::write(&p, content).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        p.to_string_lossy().to_string()
     }
 
     #[test]
@@ -1164,6 +1753,7 @@ mod tests {
 
     #[test]
     fn rejects_literal_secret_keys_in_elevate_gpg_unlock_and_vault_defaults() {
+        let runner = MockVaultCtlRunner::new();
         let res = handle_elevate_with_env(
             &json!({"argv": ["id"], "reason": "check", "password": "leak"}),
             "codex",
@@ -1187,6 +1777,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(result_text(&res).contains("Refused secret field"));
@@ -1196,13 +1787,16 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(result_text(&res).contains("Refused secret field"));
+        assert!(runner.take_calls().is_empty());
     }
 
     #[test]
     fn password_file_and_secret_files_do_not_trip_secret_key_check_and_reject_insecure_files() {
+        let runner = MockVaultCtlRunner::new();
         let dir = make_temp_dir("insecure");
         let insecure_file = dir.join("world-readable");
         fs::write(&insecure_file, b"secret\n").unwrap();
@@ -1223,7 +1817,7 @@ mod tests {
             }),
             "codex",
             None,
-            false,
+            true, // even with allow_vault_lease_fast_path=true, passwordFile skips probe and validates
         );
         assert!(is_err(&res));
         assert!(result_text(&res).contains("0600"), "got: {}", result_text(&res));
@@ -1246,11 +1840,12 @@ mod tests {
             result_text(&res)
         );
 
-        // gpg_unlock: relative path rejected
+        // gpg_unlock: relative path rejected WITHOUT echoing literal input
+        let leaked_pw = "my-top-secret-gpg-passphrase";
         let res = handle_gpg_unlock_with_env(
             &json!({
                 "reason": "sign",
-                "passwordFile": "relative/pw"
+                "passwordFile": leaked_pw
             }),
             "codex",
             None,
@@ -1260,6 +1855,11 @@ mod tests {
         assert!(
             result_text(&res).contains("absolute"),
             "got: {}",
+            result_text(&res)
+        );
+        assert!(
+            !result_text(&res).contains(leaked_pw),
+            "error must never echo non-absolute passwordFile value: {}",
             result_text(&res)
         );
 
@@ -1272,6 +1872,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(result_text(&res).contains("0600"), "got: {}", result_text(&res));
@@ -1285,6 +1886,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(
@@ -1302,6 +1904,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(
@@ -1310,11 +1913,13 @@ mod tests {
             result_text(&res)
         );
 
+        assert!(runner.take_calls().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rejects_conflicting_password_file_and_secret_files_on_unlock_and_import() {
+        let runner = MockVaultCtlRunner::new();
         let res = handle_vault_action_with_env(
             &json!({
                 "action": "unlock",
@@ -1324,6 +1929,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(
@@ -1341,6 +1947,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(
@@ -1348,10 +1955,69 @@ mod tests {
             "got: {}",
             result_text(&res)
         );
+        assert!(runner.take_calls().is_empty());
+    }
+
+    #[test]
+    fn rejects_secret_file_args_upfront_for_all_non_secret_vault_actions() {
+        let runner = MockVaultCtlRunner::new();
+        for action in [
+            "status",
+            "list",
+            "agents",
+            "lock",
+            "lockdown",
+            "sudo_leases",
+            "revoke",
+            "sudo_revoke",
+            "grant",
+            "decide_request",
+            "delete_item",
+            "pair",
+            "update_login",
+        ] {
+            let res_pw = handle_vault_action_with_env(
+                &json!({
+                    "action": action,
+                    "profile": "personal",
+                    "passwordFile": "/run/user/1000/pw"
+                }),
+                "codex",
+                None,
+                true,
+                &runner,
+            );
+            assert!(is_err(&res_pw), "{action} must reject passwordFile");
+            assert!(
+                result_text(&res_pw).contains("not accepted"),
+                "{action} got: {}",
+                result_text(&res_pw)
+            );
+
+            let res_sf = handle_vault_action_with_env(
+                &json!({
+                    "action": action,
+                    "profile": "personal",
+                    "secretFiles": { "password": "/run/user/1000/pw" }
+                }),
+                "codex",
+                None,
+                true,
+                &runner,
+            );
+            assert!(is_err(&res_sf), "{action} must reject secretFiles");
+            assert!(
+                result_text(&res_sf).contains("not accepted"),
+                "{action} got: {}",
+                result_text(&res_sf)
+            );
+        }
+        assert!(runner.take_calls().is_empty());
     }
 
     #[test]
     fn actionable_non_tern_errors_when_password_file_absent_and_no_gui() {
+        let runner = MockVaultCtlRunner::new();
         let res = handle_elevate_with_env(
             &json!({"argv": ["id"], "reason": "check"}),
             "codex",
@@ -1383,6 +2049,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(
@@ -1396,6 +2063,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         assert!(
@@ -1405,10 +2073,801 @@ mod tests {
             "got: {}",
             result_text(&res)
         );
+        assert!(runner.take_calls().is_empty());
+    }
+
+    #[test]
+    fn unlock_sends_exact_wire_json_and_rejects_multiline_password() {
+        let dir = make_temp_dir("unlock");
+        let pw_path = write_secret_file(&dir, "pw", b"vault-master-pw\n");
+        let multi_path = write_secret_file(&dir, "multi", b"line1\nline2\n");
+        let runner = MockVaultCtlRunner::new();
+
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "unlock",
+                "profile": "personal",
+                "passwordFile": pw_path,
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res), "unlock failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-personal".to_string(),
+                op: "unlock".to_string(),
+                payload: json!({ "password": "vault-master-pw" }),
+            }]
+        );
+
+        let bad = handle_vault_action_with_env(
+            &json!({
+                "action": "unlock",
+                "profile": "personal",
+                "passwordFile": multi_path,
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&bad));
+        assert!(
+            result_text(&bad).contains("single line"),
+            "got: {}",
+            result_text(&bad)
+        );
+        assert!(runner.take_calls().is_empty());
+
+        // elevate & gpg_unlock also reject embedded newline/NUL
+        let bad_elevate = handle_elevate_with_env(
+            &json!({"argv": ["id"], "reason": "check", "passwordFile": multi_path}),
+            "codex",
+            None,
+            false,
+        );
+        assert!(is_err(&bad_elevate));
+        assert!(result_text(&bad_elevate).contains("single line"));
+
+        let bad_gpg = handle_gpg_unlock_with_env(
+            &json!({"reason": "sign", "passwordFile": multi_path}),
+            "codex",
+            None,
+            GpgKeyProbe::MockLocked(mock_gpg_key()),
+        );
+        assert!(is_err(&bad_gpg));
+        assert!(result_text(&bad_gpg).contains("single line"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_preview_requires_filter_and_sends_exact_wire_json() {
+        let dir = make_temp_dir("import-preview");
+        let pw_path = write_secret_file(&dir, "everyday", b"everyday-pw\n");
+        let reauth_path = write_secret_file(&dir, "reauth", b"reauth-pw\n");
+        let runner = MockVaultCtlRunner::new();
+
+        // Missing query/origin filter must be rejected
+        for defaults in [
+            json!({}),
+            json!({"query": ""}),
+            json!({"query": "   ", "origin": "   "}),
+        ] {
+            let res = handle_vault_action_with_env(
+                &json!({
+                    "action": "import",
+                    "profile": "work",
+                    "defaults": defaults,
+                    "passwordFile": pw_path,
+                }),
+                "codex",
+                None,
+                true,
+                &runner,
+            );
+            assert!(is_err(&res), "blank/missing filter must fail");
+            assert!(
+                result_text(&res).contains("defaults.origin")
+                    && result_text(&res).contains("defaults.query"),
+                "got: {}",
+                result_text(&res)
+            );
+        }
+        assert!(runner.take_calls().is_empty());
+
+        // Valid preview with query + reauth sends exact wire JSON
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "import",
+                "profile": "work",
+                "defaults": {
+                    "query": "github",
+                    "target_kind": "login",
+                    "sync": false
+                },
+                "secretFiles": {
+                    "everyday_password": pw_path,
+                    "reauth_password": reauth_path
+                }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res), "preview failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-work".to_string(),
+                op: "import_preview".to_string(),
+                payload: json!({
+                    "format": "backend",
+                    "paired": true,
+                    "include_account": true,
+                    "query": "github",
+                    "sync": false,
+                    "target_kind": "login",
+                    "password": "everyday-pw",
+                    "reauth_password": "reauth-pw"
+                }),
+            }]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_commit_enforces_strict_allowlist_and_sends_exact_wire_json() {
+        let runner = MockVaultCtlRunner::new();
+
+        // Valid commit with row + optional alias
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "import",
+                "profile": "personal",
+                "defaults": {
+                    "preview": "prev-token-1",
+                    "selected": [
+                        { "row": 0 },
+                        { "row": 2, "alias": "github-work" }
+                    ]
+                }
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(!is_err(&res), "commit failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-personal".to_string(),
+                op: "import_commit".to_string(),
+                payload: json!({
+                    "preview": "prev-token-1",
+                    "selected": [
+                        { "row": 0 },
+                        { "row": 2, "alias": "github-work" }
+                    ]
+                }),
+            }]
+        );
+
+        // Missing half (preview-only or selected-only) must fail validation, NOT fall through to GUI prompt
+        for defaults in [
+            json!({ "preview": "prev-token-1" }),
+            json!({ "selected": [{ "row": 0 }] }),
+        ] {
+            let res = handle_vault_action_with_env(
+                &json!({
+                    "action": "import",
+                    "profile": "personal",
+                    "defaults": defaults,
+                }),
+                "codex",
+                None,
+                true,
+                &runner,
+            );
+            assert!(is_err(&res), "missing half must fail");
+            assert!(
+                result_text(&res).contains("defaults.preview")
+                    && result_text(&res).contains("defaults.selected"),
+                "got: {}",
+                result_text(&res)
+            );
+        }
+
+        // Unknown top-level key rejected
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "import",
+                "profile": "personal",
+                "defaults": {
+                    "preview": "prev-token-1",
+                    "selected": [{ "row": 0 }],
+                    "replace_all": true
+                }
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert!(result_text(&res).contains("Unsupported key `replace_all`"));
+
+        // Forbidden item override keys rejected with prompt fallback explanation
+        for (bad_key, bad_val) in [
+            ("replace", json!("existing-id")),
+            ("origins", json!(["https://evil.example"])),
+            ("host_key", json!("SHA256:bad")),
+            ("mode", json!("web_app")),
+            ("sudo_same_as_login", json!(true)),
+            ("extra", json!("x")),
+        ] {
+            let mut item = Map::new();
+            item.insert("row".into(), json!(0));
+            item.insert(bad_key.into(), bad_val);
+            let res = handle_vault_action_with_env(
+                &json!({
+                    "action": "import",
+                    "profile": "personal",
+                    "defaults": {
+                        "preview": "prev-token-1",
+                        "selected": [Value::Object(item)]
+                    }
+                }),
+                "codex",
+                None,
+                true,
+                &runner,
+            );
+            assert!(is_err(&res), "{bad_key} must be rejected");
+            let txt = result_text(&res);
+            assert!(
+                txt.contains(bad_key) && txt.contains("prompt import"),
+                "expected clear rejection for {bad_key}, got: {txt}"
+            );
+        }
+
+        // >16 items rejected
+        let too_many: Vec<Value> = (0..17).map(|r| json!({ "row": r })).collect();
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "import",
+                "profile": "personal",
+                "defaults": {
+                    "preview": "prev-token-1",
+                    "selected": too_many
+                }
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert!(result_text(&res).contains("at most 16"));
+        assert!(runner.take_calls().is_empty());
+    }
+
+    #[test]
+    fn revoke_and_sudo_revoke_refuse_deny_rules_and_failed_agents_reads() {
+        let agents_with_mixed = VaultCallResult {
+            ok: true,
+            data: json!({
+                "grants": [
+                    { "id": "g-allow", "operation": "login", "rule": "allow" },
+                    { "id": "g-trust", "operation": "login", "rule": "trust" },
+                    { "id": "g-deny", "operation": "login", "rule": "deny" },
+                    { "id": "g-dup", "operation": "login", "rule": "allow" },
+                    { "id": "g-dup", "operation": "login", "rule": "allow" },
+                    { "id": "sudo-allow", "operation": "local_sudo", "rule": "allow" },
+                    { "id": "sudo-deny", "operation": "local_sudo", "rule": "deny" }
+                ],
+                "agents": []
+            }),
+            error: None,
+        };
+
+        // 1. revoke Rule::Allow -> executes call("revoke", {"id": "g-allow"})
+        let runner =
+            MockVaultCtlRunner::new().with_read_response("agents", agents_with_mixed.clone());
+        let res = handle_vault_action_with_env(
+            &json!({"action": "revoke", "profile": "personal", "defaults": {"id": "g-allow"}}),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res), "revoke allow failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![
+                RecordedCall::Read {
+                    profile: "automation-personal".to_string(),
+                    op: "agents".to_string(),
+                },
+                RecordedCall::Call {
+                    profile: "automation-personal".to_string(),
+                    op: "revoke".to_string(),
+                    params: json!({ "id": "g-allow" }),
+                },
+            ]
+        );
+
+        // 2. revoke Rule::Trust via grant_id alias -> executes
+        let res = handle_vault_action_with_env(
+            &json!({"action": "revoke", "profile": "personal", "defaults": {"grant_id": "g-trust"}}),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![
+                RecordedCall::Read {
+                    profile: "automation-personal".to_string(),
+                    op: "agents".to_string(),
+                },
+                RecordedCall::Call {
+                    profile: "automation-personal".to_string(),
+                    op: "revoke".to_string(),
+                    params: json!({ "id": "g-trust" }),
+                },
+            ]
+        );
+
+        // 3. revoke Rule::Deny, unknown id, ambiguous dup id -> REFUSED (routed to prompt fallback)
+        for bad_id in ["g-deny", "g-missing", "g-dup"] {
+            let res = handle_vault_action_with_env(
+                &json!({"action": "revoke", "profile": "personal", "defaults": {"id": bad_id}}),
+                "codex",
+                None,
+                false,
+                &runner,
+            );
+            assert!(is_err(&res), "revoke {bad_id} must refuse headless execution");
+            assert!(
+                result_text(&res).contains("tyler-vault-ctl --profile automation-personal --auto-spawn prompt revoke"),
+                "got: {}",
+                result_text(&res)
+            );
+            assert_eq!(
+                runner.take_calls(),
+                vec![RecordedCall::Read {
+                    profile: "automation-personal".to_string(),
+                    op: "agents".to_string(),
+                }]
+            );
+        }
+
+        // 4. revoke when agents read fails -> REFUSED
+        let failing_runner = MockVaultCtlRunner::new().with_read_response(
+            "agents",
+            VaultCallResult {
+                ok: false,
+                data: Value::Null,
+                error: Some("vault locked".to_string()),
+            },
+        );
+        let res = handle_vault_action_with_env(
+            &json!({"action": "revoke", "profile": "personal", "defaults": {"id": "g-allow"}}),
+            "codex",
+            None,
+            false,
+            &failing_runner,
+        );
+        assert!(is_err(&res));
+        assert!(result_text(&res).contains("prompt revoke"));
+        assert_eq!(
+            failing_runner.take_calls(),
+            vec![RecordedCall::Read {
+                profile: "automation-personal".to_string(),
+                op: "agents".to_string(),
+            }]
+        );
+
+        // 5. sudo_revoke targeting Rule::Deny by grant_id -> REFUSED (never calls sudo_revoke or invalid prompt)
+        let res = handle_vault_action_with_env(
+            &json!({"action": "sudo_revoke", "profile": "personal", "defaults": {"grant_id": "sudo-deny"}}),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert!(
+            result_text(&res).contains("Tern drawer")
+                && !result_text(&res).contains("prompt sudo_revoke"),
+            "got: {}",
+            result_text(&res)
+        );
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::Read {
+                profile: "automation-personal".to_string(),
+                op: "agents".to_string(),
+            }]
+        );
+
+        // 6. Blanket sudo_revoke when ANY local_sudo deny exists -> REFUSED
+        let res = handle_vault_action_with_env(
+            &json!({"action": "sudo_revoke", "profile": "personal", "defaults": {}}),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::Read {
+                profile: "automation-personal".to_string(),
+                op: "agents".to_string(),
+            }]
+        );
+
+        // 7. sudo_revoke targeting Rule::Allow by grant_id -> EXECUTES
+        let res = handle_vault_action_with_env(
+            &json!({"action": "sudo_revoke", "profile": "personal", "defaults": {"grant_id": "sudo-allow"}}),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res), "sudo_revoke allow failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![
+                RecordedCall::Read {
+                    profile: "automation-personal".to_string(),
+                    op: "agents".to_string(),
+                },
+                RecordedCall::Call {
+                    profile: "automation-personal".to_string(),
+                    op: "sudo_revoke".to_string(),
+                    params: json!({ "grant_id": "sudo-allow" }),
+                },
+            ]
+        );
+
+        // 8. Blanket sudo_revoke when ONLY allow local_sudo grants exist -> EXECUTES
+        let allow_only_runner = MockVaultCtlRunner::new().with_read_response(
+            "agents",
+            VaultCallResult {
+                ok: true,
+                data: json!({
+                    "grants": [
+                        { "id": "g-deny", "operation": "login", "rule": "deny" },
+                        { "id": "sudo-allow", "operation": "local_sudo", "rule": "allow" }
+                    ]
+                }),
+                error: None,
+            },
+        );
+        let res = handle_vault_action_with_env(
+            &json!({"action": "sudo_revoke", "profile": "personal", "defaults": {}}),
+            "codex",
+            None,
+            false,
+            &allow_only_runner,
+        );
+        assert!(!is_err(&res));
+        assert_eq!(
+            allow_only_runner.take_calls(),
+            vec![
+                RecordedCall::Read {
+                    profile: "automation-personal".to_string(),
+                    op: "agents".to_string(),
+                },
+                RecordedCall::Call {
+                    profile: "automation-personal".to_string(),
+                    op: "sudo_revoke".to_string(),
+                    params: json!({}),
+                },
+            ]
+        );
+
+        // 9. sudo_revoke when agents read fails -> REFUSED
+        let res = handle_vault_action_with_env(
+            &json!({"action": "sudo_revoke", "profile": "personal", "defaults": {"grant_id": "sudo-allow"}}),
+            "codex",
+            None,
+            true,
+            &failing_runner,
+        );
+        assert!(is_err(&res));
+        assert_eq!(
+            failing_runner.take_calls(),
+            vec![RecordedCall::Read {
+                profile: "automation-personal".to_string(),
+                op: "agents".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn save_headless_coerces_bool_derives_alias_and_rejects_bad_inputs() {
+        let dir = make_temp_dir("save-headless");
+        let pw_path = write_secret_file(&dir, "pw", b"item-secret\n");
+        let runner = MockVaultCtlRunner::new();
+
+        // 1. SSH save: bool sudo_same_as_login coerced to "true", alias derived from primary origin host
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "save_item",
+                "profile": "personal",
+                "defaults": {
+                    "kind": "ssh",
+                    "origins": ["ssh://root@10.0.0.1:22"],
+                    "username": "root",
+                    "sudo_same_as_login": true,
+                    "host_key": "SHA256:abc123"
+                },
+                "secretFiles": { "password": pw_path }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res), "ssh save failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-personal".to_string(),
+                op: "save".to_string(),
+                payload: json!({
+                    "kind": "ssh",
+                    "alias": "10.0.0.1",
+                    "origins": ["ssh://root@10.0.0.1:22"],
+                    "fields": {
+                        "username": "root",
+                        "sudo_same_as_login": "true",
+                        "host_key": "SHA256:abc123",
+                        "password": "item-secret"
+                    }
+                }),
+            }]
+        );
+
+        // 2. create_login with single origin derives alias from host
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "create_login",
+                "profile": "work",
+                "defaults": {
+                    "origin": "https://app.example.com:8443",
+                    "username": "alice"
+                },
+                "secretFiles": { "password": pw_path }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(!is_err(&res), "create_login failed: {}", result_text(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::CallSecret {
+                profile: "automation-work".to_string(),
+                op: "save".to_string(),
+                payload: json!({
+                    "kind": "login",
+                    "alias": "app.example.com",
+                    "origins": ["https://app.example.com:8443"],
+                    "fields": {
+                        "username": "alice",
+                        "password": "item-secret"
+                    }
+                }),
+            }]
+        );
+
+        // 3. Empty-string defaults.id ("") is treated as has_id=true and REFUSED
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "save_item",
+                "profile": "personal",
+                "defaults": {
+                    "id": "",
+                    "origin": "https://example.com"
+                },
+                "secretFiles": { "password": pw_path }
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert!(
+            result_text(&res).contains("Refused silent edit"),
+            "got: {}",
+            result_text(&res)
+        );
+
+        // 4. passwordFile-only on save_item is rejected immediately (does NOT fall through to prompt)
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "save_item",
+                "profile": "personal",
+                "defaults": { "origin": "https://example.com" },
+                "passwordFile": pw_path
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert!(
+            result_text(&res).contains("secretFiles") && result_text(&res).contains("passwordFile"),
+            "got: {}",
+            result_text(&res)
+        );
+
+        // 5. Missing origins rejected for login/ssh/sudo
+        for kind in ["login", "ssh", "sudo"] {
+            let res = handle_vault_action_with_env(
+                &json!({
+                    "action": "save_item",
+                    "profile": "personal",
+                    "defaults": { "kind": kind, "alias": "myitem", "username": "alice" },
+                    "secretFiles": { "password": pw_path }
+                }),
+                "codex",
+                None,
+                false,
+                &runner,
+            );
+            assert!(is_err(&res), "missing origins must fail for {kind}");
+            assert!(result_text(&res).contains("origins"));
+        }
+
+        // 6. Non-string plain field (e.g. username: 123) rejected
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "save_item",
+                "profile": "personal",
+                "defaults": { "origin": "https://example.com", "username": 123 },
+                "secretFiles": { "password": pw_path }
+            }),
+            "codex",
+            None,
+            false,
+            &runner,
+        );
+        assert!(is_err(&res));
+        assert!(result_text(&res).contains("must be a string"));
+
+        assert!(runner.take_calls().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_fallback_normalizes_create_login_pair_and_unsupported_actions_with_gui() {
+        let runner = MockVaultCtlRunner::new();
+
+        // create_login -> normalizes to prompt("save_item")
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "create_login",
+                "profile": "personal",
+                "defaults": { "origin": "https://example.com" }
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(!is_err(&res));
+        assert_eq!(
+            runner.take_calls(),
+            vec![RecordedCall::Prompt {
+                profile: "automation-personal".to_string(),
+                action: "save_item".to_string(),
+                defaults: json!({ "origin": "https://example.com" }),
+            }]
+        );
+
+        // pair -> returns tyler-vault-pair guidance without calling prompt
+        let res = handle_vault_action_with_env(
+            &json!({
+                "action": "pair",
+                "profile": "work",
+                "defaults": { "client": "codex", "registration": "reg-123" }
+            }),
+            "codex",
+            None,
+            true,
+            &runner,
+        );
+        assert!(is_err(&res));
+        let txt = result_text(&res);
+        assert!(
+            txt.contains("tyler-vault-pair")
+                && txt.contains("--client codex")
+                && !txt.contains("prompt pair"),
+            "got: {txt}"
+        );
+
+        // Unsupported prompt actions return Tern drawer / :agent-vault guidance without calling prompt
+        for action in [
+            "update_login",
+            "save_oauth",
+            "choose_login",
+            "submit_card",
+            "list_identities",
+            "list_cards",
+        ] {
+            let res = handle_vault_action_with_env(
+                &json!({
+                    "action": action,
+                    "profile": "personal",
+                    "defaults": {}
+                }),
+                "codex",
+                None,
+                true,
+                &runner,
+            );
+            assert!(is_err(&res), "{action} must return guidance error");
+            let txt = result_text(&res);
+            assert!(
+                txt.contains("Tern drawer")
+                    && txt.contains(":agent-vault")
+                    && !txt.contains(&format!("prompt {action}")),
+                "{action} got: {txt}"
+            );
+        }
+        assert!(runner.take_calls().is_empty());
+    }
+
+    #[test]
+    fn gpg_unlock_rejects_leading_dash_key_id() {
+        let res = handle_gpg_unlock_with_env(
+            &json!({
+                "reason": "sign",
+                "keyId": "--export-secret-keys"
+            }),
+            "codex",
+            None,
+            GpgKeyProbe::MockLocked(mock_gpg_key()),
+        );
+        assert!(is_err(&res));
+        assert!(
+            result_text(&res).contains("must not start with '-'"),
+            "got: {}",
+            result_text(&res)
+        );
+    }
+
+    #[test]
+    fn secret_key_detection_and_exemptions_match_policy() {
+        assert!(is_secret_key("seed"));
+        assert!(is_secret_key("verification_code"));
+        assert!(is_secret_key("auth_proof"));
+        assert!(!is_secret_key("host_key"));
+        assert!(!is_secret_key("postal_code"));
+        assert!(!is_secret_key("password_totp"));
     }
 
     #[test]
     fn policy_and_existing_item_actions_never_self_approve_outside_tern() {
+        let runner = MockVaultCtlRunner::new();
         for (action, defaults) in [
             ("decide_request", json!({"id": "req-1"})),
             ("grant", json!({"agent": "codex", "item": "item-1"})),
@@ -1425,6 +2884,7 @@ mod tests {
                 "codex",
                 None,
                 false,
+                &runner,
             );
             assert!(is_err(&res), "{action} must fail without human prompt");
             let txt = result_text(&res);
@@ -1450,6 +2910,7 @@ mod tests {
             "codex",
             None,
             false,
+            &runner,
         );
         assert!(is_err(&res));
         let txt = result_text(&res);
@@ -1458,6 +2919,7 @@ mod tests {
             "expected explicit refusal of existing item edit, got: {txt}"
         );
 
+        assert!(runner.take_calls().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

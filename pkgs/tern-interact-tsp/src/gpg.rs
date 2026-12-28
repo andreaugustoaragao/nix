@@ -74,6 +74,9 @@ pub fn parse_secret_keys_output(stdout: &str) -> Vec<SigningKeyInfo> {
 
 pub fn resolve_signing_key(cwd: &str, explicit_key: Option<&str>) -> Result<SigningKeyInfo, String> {
     let mut query = explicit_key.unwrap_or("").trim().to_string();
+    if query.starts_with('-') {
+        return Err("Invalid GPG signing key identifier: must not start with '-'.".to_string());
+    }
     if query.is_empty() {
         if let Ok(out) = Command::new("git")
             .args(["-C", cwd, "config", "--get", "user.signingkey"])
@@ -85,9 +88,13 @@ pub fn resolve_signing_key(cwd: &str, explicit_key: Option<&str>) -> Result<Sign
             }
         }
     }
+    if query.starts_with('-') {
+        return Err("Invalid GPG signing key identifier: must not start with '-'.".to_string());
+    }
 
     let mut args = vec!["--list-secret-keys", "--with-colons", "--with-keygrip"];
     if !query.is_empty() {
+        args.push("--");
         args.push(&query);
     }
     let out = Command::new("gpg")
@@ -140,6 +147,17 @@ pub fn is_key_unlocked(signing_grip: &str) -> bool {
 }
 
 pub fn unlock_gpg_key(key_id: &str, password: &mut SecretBuf) -> GpgUnlockResult {
+    let key_id = key_id.trim();
+    if key_id.is_empty() || key_id.starts_with('-') {
+        password.clear();
+        return GpgUnlockResult {
+            ok: false,
+            bad_passphrase: false,
+            error: Some(
+                "Invalid GPG key ID: must be non-empty and must not start with '-'.".to_string(),
+            ),
+        };
+    }
     if password.is_empty() {
         return GpgUnlockResult {
             ok: false,
@@ -240,5 +258,27 @@ grp:::::::::SUBGRIP000000000000000000000000000000000:
         assert_eq!(keys[0].signing_grip, "GRIP111122223333444455556666777788889999");
         assert_eq!(keys[0].uid, "Test User <test@example.com>");
         assert_eq!(keys[0].keygrips.len(), 2);
+    }
+
+    #[test]
+    fn rejects_leading_dash_and_empty_key_ids() {
+        let err = resolve_signing_key("/tmp", Some("--export-secret-keys")).unwrap_err();
+        assert!(err.contains("must not start with '-'"), "unexpected err: {err}");
+
+        let mut pw = SecretBuf::from_string("passphrase".into());
+        let res = unlock_gpg_key("--options=/tmp/evil", &mut pw);
+        assert!(!res.ok);
+        assert!(pw.is_empty(), "password buffer must be cleared on invalid key_id");
+        assert!(
+            res.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("must not start with '-'")
+        );
+
+        let mut pw2 = SecretBuf::from_string("passphrase".into());
+        let res2 = unlock_gpg_key("   ", &mut pw2);
+        assert!(!res2.ok);
+        assert!(pw2.is_empty(), "password buffer must be cleared on empty key_id");
     }
 }

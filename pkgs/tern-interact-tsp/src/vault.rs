@@ -67,6 +67,78 @@ pub const VAULT_ACTIONS: &[&str] = &[
     "sudo_revoke",
 ];
 
+pub const ALLOWED_PROMPT_ACTIONS: &[&str] = &[
+    "create",
+    "unlock",
+    "lock",
+    "mode",
+    "prepare_login",
+    "save_item",
+    "delete_item",
+    "enroll_agent",
+    "enroll_builtin",
+    "configure_agent",
+    "remove_agent",
+    "grant",
+    "revoke",
+    "decide_request",
+    "submit_challenge",
+    "takeover",
+    "resume",
+    "share",
+    "unshare",
+    "accept_share",
+    "import",
+    "backup",
+    "restore",
+    "replace_recovery",
+    "lockdown",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptFallbackTarget<'a> {
+    VaultCtlPrompt(&'a str),
+    VaultPair,
+    UnsupportedInVaultCtl,
+}
+
+pub fn normalize_prompt_action(action: &str) -> PromptFallbackTarget<'_> {
+    let mapped = match action {
+        "create_login" => "save_item",
+        "pair" => return PromptFallbackTarget::VaultPair,
+        other => other,
+    };
+    if ALLOWED_PROMPT_ACTIONS.contains(&mapped) {
+        PromptFallbackTarget::VaultCtlPrompt(mapped)
+    } else {
+        PromptFallbackTarget::UnsupportedInVaultCtl
+    }
+}
+
+pub fn format_vault_pair_command(profile: &str, defaults: &Value) -> String {
+    let client = defaults
+        .get("client")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<client>");
+    let registration = defaults
+        .get("registration")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("<registration-id>");
+    crate::secret::format_shell_argv(&[
+        "tyler-vault-pair".to_string(),
+        "--client".to_string(),
+        client.to_string(),
+        "--profile".to_string(),
+        profile.to_string(),
+        "--registration".to_string(),
+        registration.to_string(),
+    ])
+}
+
 pub fn resolve_vault_ctl_bin() -> String {
     if let Ok(explicit) = std::env::var("TYLER_VAULT_CTL_BIN") {
         let trimmed = explicit.trim();
@@ -514,5 +586,36 @@ mod tests {
             "tyler-vault-ctl --profile automation-personal --auto-spawn prompt decide_request --defaults-json "
         ));
         assert!(cmd.contains("req-1"));
+    }
+
+    #[test]
+    fn normalize_prompt_action_maps_create_login_pair_and_unsupported() {
+        assert_eq!(
+            normalize_prompt_action("create_login"),
+            PromptFallbackTarget::VaultCtlPrompt("save_item")
+        );
+        assert_eq!(
+            normalize_prompt_action("save_item"),
+            PromptFallbackTarget::VaultCtlPrompt("save_item")
+        );
+        assert_eq!(
+            normalize_prompt_action("pair"),
+            PromptFallbackTarget::VaultPair
+        );
+        for unsupported in [
+            "update_login",
+            "save_oauth",
+            "choose_login",
+            "submit_card",
+            "list_identities",
+            "list_cards",
+            "sudo_revoke",
+        ] {
+            assert_eq!(
+                normalize_prompt_action(unsupported),
+                PromptFallbackTarget::UnsupportedInVaultCtl,
+                "{unsupported} must not map to tyler-vault-ctl prompt"
+            );
+        }
     }
 }
