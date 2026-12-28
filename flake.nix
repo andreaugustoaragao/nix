@@ -227,8 +227,8 @@
         # screen) in scaled pixels. Used by DMS to anchor desktop widgets
         # — the cava visualizer in particular has its rectangle computed
         # from these so it lands flush with the bottom edge on whatever
-        # connector the slot resolves to. Workstation = Dell S2725QS
-        # rotated 270° at scale 1.25 (3840x2160 → 1728x3072 portrait); VM
+        # connector the slot resolves to. Workstation = Dell S2725QC
+        # rotated 270° at scale 1.5 (3840x2160 → 1440x2560 portrait); VM
         # = Parallels Virtual-2 retina mode at scale 2.0 (3384x6016 →
         # 1692x3008). Override in machines.toml if the Parallels window
         # size or workstation monitor changes.
@@ -241,8 +241,8 @@
               }
             else
               {
-                width = 1728;
-                height = 3072;
+                width = 1440;
+                height = 2560;
               }
           );
         # Optional homebrew casks / brews for Darwin hosts. Ignored on

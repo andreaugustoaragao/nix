@@ -496,14 +496,14 @@ in
       # - dp2 (DP-5): Dell S2725QC portrait on the left (transform=3 == niri "270")
       # - dp1 (DP-3): 32M2V landscape in the center (transform=0)
       # - dp3 (DP-4): Dell S2725QS portrait on the right (transform=3 == niri "270")
-      # Logical sizes at 1.25x: dp2 1728×3072, dp1 3072×1728, dp3 1728×3072.
+      # Logical sizes: dp2 1440×2560 (1.5x), dp1 3072×1728 (1.25x), dp3 1440×2560 (1.5x).
       # Wildcard preserves auto-detection for any other attached outputs.
       monitor =
         lib.optionals (hostName == "workstation") [
           {
             output = displays.dp1;
             mode = "3840x2160@144";
-            position = "1728x0";
+            position = "1440x0";
             scale = 1.25;
             transform = 0;
           }
@@ -511,14 +511,14 @@ in
             output = displays.dp2;
             mode = "3840x2160@120";
             position = "0x0";
-            scale = 1.25;
+            scale = 1.5;
             transform = 3;
           }
           {
             output = displays.dp3;
             mode = "3840x2160@120";
-            position = "4800x0";
-            scale = 1.25;
+            position = "4512x0";
+            scale = 1.5;
             transform = 3;
           }
         ]

@@ -88,7 +88,7 @@ let
     hl.monitor({
       ["output"] = "${displays.dp1}",
       ["mode"] = "3840x2160@144",
-      ["position"] = "1728x0",
+      ["position"] = "1440x0",
       ["scale"] = 1.25,
       ["transform"] = 0
     })
@@ -96,14 +96,14 @@ let
       ["output"] = "${displays.dp2}",
       ["mode"] = "3840x2160@120",
       ["position"] = "0x0",
-      ["scale"] = 1.25,
+      ["scale"] = 1.5,
       ["transform"] = 3
     })
     hl.monitor({
       ["output"] = "${displays.dp3}",
       ["mode"] = "3840x2160@120",
-      ["position"] = "4800x0",
-      ["scale"] = 1.25,
+      ["position"] = "4512x0",
+      ["scale"] = 1.5,
       ["transform"] = 3
     })
     hl.monitor({

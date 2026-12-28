@@ -288,29 +288,29 @@ in
 
     ${lib.optionalString isWorkstation ''
       // ${displays.dp1}: Guangxi 32M2V, 32" 4K, landscape, right of ${displays.dp2}.
-      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2} (x=1728).
+      // Logical 3072x1728 at scale=1.25; placed flush right of ${displays.dp2} (x=1440).
       output "${displays.dp1}" {
           focus-at-startup
           mode "3840x2160@144.000"
           scale 1.25
-          position x=1728 y=0
+          position x=1440 y=0
       }
 
       // ${displays.dp2}: Dell S2725QC, 27" 4K, mounted in portrait to the left of ${displays.dp1}.
-      // Logical size after scale=1.25 + 90° rotation = 1728 wide x 3072 tall.
+      // Logical size after scale=1.5 + 90° rotation = 1440 wide x 2560 tall.
       output "${displays.dp2}" {
           mode "3840x2160@120.000"
-          scale 1.25
+          scale 1.5
           transform "270"
           position x=0 y=0
       }
 
-      // ${displays.dp3}: Dell S2725QS, 27" 4K, portrait, right of ${displays.dp1} (x=1728+3072=4800).
+      // ${displays.dp3}: Dell S2725QS, 27" 4K, portrait, right of ${displays.dp1} (x=1440+3072=4512).
       output "${displays.dp3}" {
           mode "3840x2160@120.000"
-          scale 1.25
+          scale 1.5
           transform "270"
-          position x=4800 y=0
+          position x=4512 y=0
       }
     ''}
 
