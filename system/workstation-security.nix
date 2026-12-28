@@ -7,6 +7,12 @@
 let
   sudo = config.security.sudo;
   passwordRequired = command: !(builtins.isAttrs command && builtins.elem "NOPASSWD" command.options);
+  storageStage = config.my.workstationStorage.stage or "legacy";
+  isEncrypted = storageStage != "legacy";
+  requiresSecureBoot = builtins.elem storageStage [
+    "encrypted-secureboot"
+    "encrypted-full"
+  ];
 in
 {
   # Rex Mobile needs the standard SHA-256 MAC for its SSH connection.
@@ -61,6 +67,28 @@ in
           && lib.hasSuffix "/secrets/netadmin.yaml" (toString config.sops.secrets.wifi_mgmt_env.sopsFile)
         );
       message = "Workstation faragao_mgmt Wi-Fi must use wifi_env_workstation backed by secrets/netadmin.yaml, not shared secrets/secrets.yaml.";
+    }
+    {
+      assertion =
+        !isEncrypted
+        || (
+          config.boot.initrd.systemd.tpm2.enable
+          && (config.boot.initrd.luks.devices ? cryptroot)
+          && !(config.boot.loader.systemd-boot.editor or true)
+        );
+      message = "Encrypted workstation must enable initrd TPM2, cryptroot LUKS2, and disable systemd-boot cmdline editor.";
+    }
+    {
+      assertion =
+        !isEncrypted
+        || lib.all (
+          s: lib.hasPrefix "/dev/vg0/" s.device || lib.hasPrefix "/dev/mapper/" s.device
+        ) config.swapDevices;
+      message = "Encrypted workstation prohibits raw unencrypted swap devices; swap must live inside LUKS2/LVM.";
+    }
+    {
+      assertion = !requiresSecureBoot || config.boot.lanzaboote.enable;
+      message = "Workstation in encrypted-secureboot/encrypted-full stage must keep lanzaboote Secure Boot enabled.";
     }
   ];
 }

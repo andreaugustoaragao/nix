@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   lib,
   appearance,
@@ -11,6 +12,16 @@
 let
   usePlymouth = isWorkstation || (isVm && isWorkMachine && !isServer);
   plymouthBrand = if isWorkMachine then "avaya" else "fioragao";
+  wsStorageStage =
+    if isWorkstation then (config.my.workstationStorage.stage or "legacy") else "legacy";
+  wsUseLegacyGrub = isWorkstation && wsStorageStage == "legacy";
+  wsUseSystemdBoot = isWorkstation && wsStorageStage == "encrypted-bootstrap";
+  wsUseLanzaboote =
+    isWorkstation
+    && builtins.elem wsStorageStage [
+      "encrypted-secureboot"
+      "encrypted-full"
+    ];
 in
 {
   # Match the VT 16-color palette to Gruvbox when that scheme is active.
@@ -44,8 +55,8 @@ in
         efi.canTouchEfiVariables = true;
       })
 
-      # GRUB configuration for workstation
-      (lib.mkIf isWorkstation {
+      # Legacy GRUB configuration for workstation (pre-encryption dual-boot)
+      (lib.mkIf wsUseLegacyGrub {
         timeout = lib.mkDefault 1;
         systemd-boot.enable = false;
         efi.canTouchEfiVariables = true;
@@ -64,6 +75,32 @@ in
           configurationLimit = 20;
           extraEntries = "";
         };
+      })
+
+      # Encrypted workstation Phase 3 bootstrap: systemd-boot with editor locked
+      # before Secure Boot keys are created and enrolled.
+      (lib.mkIf wsUseSystemdBoot {
+        timeout = lib.mkDefault 2;
+        systemd-boot = {
+          enable = true;
+          editor = false;
+          configurationLimit = 20;
+        };
+        efi.canTouchEfiVariables = true;
+        efi.efiSysMountPoint = "/boot";
+      })
+
+      # Encrypted workstation Phase 4+: lanzaboote Secure Boot UKIs (configured
+      # in hardware/workstation/storage.nix so non-workstation hosts do not
+      # require the lanzaboote module).
+      (lib.mkIf wsUseLanzaboote {
+        timeout = lib.mkDefault 2;
+        systemd-boot = {
+          enable = lib.mkForce false;
+          editor = false;
+        };
+        efi.canTouchEfiVariables = true;
+        efi.efiSysMountPoint = "/boot";
       })
     ];
 

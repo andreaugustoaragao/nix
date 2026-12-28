@@ -12,6 +12,8 @@
   imports = [
     (modulesPath + "/installer/scan/not-detected.nix")
     ./amd-gpu.nix
+    ./storage.nix
+    ./disk-layout.nix
   ];
 
   boot = {
@@ -57,52 +59,8 @@
     lm_sensors # sensors, pwmconfig for fan control
   ];
 
-  fileSystems = {
-    # Root filesystem on btrfs with @ subvolume
-    "/" = {
-      device = "/dev/disk/by-uuid/f557ae50-374c-4c65-934a-d71356d119db";
-      fsType = "btrfs";
-      options = [
-        "subvol=@"
-        "compress=zstd:1"
-        "noatime"
-      ];
-    };
-
-    # Boot partition
-    "/boot" = {
-      device = "/dev/disk/by-uuid/79B2-0CFC";
-      fsType = "vfat";
-      options = [
-        "fmask=0077"
-        "dmask=0077"
-      ];
-    };
-
-    # Nix store on btrfs subvolume @nix (compressed)
-    "/nix" = {
-      device = "/dev/disk/by-uuid/f557ae50-374c-4c65-934a-d71356d119db";
-      fsType = "btrfs";
-      options = [
-        "subvol=@nix"
-        "compress=zstd:1"
-        "noatime"
-      ];
-    };
-  };
-
-  # Monthly scrub of the btrfs pool catches silent bitrot on the
-  # T700 NVMe before it propagates into store paths. Both / and /nix
-  # are subvolumes of the same FS, so a single scrub covers everything.
-  services.btrfs.autoScrub = {
-    enable = true;
-    interval = "monthly";
-  };
-
-  # Swap device
-  swapDevices = [
-    { device = "/dev/disk/by-uuid/5bc24bc4-4f67-4c21-8d4d-e15a9eeef8f7"; }
-  ];
+  # Storage, LUKS2 encryption, swap, and Btrfs scrub are managed by ./storage.nix
+  # and ./disk-layout.nix.
 
   # Enables DHCP on each ethernet and wireless interface
   networking.useDHCP = lib.mkDefault true;

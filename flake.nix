@@ -53,6 +53,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    lanzaboote = {
+      url = "github:nix-community/lanzaboote/v1.2.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     fulcrum-src = {
       url = "git+ssh://git@github-work/andrearagao/fulcrum.git?ref=main";
       flake = false;
@@ -401,6 +406,7 @@
                 inputsSet.home-manager.nixosModules.home-manager
                 (setHomeManagerTemplate host)
               ]
+              ++ nixpkgs.lib.optional (machineName == "workstation") inputsSet.lanzaboote.nixosModules.lanzaboote
               ++
                 nixpkgs.lib.optional
                   (builtins.elem machineName [
@@ -596,6 +602,12 @@
           workstation-k3s-retire = pkgs.callPackage ./pkgs/workstation-k3s-retire.nix {
             guestImage = self.nixosConfigurations.workstation-k8s-vm.config.system.build.kubernetesImage;
           };
+          workstation-encrypt-migrate = pkgs.callPackage ./pkgs/workstation-encrypt-migrate.nix { };
+          workstation-migration-iso =
+            (nixpkgs.lib.nixosSystem {
+              system = "x86_64-linux";
+              modules = [ ./hardware/workstation/migration-iso.nix ];
+            }).config.system.build.isoImage;
         }
 
       );
@@ -2223,6 +2235,8 @@
               self.checks.${system}.server-no-private-ssh
               self.checks.${system}.local-llm-model-parity
               self.checks.${system}.workstation-display-gpu
+              self.checks.${system}.workstation-encrypted-eval
+              self.checks.${system}.workstation-encrypt-migrate-guards
               self.checks.${system}.tyler-agent-config-parity
             ];
           } ''touch "$out"'';
@@ -2612,6 +2626,145 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           llm-stability = self.packages.${system}.llm-stability;
           tyler-config-parity = self.packages.${system}.tyler-config-parity;
+          workstation-encrypted-eval =
+            let
+              mkStage =
+                stage:
+                (self.nixosConfigurations.workstation.extendModules {
+                  modules = [
+                    (
+                      { lib, ... }:
+                      {
+                        my.workstationStorage = {
+                          stage = lib.mkForce stage;
+                          uuids = {
+                            boot = lib.mkForce "1111-2222";
+                            cryptrootLuks = lib.mkForce "11111111-2222-3333-4444-555555555555";
+                            rootFs = lib.mkForce "22222222-3333-4444-5555-666666666666";
+                            swap = lib.mkForce "33333333-4444-5555-6666-777777777777";
+                            cryptdata1Luks = lib.mkForce "44444444-5555-6666-7777-888888888888";
+                            cryptdata2Luks = lib.mkForce "55555555-6666-7777-8888-999999999999";
+                            mirrorFs = lib.mkForce "66666666-7777-8888-9999-aaaaaaaaaaaa";
+                          };
+                        };
+                      }
+                    )
+                  ];
+                }).config;
+              bootCfg = mkStage "encrypted-bootstrap";
+              sbCfg = mkStage "encrypted-secureboot";
+              fullCfg = mkStage "encrypted-full";
+              failedAssertions = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
+            in
+            assert failedAssertions bootCfg == [ ];
+            assert failedAssertions sbCfg == [ ];
+            assert failedAssertions fullCfg == [ ];
+            assert bootCfg.boot.initrd.systemd.tpm2.enable;
+            assert bootCfg.boot.initrd.luks.devices.cryptroot.allowDiscards;
+            assert bootCfg.boot.initrd.luks.devices.cryptroot.bypassWorkqueues;
+            assert bootCfg.boot.resumeDevice == "/dev/vg0/swap";
+            assert !(builtins.elem "nohibernate" bootCfg.boot.kernelParams);
+            assert bootCfg.boot.kernel.sysctl."kernel.kexec_load_disabled" == 1;
+            assert bootCfg.boot.loader.systemd-boot.enable;
+            assert !bootCfg.boot.loader.systemd-boot.editor;
+            assert sbCfg.boot.lanzaboote.enable;
+            assert !sbCfg.boot.loader.systemd-boot.enable;
+            assert fullCfg.boot.lanzaboote.enable;
+            assert fullCfg.fileSystems ? "/home";
+            assert fullCfg.fileSystems ? "/home/aragao/.cache";
+            assert fullCfg.fileSystems ? "/home/aragao/.local/share/llm";
+            assert fullCfg.fileSystems ? "/nix";
+            assert fullCfg.fileSystems ? "/var/log";
+            assert fullCfg.fileSystems ? "/srv/mirror";
+            assert fullCfg.systemd.services ? btrbk-home-mirror;
+            assert fullCfg.systemd.timers ? btrbk-home-mirror;
+            let
+              btrbkConf = pkgs.writeText "home-mirror.conf" fullCfg.environment.etc."btrbk/home-mirror.conf".text;
+            in
+            pkgs.runCommand "check-workstation-encrypted-eval"
+              {
+                nativeBuildInputs = [ pkgs.btrbk ];
+              }
+              ''
+                btrbk -c ${btrbkConf} config print >/dev/null
+                touch "$out"
+              '';
+          workstation-encrypt-migrate-guards =
+            let
+              migrateBin = "${
+                self.packages.${system}.workstation-encrypt-migrate
+              }/bin/workstation-encrypt-migrate";
+            in
+            pkgs.runCommand "check-workstation-encrypt-migrate-guards"
+              {
+                nativeBuildInputs = [
+                  pkgs.bash
+                  pkgs.gnugrep
+                  pkgs.gawk
+                ];
+              }
+              ''
+                set -euo pipefail
+                bin="${migrateBin}"
+
+                # 1. CLI help and unknown-subcommand exit code
+                help_out=$("$bin" --help)
+                for sub in status phase2-stage phase3-rebuild phase3-install phase3-finish phase4a-secureboot phase4b-tpm2 phase4c-mirror; do
+                  grep -Fq "$sub" <<< "$help_out"
+                done
+                set +e
+                "$bin" nonexistent-cmd >/dev/null 2>&1
+                rc=$?
+                set -e
+                test "$rc" -eq 2
+
+                # 2. All privileged subcommands must refuse non-root execution
+                for sub in phase2-stage phase3-rebuild phase3-install phase3-finish phase4a-secureboot phase4b-tpm2 phase4c-mirror; do
+                  set +e
+                  err=$("$bin" "$sub" 2>&1)
+                  rc=$?
+                  set -e
+                  test "$rc" -eq 1
+                  grep -Fq "run this subcommand as root" <<< "$err"
+                done
+
+                # 3. Hardware serial pinning (no mutable /dev/nvme[0-9] references)
+                grep -Fq 'T700_DEV="/dev/disk/by-id/nvme-CT4000T700SSD3_2431E8BD0F05"' "$bin"
+                grep -Fq 'EVO_PLUS_DEV="/dev/disk/by-id/nvme-Samsung_SSD_970_EVO_Plus_1TB_S59ANJ0N315556Z"' "$bin"
+                grep -Fq 'EVO_DEV="/dev/disk/by-id/nvme-Samsung_SSD_970_EVO_1TB_S467NX0KA24526F"' "$bin"
+                ! grep -Eq '/dev/nvme[0-9]' "$bin"
+
+                # 4. Refusal guards: live T700 root, STAGE_VERIFIED before T700 wipe, Secure Boot before TPM2
+                test "$(grep -Fc 'findmnt -n -o SOURCE /' "$bin")" -ge 2
+                grep -Fq 'Refusing to touch T700' "$bin"
+                stage_line=$(grep -Fn 'if [ ! -f "$mnt_stage/STAGE_VERIFIED" ]' "$bin" | head -n 1 | cut -d: -f1)
+                erase_line=$(grep -Fn 'secure_erase_nvme "$T700_DEV"' "$bin" | head -n 1 | cut -d: -f1)
+                test -n "$stage_line" && test -n "$erase_line" && test "$stage_line" -lt "$erase_line"
+                grep -Fq 'Secure Boot: enabled' "$bin"
+
+                # 5. Cryptography, performance, Secure Boot, TPM2, bootloader, and RAID1 invariants
+                grep -Fq -- '--type luks2' "$bin"
+                grep -Fq -- '--cipher aes-xts-plain64' "$bin"
+                grep -Fq -- '--key-size 512' "$bin"
+                grep -Fq -- '--sector-size 4096' "$bin"
+                grep -Fq -- '--pbkdf argon2id' "$bin"
+                grep -Fq -- '--allow-discards' "$bin"
+                grep -Fq -- '--perf-no_read_workqueue' "$bin"
+                grep -Fq -- '--perf-no_write_workqueue' "$bin"
+                grep -Fq -- '--tpm2-pcrs=7' "$bin"
+                grep -Fq -- '--tpm2-with-pin=yes' "$bin"
+                grep -Fq -- '--install-bootloader' "$bin"
+                grep -Fq -- '--no-reexec' "$bin"
+                grep -Fq -- 'HOME=/root' "$bin"
+                grep -Fq -- 'sbctl enroll-keys --microsoft' "$bin"
+                grep -Fq 'chmod 0400 "$keyfile"' "$bin"
+                grep -Fq -- '-d raid1 -m raid1' "$bin"
+                grep -Fq 'cryptsetup luksAddKey' "$bin"
+                ! grep -Eq 'btrfs[[:space:]]+property[[:space:]]+set.*ro[[:space:]]+false' "$bin"
+                ! grep -Eq 'rm[[:space:]]+-rf[[:space:]]+/mnt' "$bin"
+
+                touch "$out"
+              '';
           tyler = builtins.head (
             builtins.filter (
               p: (p.pname or "") == "tyler"
