@@ -23,6 +23,34 @@ def link(path, source):
         os.replace(temporary, path)
 
 
+def prune_stale_desktop_widgets(saved, primary_display):
+    """Drop cached desktop_widgets overrides when Nix moved displays.dp1."""
+    if not primary_display or not saved.exists():
+        return
+    document = tomlkit.parse(saved.read_text())
+    desktop_widgets = document.get("desktop_widgets")
+    if not isinstance(desktop_widgets, dict):
+        return
+    widgets = desktop_widgets.get("widget")
+    if not isinstance(widgets, dict):
+        return
+    managed = ("top-clock", "top-weather")
+    stale = any(
+        isinstance(widgets.get(name), dict)
+        and isinstance(widgets[name].get("output"), str)
+        and widgets[name]["output"] != primary_display
+        for name in managed
+    )
+    if not stale:
+        return
+    del document["desktop_widgets"]
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=saved.parent, prefix=".appearance-", delete=False) as tmp:
+        tmp.write(tomlkit.dumps(document))
+        temp_path = Path(tmp.name)
+    os.replace(temp_path, saved)
+
+
 def main():
     settings = json.loads(Path(sys.argv[1]).read_text())
     action = sys.argv[2]
@@ -58,6 +86,7 @@ def main():
         if "cursorManifest" in settings:
             merge_manifest(settings["cursorManifest"])
         saved = state / "noctalia/settings.toml"
+        prune_stale_desktop_widgets(saved, settings.get("primaryDisplay"))
         previous = tomlkit.parse(saved.read_text()).get("theme", {}).get("mode", "dark") if saved.exists() else "dark"
         policy["mode"] = previous if previous in ("dark", "light") else "dark"
         # ExecStartPre runs before the shell opens its override file.
@@ -82,6 +111,7 @@ def main():
             configure("theme.", policy)
             msg("config-set", "wallpaper.automation.enabled", "false")
         else:
+            prune_stale_desktop_widgets(state / "noctalia/settings.toml", settings.get("primaryDisplay"))
             merge_file(state / "noctalia/settings.toml", {
                 "format": "toml", "set": {"theme": policy, "wallpaper": {"automation": {"enabled": False}}},
             })

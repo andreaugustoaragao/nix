@@ -153,6 +153,7 @@ let
         wallpaperModes
         ;
       noctalia = lib.getExe unstable-pkgs.noctalia;
+      primaryDisplay = if hostName == "workstation" then displays.dp1 else null;
       gsettings = "${pkgs.glib}/bin/gsettings";
       gsettingsSchemaDir = "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}/glib-2.0/schemas";
       config = config.xdg.configHome;

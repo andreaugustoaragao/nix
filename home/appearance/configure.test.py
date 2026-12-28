@@ -324,5 +324,37 @@ class AppearanceTests(unittest.TestCase):
             with patch.object(configure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "/usr/bin/python3\n", "")):
                 self.assertFalse(configure.lock_pid_alive(lock_path))
 
+    def test_prepare_prunes_stale_desktop_widgets_when_primary_display_changes(self):
+        policy, _, state = self.settings()
+        data = json.loads(policy.read_text())
+        data["primaryDisplay"] = "DP-3"
+        policy.write_text(json.dumps(data))
+        saved = state / "noctalia/settings.toml"
+        saved.parent.mkdir(parents=True)
+        saved.write_text(
+            '[theme]\nmode = "dark"\n'
+            '[bar]\nsize = 32\n'
+            '[desktop_widgets]\nwidget_order = ["top-clock", "top-weather"]\n'
+            '[desktop_widgets.widget.top-clock]\noutput = "DP-4"\ncx = 112.5\n'
+            '[desktop_widgets.widget.top-weather]\noutput = "DP-4"\ncx = 1621.0\n'
+        )
+        with patch.dict(os.environ, {}, clear=True), patch.object(sync.subprocess, "run", side_effect=AssertionError("no IPC")), patch.object(sys, "argv", ["sync.py", str(policy), "prepare"]):
+            sync.main()
+        parsed = tomlkit.parse(saved.read_text())
+        self.assertNotIn("desktop_widgets", parsed)
+        self.assertEqual(parsed["bar"]["size"], 32)
+
+        # Matching primaryDisplay preserves desktop_widgets intact.
+        saved.write_text(
+            '[theme]\nmode = "dark"\n'
+            '[desktop_widgets.widget.top-clock]\noutput = "DP-3"\ncx = 200.0\n'
+        )
+        with patch.dict(os.environ, {}, clear=True), patch.object(sync.subprocess, "run", side_effect=AssertionError("no IPC")), patch.object(sys, "argv", ["sync.py", str(policy), "prepare"]):
+            sync.main()
+        parsed = tomlkit.parse(saved.read_text())
+        self.assertEqual(parsed["desktop_widgets"]["widget"]["top-clock"]["output"], "DP-3")
+        self.assertEqual(parsed["desktop_widgets"]["widget"]["top-clock"]["cx"], 200.0)
+
+
 if __name__ == "__main__":
     unittest.main()
