@@ -215,6 +215,7 @@ pub fn format_vault_ctl_prompt_command(profile: &str, action: &str, defaults: &V
         "--profile".to_string(),
         profile.to_string(),
         "--auto-spawn".to_string(),
+        "--tty".to_string(),
         "prompt".to_string(),
         action.to_string(),
     ];
@@ -575,7 +576,7 @@ mod tests {
     fn format_vault_ctl_prompt_command_omits_empty_defaults_and_quotes_non_empty() {
         assert_eq!(
             format_vault_ctl_prompt_command("automation-personal", "unlock", &json!({})),
-            "tyler-vault-ctl --profile automation-personal --auto-spawn prompt unlock"
+            "tyler-vault-ctl --profile automation-personal --auto-spawn --tty prompt unlock"
         );
         let cmd = format_vault_ctl_prompt_command(
             "automation-personal",
@@ -583,7 +584,7 @@ mod tests {
             &json!({"id": "req-1"}),
         );
         assert!(cmd.starts_with(
-            "tyler-vault-ctl --profile automation-personal --auto-spawn prompt decide_request --defaults-json "
+            "tyler-vault-ctl --profile automation-personal --auto-spawn --tty prompt decide_request --defaults-json "
         ));
         assert!(cmd.contains("req-1"));
     }
