@@ -955,6 +955,22 @@ in
     };
   };
 
+  # Safety net for the PathChanged trigger: nixploit's ExecStopPost `finish`
+  # writes the final nixploit-status.prom (job_running 0 / job_success 1)
+  # milliseconds after the scan.prom write that triggers the path unit, so
+  # a sync can copy the start-of-job status and swallow the retrigger,
+  # leaving job_success 0 in node_exporter and firing NixploitJobFailed.
+  # A periodic sync bounds staleness to a few minutes (alert needs 6h).
+  systemd.timers.nixploit-metrics-sync = {
+    description = "Periodically mirror nixploit metrics into node_exporter";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnUnitActiveSec = "5min";
+      Persistent = true;
+      Unit = "nixploit-metrics-sync.service";
+    };
+  };
+
   services.prometheus.exporters.blackbox = {
     enable = true;
     listenAddress = "127.0.0.1";
