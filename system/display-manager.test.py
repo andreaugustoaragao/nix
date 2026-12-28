@@ -55,14 +55,12 @@ class DisplayManagerSessionClassTests(unittest.TestCase):
         self.assertNotIn("owner.name", default)
         self.assertNotIn("initial_session", default)
         self.assertIn('command = "/run/current-system/sw/bin/desktop-greeter";', default)
-        greeter = re.search(
-            r'desktopGreeter\s*=\s*pkgs\.writeShellScriptBin\s*"desktop-greeter"\s*\'\'(.*?)\'\';',
-            self.source,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(greeter, "missing desktopGreeter script")
-        self.assertIn("exec ${pkgs.tuigreet}/bin/tuigreet", greeter.group(1))
-        self.assertIn("--cmd ${lib.escapeShellArg (lib.getExe niriSession)}", greeter.group(1))
+        self.assertIn('pkgs.writeShellScriptBin "desktop-greeter"', self.source)
+        self.assertIn("exec ${pkgs.tuigreet}/bin/tuigreet", self.source)
+        self.assertIn("--cmd ${lib.escapeShellArg (lib.getExe niriSession)}", self.source)
+        self.assertIn("services.displayManager.regreet = lib.mkIf useGraphicalGreeter {", self.source)
+        self.assertIn("01-hyprland.desktop", self.source)
+        self.assertIn("start-hyprland -- --config ${greeterHyprlandConfig}", self.source)
 
     def test_combination_gates_are_independent(self):
         """autoLogin adds the user session without touching default_session."""

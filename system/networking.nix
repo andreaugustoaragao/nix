@@ -16,6 +16,59 @@ let
   enNetwork = config.systemd.network.networks."10-ethernet";
   enConfig = enNetwork.networkConfig;
   resolveSettings = config.services.resolved.settings.Resolve;
+  wifiMt7925Rebind = pkgs.writeShellApplication {
+    name = "wifi-mt7925-rebind";
+    runtimeInputs = with pkgs; [
+      coreutils
+      kmod
+    ];
+    text = ''
+      set -euo pipefail
+      log() { echo "wifi-mt7925-rebind: $*" >&2; }
+
+      pci_dev=""
+      for dev in /sys/bus/pci/devices/*; do
+        [ -r "$dev/vendor" ] && [ -r "$dev/device" ] || continue
+        if [ "$(cat "$dev/vendor")" = "0x14c3" ] && [ "$(cat "$dev/device")" = "0x0717" ]; then
+          pci_dev="$dev"
+          break
+        fi
+      done
+
+      if [ -z "$pci_dev" ]; then
+        log "MT7925 PCIe device (14c3:0717) not present; nothing to do"
+        exit 0
+      fi
+
+      bdf="$(basename "$pci_dev")"
+      if [ -L "$pci_dev/driver" ]; then
+        log "$bdf already bound to $(basename "$(readlink -f "$pci_dev/driver")"); nothing to do"
+        exit 0
+      fi
+
+      modprobe mt7925e || true
+      driver_dir="/sys/bus/pci/drivers/mt7925e"
+
+      for attempt in 1 2 3; do
+        log "attempt $attempt/3: $bdf unbound (driver own failed); triggering PCIe FLR reset"
+        if [ -w "$pci_dev/reset" ]; then
+          echo 1 > "$pci_dev/reset" || true
+        fi
+        sleep 1
+        if [ -w "$driver_dir/bind" ]; then
+          echo "$bdf" > "$driver_dir/bind" 2>/dev/null || true
+        fi
+        sleep 1
+        if [ -L "$pci_dev/driver" ]; then
+          log "attempt $attempt: $bdf recovered and bound to mt7925e"
+          exit 0
+        fi
+      done
+
+      log "$bdf still unbound after 3 FLR attempts"
+      exit 1
+    '';
+  };
 in
 {
   # Install wpa_gui when wireless is enabled
@@ -193,6 +246,42 @@ in
   # keep it enabled on servers so NFS mounts, explicit-IP listeners (nginx :3101),
   # and alert units wait until enp* has its static IP configured.
   systemd.services.systemd-networkd-wait-online.enable = lib.mkIf (!isServer) (lib.mkForce false);
+
+  # Primary connectivity on workstation is wired 5GbE (lan0). Decouple Wi-Fi
+  # from network.target / multi-user.target so a slow or wedged MT7925 (e.g.
+  # right after a BIOS update) never stalls boot and greetd for 90s waiting on
+  # wlp12s0. Device activation starts wpa_supplicant as soon as wlp12s0 appears.
+  systemd.services."wpa_supplicant-${
+    if wirelessInterface != null then wirelessInterface else "disabled"
+  }" =
+    lib.mkIf (hostName == "workstation" && wirelessInterface != null) {
+      before = lib.mkForce [ ];
+      wantedBy = lib.mkForce [ "sys-subsystem-net-devices-${wirelessInterface}.device" ];
+    };
+
+  # MT7925 Wi-Fi (14c3:0717) can wedge in firmware-owned state across warm
+  # reboots, BIOS flashes, or hibernate (`mt7925e: driver own failed`, -EIO).
+  # A PCIe FLR reset + driver bind clears the MCU cleanly in ~1s, after which
+  # device activation brings wpa_supplicant-wlp12s0 up automatically.
+  systemd.services.wifi-mt7925-rebind =
+    lib.mkIf (hostName == "workstation" && wirelessInterface != null)
+      {
+        description = "Recover MT7925 Wi-Fi via PCIe FLR if driver probe failed";
+        after = [
+          "systemd-user-sessions.service"
+          "systemd-hibernate.service"
+          "systemd-suspend.service"
+        ];
+        wantedBy = [
+          "multi-user.target"
+          "hibernate.target"
+          "suspend.target"
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = lib.getExe wifiMt7925Rebind;
+        };
+      };
   systemd.network.wait-online = lib.mkIf isServer {
     anyInterface = true;
     timeout = 30;

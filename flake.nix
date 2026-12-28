@@ -1019,6 +1019,12 @@
               assert env.GIO_USE_VFS or null == "local";
               assert env.GVFS_DISABLE_FUSE or null == "1";
               assert cfg.systemd.services.greetd.serviceConfig.Type == "exec";
+              assert cfg.boot.loader.systemd-boot.consoleMode == "max";
+              assert builtins.elem "amdgpu" cfg.boot.initrd.kernelModules;
+              assert cfg.services.displayManager.regreet.enable;
+              assert builtins.elem "video" cfg.users.users.greeter.extraGroups;
+              assert builtins.elem "render" cfg.users.users.greeter.extraGroups;
+              assert (cfg.systemd.services."wpa_supplicant-wlp12s0".before or [ ]) == [ ];
               pkgs.runCommand "check-boot-desktop" { } ''
                 export HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/home/.config"
                 mkdir -p "$XDG_CONFIG_HOME"

@@ -54,8 +54,8 @@ runCommand "${brand}-plymouth-theme"
     Description=${brandMeta.description}
     ModuleName=two-step
     [two-step]
-    Font=DejaVu Sans 12
-    TitleFont=DejaVu Sans 24
+    Font=DejaVu Sans 16
+    TitleFont=DejaVu Sans 28
     ImageDir=$theme
     DialogHorizontalAlignment=.5
     DialogVerticalAlignment=.70

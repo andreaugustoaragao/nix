@@ -83,6 +83,7 @@ in
         timeout = lib.mkDefault 2;
         systemd-boot = {
           enable = true;
+          consoleMode = "max";
           editor = false;
           configurationLimit = 20;
         };
@@ -97,6 +98,7 @@ in
         timeout = lib.mkDefault 2;
         systemd-boot = {
           enable = lib.mkForce false;
+          consoleMode = "max";
           editor = false;
         };
         efi.canTouchEfiVariables = true;
@@ -111,8 +113,10 @@ in
       enable = true;
       theme = plymouthBrand;
       themePackages = [ (pkgs.callPackage ../pkgs/fioragao-plymouth.nix { brand = plymouthBrand; }) ];
-      # Show on the EFI framebuffer without pulling GPU drivers into the initrd.
-      extraConfig = "UseSimpledrm=1";
+      # VMs stay on the EFI framebuffer without pulling GPU drivers into initrd.
+      # Workstation loads amdgpu early in initrd so Plymouth and LUKS prompts
+      # render at native 4K on all displays via DRM KMS.
+      extraConfig = lib.mkIf (!isWorkstation) "UseSimpledrm=1";
     };
 
     consoleLogLevel = 3;

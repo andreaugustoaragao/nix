@@ -8,11 +8,18 @@
 {
   # AMD GPU kernel and boot configuration
   boot = {
-    # No early graphics driver is needed for disk unlock on this host.
+    # Load amdgpu in initrd (early KMS) so Plymouth LUKS PIN prompts and the
+    # boot splash render at native 4K on all displays instead of low-res EFI simpledrm.
+    initrd.kernelModules = [ "amdgpu" ];
     kernelModules = [ "amdgpu" ];
     kernelParams = [
       # Enable all AMD GPU power features for RDNA4
       "amdgpu.ppfeaturemask=0xffffffff"
+      # Match physical portrait orientation of the side Dell 4K displays (DP-3 right,
+      # DP-5 left; Hyprland transform=3 / 270 deg) so Plymouth renders right-side-up
+      # without clamping refresh rates or affecting Hyprland/Aquamarine.
+      "video=DP-3:panel_orientation=right_side_up"
+      "video=DP-5:panel_orientation=right_side_up"
     ];
   };
 
@@ -100,7 +107,7 @@
     # Device permissions for GPU access
     udev.extraRules = ''
       # DRM devices for graphics
-      SUBSYSTEM=="drm", GROUP="video", MODE="0664"
+      SUBSYSTEM=="drm", TAG+="uaccess", GROUP="video", MODE="0664"
       # ROCm/OpenCL devices for compute workloads
       SUBSYSTEM=="kfd", KERNEL=="kfd", TAG+="uaccess", GROUP="video"
     '';
