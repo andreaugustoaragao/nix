@@ -1,8 +1,23 @@
-use std::fs::File;
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 use std::sync::atomic::{compiler_fence, Ordering};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+pub const MAX_SECRET_FILE_BYTES: usize = 64 * 1024;
+
+pub const ALLOWED_SECRET_FILE_KEYS: &[&str] = &[
+    "password",
+    "everyday_password",
+    "totp",
+    "reauth_password",
+    "private_key",
+    "passphrase",
+    "sudo_password",
+];
 
 /// Secret byte buffer zeroed with volatile writes on drop.
 #[derive(Default)]
@@ -100,6 +115,205 @@ pub fn random_hex(num_bytes: usize) -> Result<String, String> {
     Ok(out)
 }
 
+pub fn read_secret_file(path: &str) -> Result<SecretBuf, String> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(format!("Secret file path must be absolute: {path}"));
+    }
+    let meta = fs::symlink_metadata(p)
+        .map_err(|e| format!("Failed to stat secret file {path}: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "Secret file must be a regular non-symlink file: {path}"
+        ));
+    }
+    let uid = unsafe { libc::getuid() };
+    if meta.uid() != uid {
+        return Err(format!(
+            "Secret file must be owned by current uid {uid}: {path}"
+        ));
+    }
+    if (meta.permissions().mode() & 0o077) != 0 {
+        return Err(format!(
+            "Secret file must not be group/world accessible (require 0600): {path}"
+        ));
+    }
+
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(p)
+        .map_err(|e| format!("Failed to open secret file {path}: {e}"))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat opened secret file {path}: {e}"))?;
+    if !fd_meta.is_file() || fd_meta.uid() != uid || (fd_meta.permissions().mode() & 0o077) != 0 {
+        return Err(format!(
+            "Secret file failed ownership/permission verification: {path}"
+        ));
+    }
+
+    let mut buf = Vec::new();
+    if let Err(e) = file
+        .take((MAX_SECRET_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+    {
+        zero_bytes(&mut buf);
+        return Err(format!("Failed to read secret file {path}: {e}"));
+    }
+    if buf.len() > MAX_SECRET_FILE_BYTES {
+        zero_bytes(&mut buf);
+        return Err(format!(
+            "Secret file exceeds maximum size of {MAX_SECRET_FILE_BYTES} bytes: {path}"
+        ));
+    }
+
+    let mut end = buf.len();
+    if end > 0 && buf[end - 1] == b'\n' {
+        end -= 1;
+        if end > 0 && buf[end - 1] == b'\r' {
+            end -= 1;
+        }
+    }
+    if end < buf.len() {
+        zero_bytes(&mut buf[end..]);
+        buf.truncate(end);
+    }
+    if buf.is_empty() {
+        zero_bytes(&mut buf);
+        return Err(format!("Secret file is empty: {path}"));
+    }
+
+    Ok(SecretBuf::from_bytes(buf))
+}
+
+pub fn extract_password_file_arg(args: &Value) -> Result<Option<String>, String> {
+    match args.get("passwordFile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            if s.trim().is_empty() {
+                Err("passwordFile must be a non-empty absolute path string.".to_string())
+            } else {
+                Ok(Some(s.clone()))
+            }
+        }
+        Some(_) => Err("passwordFile must be a string path.".to_string()),
+    }
+}
+
+pub fn extract_secret_files_arg(args: &Value) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    match args.get("secretFiles") {
+        None | Some(Value::Null) => Ok(out),
+        Some(Value::Object(map)) => {
+            for (k, v) in map {
+                if !ALLOWED_SECRET_FILE_KEYS.contains(&k.as_str()) {
+                    return Err(format!(
+                        "Unsupported key `{k}` in secretFiles. Allowed keys: {}",
+                        ALLOWED_SECRET_FILE_KEYS.join(", ")
+                    ));
+                }
+                match v.as_str() {
+                    Some(path) if !path.trim().is_empty() => {
+                        out.insert(k.clone(), path.to_string());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "secretFiles.{k} must be a non-empty string path."
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err(
+            "secretFiles must be an object mapping allowed secret field names to 0600 file paths."
+                .to_string(),
+        ),
+    }
+}
+
+pub fn build_secret_json_payload(
+    top_plain: &Map<String, Value>,
+    top_secrets: &[(&str, &SecretBuf)],
+    nested_fields: Option<(&Map<String, Value>, &[(&str, &SecretBuf)])>,
+) -> Result<SecretBuf, String> {
+    let mut raw = Vec::with_capacity(256);
+    raw.push(b'{');
+    let mut first = true;
+
+    let write_key = |buf: &mut Vec<u8>, first: &mut bool, key: &str| -> Result<(), String> {
+        if !*first {
+            buf.push(b',');
+        }
+        *first = false;
+        serde_json::to_writer(&mut *buf, key).map_err(|e| format!("encode key `{key}`: {e}"))?;
+        buf.push(b':');
+        Ok(())
+    };
+
+    for (k, v) in top_plain {
+        if let Err(e) = write_key(&mut raw, &mut first, k)
+            .and_then(|_| serde_json::to_writer(&mut raw, v).map_err(|e| format!("encode `{k}`: {e}")))
+        {
+            zero_bytes(&mut raw);
+            return Err(e);
+        }
+    }
+
+    for &(k, secret) in top_secrets {
+        let s = match std::str::from_utf8(secret.as_bytes()) {
+            Ok(s) => s,
+            Err(_) => {
+                zero_bytes(&mut raw);
+                return Err(format!("Secret `{k}` must contain valid UTF-8."));
+            }
+        };
+        if let Err(e) = write_key(&mut raw, &mut first, k)
+            .and_then(|_| serde_json::to_writer(&mut raw, s).map_err(|e| format!("encode `{k}`: {e}")))
+        {
+            zero_bytes(&mut raw);
+            return Err(e);
+        }
+    }
+
+    if let Some((plain_fields, secret_fields)) = nested_fields {
+        if let Err(e) = write_key(&mut raw, &mut first, "fields") {
+            zero_bytes(&mut raw);
+            return Err(e);
+        }
+        raw.push(b'{');
+        let mut f_first = true;
+        for (k, v) in plain_fields {
+            if let Err(e) = write_key(&mut raw, &mut f_first, k).and_then(|_| {
+                serde_json::to_writer(&mut raw, v).map_err(|e| format!("encode `fields.{k}`: {e}"))
+            }) {
+                zero_bytes(&mut raw);
+                return Err(e);
+            }
+        }
+        for &(k, secret) in secret_fields {
+            let s = match std::str::from_utf8(secret.as_bytes()) {
+                Ok(s) => s,
+                Err(_) => {
+                    zero_bytes(&mut raw);
+                    return Err(format!("Secret `fields.{k}` must contain valid UTF-8."));
+                }
+            };
+            if let Err(e) = write_key(&mut raw, &mut f_first, k).and_then(|_| {
+                serde_json::to_writer(&mut raw, s).map_err(|e| format!("encode `fields.{k}`: {e}"))
+            }) {
+                zero_bytes(&mut raw);
+                return Err(e);
+            }
+        }
+        raw.push(b'}');
+    }
+
+    raw.push(b'}');
+    Ok(SecretBuf::from_bytes(raw))
+}
+
 pub const SECRET_KEYS: &[&str] = &[
     "password",
     "passphrase",
@@ -127,6 +341,9 @@ pub const SECRET_KEYS: &[&str] = &[
 
 pub fn is_secret_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
+    if lower == "host_key" || lower == "postal_code" {
+        return false;
+    }
     if SECRET_KEYS.iter().any(|&k| k == lower) {
         return true;
     }
@@ -145,7 +362,7 @@ pub fn assert_no_secret_keys(value: &Value, path: &str) -> Result<(), String> {
                 let child = format!("{path}.{k}");
                 if is_secret_key(k) {
                     return Err(format!(
-                        "Refused secret field `{child}` in tool arguments. Collect secrets exclusively via the masked interactive prompt."
+                        "Refused secret field `{child}` in tool arguments. Collect secrets exclusively via the masked interactive prompt or a 0600 secret file."
                     ));
                 }
                 assert_no_secret_keys(v, &child)?;
@@ -159,6 +376,31 @@ pub fn assert_no_secret_keys(value: &Value, path: &str) -> Result<(), String> {
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+pub fn assert_no_secret_keys_except_top_level(
+    value: &Value,
+    path: &str,
+    allowed_top_level: &[&str],
+) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if allowed_top_level.contains(&k.as_str()) {
+                    continue;
+                }
+                let child = format!("{path}.{k}");
+                if is_secret_key(k) {
+                    return Err(format!(
+                        "Refused secret field `{child}` in tool arguments. Collect secrets exclusively via the masked interactive prompt or a 0600 secret file."
+                    ));
+                }
+                assert_no_secret_keys(v, &child)?;
+            }
+            Ok(())
+        }
+        other => assert_no_secret_keys(other, path),
     }
 }
 
@@ -251,5 +493,190 @@ mod tests {
             "echo $'hello\\nworld'"
         );
         assert_eq!(format_shell_argv(&["cmd".into(), "".into()]), "cmd ''");
+    }
+
+    fn make_temp_dir(label: &str) -> std::path::PathBuf {
+        let suffix = random_hex(8).unwrap();
+        let dir = std::env::temp_dir().join(format!("tern-secret-test-{label}-{suffix}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    fn write_file_with_mode(path: &Path, content: &[u8], mode: u32) {
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn read_secret_file_accepts_valid_0600_lf_and_crlf() {
+        let dir = make_temp_dir("valid");
+        let lf = dir.join("pw-lf");
+        let crlf = dir.join("pw-crlf");
+        let raw = dir.join("pw-raw");
+        let exact_max = dir.join("pw-64k");
+
+        write_file_with_mode(&lf, b"hunter2\n", 0o600);
+        write_file_with_mode(&crlf, b"hunter2\r\n", 0o600);
+        write_file_with_mode(&raw, b"hunter2", 0o600);
+        write_file_with_mode(&exact_max, &vec![b'a'; MAX_SECRET_FILE_BYTES], 0o600);
+
+        assert_eq!(
+            read_secret_file(lf.to_str().unwrap()).unwrap().as_str(),
+            "hunter2"
+        );
+        assert_eq!(
+            read_secret_file(crlf.to_str().unwrap()).unwrap().as_str(),
+            "hunter2"
+        );
+        assert_eq!(
+            read_secret_file(raw.to_str().unwrap()).unwrap().as_str(),
+            "hunter2"
+        );
+        assert_eq!(
+            read_secret_file(exact_max.to_str().unwrap())
+                .unwrap()
+                .as_bytes()
+                .len(),
+            MAX_SECRET_FILE_BYTES
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_secret_file_rejects_relative_path() {
+        let err = read_secret_file("relative/secret.txt").unwrap_err();
+        assert!(err.contains("absolute"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn read_secret_file_rejects_symlink() {
+        let dir = make_temp_dir("symlink");
+        let target = dir.join("target");
+        let link = dir.join("link");
+        write_file_with_mode(&target, b"secret\n", 0o600);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let err = read_secret_file(link.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("non-symlink"), "unexpected err: {err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_secret_file_rejects_group_or_world_modes() {
+        let dir = make_temp_dir("modes");
+        for (name, mode) in [("m644", 0o644), ("m640", 0o640), ("m604", 0o604)] {
+            let p = dir.join(name);
+            write_file_with_mode(&p, b"secret\n", mode);
+            let err = read_secret_file(p.to_str().unwrap()).unwrap_err();
+            assert!(
+                err.contains("0600"),
+                "expected 0600 rejection for mode {mode:o}, got: {err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_secret_file_rejects_empty_and_newline_only() {
+        let dir = make_temp_dir("empty");
+        for (name, data) in [("empty", &b""[..]), ("lf", &b"\n"[..]), ("crlf", &b"\r\n"[..])] {
+            let p = dir.join(name);
+            write_file_with_mode(&p, data, 0o600);
+            let err = read_secret_file(p.to_str().unwrap()).unwrap_err();
+            assert!(
+                err.contains("empty"),
+                "expected empty rejection for {name}, got: {err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_secret_file_rejects_oversized_file() {
+        let dir = make_temp_dir("oversize");
+        let p = dir.join("big");
+        write_file_with_mode(&p, &vec![b'x'; MAX_SECRET_FILE_BYTES + 1], 0o600);
+        let err = read_secret_file(p.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("maximum size"), "unexpected err: {err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secret_files_validation_and_exemptions_work() {
+        let valid = json!({
+            "secretFiles": {
+                "password": "/run/user/1000/pw",
+                "totp": "/run/user/1000/totp"
+            }
+        });
+        let map = extract_secret_files_arg(&valid).unwrap();
+        assert_eq!(map.get("password").map(String::as_str), Some("/run/user/1000/pw"));
+        assert_eq!(map.get("totp").map(String::as_str), Some("/run/user/1000/totp"));
+
+        let bad_key = json!({ "secretFiles": { "api_key": "/run/user/1000/k" } });
+        assert!(extract_secret_files_arg(&bad_key).is_err());
+
+        let bad_val = json!({ "secretFiles": { "password": 123 } });
+        assert!(extract_secret_files_arg(&bad_val).is_err());
+
+        let empty_val = json!({ "secretFiles": { "password": "   " } });
+        assert!(extract_secret_files_arg(&empty_val).is_err());
+
+        // host_key is allowed as a non-secret SSH metadata field
+        assert!(!is_secret_key("host_key"));
+        assert!(is_secret_key("api_key"));
+        assert!(is_secret_key("private_key"));
+        assert!(is_secret_key("passwordFile"));
+
+        assert!(assert_no_secret_keys_except_top_level(
+            &json!({"argv": ["id"], "passwordFile": "/tmp/pw"}),
+            "elevate",
+            &["passwordFile"]
+        )
+        .is_ok());
+        assert!(assert_no_secret_keys_except_top_level(
+            &json!({"argv": ["id"], "password": "leak", "passwordFile": "/tmp/pw"}),
+            "elevate",
+            &["passwordFile"]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn build_secret_json_payload_serializes_nested_fields_and_escapes_secrets() {
+        let mut top_plain = Map::new();
+        top_plain.insert("kind".into(), json!("ssh"));
+        top_plain.insert("alias".into(), json!("firewall"));
+        top_plain.insert("origins".into(), json!(["ssh://root@10.0.0.1:22"]));
+
+        let mut plain_fields = Map::new();
+        plain_fields.insert("username".into(), json!("root"));
+        plain_fields.insert("host_key".into(), json!("SHA256:abc123"));
+
+        let reauth = SecretBuf::from_string("re\"auth\\pw".into());
+        let pw = SecretBuf::from_string("s3cr\"et\nline".into());
+        let key = SecretBuf::from_string("-----BEGIN KEY-----\nabc\n-----END KEY-----".into());
+
+        let buf = build_secret_json_payload(
+            &top_plain,
+            &[("reauth_password", &reauth)],
+            Some((&plain_fields, &[("password", &pw), ("private_key", &key)])),
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_slice(buf.as_bytes()).unwrap();
+        assert_eq!(parsed["kind"], json!("ssh"));
+        assert_eq!(parsed["alias"], json!("firewall"));
+        assert_eq!(parsed["origins"], json!(["ssh://root@10.0.0.1:22"]));
+        assert_eq!(parsed["reauth_password"], json!("re\"auth\\pw"));
+        assert_eq!(parsed["fields"]["username"], json!("root"));
+        assert_eq!(parsed["fields"]["host_key"], json!("SHA256:abc123"));
+        assert_eq!(parsed["fields"]["password"], json!("s3cr\"et\nline"));
+        assert_eq!(
+            parsed["fields"]["private_key"],
+            json!("-----BEGIN KEY-----\nabc\n-----END KEY-----")
+        );
     }
 }

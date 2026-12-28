@@ -137,6 +137,50 @@ pub struct VaultCallResult {
     pub error: Option<String>,
 }
 
+pub fn format_vault_ctl_prompt_command(profile: &str, action: &str, defaults: &Value) -> String {
+    let mut parts = vec![
+        "tyler-vault-ctl".to_string(),
+        "--profile".to_string(),
+        profile.to_string(),
+        "--auto-spawn".to_string(),
+        "prompt".to_string(),
+        action.to_string(),
+    ];
+    if let Some(obj) = defaults.as_object() {
+        if !obj.is_empty() {
+            if let Ok(json_str) = serde_json::to_string(defaults) {
+                parts.push("--defaults-json".to_string());
+                parts.push(json_str);
+            }
+        }
+    }
+    crate::secret::format_shell_argv(&parts)
+}
+
+pub fn run_vault_ctl_prompt(profile: &str, action: &str, defaults: &Value) -> VaultCallResult {
+    let bin = resolve_vault_ctl_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["--profile", profile, "--auto-spawn", "prompt", action]);
+    if let Some(obj) = defaults.as_object() {
+        if !obj.is_empty() {
+            match serde_json::to_string(defaults) {
+                Ok(json_str) => {
+                    cmd.args(["--defaults-json", &json_str]);
+                }
+                Err(e) => {
+                    return VaultCallResult {
+                        ok: false,
+                        data: Value::Null,
+                        error: Some(format!("encode defaults for prompt {action}: {e}")),
+                    };
+                }
+            }
+        }
+    }
+    let output = cmd.stdin(Stdio::null()).output();
+    parse_ctl_output(output, &format!("prompt {action}"))
+}
+
 pub fn run_vault_ctl_read(profile: &str, op: &str) -> VaultCallResult {
     let bin = resolve_vault_ctl_bin();
     let output = Command::new(&bin)
@@ -453,5 +497,22 @@ mod tests {
         assert_eq!(exact_https_origin("http://example.com"), None);
         assert_eq!(exact_https_origin("https://example.com/login"), None);
         assert_eq!(exact_https_origin("https://user@example.com"), None);
+    }
+
+    #[test]
+    fn format_vault_ctl_prompt_command_omits_empty_defaults_and_quotes_non_empty() {
+        assert_eq!(
+            format_vault_ctl_prompt_command("automation-personal", "unlock", &json!({})),
+            "tyler-vault-ctl --profile automation-personal --auto-spawn prompt unlock"
+        );
+        let cmd = format_vault_ctl_prompt_command(
+            "automation-personal",
+            "decide_request",
+            &json!({"id": "req-1"}),
+        );
+        assert!(cmd.starts_with(
+            "tyler-vault-ctl --profile automation-personal --auto-spawn prompt decide_request --defaults-json "
+        ));
+        assert!(cmd.contains("req-1"));
     }
 }
