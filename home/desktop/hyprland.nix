@@ -703,6 +703,8 @@ in
           disable_hyprland_logo = true;
           disable_splash_rendering = true;
           focus_on_activate = false;
+          key_press_enables_dpms = true;
+          mouse_move_enables_dpms = true;
           vrr = 2; # Enable VRR only for fullscreen apps (avoids desktop flicker on 4K@120Hz)
         };
 

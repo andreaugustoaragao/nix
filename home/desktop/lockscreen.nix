@@ -1,8 +1,10 @@
 {
   pkgs,
+  unstable-pkgs,
   appearance,
   inputs,
   isWorkMachine,
+  isWorkstation ? false,
   lib,
   lockScreen ? false,
   useNoctalia ? false,
@@ -26,6 +28,61 @@ let
   '';
 
   wantLock = lockScreen && !useNoctalia;
+
+  # Toggle monitor DPMS power on workstation after 90 min idle (overnight energy
+  # savings). Resolves the active Hyprland/Niri socket because swayidle runs
+  # with a minimal systemd user environment.
+  displayPower = pkgs.writeShellApplication {
+    name = "workstation-display-power";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gnused
+      pkgs.hyprland
+      pkgs.systemd
+      unstable-pkgs.niri
+    ];
+    text = ''
+      set -euo pipefail
+      mode="''${1:-}"
+      case "$mode" in
+        on|off) ;;
+        *) echo "usage: workstation-display-power on|off" >&2; exit 2 ;;
+      esac
+
+      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      if [ -z "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ ! -S "$runtime_dir/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock" ]; then
+        live_sig="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^HYPRLAND_INSTANCE_SIGNATURE=//p' || true)"
+        if [ -n "$live_sig" ] && [ -S "$runtime_dir/hypr/$live_sig/.socket.sock" ]; then
+          export HYPRLAND_INSTANCE_SIGNATURE="$live_sig"
+        elif [ -d "$runtime_dir/hypr" ]; then
+          newest_sock="$(find "$runtime_dir/hypr" -maxdepth 2 -name .socket.sock -printf '%T@ %h\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)"
+          if [ -n "$newest_sock" ]; then
+            export HYPRLAND_INSTANCE_SIGNATURE="''${newest_sock##*/}"
+          fi
+        fi
+      fi
+
+      if [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -S "$runtime_dir/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock" ]; then
+        exec hyprctl dispatch dpms "$mode"
+      fi
+
+      if [ -z "''${NIRI_SOCKET:-}" ]; then
+        live_niri="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^NIRI_SOCKET=//p' || true)"
+        if [ -n "$live_niri" ]; then
+          export NIRI_SOCKET="$live_niri"
+        fi
+      fi
+
+      if [ -n "''${NIRI_SOCKET:-}" ] && [ -S "$NIRI_SOCKET" ]; then
+        if [ "$mode" = "off" ]; then
+          exec niri msg action power-off-monitors
+        else
+          exec niri msg action power-on-monitors
+        fi
+      fi
+    '';
+  };
 in
 
 {
@@ -87,7 +144,8 @@ in
 
   # Swayidle: screensaver at 15 min. On lockScreen=true && !useDms hosts
   # also locks at 25 min (10-min gap after the screensaver appears) and
-  # on before-sleep / lock events.
+  # on before-sleep / lock events. On workstation, power off displays after
+  # 90 minutes idle to save energy overnight.
   services.swayidle = {
     enable = true;
     timeouts = [
@@ -101,11 +159,22 @@ in
         timeout = 1500; # 25 minutes
         command = "${screensaverLock}";
       }
+    ]
+    ++ lib.optionals isWorkstation [
+      {
+        timeout = 5400; # 90 minutes
+        command = "${lib.getExe displayPower} off";
+        resumeCommand = "${lib.getExe displayPower} on";
+      }
     ];
-    events = lib.mkIf wantLock {
-      before-sleep = "${pkgs.swaylock-effects}/bin/swaylock -f";
-      lock = "${pkgs.swaylock-effects}/bin/swaylock -f";
-    };
+    events =
+      lib.optionalAttrs wantLock {
+        before-sleep = "${pkgs.swaylock-effects}/bin/swaylock -f";
+        lock = "${pkgs.swaylock-effects}/bin/swaylock -f";
+      }
+      // lib.optionalAttrs isWorkstation {
+        after-resume = "${lib.getExe displayPower} on";
+      };
   };
 
   # Surfaced for window-manager keybindings that want to invoke the lock
