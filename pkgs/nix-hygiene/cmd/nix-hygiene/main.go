@@ -35,8 +35,12 @@ var (
 	buildGoModuleCallRe        = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
 	goModuleSrcPathRe          = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
 	goModuleSubPackagesRe      = regexp.MustCompile(`\bsubPackages\s*=`)
-	placeholderHashRe          = regexp.MustCompile(`sha256-(?:A{43}|0{43})=|\b0{52}\b|\blib\.fake(?:Hash|Sha256)\b`)
-	deprecatedPkgsSystemRe     = regexp.MustCompile(`\bpkgs\.system\b`)
+	placeholderHashRe               = regexp.MustCompile(`sha256-(?:A{43}|0{43})=|\b0{52}\b|\blib\.fake(?:Hash|Sha256)\b`)
+	deprecatedPkgsSystemRe          = regexp.MustCompile(`\bpkgs\.system\b`)
+	hardcodedWorkstationDisplayRe   = regexp.MustCompile(`"DP-[345]"|\bvideo=DP-[345]\b|--output\s+DP-[345]\b`)
+	displaysDefaultBlockRe          = regexp.MustCompile(`\bdisplays\s*\?\s*\{`)
+	displayOptionExampleRe          = regexp.MustCompile(`^\s*example\s*=`)
+	displaysFallbackElseRe          = regexp.MustCompile(`\bdisplays\.dp[123]\b.*\belse\s+"DP-[345]"`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -1177,6 +1181,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkInstructionConflicts(root)...)
 	errs = append(errs, checkTylerBrowserAgentParity(root)...)
 	errs = append(errs, checkPiToolCallNoBlockingAsync(root)...)
+	errs = append(errs, checkNoHardcodedWorkstationDisplay(root)...)
 	return errs
 }
 
@@ -2374,6 +2379,63 @@ func checkPiToolCallNoBlockingAsync(root string) []string {
 			return nil
 		})
 	}
+	return errs
+}
+
+func checkNoHardcodedWorkstationDisplay(root string) []string {
+	var errs []string
+	_ = walkRepoFiles(root, func(rel, full string) error {
+		if filepath.Ext(rel) != ".nix" {
+			return nil
+		}
+		if rel != "flake.nix" &&
+			!strings.HasPrefix(rel, "hardware/") &&
+			!strings.HasPrefix(rel, "system/") &&
+			!strings.HasPrefix(rel, "home/") {
+			return nil
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return nil
+		}
+		src := string(data)
+		allowedLines := map[int]bool{}
+		for _, loc := range displaysDefaultBlockRe.FindAllStringIndex(src, -1) {
+			openIdx := strings.IndexByte(src[loc[0]:], '{')
+			if openIdx < 0 {
+				continue
+			}
+			block, ok := extractBraceBlock(src, loc[0]+openIdx)
+			if !ok {
+				continue
+			}
+			startLine := strings.Count(src[:loc[0]+openIdx], "\n") + 1
+			lineCount := strings.Count(block, "\n") + 1
+			for l := startLine; l < startLine+lineCount; l++ {
+				allowedLines[l] = true
+			}
+		}
+		for i, raw := range strings.Split(src, "\n") {
+			lineno := i + 1
+			if allowedLines[lineno] {
+				continue
+			}
+			code := stripNixLineComment(raw)
+			if rel == "home/desktop/display-options.nix" && displayOptionExampleRe.MatchString(code) {
+				continue
+			}
+			if displaysFallbackElseRe.MatchString(code) {
+				continue
+			}
+			if m := hardcodedWorkstationDisplayRe.FindString(code); m != "" {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-hardcoded-workstation-display] Hardcoded workstation display literal `%s`; read `displays.dp1`/`dp2`/`dp3` from `machines.toml` instead.",
+					rel, lineno, m,
+				))
+			}
+		}
+		return nil
+	})
 	return errs
 }
 

@@ -38,6 +38,11 @@ Select the activation flow for the current OS and host harness:
 1. Reuse passing checks from the current task; run any missing project-required
    checks before building. Stage intended new flake files; never commit, stash,
    or reset anything unless asked.
+   **Pre-activation staleness check (worktrees):** before building or switching
+   from a branch/worktree, verify it is not behind `main` (`git merge-base
+   --is-ancestor main HEAD`, and compare against `origin/main` when present).
+   If `HEAD` is behind `main`, refuse activation and rebase onto `main` first so
+   a stale worktree cannot roll back live system activations from another session.
 2. Build the host toplevel closure strictly unprivileged:
 
    ```sh
@@ -75,7 +80,9 @@ the rebuild job.
 1. Reuse passing checks from the current task; run any missing project-required
    checks before starting. Preserve unrelated user changes. Stage intended new
    files as the project requires; do not commit, stash, or reset anything unless
-   the user asked to commit.
+   the user asked to commit. Verify `git merge-base --is-ancestor main HEAD`
+   (and `origin/main` when present) before activating from a worktree; if behind
+   `main`, rebase onto `main` first instead of rolling back live activations.
 2. Run `darwin-nix-rebuild status`. Check that `repository` identifies this
    checkout. A rebuild includes all tracked working-tree changes, not only this
    task's diff. If `busy` is true, monitor that job rather than starting

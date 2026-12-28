@@ -937,3 +937,69 @@ func TestCheckPiToolCallNoBlockingAsync(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckNoHardcodedWorkstationDisplay(t *testing.T) {
+	okRoot := t.TempDir()
+	writeFixture(t, okRoot, "hardware/workstation/amd-gpu.nix", `{
+  displays ? {
+    dp1 = "DP-3";
+    dp2 = "DP-5";
+    dp3 = "DP-4";
+  },
+  ...
+}:
+{
+  # Comment mentioning DP-3 / DP-4 / DP-5 is fine.
+  boot.kernelParams = [
+    "video=${displays.dp2}:panel_orientation=right_side_up"
+    "video=${displays.dp3}:panel_orientation=right_side_up"
+  ];
+}
+`)
+	writeFixture(t, okRoot, "home/desktop/display-options.nix", `{
+  options.displays.dp1 = {
+    example = "DP-4";
+  };
+}
+`)
+	writeFixture(t, okRoot, "home/desktop/noctalia-toolbar.nix", `{ displays }:
+{
+  right.match = if (displays.dp3 or null) != null then displays.dp3 else "DP-4";
+}
+`)
+	if errs := checkNoHardcodedWorkstationDisplay(okRoot); len(errs) != 0 {
+		t.Fatalf("expected valid display configs to pass, got: %v", errs)
+	}
+
+	badRoot := t.TempDir()
+	writeFixture(t, badRoot, "hardware/workstation/amd-gpu.nix", `{ ... }:
+{
+  boot.kernelParams = [
+    "video=DP-3:panel_orientation=right_side_up"
+  ];
+}
+`)
+	writeFixture(t, badRoot, "home/desktop/hyprland.nix", `{ ... }:
+{
+  monitor = [ { output = "DP-4"; } ];
+  startup = "xrandr --output DP-5 --primary";
+}
+`)
+	writeFixture(t, badRoot, "flake.nix", `{
+  check = ''
+    grep -Fq 'output "DP-4"' file
+  '';
+}
+`)
+	errs := strings.Join(checkNoHardcodedWorkstationDisplay(badRoot), "\n")
+	for _, want := range []string{
+		"hardware/workstation/amd-gpu.nix:4: [no-hardcoded-workstation-display]",
+		"home/desktop/hyprland.nix:3: [no-hardcoded-workstation-display]",
+		"home/desktop/hyprland.nix:4: [no-hardcoded-workstation-display]",
+		"flake.nix:3: [no-hardcoded-workstation-display]",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, errs)
+		}
+	}
+}

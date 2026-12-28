@@ -38,7 +38,7 @@ When corrected, fix the mistake and add its rule here. If a rule already exists 
 
 | Rule | Enforcement |
 | --- | --- |
-| Single host metadata source (`machines.toml`) & `pkgs.stdenv.hostPlatform.system` | `nix-hygiene` `[no-deprecated-pkgs-system]`; `flake.nix` reads `machines.toml` |
+| Single host metadata source (`machines.toml`) & `pkgs.stdenv.hostPlatform.system` | `nix-hygiene` `[no-deprecated-pkgs-system]`, `[no-hardcoded-workstation-display]`; `flake.nix` reads `machines.toml` |
 | Take `unstable-pkgs` as module arg (never `import inputs.nixpkgs-unstable`; [ADR-0001](docs/adr/0001-machines-toml-driven-flake.md)) | `nix-hygiene` `[no-local-unstable-import]` |
 | Pin transitive `inputs.nixpkgs.follows = "nixpkgs"` | `nix-hygiene` `[flake-nixpkgs-follows]` |
 | Flake input updates use the [nix-update workflow](.agents/skills/nix-update/SKILL.md) | `flake-bump` owns sync and update; `nix-hygiene` `[instruction-conflicts]` rejects raw update recipes in agent instructions |
