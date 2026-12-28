@@ -1015,19 +1015,31 @@
                 dark = pkgs.writeShellScript "darkman-dark" darkman.darkModeScripts.gnome-color-scheme;
                 light = pkgs.writeShellScript "darkman-light" darkman.lightModeScripts.gnome-color-scheme;
                 schema = pkgs.gsettings-desktop-schemas;
+                desktopGreeter = builtins.head (
+                  builtins.filter (p: (p.name or "") == "desktop-greeter") cfg.environment.systemPackages
+                );
+                regreetStateArg =
+                  cfg.systemd.tmpfiles.settings."11-regreet-default-session"."/var/lib/regreet/state.toml"."f+".argument;
+                wsDisplays = metadata.machines.workstation.displays;
               in
               assert env.GIO_USE_VFS or null == "local";
               assert env.GVFS_DISABLE_FUSE or null == "1";
               assert cfg.systemd.services.greetd.serviceConfig.Type == "exec";
               assert cfg.boot.loader.systemd-boot.consoleMode == "max";
               assert builtins.elem "amdgpu" cfg.boot.initrd.kernelModules;
+              assert builtins.elem "video=${wsDisplays.dp2}:panel_orientation=right_side_up"
+                cfg.boot.kernelParams;
+              assert builtins.elem "video=${wsDisplays.dp3}:panel_orientation=right_side_up"
+                cfg.boot.kernelParams;
+              assert
+                !(builtins.any (p: nixpkgs.lib.hasPrefix "video=${wsDisplays.dp1}:" p) cfg.boot.kernelParams);
               assert cfg.services.displayManager.regreet.enable;
               assert builtins.elem "video" cfg.users.users.greeter.extraGroups;
               assert builtins.elem "render" cfg.users.users.greeter.extraGroups;
               assert (cfg.systemd.services."wpa_supplicant-wlp12s0".before or [ ]) == [ ];
               pkgs.runCommand "check-boot-desktop" { } ''
-                export HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/home/.config"
-                mkdir -p "$XDG_CONFIG_HOME"
+                export HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/home/.config" XDG_RUNTIME_DIR="$TMPDIR/runtime"
+                mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
                 export XDG_DATA_DIRS=${pkgs.dconf}/share
                 gsettings=${pkgs.glib}/bin/gsettings
                 expect() {
@@ -1042,6 +1054,15 @@
                 ${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon \
                   --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                   ${pkgs.bash}/bin/bash -e -c '${dark}; expect dark; ${light}; expect light'
+                lua_cfg="$(grep -o '/nix/store/[^ ]*-workstation-greeter-hyprland\.lua' ${desktopGreeter}/bin/desktop-greeter)"
+                test -r "$lua_cfg"
+                ${cfg.programs.hyprland.package}/bin/Hyprland --verify-config -c "$lua_cfg"
+                ${pkgs.python3}/bin/python3 -c '
+                  import tomllib
+                  data = tomllib.loads(${builtins.toJSON regreetStateArg})
+                  assert data["last_user"] == "aragao", data
+                  assert data["user_to_last_sess"]["aragao"] == "Hyprland", data
+                '
                 touch "$out"
               ''
             else
@@ -2811,10 +2832,11 @@
               rawLlmStart = wsHome.systemd.user.services.local-llm.Service.ExecStart;
               wsLlmStart = if builtins.isList rawLlmStart then builtins.head rawLlmStart else rawLlmStart;
               niriPkg = unstablePkgsBySystem.${system}.niri;
+              wsDisplays = metadata.machines.workstation.displays;
             in
             assert !(nixpkgs.lib.hasInfix "AQ_DRM_DEVICES" prlEnvText);
             assert !(nixpkgs.lib.hasInfix "render-drm-device" prlNiriText);
-            assert !(nixpkgs.lib.hasInfix "open-on-output \"DP-4\"" prlNiriText);
+            assert !(nixpkgs.lib.hasInfix "open-on-output \"${wsDisplays.dp1}\"" prlNiriText);
             pkgs.runCommand "check-workstation-display-gpu"
               {
                 nativeBuildInputs = [
@@ -2854,23 +2876,23 @@
 
                 niri validate -c ${wsNiriFile}
                 grep -Fq 'render-drm-device "/dev/dri/by-path/pci-0000:07:00.0-render"' ${wsNiriFile}
-                grep -Fq 'open-on-output "DP-5"' ${wsNiriFile}
-                grep -Fq 'open-on-output "DP-3"' ${wsNiriFile}
-                grep -Fq 'open-on-output "DP-4"' ${wsNiriFile}
-                grep -Fq 'output "DP-3"' ${wsNiriFile}
-                grep -Fq 'output "DP-5"' ${wsNiriFile}
-                grep -Fq 'output "DP-4"' ${wsNiriFile}
-                awk '/output "DP-4" \{/{in_dp4=1} in_dp4 && /focus-at-startup/{found=1} in_dp4 && /\}/{in_dp4=0} END{exit !found}' ${wsNiriFile}
-                grep -Eq 'spawn-at-startup "[^"]*/bin/xrandr" "--output" "DP-4" "--primary"' ${wsNiriFile}
-                grep -Fq '["output"] = "DP-3"' ${wsHyprFile}
-                grep -Fq '["output"] = "DP-5"' ${wsHyprFile}
-                grep -Fq '["output"] = "DP-4"' ${wsHyprFile}
-                grep -Fq '["monitor"] = "DP-5"' ${wsHyprFile}
-                grep -Fq '["monitor"] = "DP-3"' ${wsHyprFile}
-                grep -Fq '["monitor"] = "DP-4"' ${wsHyprFile}
-                grep -Eq 'hl\.exec_cmd\("[^"]*/bin/xrandr --output DP-4 --primary"\)' ${wsHyprFile}
-                grep -Fq 'hl.dispatch(hl.dsp.focus({ monitor = "DP-4" }))' ${wsHyprFile}
-                awk '/^\[notification\]/{sec="notification"; next} /^\[osd\]/{sec="osd"; next} /^\[/{sec=""; next} sec=="notification" && /^monitors = \[.*"DP-4".*\]/{n=1} sec=="osd" && /^monitors = \[.*"DP-4".*\]/{o=1} END{exit !(n && o)}' ${wsNoctaliaFile}
+                grep -Fq 'open-on-output "${wsDisplays.dp2}"' ${wsNiriFile}
+                grep -Fq 'open-on-output "${wsDisplays.dp3}"' ${wsNiriFile}
+                grep -Fq 'open-on-output "${wsDisplays.dp1}"' ${wsNiriFile}
+                grep -Fq 'output "${wsDisplays.dp3}"' ${wsNiriFile}
+                grep -Fq 'output "${wsDisplays.dp2}"' ${wsNiriFile}
+                grep -Fq 'output "${wsDisplays.dp1}"' ${wsNiriFile}
+                awk '/output "${wsDisplays.dp1}" \{/{in_dp1=1} in_dp1 && /focus-at-startup/{found=1} in_dp1 && /\}/{in_dp1=0} END{exit !found}' ${wsNiriFile}
+                grep -Eq 'spawn-at-startup "[^"]*/bin/xrandr" "--output" "${wsDisplays.dp1}" "--primary"' ${wsNiriFile}
+                grep -Fq '["output"] = "${wsDisplays.dp3}"' ${wsHyprFile}
+                grep -Fq '["output"] = "${wsDisplays.dp2}"' ${wsHyprFile}
+                grep -Fq '["output"] = "${wsDisplays.dp1}"' ${wsHyprFile}
+                grep -Fq '["monitor"] = "${wsDisplays.dp2}"' ${wsHyprFile}
+                grep -Fq '["monitor"] = "${wsDisplays.dp3}"' ${wsHyprFile}
+                grep -Fq '["monitor"] = "${wsDisplays.dp1}"' ${wsHyprFile}
+                grep -Eq 'hl\.exec_cmd\("[^"]*/bin/xrandr --output ${wsDisplays.dp1} --primary"\)' ${wsHyprFile}
+                grep -Fq 'hl.dispatch(hl.dsp.focus({ monitor = "${wsDisplays.dp1}" }))' ${wsHyprFile}
+                awk '/^\[notification\]/{sec="notification"; next} /^\[osd\]/{sec="osd"; next} /^\[/{sec=""; next} sec=="notification" && /^monitors = \[.*"${wsDisplays.dp1}".*\]/{n=1} sec=="osd" && /^monitors = \[.*"${wsDisplays.dp1}".*\]/{o=1} END{exit !(n && o)}' ${wsNoctaliaFile}
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/desktop/niri-workspace.test.py
 
                 printf '%s\n' ${pkgs.lib.escapeShellArg wsLlmStart} | grep -Fq '/bin/llama-server'

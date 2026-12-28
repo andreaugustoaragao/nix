@@ -3,6 +3,11 @@
   pkgs,
   lib,
   owner,
+  displays ? {
+    dp1 = "DP-3";
+    dp2 = "DP-5";
+    dp3 = "DP-4";
+  },
   ...
 }:
 {
@@ -15,11 +20,12 @@
     kernelParams = [
       # Enable all AMD GPU power features for RDNA4
       "amdgpu.ppfeaturemask=0xffffffff"
-      # Match physical portrait orientation of the side Dell 4K displays (DP-3 right,
-      # DP-5 left; Hyprland transform=3 / 270 deg) so Plymouth renders right-side-up
-      # without clamping refresh rates or affecting Hyprland/Aquamarine.
-      "video=DP-3:panel_orientation=right_side_up"
-      "video=DP-5:panel_orientation=right_side_up"
+      # Match physical portrait orientation of the side Dell 4K displays
+      # (dp2 left, dp3 right; Hyprland transform=3 / 270 deg) derived from
+      # machines.toml so Plymouth renders right-side-up without clamping
+      # refresh rates or affecting Hyprland/Aquamarine.
+      "video=${displays.dp2}:panel_orientation=right_side_up"
+      "video=${displays.dp3}:panel_orientation=right_side_up"
     ];
   };
 
