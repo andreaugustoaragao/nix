@@ -220,26 +220,51 @@ in
     ];
   };
 
-  # Outbound WireGuard tunnel on prl-dev-vm to OPNsense wg0 so phone Herdr/Rex
-  # reach prl-dev-vm (192.168.60.3:22) without modifying mac-work. Scoped strictly
-  # to 192.168.60.0/24 so work routing and Parallels DNS stay untouched.
+  # Outbound WireGuard tunnel on prl-dev-vm to OPNsense wg0 so phone/iPad
+  # Herdr/Rex/T3 Code and workstation T3 Code can reach prl-dev-vm (192.168.60.3)
+  # without modifying mac-work. Install routes explicitly so 192.168.10.75/32
+  # replies route back via wg0 (table 60) while outbound LAN traffic (e.g.
+  # cursor-bridge) stays on enp0s5 in the main table.
   networking.wireguard.interfaces = lib.mkIf (hostName == "prl-dev-vm") {
     wg0 = {
       ips = [ "192.168.60.3/32" ];
       mtu = 1380;
       dynamicEndpointRefreshSeconds = 60;
       privateKeyFile = config.sops.secrets.wg_private_key.path;
+      allowedIPsAsRoutes = false;
       peers = [
         {
           name = "chief-tui-opn";
           publicKey = "rDfGyCM4w2oKg7e0ZOs8Msd2V7TmmjMnE2ii0FMJ9FU=";
           presharedKeyFile = config.sops.secrets.wg_psk.path;
-          allowedIPs = [ "192.168.60.0/24" ];
+          allowedIPs = [
+            "192.168.60.0/24"
+            "192.168.10.75/32"
+          ];
           endpoint = "wg.faragao.net:51820";
           persistentKeepalive = 25;
         }
       ];
     };
+  };
+
+  systemd.network.networks."40-wg0" = lib.mkIf (hostName == "prl-dev-vm") {
+    routes = [
+      {
+        Destination = "192.168.60.0/24";
+      }
+      {
+        Destination = "192.168.10.75/32";
+        Table = 60;
+      }
+    ];
+    routingPolicyRules = [
+      {
+        From = "192.168.60.3/32";
+        Table = 60;
+        Priority = 100;
+      }
+    ];
   };
 
   # Disable network-wait-online on desktops/laptops/VMs for faster boot;
@@ -470,9 +495,12 @@ in
       # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach Tern remote service (UDP 8376).
       iptables -w -A nixos-fw -s 192.168.60.2/32 -d 192.168.10.75/32 -p udp --dport 8376 -j nixos-fw-accept
       iptables -w -A nixos-fw -s 192.168.60.4/32 -d 192.168.10.75/32 -p udp --dport 8376 -j nixos-fw-accept
-      # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach T3 Code (TCP 3773).
+      # Allow phone (192.168.60.2), iPad (192.168.60.4), prl-dev-vm (192.168.60.3), and mac-work (192.168.10.76/77) to reach T3 Code (TCP 3773).
       iptables -w -A nixos-fw -s 192.168.60.2/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept
+      iptables -w -A nixos-fw -s 192.168.60.3/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept
       iptables -w -A nixos-fw -s 192.168.60.4/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept
+      iptables -w -A nixos-fw -s 192.168.10.76/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept
+      iptables -w -A nixos-fw -s 192.168.10.77/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept
       # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach Tyler Mobile Approve HTTPS gateway (TCP 443).
       iptables -w -A nixos-fw -s 192.168.60.2/32 -d 192.168.10.75/32 -p tcp --dport 443 -j nixos-fw-accept
       iptables -w -A nixos-fw -s 192.168.60.4/32 -d 192.168.10.75/32 -p tcp --dport 443 -j nixos-fw-accept
@@ -480,12 +508,18 @@ in
     + lib.optionalString (hostName == "prl-dev-vm") ''
       # SSH to this VM is only used by its Parallels Mac host.
       iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 22 -j nixos-fw-accept
+      # Allow Parallels Mac host (10.211.55.2) to reach T3 Code (TCP 3773).
+      iptables -w -A nixos-fw -s 10.211.55.2/32 -p tcp --dport 3773 -j nixos-fw-accept
       # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach private Fulcrum HTTPS gateway (:443).
       iptables -w -A nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p tcp --dport 443 -j nixos-fw-accept
       iptables -w -A nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p tcp --dport 443 -j nixos-fw-accept
       # Allow phone (192.168.60.2) and iPad (192.168.60.4) WireGuard peers to reach Tern remote service (UDP 8376).
       iptables -w -A nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p udp --dport 8376 -j nixos-fw-accept
       iptables -w -A nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p udp --dport 8376 -j nixos-fw-accept
+      # Allow phone (192.168.60.2), iPad (192.168.60.4), and workstation (192.168.10.75) over wg0 to reach T3 Code (TCP 3773).
+      iptables -w -A nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p tcp --dport 3773 -j nixos-fw-accept
+      iptables -w -A nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p tcp --dport 3773 -j nixos-fw-accept
+      iptables -w -A nixos-fw -i wg0 -s 192.168.10.75/32 -d 192.168.60.3/32 -p tcp --dport 3773 -j nixos-fw-accept
     '';
     extraStopCommands =
       lib.optionalString (hostName == "workstation") ''
@@ -494,13 +528,20 @@ in
         iptables -w -D nixos-fw -s 192.168.60.2/32 -d 192.168.10.75/32 -p udp --dport 8376 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -s 192.168.60.4/32 -d 192.168.10.75/32 -p udp --dport 8376 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -s 192.168.60.2/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
+        iptables -w -D nixos-fw -s 192.168.60.3/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -s 192.168.60.4/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
+        iptables -w -D nixos-fw -s 192.168.10.76/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
+        iptables -w -D nixos-fw -s 192.168.10.77/32 -d 192.168.10.75/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -s 192.168.60.2/32 -d 192.168.10.75/32 -p tcp --dport 443 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -s 192.168.60.4/32 -d 192.168.10.75/32 -p tcp --dport 443 -j nixos-fw-accept 2>/dev/null || true
       ''
       + lib.optionalString (hostName == "prl-dev-vm") ''
+        iptables -w -D nixos-fw -s 10.211.55.2/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p udp --dport 8376 -j nixos-fw-accept 2>/dev/null || true
         iptables -w -D nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p udp --dport 8376 -j nixos-fw-accept 2>/dev/null || true
+        iptables -w -D nixos-fw -i wg0 -s 192.168.60.2/32 -d 192.168.60.3/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
+        iptables -w -D nixos-fw -i wg0 -s 192.168.60.4/32 -d 192.168.60.3/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
+        iptables -w -D nixos-fw -i wg0 -s 192.168.10.75/32 -d 192.168.60.3/32 -p tcp --dport 3773 -j nixos-fw-accept 2>/dev/null || true
       '';
   };
 

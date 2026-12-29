@@ -4,20 +4,42 @@
   pkgs,
   hostName,
   appearance,
+  isDarwinHost ? false,
+  isWorkMachine ? false,
   ...
 }:
 let
-  enabled = hostName == "workstation" || hostName == "prl-dev-vm";
+  isDarwin = isDarwinHost;
+  enabled = hostName == "workstation" || hostName == "prl-dev-vm" || hostName == "mac-work";
+  runServer = hostName == "workstation" || hostName == "prl-dev-vm";
+  serverHost = if hostName == "workstation" then "192.168.10.75" else "0.0.0.0";
   homeDir = config.home.homeDirectory;
+  projectsBaseDir = if isWorkMachine then "${homeDir}/projects/work" else "${homeDir}/projects";
+  serviceWorkingDir = if isWorkMachine then "%h/projects/work" else "%h/projects";
   t3code = pkgs.callPackage ../../pkgs/t3code.nix { };
+  darwinAppName = "T3 Code (Beta).app";
+  darwinSrcApp = "${t3code.desktop}/Applications/${darwinAppName}";
+  darwinDestApp = "${homeDir}/Applications/${darwinAppName}";
+  darwinStampFile = "${homeDir}/Applications/.t3code-store-path";
+  t3codeDesktopLauncher = pkgs.writeShellApplication {
+    name = "t3code-desktop";
+    text = ''
+      export T3CODE_CLOUDFLARED_PATH="''${T3CODE_CLOUDFLARED_PATH:-${lib.getExe pkgs.cloudflared}}"
+      export T3CODE_TELEMETRY_ENABLED="''${T3CODE_TELEMETRY_ENABLED:-false}"
+      export T3CODE_TELEMETRY_TIER="''${T3CODE_TELEMETRY_TIER:-off}"
+      export DO_NOT_TRACK="''${DO_NOT_TRACK:-1}"
+      exec "${darwinDestApp}/Contents/MacOS/T3 Code (Beta)" "$@"
+    '';
+  };
 
   ompEnabled = config.my.agentHarness.omp.enable or false;
   grokEnabled = config.my.agentHarness.grokBuild.enable or false;
   hasLocalLlm = config.services.piModels.providers ? llama-cpp;
-  antigravityEnabled = builtins.elem hostName [
-    "workstation"
-    "mac-work"
-  ];
+  antigravityEnabled = !isWorkMachine && hostName == "workstation";
+  orchestratorSkills = [
+    "orchestrate-work"
+  ]
+  ++ lib.optional (!isWorkMachine) "orchestrate-personal";
 
   personalOrchestratorPrompt = ./t3code/orchestrator-personal.md;
   workOrchestratorPrompt = ./t3code/orchestrator-work.md;
@@ -51,11 +73,17 @@ let
 
   # T3-Code-only skill directory loaded exclusively via T3 Code provider
   # launchArgs (never installed into ~/.pi, ~/.omp, ~/.gemini, or ~/.agents).
-  t3OrchestratorSkillsDir = pkgs.runCommand "t3code-orchestrator-skills" { } ''
-    mkdir -p "$out/orchestrate-personal" "$out/orchestrate-work"
-    cp ${personalOrchestratorSkill} "$out/orchestrate-personal/SKILL.md"
-    cp ${workOrchestratorSkill} "$out/orchestrate-work/SKILL.md"
-  '';
+  # Work machines expose only `orchestrate-work`; personal+work hosts expose both.
+  t3OrchestratorSkillsDir = pkgs.runCommand "t3code-orchestrator-skills" { } (
+    ''
+      mkdir -p "$out/orchestrate-work"
+      cp ${workOrchestratorSkill} "$out/orchestrate-work/SKILL.md"
+    ''
+    + lib.optionalString (!isWorkMachine) ''
+      mkdir -p "$out/orchestrate-personal"
+      cp ${personalOrchestratorSkill} "$out/orchestrate-personal/SKILL.md"
+    ''
+  );
 
   # Dedicated always-on Antigravity plugin installed ONLY inside T3 Code's
   # isolated profile dir for `orchestrator-personal`.
@@ -343,6 +371,7 @@ let
     defaultTheme = themeId;
     defaultAppearance = "system";
     defaultSidebarRowLayout = managedSidebarRowLayout;
+    addProjectBaseDirectory = projectsBaseDir;
     inherit providerInstances;
   };
 
@@ -406,268 +435,378 @@ let
   );
 in
 {
-  config = lib.mkIf enabled {
-    home.packages = [ t3code ];
-
-    systemd.user.services.t3code = lib.mkIf (hostName == "workstation") {
-      Unit = {
-        Description = "T3 Code server (LAN/WireGuard)";
-        After = [ "network-online.target" ];
-        Wants = [ "network-online.target" ];
-      };
-      Service = {
-        Type = "simple";
-        WorkingDirectory = "%h";
-        Environment = [
-          "T3CODE_HOME=${homeDir}/.t3"
-          "PATH=${homeDir}/.local/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin"
-        ];
-        ExecStart = "${t3code}/bin/t3 serve --host 192.168.10.75 --port 3773";
-        KillMode = "mixed";
-        OOMPolicy = "continue";
-        Restart = "always";
-        RestartSec = 5;
-      };
-      Install = {
-        WantedBy = [ "default.target" ];
-      };
+  options.my.t3code = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      readOnly = true;
+      description = "Whether T3 Code is managed on this host.";
     };
+    runServer = lib.mkOption {
+      type = lib.types.bool;
+      readOnly = true;
+      description = "Whether this host runs a persistent t3 serve daemon.";
+    };
+    version = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      readOnly = true;
+      description = "Pinned T3 Code package version.";
+    };
+    themeId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      readOnly = true;
+      description = "Declarative T3 Code theme identifier.";
+    };
+    theme = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      description = "Declarative T3 Code theme definition.";
+    };
+    settings = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      description = "Declarative T3 Code settings.json payload.";
+    };
+    clientSettings = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      description = "Declarative T3 Code client-settings.json payload.";
+    };
+    desktopSettings = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      description = "Declarative T3 Code desktop-settings.json payload.";
+    };
+    serverPort = lib.mkOption {
+      type = lib.types.int;
+      readOnly = true;
+      description = "TCP port for persistent t3 serve daemons.";
+    };
+    orchestratorSkills = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      readOnly = true;
+      description = "T3-Code-scoped orchestrator slash skills loaded on this host.";
+    };
+  };
 
-    # Merge Nix-managed T3 Code settings into ~/.t3/userdata/*.json while
-    # preserving runtime UI state (favorites, onboarding, window bounds).
-    home.activation.configureT3Code = lib.hm.dag.entryAfter [ "writeBoundary" ] (
-      ''
-        userdata_dir="${homeDir}/.t3/userdata"
-        mkdir -p "$userdata_dir" "$userdata_dir/themes"
+  config = lib.mkMerge [
+    {
+      my.t3code = {
+        enable = enabled;
+        runServer = enabled && runServer;
+        version = if enabled then t3code.version else null;
+        themeId = if enabled then themeId else null;
+        theme = if enabled then managedTheme else { };
+        settings = if enabled then managedSettings else { };
+        clientSettings = if enabled then managedClientSettings else { };
+        desktopSettings = if enabled then managedDesktopSettings else { };
+        serverPort = 3773;
+        orchestratorSkills = if enabled then orchestratorSkills else [ ];
+      };
+    }
+    (lib.mkIf enabled (
+      {
+        home.packages =
+          if isDarwin then
+            [
+              t3code.cli
+              t3codeDesktopLauncher
+            ]
+          else
+            [ t3code ];
 
-        # T3 Code's theme loader ignores symlinks, so install the Nix-derived
-        # theme as a regular read-only file replaced on every switch.
-        theme_target="$userdata_dir/themes/${themeId}.json"
-        if [[ -L "$theme_target" ]]; then
-          rm -f "$theme_target"
-        fi
-        install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp"
-        mv -f "$theme_target.tmp" "$theme_target"
-
-        settings_target="$userdata_dir/settings.json"
-        if [[ -f "$settings_target" ]]; then
-          existing_settings="$(cat "$settings_target")"
-        else
-          existing_settings='{}'
-        fi
-        printf '%s' "$existing_settings" \
-          | ${pkgs.jq}/bin/jq -s \
-              --slurpfile managed ${lib.escapeShellArg managedSettingsJson} \
-              --argjson hasLocalLlm ${if hasLocalLlm then "true" else "false"} '
-              .[0] as $cur
-              | $managed[0] as $m
-              | ($cur * $m)
-              | .providerInstances = (
-                  (($cur.providerInstances // {}) * $m.providerInstances)
-                  | if $hasLocalLlm then . else del(.["pi-local"]) end
-                )
-            ' \
-          > "$settings_target.tmp"
-        mv "$settings_target.tmp" "$settings_target"
-        chmod 0600 "$settings_target"
-
-        client_target="$userdata_dir/client-settings.json"
-        if [[ -f "$client_target" ]]; then
-          existing_client="$(cat "$client_target")"
-        else
-          existing_client='{}'
-        fi
-        printf '%s' "$existing_client" \
-          | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedClientSettingsJson} '
-              .[0] * $managed[0]
-            ' \
-          > "$client_target.tmp"
-        mv "$client_target.tmp" "$client_target"
-        chmod 0600 "$client_target"
-      ''
-      + (
-        if hasLocalLlm then
-          ''
-            # Materialize isolated agent dir for `pi-local` containing ONLY the
-            # local `llama-cpp` provider (no cloud `models.json`, `auth.json`,
-            # `mcp.json`, or `orchestrator` extension).
-            pi_local_agent=${lib.escapeShellArg piLocalAgentDir}
-            pi_shared_agent="${homeDir}/.pi/agent"
-            mkdir -p "$pi_local_agent" "$pi_local_agent/sessions"
-            chmod 0700 "$pi_local_agent" "$pi_local_agent/sessions"
-
-            install -m 0600 ${lib.escapeShellArg piLocalModelsJson} "$pi_local_agent/models.json.tmp.$$"
-            mv -f "$pi_local_agent/models.json.tmp.$$" "$pi_local_agent/models.json"
-            install -m 0600 ${lib.escapeShellArg piLocalSettingsJson} "$pi_local_agent/settings.json.tmp.$$"
-            mv -f "$pi_local_agent/settings.json.tmp.$$" "$pi_local_agent/settings.json"
-
-            # Never expose cloud auth, work MCP servers, or cached cloud models to pi-local.
-            rm -f "$pi_local_agent/auth.json" "$pi_local_agent/mcp.json" "$pi_local_agent/mcp-auth.json" "$pi_local_agent/models-store.json"
-
-            for shared_entry in AGENTS.md agents docs node_modules skills themes webcache; do
-              dst="$pi_local_agent/$shared_entry"
-              if [[ -e "$pi_shared_agent/$shared_entry" ]]; then
-                if [[ -d "$dst" && ! -L "$dst" ]]; then
-                  chmod -R u+w "$dst" 2>/dev/null || true
-                  rm -rf "$dst"
-                fi
-                ln -sfnT "$pi_shared_agent/$shared_entry" "$dst"
-              elif [[ -L "$dst" ]]; then
-                rm -f "$dst"
+        # Sync T3 Code (Beta).app to a stable real bundle under ~/Applications on
+        # macOS so LaunchServices, Spotlight, and macOS permissions attach to one
+        # path across Nix rebuilds (mirrors home/desktop/tern.nix).
+        home.activation.installT3CodeApp = lib.mkIf isDarwin (
+          lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+            run mkdir -p "${homeDir}/Applications"
+            desired_stamp="${t3code.desktop}"
+            if [ ! -d "${darwinDestApp}" ] || [ ! -f "${darwinStampFile}" ] || [ "$(cat "${darwinStampFile}")" != "$desired_stamp" ]; then
+              run rm -rf "${darwinDestApp}"
+              run /usr/bin/ditto "${darwinSrcApp}" "${darwinDestApp}"
+              if [ -z "''${DRY_RUN:-}" ]; then
+                printf '%s\n' "$desired_stamp" > "${darwinStampFile}"
               fi
-            done
+            fi
+          ''
+        );
 
-            if [[ -d "$pi_shared_agent/extensions" ]]; then
+        # Merge Nix-managed T3 Code settings into ~/.t3/userdata/*.json while
+        # preserving runtime UI state (favorites, onboarding, window bounds).
+        home.activation.configureT3Code = lib.hm.dag.entryAfter [ "writeBoundary" ] (
+          ''
+            userdata_dir="${homeDir}/.t3/userdata"
+            mkdir -p "$userdata_dir" "$userdata_dir/themes" ${lib.escapeShellArg projectsBaseDir}
+
+              # T3 Code's theme loader ignores symlinks, so install the Nix-derived
+              # theme as a regular read-only file replaced on every switch.
+              theme_target="$userdata_dir/themes/${themeId}.json"
+              if [[ -L "$theme_target" ]]; then
+                rm -f "$theme_target"
+              fi
+              install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp"
+              mv -f "$theme_target.tmp" "$theme_target"
+
+              settings_target="$userdata_dir/settings.json"
+              if [[ -f "$settings_target" ]]; then
+                existing_settings="$(cat "$settings_target")"
+              else
+                existing_settings='{}'
+              fi
+              printf '%s' "$existing_settings" \
+                | ${pkgs.jq}/bin/jq -s \
+                    --slurpfile managed ${lib.escapeShellArg managedSettingsJson} '
+                    .[0] as $cur
+                    | $managed[0] as $m
+                    | ($cur + ($m | del(.providerInstances)))
+                    | .providerInstances = (
+                        (
+                          ($cur.providerInstances // {})
+                          | del(
+                              .pi,
+                              .codex,
+                              .["pi-local"],
+                              .omp,
+                              .["orchestrator-work"],
+                              .cursor,
+                              .antigravity,
+                              .["orchestrator-personal"]
+                            )
+                        )
+                        + $m.providerInstances
+                      )
+                  ' \
+                > "$settings_target.tmp"
+              mv "$settings_target.tmp" "$settings_target"
+              chmod 0600 "$settings_target"
+
+              client_target="$userdata_dir/client-settings.json"
+              if [[ -f "$client_target" ]]; then
+                existing_client="$(cat "$client_target")"
+              else
+                existing_client='{}'
+              fi
+              printf '%s' "$existing_client" \
+                | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedClientSettingsJson} '
+                    .[0] + $managed[0]
+                  ' \
+                > "$client_target.tmp"
+              mv "$client_target.tmp" "$client_target"
+              chmod 0600 "$client_target"
+
+              desktop_target="$userdata_dir/desktop-settings.json"
+              if [[ -f "$desktop_target" ]]; then
+                existing_desktop="$(cat "$desktop_target")"
+              else
+                existing_desktop='{}'
+              fi
+              printf '%s' "$existing_desktop" \
+                | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedDesktopSettingsJson} '
+                    .[0] + $managed[0]
+                  ' \
+                > "$desktop_target.tmp"
+              mv "$desktop_target.tmp" "$desktop_target"
+              chmod 0600 "$desktop_target"
+          ''
+          + lib.optionalString runServer (
+            if hasLocalLlm then
+              ''
+                # Materialize isolated agent dir for `pi-local` containing ONLY the
+                # local `llama-cpp` provider (no cloud `models.json`, `auth.json`,
+                # `mcp.json`, or `orchestrator` extension).
+                pi_local_agent=${lib.escapeShellArg piLocalAgentDir}
+                pi_shared_agent="${homeDir}/.pi/agent"
+                mkdir -p "$pi_local_agent" "$pi_local_agent/sessions"
+                chmod 0700 "$pi_local_agent" "$pi_local_agent/sessions"
+
+                install -m 0600 ${lib.escapeShellArg piLocalModelsJson} "$pi_local_agent/models.json.tmp.$$"
+                mv -f "$pi_local_agent/models.json.tmp.$$" "$pi_local_agent/models.json"
+                install -m 0600 ${lib.escapeShellArg piLocalSettingsJson} "$pi_local_agent/settings.json.tmp.$$"
+                mv -f "$pi_local_agent/settings.json.tmp.$$" "$pi_local_agent/settings.json"
+
+                # Never expose cloud auth, work MCP servers, or cached cloud models to pi-local.
+                rm -f "$pi_local_agent/auth.json" "$pi_local_agent/mcp.json" "$pi_local_agent/mcp-auth.json" "$pi_local_agent/models-store.json"
+
+                for shared_entry in AGENTS.md agents docs node_modules skills themes webcache; do
+                  dst="$pi_local_agent/$shared_entry"
+                  if [[ -e "$pi_shared_agent/$shared_entry" ]]; then
+                    if [[ -d "$dst" && ! -L "$dst" ]]; then
+                      chmod -R u+w "$dst" 2>/dev/null || true
+                      rm -rf "$dst"
+                    fi
+                    ln -sfnT "$pi_shared_agent/$shared_entry" "$dst"
+                  elif [[ -L "$dst" ]]; then
+                    rm -f "$dst"
+                  fi
+                done
+
+                if [[ -d "$pi_shared_agent/extensions" ]]; then
+                  (
+                    set -euo pipefail
+                    shopt -s nullglob
+                    ext_target="$pi_local_agent/extensions"
+                    ext_tmp="$pi_local_agent/.extensions.tmp.$$"
+                    ext_backup="$pi_local_agent/.extensions.bak.$$"
+                    cleanup_ext() {
+                      if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
+                        chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                      fi
+                      rm -rf "$ext_tmp"
+                      if [[ ( -e "$ext_backup" || -L "$ext_backup" ) && ! -e "$ext_target" && ! -L "$ext_target" ]]; then
+                        mv -T "$ext_backup" "$ext_target" || true
+                      fi
+                    }
+                    trap cleanup_ext EXIT
+
+                    for stale_ext in "$pi_local_agent/.extensions.tmp."* "$pi_local_agent/.extensions.bak."*; do
+                      if [[ -d "$stale_ext" && ! -L "$stale_ext" ]]; then
+                        chmod -R u+w "$stale_ext" 2>/dev/null || true
+                      fi
+                      rm -rf "$stale_ext"
+                    done
+                    if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
+                      chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                    fi
+                    if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
+                      chmod -R u+w "$ext_backup" 2>/dev/null || true
+                    fi
+                    rm -rf "$ext_tmp" "$ext_backup"
+                    mkdir -p "$ext_tmp"
+                    for ext_path in "$pi_shared_agent/extensions"/*; do
+                      ext_name="$(basename "$ext_path")"
+                      if [[ "$ext_name" == "orchestrator" ]]; then
+                        continue
+                      fi
+                      ln -sfnT "$ext_path" "$ext_tmp/$ext_name"
+                    done
+
+                    if [[ -e "$ext_target" || -L "$ext_target" ]]; then
+                      mv -T "$ext_target" "$ext_backup"
+                      if ! mv -T "$ext_tmp" "$ext_target"; then
+                        mv -T "$ext_backup" "$ext_target"
+                        exit 1
+                      fi
+                      if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
+                        chmod -R u+w "$ext_backup" 2>/dev/null || true
+                      fi
+                      rm -rf "$ext_backup"
+                    else
+                      mv -T "$ext_tmp" "$ext_target"
+                    fi
+                  )
+                else
+                  if [[ -d "$pi_local_agent/extensions" && ! -L "$pi_local_agent/extensions" ]]; then
+                    chmod -R u+w "$pi_local_agent/extensions" 2>/dev/null || true
+                  fi
+                  rm -rf "$pi_local_agent/extensions"
+                fi
+              ''
+            else
+              ''
+                if [[ -d ${lib.escapeShellArg piLocalDir} && ! -L ${lib.escapeShellArg piLocalDir} ]]; then
+                  chmod -R u+w ${lib.escapeShellArg piLocalDir} 2>/dev/null || true
+                fi
+                rm -rf ${lib.escapeShellArg piLocalDir}
+              ''
+          )
+          + lib.optionalString (runServer && antigravityEnabled) ''
+            install_t3_agy_plugin() {
+              local profile_hash="$1"
+              local plugin_name="$2"
+              local plugin_src="$3"
+              local plugins_dir="$userdata_dir/providers/antigravity/$profile_hash/config/plugins"
+              local target_dir="$plugins_dir/$plugin_name"
+              local tmp_dir="$plugins_dir/.$plugin_name.tmp.$$"
+              local backup_dir="$plugins_dir/.$plugin_name.bak.$$"
+
+              mkdir -p "$plugins_dir"
               (
                 set -euo pipefail
                 shopt -s nullglob
-                ext_target="$pi_local_agent/extensions"
-                ext_tmp="$pi_local_agent/.extensions.tmp.$$"
-                ext_backup="$pi_local_agent/.extensions.bak.$$"
-                cleanup_ext() {
-                  if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
-                    chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                cleanup_plugin() {
+                  if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
+                    chmod -R u+w "$tmp_dir" 2>/dev/null || true
                   fi
-                  rm -rf "$ext_tmp"
-                  if [[ ( -e "$ext_backup" || -L "$ext_backup" ) && ! -e "$ext_target" && ! -L "$ext_target" ]]; then
-                    mv -T "$ext_backup" "$ext_target" || true
+                  rm -rf "$tmp_dir"
+                  if [[ ( -e "$backup_dir" || -L "$backup_dir" ) && ! -e "$target_dir" && ! -L "$target_dir" ]]; then
+                    mv -T "$backup_dir" "$target_dir" || true
                   fi
                 }
-                trap cleanup_ext EXIT
+                trap cleanup_plugin EXIT
 
-                for stale_ext in "$pi_local_agent/.extensions.tmp."* "$pi_local_agent/.extensions.bak."*; do
-                  if [[ -d "$stale_ext" && ! -L "$stale_ext" ]]; then
-                    chmod -R u+w "$stale_ext" 2>/dev/null || true
+                for stale_dir in "$plugins_dir/.$plugin_name.tmp."* "$plugins_dir/.$plugin_name.bak."*; do
+                  if [[ -d "$stale_dir" && ! -L "$stale_dir" ]]; then
+                    chmod -R u+w "$stale_dir" 2>/dev/null || true
                   fi
-                  rm -rf "$stale_ext"
+                  rm -rf "$stale_dir"
                 done
-                if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
-                  chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
+                  chmod -R u+w "$tmp_dir" 2>/dev/null || true
                 fi
-                if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
-                  chmod -R u+w "$ext_backup" 2>/dev/null || true
+                if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
+                  chmod -R u+w "$backup_dir" 2>/dev/null || true
                 fi
-                rm -rf "$ext_tmp" "$ext_backup"
-                mkdir -p "$ext_tmp"
-                for ext_path in "$pi_shared_agent/extensions"/*; do
-                  ext_name="$(basename "$ext_path")"
-                  if [[ "$ext_name" == "orchestrator" ]]; then
-                    continue
-                  fi
-                  ln -sfnT "$ext_path" "$ext_tmp/$ext_name"
-                done
+                rm -rf "$tmp_dir" "$backup_dir"
 
-                if [[ -e "$ext_target" || -L "$ext_target" ]]; then
-                  mv -T "$ext_target" "$ext_backup"
-                  if ! mv -T "$ext_tmp" "$ext_target"; then
-                    mv -T "$ext_backup" "$ext_target"
+                cp -rL "$plugin_src" "$tmp_dir"
+                chmod -R u+w "$tmp_dir"
+
+                if [[ -e "$target_dir" || -L "$target_dir" ]]; then
+                  mv -T "$target_dir" "$backup_dir"
+                  if ! mv -T "$tmp_dir" "$target_dir"; then
+                    mv -T "$backup_dir" "$target_dir"
                     exit 1
                   fi
-                  if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
-                    chmod -R u+w "$ext_backup" 2>/dev/null || true
+                  if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
+                    chmod -R u+w "$backup_dir" 2>/dev/null || true
                   fi
-                  rm -rf "$ext_backup"
+                  rm -rf "$backup_dir"
                 else
-                  mv -T "$ext_tmp" "$ext_target"
+                  mv -T "$tmp_dir" "$target_dir"
                 fi
               )
-            else
-              if [[ -d "$pi_local_agent/extensions" && ! -L "$pi_local_agent/extensions" ]]; then
-                chmod -R u+w "$pi_local_agent/extensions" 2>/dev/null || true
-              fi
-              rm -rf "$pi_local_agent/extensions"
-            fi
-          ''
-        else
-          ''
-            if [[ -d ${lib.escapeShellArg piLocalDir} && ! -L ${lib.escapeShellArg piLocalDir} ]]; then
-              chmod -R u+w ${lib.escapeShellArg piLocalDir} 2>/dev/null || true
-            fi
-            rm -rf ${lib.escapeShellArg piLocalDir}
-          ''
-      )
-      + lib.optionalString antigravityEnabled ''
-        install_t3_agy_plugin() {
-          local profile_hash="$1"
-          local plugin_name="$2"
-          local plugin_src="$3"
-          local plugins_dir="$userdata_dir/providers/antigravity/$profile_hash/config/plugins"
-          local target_dir="$plugins_dir/$plugin_name"
-          local tmp_dir="$plugins_dir/.$plugin_name.tmp.$$"
-          local backup_dir="$plugins_dir/.$plugin_name.bak.$$"
-
-          mkdir -p "$plugins_dir"
-          (
-            set -euo pipefail
-            shopt -s nullglob
-            cleanup_plugin() {
-              if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
-                chmod -R u+w "$tmp_dir" 2>/dev/null || true
-              fi
-              rm -rf "$tmp_dir"
-              if [[ ( -e "$backup_dir" || -L "$backup_dir" ) && ! -e "$target_dir" && ! -L "$target_dir" ]]; then
-                mv -T "$backup_dir" "$target_dir" || true
-              fi
             }
-            trap cleanup_plugin EXIT
 
-            for stale_dir in "$plugins_dir/.$plugin_name.tmp."* "$plugins_dir/.$plugin_name.bak."*; do
-              if [[ -d "$stale_dir" && ! -L "$stale_dir" ]]; then
-                chmod -R u+w "$stale_dir" 2>/dev/null || true
-              fi
-              rm -rf "$stale_dir"
-            done
-            if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
-              chmod -R u+w "$tmp_dir" 2>/dev/null || true
-            fi
-            if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
-              chmod -R u+w "$backup_dir" 2>/dev/null || true
-            fi
-            rm -rf "$tmp_dir" "$backup_dir"
-
-            cp -rL "$plugin_src" "$tmp_dir"
-            chmod -R u+w "$tmp_dir"
-
-            if [[ -e "$target_dir" || -L "$target_dir" ]]; then
-              mv -T "$target_dir" "$backup_dir"
-              if ! mv -T "$tmp_dir" "$target_dir"; then
-                mv -T "$backup_dir" "$target_dir"
-                exit 1
-              fi
-              if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
-                chmod -R u+w "$backup_dir" 2>/dev/null || true
-              fi
-              rm -rf "$backup_dir"
-            else
-              mv -T "$tmp_dir" "$target_dir"
-            fi
-          )
-        }
-
-        install_t3_agy_plugin \
-          ${lib.escapeShellArg agyDefaultProfileHash} \
-          "t3-orchestrator-skills" \
-          ${lib.escapeShellArg agyOrchestratorSkillsPlugin}
-        install_t3_agy_plugin \
-          ${lib.escapeShellArg agyPersonalOrchProfileHash} \
-          "t3-personal-orchestrator" \
-          ${lib.escapeShellArg agyPersonalOrchestratorPlugin}
-      ''
-      + lib.optionalString (hostName == "workstation") ''
-        desktop_target="$userdata_dir/desktop-settings.json"
-        if [[ -f "$desktop_target" ]]; then
-          existing_desktop="$(cat "$desktop_target")"
-        else
-          existing_desktop='{}'
-        fi
-        printf '%s' "$existing_desktop" \
-          | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedDesktopSettingsJson} '
-              .[0] * $managed[0]
-            ' \
-          > "$desktop_target.tmp"
-        mv "$desktop_target.tmp" "$desktop_target"
-        chmod 0600 "$desktop_target"
-      ''
-    );
-  };
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyDefaultProfileHash} \
+              "t3-orchestrator-skills" \
+              ${lib.escapeShellArg agyOrchestratorSkillsPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+              "t3-personal-orchestrator" \
+              ${lib.escapeShellArg agyPersonalOrchestratorPlugin}
+          ''
+        );
+      }
+      // lib.optionalAttrs (!isDarwin) {
+        systemd.user.services.t3code = lib.mkIf runServer {
+          Unit = {
+            Description =
+              if hostName == "workstation" then
+                "T3 Code server (LAN/WireGuard)"
+              else
+                "T3 Code server (Parallels/WireGuard)";
+            After = [ "network-online.target" ];
+            Wants = [ "network-online.target" ];
+          };
+          Service = {
+            Type = "simple";
+            WorkingDirectory = serviceWorkingDir;
+            Environment = [
+              "T3CODE_HOME=${homeDir}/.t3"
+              "PATH=${homeDir}/.local/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin"
+            ];
+            ExecStart = "${t3code}/bin/t3 serve --host ${serverHost} --port 3773";
+            KillMode = "mixed";
+            OOMPolicy = "continue";
+            Restart = "always";
+            RestartSec = 5;
+          };
+          Install = {
+            WantedBy = [ "default.target" ];
+          };
+        };
+      }
+    ))
+  ];
 }

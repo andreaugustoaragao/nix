@@ -109,6 +109,9 @@ in
     ../desktop/kitty.nix
     # Tern terminal app + CLI + outline plugin (syncs Tern.app into ~/Applications).
     ../desktop/tern.nix
+    # T3 Code desktop client + CLI (syncs T3 Code (Beta).app into ~/Applications;
+    # connects to remote t3 serve daemons on prl-dev-vm / workstation without running a local server).
+    ../desktop/t3code.nix
     # Wallpaper image derivation. Linux pulls this in via
     # home/desktop/default.nix; on macOS we need it for
     # ./macos-wallpaper.nix to reference.

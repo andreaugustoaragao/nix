@@ -136,6 +136,40 @@ let
     vmHome
     workstationHome
   ];
+  t3Homes = [
+    vmHome
+    workstationHome
+    darwinHome
+  ];
+  t3SharedSettings =
+    home:
+    builtins.removeAttrs home.my.t3code.settings [
+      "providerInstances"
+      "addProjectBaseDirectory"
+    ];
+  t3SharedProviders =
+    home:
+    builtins.removeAttrs home.my.t3code.settings.providerInstances [
+      "antigravity"
+      "orchestrator-personal"
+    ];
+  t3ServiceContract =
+    home:
+    let
+      svc = home.systemd.user.services.t3code.Service;
+    in
+    {
+      inherit (svc)
+        Type
+        Environment
+        KillMode
+        OOMPolicy
+        Restart
+        RestartSec
+        ;
+      wantedBy = home.systemd.user.services.t3code.Install.WantedBy;
+    };
+  sameT3 = project: lib.all (home: normalize (project home) == normalize (project vmHome)) t3Homes;
   grok = home: findPackage home "grok-build-tui";
   grokDesktop = home: findPackage home "grok-build-desktop";
   hasGrok =
@@ -347,6 +381,59 @@ assert lib.assertMsg
     && (darwinHome.home.file ? ".local/bin/pi-task")
   )
   "mac-work must omit Linux-only Tyler, elevate, and GWS broker wiring while keeping shared cross-platform skills and launchers.";
+assert lib.assertMsg
+  (
+    lib.all (home: home.my.t3code.enable) t3Homes
+    && !(workerHome.my.t3code.enable or false)
+    && findPackage workerHome "t3code" == null
+    && lib.all (home: findPackage home "t3code" != null) desktopHomes
+    && findPackage darwinHome "t3code-cli" != null
+    && (
+      lib.findFirst (p: (p.pname or p.name or "") == "t3code-desktop") null darwinHome.home.packages
+      != null
+    )
+    && (darwinHome.home.activation ? installT3CodeApp)
+    && sameT3 (home: home.my.t3code.version)
+    && sameT3 (home: home.my.t3code.themeId)
+    && sameT3 (home: home.my.t3code.theme)
+    && sameT3 (home: home.my.t3code.clientSettings)
+    && sameT3 (home: home.my.t3code.desktopSettings)
+    && vmHome.my.t3code.desktopSettings.localEnvironmentEnabled == false
+    && sameT3 t3SharedSettings
+    && vmHome.my.t3code.settings.addProjectBaseDirectory == "/home/aragao/projects/work"
+    && darwinHome.my.t3code.settings.addProjectBaseDirectory == "/Users/aragao/projects/work"
+    && workstationHome.my.t3code.settings.addProjectBaseDirectory == "/home/aragao/projects"
+    && vmHome.my.t3code.orchestratorSkills == [ "orchestrate-work" ]
+    && darwinHome.my.t3code.orchestratorSkills == [ "orchestrate-work" ]
+    &&
+      workstationHome.my.t3code.orchestratorSkills == [
+        "orchestrate-work"
+        "orchestrate-personal"
+      ]
+    && normalize (t3SharedProviders vmHome) == normalize (t3SharedProviders workstationHome)
+    && (workstationHome.my.t3code.settings.providerInstances ? antigravity)
+    && (workstationHome.my.t3code.settings.providerInstances ? orchestrator-personal)
+    && !(vmHome.my.t3code.settings.providerInstances ? antigravity)
+    && !(vmHome.my.t3code.settings.providerInstances ? orchestrator-personal)
+    && !(darwinHome.my.t3code.settings.providerInstances ? antigravity)
+    && !(darwinHome.my.t3code.settings.providerInstances ? orchestrator-personal)
+    && vmHome.my.t3code.runServer
+    && workstationHome.my.t3code.runServer
+    && !darwinHome.my.t3code.runServer
+    && !(darwinHome.systemd.user.services or { } ? t3code)
+    && t3ServiceContract vmHome == t3ServiceContract workstationHome
+    && vmHome.systemd.user.services.t3code.Service.WorkingDirectory == "%h/projects/work"
+    && workstationHome.systemd.user.services.t3code.Service.WorkingDirectory == "%h/projects"
+    && builtins.length vmHome.systemd.user.services.t3code.Service.ExecStart == 1
+    && lib.hasSuffix "/bin/t3 serve --host 0.0.0.0 --port 3773" (
+      builtins.head vmHome.systemd.user.services.t3code.Service.ExecStart
+    )
+    && builtins.length workstationHome.systemd.user.services.t3code.Service.ExecStart == 1
+    && lib.hasSuffix "/bin/t3 serve --host 192.168.10.75 --port 3773" (
+      builtins.head workstationHome.systemd.user.services.t3code.Service.ExecStart
+    )
+  )
+  "T3 Code version, Gruvbox theme, client/desktop/server settings, shared provider instances, and service contract must stay in parity across prl-dev-vm, workstation, and mac-work.";
 pkgs.runCommand "check-agent-harness-parity" { } ''
   ${explicitSkill.checkCmd} \
     ${
