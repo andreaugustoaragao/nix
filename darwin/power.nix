@@ -26,6 +26,10 @@
 {
   system.activationScripts.power.text = lib.mkAfter ''
     /usr/bin/pmset -c sleep 0
+    # Disable Wake for network access on AC (already 0 on battery).
+    # sleep 0 already keeps AC awake; suppressing DarkWake/WoL churn
+    # mitigates M5 Max (T6050) PMC0 rail:DCS transition latency panics.
+    /usr/bin/pmset -c womp 0
     # High Power Mode on AC only (2 = high power, 0 = automatic on battery)
     # for sustained Metal inference, builds, and VM throughput.
     /usr/bin/pmset -c powermode 2
