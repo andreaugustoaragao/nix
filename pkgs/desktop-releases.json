@@ -16,11 +16,17 @@
     }
   },
   "vitals": {
-    "version": "0.1.2",
-    "sourceRevision": "c03c3a540308a3ae5422ecfa8a3cdafaab6538c6",
-    "hashes": {
-      "aarch64-linux": "sha256-O6SZJgCKGj9uX2/dJ0PlDrHhXcwC6DIfZMvPVD7jTxw=",
-      "x86_64-linux": "sha256-hQdxmpYbc6eV1ihSTfEat5J/vVIwLVKGkjG5bZhAj/4="
+    "systems": {
+      "aarch64-linux": {
+        "version": "0.1.2",
+        "sourceRevision": "c03c3a540308a3ae5422ecfa8a3cdafaab6538c6",
+        "hash": "sha256-O6SZJgCKGj9uX2/dJ0PlDrHhXcwC6DIfZMvPVD7jTxw="
+      },
+      "x86_64-linux": {
+        "version": "0.1.3",
+        "sourceRevision": "9ea86d3b869034e5f191013d33896f12714437ac",
+        "hash": "sha256-nJnhEiBziiYFmSTp/5/40ywU9UJxVx6VoJmlTMnNnwo="
+      }
     }
   }
 }

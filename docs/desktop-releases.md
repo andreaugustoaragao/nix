@@ -16,18 +16,24 @@ them, and the installed applications do not replace themselves.
 
 ## Update an application
 
-1. Build the same committed source revision on both native architectures using
+1. Build the committed source revision on the target native architecture using
    the [release tools](https://github.com/andrearagao/desktop-releases).
-2. Publish the two archives together with `publish.py`. Existing release assets
-   are never overwritten by that command.
-3. Update the Nix pin, for example:
+2. Publish both archives together, or publish one architecture at a time with
+   `publish.py <app> <version> --system <system>`. Running `publish.py` against
+   an existing tag refuses to overwrite existing `.tar.gz` assets and merges
+   `SHA256SUMS` and `release.json` for matching `sourceRevision` builds.
+3. Update the Nix pin (pass `--system` to pin only one architecture without
+   disturbing the other host's pin), for example:
 
    ```sh
    python3 scripts/update-desktop-release.py folio 0.1.1
+   python3 scripts/update-desktop-release.py vitals 0.1.3 --system x86_64-linux
    ```
 
-   This command checks both downloads against the release checksums and requires
-   matching source revisions before updating the pin file.
+   This command checks each downloaded archive against the release checksums
+   before updating `pkgs/desktop-releases.json`. Entries use per-system pins
+   under `systems.<system>` (legacy flat entries with `version`, `sourceRevision`,
+   and `hashes` remain supported and are converted when updated).
 4. Run the repository checks, build the affected host, and activate its reviewed
    system closure through normal GUI authentication.
 

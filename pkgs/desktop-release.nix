@@ -29,9 +29,22 @@
   pname,
 }:
 let
-  release = (builtins.fromJSON (builtins.readFile ./desktop-releases.json)).${pname};
-  inherit (release) version;
+  appRelease = (builtins.fromJSON (builtins.readFile ./desktop-releases.json)).${pname};
   system = stdenv.hostPlatform.system;
+  release =
+    if appRelease ? systems then
+      appRelease.systems.${system}
+    else
+      {
+        inherit (appRelease) version sourceRevision;
+        hash = appRelease.hashes.${system};
+      };
+  inherit (release) version;
+  platforms =
+    if appRelease ? systems then
+      builtins.attrNames appRelease.systems
+    else
+      builtins.attrNames appRelease.hashes;
   libraries = [
     wayland
     libxkbcommon
@@ -54,7 +67,7 @@ stdenv.mkDerivation {
   inherit pname version;
   src = fetchurl {
     url = "https://github.com/andrearagao/desktop-releases/releases/download/${pname}-v${version}/${pname}-${version}-${system}.tar.gz";
-    hash = release.hashes.${system};
+    inherit (release) hash;
   };
   nativeBuildInputs = [
     autoPatchelfHook
@@ -138,7 +151,7 @@ stdenv.mkDerivation {
       .${pname};
     homepage = "https://github.com/andrearagao/desktop-releases";
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
-    platforms = builtins.attrNames release.hashes;
+    inherit platforms;
     mainProgram = pname;
   };
 }
