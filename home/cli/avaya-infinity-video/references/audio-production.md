@@ -12,6 +12,15 @@ For a new voice/style, generate a representative 15–25 second passage containi
 
 The official [speech-with-timestamps endpoint](https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps) provides audio and character alignment. Build word/caption cues from that alignment and check key onsets. Add chapter offsets and intentional holds once. Word count is only a planning estimate; final timing comes from speech. Read current documentation when implementing the API.
 
+## Local VoxCPM2 F16 narration (`local-tts`)
+
+On `workstation`, `local-tts` runs VoxCPM2 F16 (48 kHz mono PCM16 WAV) locally on GPU 1 (`RX 7900 GRE`, `ROCR_VISIBLE_DEVICES=1`) without cloud credits:
+
+- **Voice presets:** Saved under `~/.local/share/tts/voxcpm2/voices/` as `<name>.wav` (+ optional `<name>.txt` exact transcript for continuation cloning). Record and validate a personal narrator preset with `local-tts-record <name> --lang pt|en`.
+- **VRAM lifecycle:** For multi-chapter videos, run `local-tts-start` before mixing so `http://127.0.0.1:8089` stays warm, then `local-tts-stop` afterward to reclaim ~8.5 GiB VRAM on GPU 1. Without a running server, `local-tts` falls back to one-shot mode.
+- **Automated `audio-plan.json` synthesis & alignment:** Add `"tts": { "provider": "local-tts", "voice": "andre-pt", "language": "pt" }` (or `"style": "..."` for Voice Design without a voice preset) and per-chapter `"narration"` strings. `avaya-infinity-video-mix-audio` synthesizes any missing chapter WAVs, generates `<stem>.timestamps.json` via local `whisper-cli` (matching the ElevenLabs character-alignment schema plus word offsets), applies tail-gating, and aligns SRT/VTT captions to spoken word onsets.
+- **Pronunciation QA:** Spot-check generated acronyms/numbers using the logged Whisper preview (or `local-tts say --check`). Re-seed changed chapters with `"seed": 43` if a single take slips.
+
 ## Music & Anti-Dropout Long-Video Tiling
 
 An approved, reusable ElevenLabs Music v2.5 instrumental bed (`assets/audio/default-instrumental-v2-5.mp3`, 260.04s, warm modern electronic/mallet groove, no vocals) is bundled with this skill. Reuse it by default for consistent sonic identity at zero extra music credits, or generate a new ElevenLabs track using this prompt adjusted for the current story and length:

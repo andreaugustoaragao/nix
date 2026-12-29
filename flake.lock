@@ -437,7 +437,8 @@
         "rust-overlay": "rust-overlay_2",
         "sops-nix": "sops-nix",
         "tyler": "tyler",
-        "vereda-src": "vereda-src"
+        "vereda-src": "vereda-src",
+        "zmk-nix": "zmk-nix"
       }
     },
     "rust-overlay": {
@@ -538,6 +539,26 @@
         "rev": "b06fa1acef236dc4fa2d63060c09dc7bdab74456",
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/vereda.git"
+      }
+    },
+    "zmk-nix": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798331972,
+        "narHash": "sha256-URNcq2/TgHTOz/tihN+9RUsjktRPEhaiz35elJ3z++M=",
+        "owner": "lilyinstarlight",
+        "repo": "zmk-nix",
+        "rev": "92f7c6a47e631f84877c367101e714d1bfc74db1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "lilyinstarlight",
+        "repo": "zmk-nix",
+        "type": "github"
       }
     }
   },

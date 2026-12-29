@@ -45,7 +45,21 @@ Create `audio-plan.json` in your output project:
 }
 ```
 
-Optional keys: `music_file` (defaults to bundled `assets/audio/default-instrumental-v2-5.mp3`), `target_speech_over_music_db` (default `20.0`), `lead_in_s` (`0.85`), `chapter_gap_s` (`1.05`), `tail_hold_s` (`3.8`).
+Optional keys: `music_file` (defaults to bundled `assets/audio/default-instrumental-v2-5.mp3`), `target_speech_over_music_db` (default `20.0`), `lead_in_s` (`0.85`), `chapter_gap_s` (`1.05`), `tail_hold_s` (`3.8`), `align_missing` (generate missing `<stem>.timestamps.json` via local `whisper-cli`; defaults to `true` when `tts.provider` is `"local-tts"`), and `tts`:
+
+```json
+{
+  "tts": {
+    "provider": "local-tts",
+    "voice": "andre-en",
+    "language": "en",
+    "seed": 42,
+    "steps": 300
+  }
+}
+```
+
+Per-chapter optional keys for local synthesis: `narration` (synthesized into `audio/originals/<file>` only when that file does not yet exist), `voice`, `style` (Voice Design or timbre-only cloning — mutually exclusive with continuation `.txt`), `prompt_wav`, `prompt_text`, `reference_wav`, `language`, `seed`, `steps`, `cfg`, and `timesteps`. Pass `--align-missing` on the CLI to force local `whisper-cli` timestamp generation for any pre-recorded chapters lacking `<stem>.timestamps.json`.
 
 Run:
 

@@ -586,12 +586,6 @@ in
         }
     }
 
-    // Fullscreen animated branding screensaver — opens the terminal maximized.
-    window-rule {
-        match app-id="^org[.]aragao[.]Screensaver$"
-        open-fullscreen true
-    }
-
     // Prefer no server-side decorations (clean look like Hyprland)
     prefer-no-csd
 
@@ -758,7 +752,7 @@ in
             ''
         )}
 
-        // Screensaver toggle — runs branding text effects in a fullscreen terminal.
+        // Native Wayland layer-shell screensaver (FIORAGAO/AVAYA + subtle clock).
         Mod+Ctrl+S { spawn "screensaver"; }
 
         // Notification control

@@ -1,0 +1,4 @@
+name: glove80-dongle
+build:
+  settings:
+    board_root: .

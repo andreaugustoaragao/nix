@@ -2,6 +2,17 @@
 name = "aragao"
 fullName = "Andre Aragao"
 
+[user.weatherLocation]
+# Shared default weather/sun location for Noctalia and wayland-screensaver.
+# Override per machine under [machines.<host>.weatherLocation] using:
+#   autoLocate = true                 # IP geolocation
+#   address = "Denver, CO"            # geocoded city/address
+#   latitude / longitude (+ optional name = "City")
+autoLocate = false
+latitude = 39.9403995
+longitude = -105.0520800
+name = "Broomfield, CO"
+
 [machines.workstation]
 hostName = "workstation"
 platform = "x86_64-linux"

@@ -53,6 +53,9 @@ func TestCatchesNixViolations(t *testing.T) {
 	seedCleanRepo(t, root)
 	writeFixture(t, root, "home/bad.nix", "with pkgs;\nlet u = import inputs.nixpkgs-unstable {}; e = builtins.getEnv \"X\"; in <nixpkgs>\n")
 	writeFixture(t, root, "home/rebuild.nix", "let cmd = \"sudo nixos-rebuild switch --flake .#host\"; kw = \"hyprctl keyword monitor DP-1,disable\"; in cmd\n")
+	writeFixture(t, root, "home/dispatch-bad.nix", "let cmd = \"hyprctl dispatch dpms off\"; in cmd\n")
+	writeFixture(t, root, "home/dispatch-exit.sh", "exec hyprctl dispatch exit\n")
+	writeFixture(t, root, "home/dispatch-ok.nix", "let a = \"hyprctl dispatch 'hl.dsp.dpms({ action = \\\"off\\\" })'\"; b = \"hyprctl dispatch \\\"hl.dsp.focus({ monitor = \\\\\\\"DP-3\\\\\\\" })\\\"\"; in a + b\n")
 	writeFixture(t, root, "home/mpv.nix", "let args = \"mpv --vo=wlshm video.mp4\"; in args\n")
 	writeFixture(t, root, "home/oomd.nix", "{ systemd = { user = { slices.app.sliceConfig = { ManagedOOMMemoryPressure = \"kill\"; }; }; }; }\n")
 	writeFixture(t, root, "home/nvim.nix", "{ unstable-pkgs, ... }: { programs.neovim.package = unstable-pkgs.neovim-unwrapped; }\n")
@@ -64,6 +67,7 @@ func TestCatchesNixViolations(t *testing.T) {
 		"[no-impure-nix]",
 		"[no-sudo-nixos-rebuild]",
 		"[no-deprecated-hyprctl-keyword]",
+		"[no-legacy-hyprctl-dispatch]",
 		"[no-mpv-vo-wlshm]",
 		"[no-user-managed-oom-pressure]",
 		"[no-cross-channel-unwrapped]",
@@ -71,6 +75,12 @@ func TestCatchesNixViolations(t *testing.T) {
 		if !strings.Contains(joined, code) {
 			t.Errorf("expected %s in errors, got:\n%s", code, joined)
 		}
+	}
+	if strings.Contains(joined, "home/dispatch-ok.nix") {
+		t.Errorf("expected Lua hl.dsp dispatch calls to pass, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "home/dispatch-bad.nix") || !strings.Contains(joined, "home/dispatch-exit.sh") {
+		t.Errorf("expected both legacy dispatch fixtures to be flagged, got:\n%s", joined)
 	}
 }
 

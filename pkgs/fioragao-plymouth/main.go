@@ -339,7 +339,7 @@ func generate(font, outDir string, brand brandSpec) error {
 			img := image.NewNRGBA(image.Rect(0, 0, canvasW, canvasH))
 
 			// Animated key light direction + sweeping diagonal glint across the wordmark
-			lightAngle := -2.35 + 0.30*math.Sin(2*math.Pi*t)
+			lightAngle := -2.35 + 0.34*math.Sin(2*math.Pi*t)
 			lx := math.Cos(lightAngle) * 0.72
 			ly := math.Sin(lightAngle) * 0.72
 			lz := 0.56
@@ -354,16 +354,13 @@ func generate(font, outDir string, brand brandSpec) error {
 			// Sweeping specular sheen coordinate across canvas X (with wrap buffer)
 			sweepX := -180.0 + t*float64(canvasW+360)
 
-			// Cast shadows float separately from the letter faces.
-			for i, g := range glyphs {
-				phase := 2 * math.Pi * (t - float64(i)*0.11)
-				dy := 8.0 * math.Sin(phase)
+			// Cast shadows stay anchored cleanly beneath the letter faces.
+			for _, g := range glyphs {
 				shOffX := 6.0
-				shOffY := 8.0 + 0.35*dy
+				shOffY := 8.0
 				gx0 := int(math.Round(g.x0 + shOffX))
 				gy0 := int(math.Round(g.y0 + shOffY))
-				// Lift weakens shadow opacity slightly
-				shOpacity := 0.78 - 0.08*math.Sin(phase)
+				shOpacity := 0.78
 				for y := range g.h {
 					for x := range g.w {
 						s := g.shadow[y*g.w+x]
@@ -377,9 +374,8 @@ func generate(font, outDir string, brand brandSpec) error {
 			// 2) Draw 3D embossed letter faces
 			for i, g := range glyphs {
 				phase := 2 * math.Pi * (t - float64(i)*0.11)
-				dy := 8.0 * math.Sin(phase)
 				gx0 := int(math.Round(g.x0))
-				gy0 := int(math.Round(g.y0 + dy))
+				gy0 := int(math.Round(g.y0))
 
 				for y := range g.h {
 					vRatio := clamp01(float64(y-24) / math.Max(1, float64(g.h-48)))
@@ -432,8 +428,8 @@ func generate(font, outDir string, brand brandSpec) error {
 						gr = 1.0 - math.Exp(-(gr+glint*brand.glintTint[1])*1.35)
 						b = 1.0 - math.Exp(-(b+glint*brand.glintTint[2])*1.35)
 
-						// Subtle letter-crest glow when raised in wave
-						liftGlow := 0.045 * math.Max(0, math.Sin(phase))
+						// Smooth traveling accent glow across the wordmark
+						liftGlow := 0.055 * math.Max(0, math.Sin(phase))
 						r += liftGlow * brand.liftTint[0]
 						gr += liftGlow * brand.liftTint[1]
 						b += liftGlow * brand.liftTint[2]

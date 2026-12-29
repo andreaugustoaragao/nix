@@ -31,10 +31,14 @@ let
 
   mixAudioBin = pkgs.writeShellApplication {
     name = "avaya-infinity-video-mix-audio";
-    runtimeInputs = [ pkgs.ffmpeg ];
+    runtimeInputs = [
+      pkgs.ffmpeg
+      pkgs.whisper-cpp
+    ];
     text = ''
       export FFMPEG="''${FFMPEG:-${pkgs.ffmpeg}/bin/ffmpeg}"
       export FFPROBE="''${FFPROBE:-${pkgs.ffmpeg}/bin/ffprobe}"
+      export WHISPER_CLI="''${WHISPER_CLI:-${pkgs.whisper-cpp}/bin/whisper-cli}"
       export AVAYA_VIDEO_DEFAULT_MUSIC="''${AVAYA_VIDEO_DEFAULT_MUSIC:-${avayaInfinityVideoSkill}/assets/audio/default-instrumental-v2-5.mp3}"
       exec ${lib.getExe mixAudio} "$@"
     '';

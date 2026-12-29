@@ -36,6 +36,7 @@
     ./workstation-worker.nix
     ./howdy.nix
     ./tyler-mobile-approve.nix
+    ./sunshine.nix
   ]
   ++ lib.optionals (builtins.elem hostName [
     "workstation"

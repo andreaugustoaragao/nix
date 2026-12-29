@@ -81,7 +81,7 @@ let
       trap 'kill "$swaybg_pid" 2>/dev/null || true' EXIT
 
       regreet -c /etc/greetd/regreet.toml -s /etc/greetd/regreet.css || true
-      exec hyprctl dispatch exit
+      exec hyprctl dispatch 'hl.dsp.exit()'
     '';
   };
   greeterHyprlandConfig = pkgs.writeText "workstation-greeter-hyprland.lua" ''

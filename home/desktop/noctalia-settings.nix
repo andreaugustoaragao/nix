@@ -12,7 +12,14 @@
   showLargeReadouts ? false,
   landscapeWidth ? 3072.0,
   landscapeHeight ? 1728.0,
+  portraitWidth ? 1440.0,
+  portraitHeight ? 2560.0,
   allowEmptyPassword ? false,
+  weatherLocation ? {
+    autoLocate = false;
+    latitude = 39.9403995;
+    longitude = -105.0520800;
+  },
 }:
 let
   uiFont = if appearance != null && appearance ? fonts then appearance.fonts.sans else "Inter";
@@ -21,6 +28,88 @@ let
   readoutInset = 10.0;
   clockWidth = 380.0;
   weatherWidth = 360.0;
+  toolbarCfg = import ./noctalia-toolbar.nix {
+    inherit
+      lib
+      displays
+      personalOnly
+      showTemperatures
+      weatherLocation
+      ;
+  };
+  mkScreensaverWidget = output: width: height: {
+    type = "aragao/screensaver:canvas";
+    inherit output;
+    cx = width / 2.0;
+    cy = height / 2.0;
+    box_width = width;
+    box_height = height;
+    placement_width = width;
+    placement_height = height;
+    rotation = 0.0;
+    enabled = true;
+    settings = {
+      background = false;
+      socket = "";
+      width = builtins.floor width;
+      height = builtins.floor height;
+    };
+  };
+  mkLoginBoxWidget = output: width: height: {
+    type = "login_box";
+    inherit output;
+    cx = width / 2.0;
+    cy = height - 196.0 / 2.0 - 84.0;
+    box_width = 810.0;
+    box_height = 196.0;
+    placement_width = width;
+    placement_height = height;
+    rotation = 0.0;
+    enabled = true;
+    settings = {
+      background_color = "surface_container";
+      background_opacity = 0.88;
+      background_radius = 12.0;
+      center_password_text = false;
+      input_opacity = 1.0;
+      input_radius = 6.0;
+      layout = "regular";
+      show_caps_lock = true;
+      show_keyboard_layout = true;
+      show_login_button = true;
+      show_media = true;
+      show_media_controls = true;
+      show_password_reveal = true;
+      show_session_buttons = true;
+      show_unlock_hint = true;
+      show_weather = true;
+    };
+  };
+  hasDp1 = (displays.dp1 or null) != null;
+  hasDp2 = (displays.dp2 or null) != null;
+  hasDp3 = (displays.dp3 or null) != null;
+  lockscreenWidgetEntries =
+    lib.optionalAttrs hasDp1 {
+      "screensaver-dp1" = mkScreensaverWidget displays.dp1 landscapeWidth landscapeHeight;
+      "lockscreen-login-box@${displays.dp1}" =
+        mkLoginBoxWidget displays.dp1 landscapeWidth
+          landscapeHeight;
+    }
+    // lib.optionalAttrs hasDp2 {
+      "screensaver-dp2" = mkScreensaverWidget displays.dp2 portraitWidth portraitHeight;
+      "lockscreen-login-box@${displays.dp2}" = mkLoginBoxWidget displays.dp2 portraitWidth portraitHeight;
+    }
+    // lib.optionalAttrs hasDp3 {
+      "screensaver-dp3" = mkScreensaverWidget displays.dp3 portraitWidth portraitHeight;
+      "lockscreen-login-box@${displays.dp3}" = mkLoginBoxWidget displays.dp3 portraitWidth portraitHeight;
+    };
+  lockscreenWidgetOrder =
+    lib.optionals hasDp1 [ "screensaver-dp1" ]
+    ++ lib.optionals hasDp2 [ "screensaver-dp2" ]
+    ++ lib.optionals hasDp3 [ "screensaver-dp3" ]
+    ++ lib.optionals hasDp1 [ "lockscreen-login-box@${displays.dp1}" ]
+    ++ lib.optionals hasDp2 [ "lockscreen-login-box@${displays.dp2}" ]
+    ++ lib.optionals hasDp3 [ "lockscreen-login-box@${displays.dp3}" ];
   readout = {
     output = displays.dp1;
     # Noctalia saves back the entire widget layout when it first learns the
@@ -121,12 +210,20 @@ lib.recursiveUpdate
     lockscreen = {
       enabled = lockScreen;
       lock_before_suspend = lockScreen;
+      hide_login_until_input = lockScreen;
+      login_hide_after_seconds = 10;
       allow_empty_password = allowEmptyPassword;
     };
-    idle.behavior.lock = {
-      enabled = lockScreen;
-      timeout = 1200;
-      action = "lock";
+    # hypridle (Hyprland) and swayidle (Niri) own the unified idle sequence and
+    # claim org.freedesktop.ScreenSaver for DBus idle inhibits, avoiding a
+    # competing lock timer or DBus owner conflict.
+    idle = {
+      dbus_screensaver = false;
+      behavior.lock = {
+        enabled = false;
+        timeout = 1200;
+        action = "lock";
+      };
     };
     hooks = lib.optionalAttrs (!preview) {
       theme_mode_changed = "${lib.getExe pkgs.darkman} set \"$NOCTALIA_THEME_MODE\"";
@@ -134,14 +231,17 @@ lib.recursiveUpdate
   })
   (
     lib.recursiveUpdate
-      (import ./noctalia-toolbar.nix {
-        inherit
-          lib
-          displays
-          personalOnly
-          showTemperatures
-          ;
-      })
+      (lib.recursiveUpdate toolbarCfg (
+        lib.optionalAttrs lockScreen {
+          plugins.enabled = toolbarCfg.plugins.enabled ++ [ "aragao/screensaver" ];
+          lockscreen_widgets = {
+            enabled = true;
+            schema_version = 2;
+            widget_order = lockscreenWidgetOrder;
+            widget = lockscreenWidgetEntries;
+          };
+        }
+      ))
       (
         lib.optionalAttrs showLargeReadouts {
           weather = {

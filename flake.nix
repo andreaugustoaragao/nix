@@ -108,6 +108,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    zmk-nix = {
+      url = "github:lilyinstarlight/zmk-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
   };
 
   outputs =
@@ -199,6 +204,13 @@
         useNoctalia = desktopShellFor host == "noctalia";
         useFulcrumV2 = host.useFulcrumV2 or false;
         useTyler = host.useTyler or false;
+        weatherLocation =
+          host.weatherLocation or (metadata.user.weatherLocation or {
+            autoLocate = false;
+            latitude = 39.9403995;
+            longitude = -105.0520800;
+          }
+          );
         fulcrumSourceInput = fulcrumInputFor host.platform;
         # Per-host connector name map. The DMS config (and anywhere else
         # this flake references monitor outputs by name) thinks in
@@ -546,8 +558,12 @@
             ];
           };
           graphify = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/graphify.nix { };
+          glove80-zmk = pkgs.callPackage ./pkgs/glove80-zmk.nix {
+            inherit (inputs.zmk-nix.lib.buildersFor pkgs) buildKeyboard;
+          };
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          wayland-screensaver = pkgs.callPackage ./pkgs/wayland-screensaver.nix { };
           vaultctl = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/vaultctl.nix { };
           workstation-build-client-identity =
             (pkgs.callPackage ./pkgs/workstation-build-client-identity.nix { }).client;
@@ -594,6 +610,7 @@
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           llama-cpp-rocm = pkgs.callPackage ./pkgs/llama-cpp-rocm.nix { };
+          voxcpm2-rocm = pkgs.callPackage ./pkgs/voxcpm2-rocm.nix { };
           llama-token-alpha = pkgs.callPackage ./pkgs/llama-token-alpha.nix { };
           llama-feedback = import ./pkgs/llama-feedback.nix {
             router = self.packages.${system}.llama-token-alpha;
@@ -2352,6 +2369,293 @@
               '';
         }
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          wayland-screensaver =
+            let
+              plymouthTheme = pkgs.callPackage ./pkgs/fioragao-plymouth.nix { brand = "fioragao"; };
+              weatherFixture = pkgs.writeText "weather-fixture.json" (
+                builtins.toJSON {
+                  snapshot = {
+                    valid = true;
+                    fetched_at = 1798565192;
+                    location_name = "39.9404, -105.0521";
+                    current = {
+                      temperature_c = 2.9;
+                      apparent_temperature_c = -1.8;
+                      weather_code = 1;
+                      is_day = true;
+                    };
+                    forecast_days = [
+                      {
+                        date_iso = "2026-12-29";
+                        temperature_max_c = 8.1;
+                        temperature_min_c = -5.1;
+                      }
+                    ];
+                  };
+                }
+              );
+              cityFixture = pkgs.writeText "weather-city.json" (
+                builtins.toJSON {
+                  snapshot = {
+                    valid = true;
+                    fetched_at = 1798565192;
+                    location_name = "Boulder, CO";
+                    current = {
+                      temperature_c = 2.9;
+                      apparent_temperature_c = -1.8;
+                      weather_code = 1;
+                      is_day = true;
+                    };
+                    forecast_days = [
+                      {
+                        date_iso = "2026-12-29";
+                        temperature_max_c = 8.1;
+                        temperature_min_c = -5.1;
+                      }
+                    ];
+                  };
+                }
+              );
+              staleFixture = pkgs.writeText "weather-stale.json" (
+                builtins.toJSON {
+                  snapshot = {
+                    valid = true;
+                    fetched_at = 1000;
+                    current = {
+                      temperature_c = 12.0;
+                      weather_code = 0;
+                      is_day = true;
+                    };
+                  };
+                }
+              );
+              bin = "${self.packages.${system}.wayland-screensaver}/bin/wayland-screensaver";
+              framesDir = "${plymouthTheme}/share/plymouth/themes/fioragao";
+            in
+            pkgs.runCommandCC "check-wayland-screensaver" { } ''
+              ${bin} --help >/dev/null
+
+              mkdir -p "$TMPDIR/rt"
+              XDG_RUNTIME_DIR="$TMPDIR/rt" ${bin} --stop
+              touch "$TMPDIR/rt/wayland-screensaver.lock"
+              XDG_RUNTIME_DIR="$TMPDIR/rt" ${bin} --stop
+
+              out_none="$(${bin} --self-test --frames-dir ${framesDir})"
+              echo "$out_none"
+              echo "$out_none" | grep -q 'clock_fmt=12h'
+              echo "$out_none" | grep -q 'weather=0'
+
+              out_24h="$(${bin} --self-test --clock-format 24h --frames-dir ${framesDir})"
+              echo "$out_24h"
+              echo "$out_24h" | grep -q 'clock_fmt=24h'
+
+              out_both="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file ${weatherFixture} --weather-unit both --weather-max-age-sec 0)"
+              echo "$out_both"
+              echo "$out_both" | grep -q 'weather=1 temp=3C/37F code=1 cond="Mainly clear" day=1 high=8C/47F low=-5C/23F'
+              if echo "$out_both" | grep -q 'loc='; then
+                echo "ERROR: raw coordinates leaked as loc=" >&2
+                exit 1
+              fi
+
+              out_loc="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file ${weatherFixture} --weather-unit both --weather-max-age-sec 0 \
+                --location 'Denver, CO')"
+              echo "$out_loc"
+              echo "$out_loc" | grep -q 'loc="Denver, CO"'
+
+              out_city="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file ${cityFixture} --weather-unit both --weather-max-age-sec 0)"
+              echo "$out_city"
+              echo "$out_city" | grep -q 'loc="Boulder, CO"'
+
+              out_metric="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file ${weatherFixture} --weather-unit metric --weather-max-age-sec 0)"
+              echo "$out_metric"
+              echo "$out_metric" | grep -q 'weather=1 temp=3C code=1 cond="Mainly clear" day=1 high=8C low=-5C'
+
+              out_imp="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file ${weatherFixture} --weather-unit imperial --weather-max-age-sec 0)"
+              echo "$out_imp"
+              echo "$out_imp" | grep -q 'weather=1 temp=37F code=1 cond="Mainly clear" day=1 high=47F low=23F'
+
+              out_stale="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file ${staleFixture} --weather-max-age-sec 3600)"
+              echo "$out_stale"
+              echo "$out_stale" | grep -q 'weather=0'
+
+              out_missing="$(${bin} --self-test --frames-dir ${framesDir} \
+                --weather-file "$TMPDIR/does-not-exist.json")"
+              echo "$out_missing"
+              echo "$out_missing" | grep -q 'weather=0'
+
+              ${bin} --frames-dir ${framesDir} \
+                --weather-file ${weatherFixture} \
+                --weather-unit both \
+                --weather-max-age-sec 0 \
+                --render-preview "$TMPDIR/preview.png" \
+                --preview-size 1920x1080
+              test -s "$TMPDIR/preview.png"
+              head -c 8 "$TMPDIR/preview.png" | od -An -tx1 | grep -q '89 50 4e 47 0d 0a 1a 0a'
+
+              cat > "$TMPDIR/ps_test.c" <<'EOF'
+              #define _GNU_SOURCE
+              #include <errno.h>
+              #include <fcntl.h>
+              #include <stdint.h>
+              #include <stdio.h>
+              #include <stdlib.h>
+              #include <string.h>
+              #include <sys/mman.h>
+              #include <sys/socket.h>
+              #include <sys/un.h>
+              #include <time.h>
+              #include <unistd.h>
+
+              static uint32_t read_le32(const uint8_t *b) {
+                  return (uint32_t)b[0] | ((uint32_t)b[1] << 8U) |
+                         ((uint32_t)b[2] << 16U) | ((uint32_t)b[3] << 24U);
+              }
+              static void write_le32(uint8_t *b, uint32_t v) {
+                  b[0] = (uint8_t)(v & 0xFFU);
+                  b[1] = (uint8_t)((v >> 8U) & 0xFFU);
+                  b[2] = (uint8_t)((v >> 16U) & 0xFFU);
+                  b[3] = (uint8_t)((v >> 24U) & 0xFFU);
+              }
+              static int send_cmd(int fd, uint32_t t, uint32_t arg) {
+                  uint8_t m[8];
+                  write_le32(m, t);
+                  write_le32(m + 4, arg);
+                  return send(fd, m, sizeof(m), MSG_NOSIGNAL) == 8 ? 0 : -1;
+              }
+              static ssize_t recv_msg(int fd, uint8_t *buf, size_t len, int *out_fd) {
+                  *out_fd = -1;
+                  struct iovec iov = { .iov_base = buf, .iov_len = len };
+                  char ctrl[CMSG_SPACE(sizeof(int))];
+                  memset(ctrl, 0, sizeof(ctrl));
+                  struct msghdr msg;
+                  memset(&msg, 0, sizeof(msg));
+                  msg.msg_iov = &iov;
+                  msg.msg_iovlen = 1;
+                  msg.msg_control = ctrl;
+                  msg.msg_controllen = sizeof(ctrl);
+                  ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+                  if (n < 0) return n;
+                  for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+                      if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+                          memcpy(out_fd, CMSG_DATA(c), sizeof(int));
+                          break;
+                      }
+                  }
+                  return n;
+              }
+              int main(int argc, char **argv) {
+                  if (argc != 2) return 2;
+                  struct sockaddr_un addr;
+                  memset(&addr, 0, sizeof(addr));
+                  addr.sun_family = AF_UNIX;
+                  if (strlen(argv[1]) >= sizeof(addr.sun_path)) return 2;
+                  strcpy(addr.sun_path, argv[1]);
+
+                  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+                  if (fd < 0) { perror("socket"); return 1; }
+                  int connected = 0;
+                  for (int i = 0; i < 100; i++) {
+                      if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) { connected = 1; break; }
+                      struct timespec ts = { 0, 20 * 1000 * 1000 };
+                      nanosleep(&ts, NULL);
+                  }
+                  if (!connected) { perror("connect"); close(fd); return 1; }
+                  if (send_cmd(fd, 1, 1) != 0 || send_cmd(fd, 2, 0) != 0) {
+                      perror("send HELLO/REQUEST"); close(fd); return 1;
+                  }
+                  const uint32_t W = 640, H = 360;
+                  const size_t bytes = (size_t)W * H * 4U;
+                  int fds[2] = { -1, -1 };
+                  uint8_t *maps[2] = { NULL, NULL };
+                  for (int i = 0; i < 2; i++) {
+                      uint8_t msg[32];
+                      int mfd = -1;
+                      ssize_t n = recv_msg(fd, msg, sizeof(msg), &mfd);
+                      if (n != 16 || read_le32(msg) != 1 || read_le32(msg + 4) != (uint32_t)i ||
+                          read_le32(msg + 8) != W || read_le32(msg + 12) != H || mfd < 0) {
+                          fprintf(stderr, "bad BUFFER %d (n=%zd mfd=%d)\n", i, n, mfd);
+                          return 1;
+                      }
+                      int seals = fcntl(mfd, F_GET_SEALS);
+                      if (seals < 0 || (seals & F_SEAL_SHRINK) == 0) {
+                          fprintf(stderr, "BUFFER %d missing F_SEAL_SHRINK (seals=%d)\n", i, seals);
+                          return 1;
+                      }
+                      uint8_t *m = mmap(NULL, bytes, PROT_READ, MAP_SHARED, mfd, 0);
+                      if (m == MAP_FAILED) { perror("mmap"); return 1; }
+                      fds[i] = mfd;
+                      maps[i] = m;
+                  }
+                  int prev_id = -1;
+                  for (int frame = 0; frame < 2; frame++) {
+                      uint8_t msg[32];
+                      int extra_fd = -1;
+                      ssize_t n = recv_msg(fd, msg, sizeof(msg), &extra_fd);
+                      if (n != 8 || read_le32(msg) != 2 || extra_fd >= 0) {
+                          fprintf(stderr, "bad FRAME %d (n=%zd)\n", frame, n);
+                          return 1;
+                      }
+                      uint32_t id = read_le32(msg + 4);
+                      if (id >= 2 || (int)id == prev_id) {
+                          fprintf(stderr, "unexpected FRAME id=%u prev=%d\n", id, prev_id);
+                          return 1;
+                      }
+                      prev_id = (int)id;
+                      const uint8_t *px = maps[id];
+                      uint8_t min_luma = 255, max_luma = 0;
+                      for (size_t i = 0; i < bytes; i += 4) {
+                          if (px[i + 3] != 255) {
+                              fprintf(stderr, "non-opaque alpha %u at byte %zu\n", px[i + 3], i + 3);
+                              return 1;
+                          }
+                          uint8_t l = px[i];
+                          if (l < min_luma) min_luma = l;
+                          if (l > max_luma) max_luma = l;
+                      }
+                      if (min_luma == max_luma) {
+                          fprintf(stderr, "FRAME %d is blank (luma=%u)\n", frame, min_luma);
+                          return 1;
+                      }
+                      if (frame == 0 && send_cmd(fd, 2, 0) != 0) {
+                          perror("send second REQUEST"); return 1;
+                      }
+                  }
+                  munmap(maps[0], bytes);
+                  munmap(maps[1], bytes);
+                  close(fds[0]);
+                  close(fds[1]);
+                  close(fd);
+                  return 0;
+              }
+              EOF
+              $CC -O2 -Wall -Wextra -Werror "$TMPDIR/ps_test.c" -o "$TMPDIR/ps_test"
+              mkdir -p "$TMPDIR/ps"
+              SOCK="$TMPDIR/ps/test.sock"
+              ${bin} --frames-dir ${framesDir} \
+                --weather-file ${weatherFixture} \
+                --weather-unit both \
+                --weather-max-age-sec 0 \
+                --fps 30 \
+                --stream-socket "$SOCK:640x360" &
+              srv_pid=$!
+              cleanup_srv() {
+                kill -TERM "$srv_pid" 2>/dev/null || true
+                wait "$srv_pid" 2>/dev/null || true
+              }
+              trap cleanup_srv EXIT
+              "$TMPDIR/ps_test" "$SOCK"
+              trap - EXIT
+              kill -TERM "$srv_pid"
+              wait "$srv_pid"
+              test ! -e "$SOCK"
+              touch "$out"
+            '';
           patch-check-noctalia =
             pkgs.runCommand "patch-check-noctalia"
               {

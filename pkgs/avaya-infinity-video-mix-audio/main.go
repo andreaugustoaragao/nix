@@ -31,10 +31,12 @@ type audioPlan struct {
 	FPS                     int                      `json:"fps"`
 	TargetSpeechOverMusicDB *float64                 `json:"target_speech_over_music_db"`
 	MusicFile               string                   `json:"music_file"`
-	LeadInS                 *float64                 `json:"lead_in_s"`
-	ChapterGapS             *float64                 `json:"chapter_gap_s"`
-	TailHoldS               *float64                 `json:"tail_hold_s"`
-	Chapters                []map[string]any         `json:"chapters"`
+	LeadInS                 *float64         `json:"lead_in_s"`
+	ChapterGapS             *float64         `json:"chapter_gap_s"`
+	TailHoldS               *float64         `json:"tail_hold_s"`
+	TTS                     *ttsConfig       `json:"tts"`
+	AlignMissing            *bool            `json:"align_missing"`
+	Chapters                []map[string]any `json:"chapters"`
 }
 
 type voiceItem struct {
@@ -617,7 +619,7 @@ func stringSliceField(m map[string]any, key string) []string {
 	return out
 }
 
-func run(planFile, defaultMusicOverride string) error {
+func run(planFile, defaultMusicOverride string, alignMissingFlag bool) error {
 	planPath, err := filepath.Abs(planFile)
 	if err != nil {
 		return err
@@ -696,11 +698,20 @@ func run(planFile, defaultMusicOverride string) error {
 		return fmt.Errorf("music stem not found: %s", musicFile)
 	}
 
+	shouldAlign := alignMissingFlag ||
+		(plan.AlignMissing != nil && *plan.AlignMissing) ||
+		(plan.TTS != nil && plan.TTS.Provider == "local-tts" && (plan.AlignMissing == nil || *plan.AlignMissing))
+	if plan.TTS != nil && plan.TTS.Provider != "" && plan.TTS.Provider != "local-tts" {
+		return fmt.Errorf("unsupported tts.provider %q (expected \"local-tts\")", plan.TTS.Provider)
+	}
+
 	cursor := 0.0
 	scenes := make([]map[string]any, 0, len(plan.Chapters))
 	voiceItems := make([]voiceItem, 0, len(plan.Chapters))
 	voicedIntervals := make([]interval, 0, len(plan.Chapters))
 	var captions []captionCue
+	alignedCapCount := 0
+	fallbackCapCount := 0
 
 	for idx, ch := range plan.Chapters {
 		chFile := stringField(ch, "file")
@@ -712,9 +723,33 @@ func run(planFile, defaultMusicOverride string) error {
 			if err := downloadFile(chURL, mp3); err != nil {
 				return err
 			}
+		} else if _, statErr := os.Stat(mp3); os.IsNotExist(statErr) && plan.TTS != nil && plan.TTS.Provider == "local-tts" {
+			fmt.Printf("  ch%02d: synthesizing via local-tts -> %s\n", idx+1, filepath.Base(mp3))
+			if err := synthesizeChapterLocalTTS(plan.TTS, ch, mp3); err != nil {
+				return fmt.Errorf("chapter %d local-tts: %w", idx+1, err)
+			}
 		}
 		if _, err := os.Stat(mp3); err != nil {
 			return fmt.Errorf("missing chapter audio: %s", mp3)
+		}
+		if shouldAlign {
+			tsPath := timestampsPathFor(mp3)
+			if _, statErr := os.Stat(tsPath); os.IsNotExist(statErr) {
+				lang := stringField(ch, "language")
+				if lang == "" && plan.TTS != nil {
+					lang = plan.TTS.Language
+				}
+				doc, err := whisperAlignFile(mp3, lang, "")
+				if err != nil {
+					return fmt.Errorf("chapter %d align: %w", idx+1, err)
+				}
+				preview := doc.Text
+				if len(preview) > 96 {
+					preview = preview[:96] + "..."
+				}
+				fmt.Printf("    aligned %s -> %s (%d words: %q)\n",
+					filepath.Base(mp3), filepath.Base(tsPath), len(doc.Words), preview)
+			}
 		}
 		dur, err := probeDuration(mp3)
 		if err != nil {
@@ -740,22 +775,49 @@ func run(planFile, defaultMusicOverride string) error {
 
 		chCaps := stringSliceField(ch, "captions")
 		if len(chCaps) > 0 {
-			weights := make([]int, len(chCaps))
-			totW := 0
-			for i, c := range chCaps {
-				w := max(len(strings.Fields(c)), 4)
-				weights[i] = w
-				totW += w
-			}
-			cCur := speechStart
-			for i, cText := range chCaps {
-				cDur := dur * (float64(weights[i]) / float64(totW))
-				captions = append(captions, captionCue{
-					start: cCur,
-					end:   math.Min(cCur+cDur, speechEnd),
-					text:  cText,
-				})
-				cCur += cDur
+			if words, ok := loadAlignmentWords(mp3); ok {
+				if cues, aligned := alignCaptionsToWords(chCaps, words, speechStart, speechEnd); aligned {
+					captions = append(captions, cues...)
+					alignedCapCount += len(cues)
+				} else {
+					weights := make([]int, len(chCaps))
+					totW := 0
+					for i, c := range chCaps {
+						w := max(len(strings.Fields(c)), 4)
+						weights[i] = w
+						totW += w
+					}
+					cCur := speechStart
+					for i, cText := range chCaps {
+						cDur := dur * (float64(weights[i]) / float64(totW))
+						captions = append(captions, captionCue{
+							start: cCur,
+							end:   math.Min(cCur+cDur, speechEnd),
+							text:  cText,
+						})
+						cCur += cDur
+					}
+					fallbackCapCount += len(chCaps)
+				}
+			} else {
+				weights := make([]int, len(chCaps))
+				totW := 0
+				for i, c := range chCaps {
+					w := max(len(strings.Fields(c)), 4)
+					weights[i] = w
+					totW += w
+				}
+				cCur := speechStart
+				for i, cText := range chCaps {
+					cDur := dur * (float64(weights[i]) / float64(totW))
+					captions = append(captions, captionCue{
+						start: cCur,
+						end:   math.Min(cCur+cDur, speechEnd),
+						text:  cText,
+					})
+					cCur += cDur
+				}
+				fallbackCapCount += len(chCaps)
 			}
 		}
 
@@ -773,7 +835,10 @@ func run(planFile, defaultMusicOverride string) error {
 			"speechEnd":   roundN(speechEnd, 3),
 		}
 		for k, v := range ch {
-			if k == "file" || k == "url" || k == "captions" {
+			switch k {
+			case "file", "url", "captions",
+				"narration", "voice", "style", "prompt_wav", "prompt_text",
+				"reference_wav", "seed", "steps", "cfg", "timesteps", "language":
 				continue
 			}
 			if _, exists := sceneEntry[k]; !exists {
@@ -965,10 +1030,20 @@ func run(planFile, defaultMusicOverride string) error {
 	if tailGates == nil {
 		tailGates = []map[string]any{}
 	}
+	captionTiming := "none"
+	switch {
+	case alignedCapCount > 0 && fallbackCapCount == 0:
+		captionTiming = "aligned"
+	case alignedCapCount > 0 && fallbackCapCount > 0:
+		captionTiming = "mixed"
+	case fallbackCapCount > 0:
+		captionTiming = "word_weight"
+	}
 	manifest := map[string]any{
 		"version":                     version,
 		"delivery_name":               deliveryName,
 		"title":                       title,
+		"caption_timing":              captionTiming,
 		"music_source":                musicFile,
 		"music_tiling":                loopInfo,
 		"music_continuity":            continuity,
@@ -994,12 +1069,13 @@ func run(planFile, defaultMusicOverride string) error {
 func main() {
 	planPath := flag.String("plan", "", "Path to audio-plan.json inside the output video project")
 	defaultMusic := flag.String("default-music", "", "Optional path to default instrumental music stem")
+	alignMissing := flag.Bool("align-missing", false, "Generate missing <stem>.timestamps.json files via local whisper-cli")
 	flag.Parse()
 	if strings.TrimSpace(*planPath) == "" {
-		fmt.Fprintln(os.Stderr, "usage: avaya-infinity-video-mix-audio --plan <audio-plan.json> [--default-music <file>]")
+		fmt.Fprintln(os.Stderr, "usage: avaya-infinity-video-mix-audio --plan <audio-plan.json> [--default-music <file>] [--align-missing]")
 		os.Exit(2)
 	}
-	if err := run(*planPath, *defaultMusic); err != nil {
+	if err := run(*planPath, *defaultMusic, *alignMissing); err != nil {
 		fmt.Fprintf(os.Stderr, "avaya-infinity-video-mix-audio: %v\n", err)
 		os.Exit(1)
 	}

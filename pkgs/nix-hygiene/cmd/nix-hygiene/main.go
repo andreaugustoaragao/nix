@@ -29,6 +29,7 @@ var (
 	directPiSingleTsExtRe      = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
 	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
 	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
+	hyprctlDispatchRe          = regexp.MustCompile(`\bhyprctl\s+dispatch\s+(\S+)`)
 	mpvVoWlshmRe               = regexp.MustCompile(`--vo(?:=|\s+)wlshm\b`)
 	userManagedOomPressureRe   = regexp.MustCompile(`\bManagedOOMMemoryPressure(?:Limit)?\b`)
 	crossChannelUnwrappedRe    = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
@@ -180,6 +181,12 @@ func checkNixFiles(root string) []string {
 					rel, lineno,
 				))
 			}
+			if hasLegacyHyprctlDispatch(code) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-legacy-hyprctl-dispatch] Use Hyprland 0.57 Lua IPC (`hyprctl dispatch 'hl.dsp....'`) instead of legacy `hyprctl dispatch <name> <args>`.",
+					rel, lineno,
+				))
+			}
 			if mpvVoWlshmRe.MatchString(code) {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-mpv-vo-wlshm] Do not pass `--vo=wlshm` to mpv; `vo_wlshm` allocates unbounded memfd/shmem buffers when `wl_buffer.release` stalls. Use `--vo=gpu --gpu-context=wayland` instead.",
@@ -256,6 +263,12 @@ func checkNixFiles(root string) []string {
 					rel, i+1,
 				))
 			}
+			if hasLegacyHyprctlDispatch(raw) {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-legacy-hyprctl-dispatch] Use Hyprland 0.57 Lua IPC (`hyprctl dispatch 'hl.dsp....'`) instead of legacy `hyprctl dispatch <name> <args>`.",
+					rel, i+1,
+				))
+			}
 			if mpvVoWlshmRe.MatchString(raw) {
 				errs = append(errs, fmt.Sprintf(
 					"%s:%d: [no-mpv-vo-wlshm] Do not pass `--vo=wlshm` to mpv; `vo_wlshm` allocates unbounded memfd/shmem buffers when `wl_buffer.release` stalls. Use `--vo=gpu --gpu-context=wayland` instead.",
@@ -266,6 +279,16 @@ func checkNixFiles(root string) []string {
 		return nil
 	})
 	return errs
+}
+
+func hasLegacyHyprctlDispatch(line string) bool {
+	for _, m := range hyprctlDispatchRe.FindAllStringSubmatch(line, -1) {
+		arg := strings.TrimLeft(m[1], `\"'`)
+		if !strings.HasPrefix(arg, "hl.") {
+			return true
+		}
+	}
+	return false
 }
 
 func extractBraceBlock(text string, openBraceIdx int) (string, bool) {

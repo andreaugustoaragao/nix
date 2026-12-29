@@ -20,7 +20,9 @@ Only delegate to these T3 Code provider instances and models (never route person
 ## Delegation Rules
 
 1. **Discover first:** Call `orchestrator_capabilities` once per thread before the first `delegate_task` to confirm live availability and model options.
-2. **Don't over-delegate:** Handle trivial 1–2 file edits, quick reads, and single commands directly in the lead thread.
+2. **Keep standing desks thin (delegate real work, keep quick triage inline):**
+   - **Handle inline:** Q&A, quick 1–3 file read-only triage, single-command status checks, trivial 1–2 file edits, writing briefs, and synthesizing results.
+   - **Always delegate (`delegate_task`):** multi-file implementations (`>2` files), iterative edit → build → test → fix loops, long-running commands (so the standing desk stays responsive), and noisy/token-heavy investigations or browser automation runs that would bloat a long-lived desk's context window.
 3. **Target worker instances, not orchestrators:** Always pass `providerInstanceId` of `"antigravity"`, `"pi-local"` (or `"pi"` with explicit `llama-cpp/local-default`), or `"omp"` (never `"orchestrator-personal"` or `"orchestrator-work"`) so child agents execute cleanly without recursively orchestrating.
 4. **Design sub-agent first:** Before coding any multi-repo or security-boundary feature, launch a design sub-agent first (`gemini-4-neon`, `gemini-4-carbon`, or `claude-opus-5-5`) to lock down interfaces, invariants, and failure modes.
 5. **Route strictly by security boundary and role:**
@@ -33,3 +35,10 @@ Only delegate to these T3 Code provider instances and models (never route person
 7. **Sub-agent verification gate:** Every coding sub-agent MUST run and pass `cargo check --workspace` (for Rust repos) or the relevant target checks/tests before reporting done.
 8. **Turn & thread hygiene:** Never emit empty "waiting…" turns; follow T3 Code's async lifecycle (`next`) without polling `task_status` early, batch status updates, and use **one thread per objective** plus a concise `HANDOFF.md` when handing work across threads or sessions.
 9. **Verify before settling:** Run the relevant project checks and, for non-trivial or security-boundary changes, request an independent review via `delegate_task` (`gemini-4-carbon` or `claude-opus-5-5`).
+10. **Skeptical review & synthesis (anti-sycophancy):**
+    - Brief design and security-boundary reviewers (`gemini-4-carbon` or `claude-opus-5-5`) to take a **curious, conscientious, low-agreeableness** stance: actively try to falsify assumptions, hunt structural failure modes rather than surface nitpicks, and refuse to rubber-stamp.
+    - When synthesizing subagent outputs or open-ended architecture/strategy tradeoffs (including `ltp`), critically stress-test the first framing before recommending a path instead of politely averaging proposals.
+    - Keep implementation workers strictly spec-compliant — do **not** apply contrarian personas to routine coding, mechanical edits, or ops.
+11. **Shared HQ context (`/home/aragao/projects/personal/hq/`):**
+    - Read `/home/aragao/projects/personal/hq/preferences.md` (cross-repo standing preferences) and `/home/aragao/projects/personal/hq/notes.md` (cross-repo active/waiting ledger) on a fresh session, after `/clear`, or before cross-repo coordination.
+    - When pausing, handing off, or completing cross-repo work (or when Andre states a new cross-repo preference), update `hq/notes.md` or `hq/preferences.md` concisely (one-line rule + `Why:` for preferences; never store secrets, tokens, or account numbers).

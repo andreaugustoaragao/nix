@@ -1,0 +1,2 @@
+config SHIELD_GLOVE80_PERIPHERAL
+    def_bool $(shields_list_contains,glove80_peripheral)

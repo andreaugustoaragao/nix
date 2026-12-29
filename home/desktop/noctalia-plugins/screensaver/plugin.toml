@@ -1,0 +1,32 @@
+id = "aragao/screensaver"
+name = "Screensaver"
+version = "1.0.0"
+plugin_api = 50
+author = "aragao"
+description = "Lock screen embossed wordmark, clock, and dual-unit weather streamed via ui.pixelStream."
+
+[[desktop_widget]]
+id = "canvas"
+entry = "canvas.luau"
+
+[[desktop_widget.setting]]
+key = "socket"
+type = "string"
+label_key = "Socket path"
+default = ""
+
+[[desktop_widget.setting]]
+key = "width"
+type = "int"
+label_key = "Width"
+default = 1920
+min = 320
+max = 8192
+
+[[desktop_widget.setting]]
+key = "height"
+type = "int"
+label_key = "Height"
+default = 1080
+min = 240
+max = 8192

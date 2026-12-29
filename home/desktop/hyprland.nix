@@ -806,13 +806,6 @@ in
           size = "800 600";
         }
         {
-          name = "screensaver";
-          match = {
-            class = "^org[.]aragao[.]Screensaver$";
-          };
-          fullscreen = true;
-        }
-        {
           name = "media_opaque";
           match = {
             class = "^(zoom|vlc|mpv|org[.]kde[.]kdenlive|com[.]obsproject[.]Studio|com[.]github[.]PintaProject[.]Pinta|imv|org[.]gnome[.]NautilusPreviewer)$";
@@ -1290,7 +1283,7 @@ in
           );
         })
 
-        # Same fullscreen animated branding screensaver toggle as the Niri session.
+        # Native Wayland layer-shell screensaver (FIORAGAO/AVAYA + subtle clock).
         (bind {
           main = true;
           mods = [ "CTRL" ];

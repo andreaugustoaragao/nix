@@ -1,0 +1,1 @@
+/* Intentionally empty: keeps glove80_peripheral a valid Zephyr shield for config-only overrides. */

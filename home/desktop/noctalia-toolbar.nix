@@ -3,12 +3,13 @@
   displays,
   personalOnly,
   showTemperatures ? false,
+  weatherLocation ? {
+    autoLocate = false;
+    latitude = 39.9403995;
+    longitude = -105.0520800;
+  },
 }:
 let
-  weatherCoordinates = [
-    39.9403995
-    (-105.0520800)
-  ];
   band = {
     capsule_band = "surface_container_high";
   };
@@ -189,10 +190,21 @@ in
     effects = false;
   };
   location = {
-    auto_locate = false;
-    latitude = builtins.elemAt weatherCoordinates 0;
-    longitude = builtins.elemAt weatherCoordinates 1;
-  };
+    auto_locate = weatherLocation.autoLocate or false;
+  }
+  // (if (weatherLocation.address or "") != "" then { inherit (weatherLocation) address; } else { })
+  // (
+    if weatherLocation ? latitude && weatherLocation.latitude != null then
+      { inherit (weatherLocation) latitude; }
+    else
+      { }
+  )
+  // (
+    if weatherLocation ? longitude && weatherLocation.longitude != null then
+      { inherit (weatherLocation) longitude; }
+    else
+      { }
+  );
   plugins = {
     enabled = [
       "aragao/dms-toolbar"

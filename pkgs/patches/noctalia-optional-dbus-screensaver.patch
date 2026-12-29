@@ -1,0 +1,105 @@
+diff -ruN a/src/app/application_ui.cpp b/src/app/application_ui.cpp
+--- a/src/app/application_ui.cpp	2026-12-29 10:34:03.691573681 -0700
++++ b/src/app/application_ui.cpp	2026-12-29 10:34:03.724621752 -0700
+@@ -875,7 +875,9 @@
+   });
+   m_idleManager.reload(m_configService.config().idle);
+   try {
+-    m_screenSaverService = std::make_unique<ScreenSaverService>(m_systemBus.get());
++    m_screenSaverService = std::make_unique<ScreenSaverService>(
++        m_systemBus.get(), m_configService.config().idle.dbusScreensaver
++    );
+     if (m_screenSaverService->active()) {
+       m_screenSaverService->setChangeCallback([this](std::int64_t locks) {
+         m_idleManager.setScreenSaverInhibitLocks(locks);
+diff -ruN a/src/config/config_types.h b/src/config/config_types.h
+--- a/src/config/config_types.h	2026-12-29 10:34:03.666573271 -0700
++++ b/src/config/config_types.h	2026-12-29 10:34:03.723180836 -0700
+@@ -365,6 +365,9 @@
+   /// from transparent to opaque over this many seconds, then runs `command`. Compositor activity during
+   /// the fade cancels. When 0, the idle command runs immediately with no overlay.
+   float preActionFadeSeconds = 2.0F;
++  /// When false, Noctalia skips claiming org.freedesktop.ScreenSaver on the session bus
++  /// so an external idle daemon (e.g. hypridle or swayidle) can own D-Bus idle inhibits.
++  bool dbusScreensaver = true;
+ 
+   bool operator==(const IdleConfig&) const = default;
+ };
+diff -ruN a/src/config/schema/config_schema_system.cpp b/src/config/schema/config_schema_system.cpp
+--- a/src/config/schema/config_schema_system.cpp	2026-12-29 10:34:03.674573402 -0700
++++ b/src/config/schema/config_schema_system.cpp	2026-12-29 10:34:03.723887409 -0700
+@@ -334,6 +334,7 @@
+   const Schema<IdleConfig>& idleSchema() {
+     static const Schema<IdleConfig> s = {
+         field(&IdleConfig::preActionFadeSeconds, "pre_action_fade_seconds", Range<float>{0.0F, 120.0F}),
++        field(&IdleConfig::dbusScreensaver, "dbus_screensaver"),
+         // behavior_order is emitted here (vector order); the actual reorder runs
+         // last, after the behavior map has been read.
+         custom<IdleConfig>(
+diff -ruN a/src/dbus/idle/screensaver_service.cpp b/src/dbus/idle/screensaver_service.cpp
+--- a/src/dbus/idle/screensaver_service.cpp	2026-12-29 10:34:03.686573599 -0700
++++ b/src/dbus/idle/screensaver_service.cpp	2026-12-29 10:34:03.724315465 -0700
+@@ -31,22 +31,26 @@
+ 
+ } // namespace
+ 
+-ScreenSaverService::ScreenSaverService(SystemBus* systemBus) {
+-  try {
+-    m_connection = sdbus::createSessionBusConnection(kBusName);
+-    registerScreenSaver();
+-  } catch (const sdbus::Error& e) {
+-    if (e.getName() != kFileExistsError) {
++ScreenSaverService::ScreenSaverService(SystemBus* systemBus, bool claimScreenSaverBus) {
++  if (claimScreenSaverBus) {
++    try {
++      m_connection = sdbus::createSessionBusConnection(kBusName);
++      registerScreenSaver();
++    } catch (const sdbus::Error& e) {
++      if (e.getName() != kFileExistsError) {
++        kLog.warn("screensaver D-Bus registration failed: {}", e.what());
++      }
++      m_connection.reset();
++      m_objects.clear();
++      m_dbusProxy.reset();
++    } catch (const std::exception& e) {
+       kLog.warn("screensaver D-Bus registration failed: {}", e.what());
++      m_connection.reset();
++      m_objects.clear();
++      m_dbusProxy.reset();
+     }
+-    m_connection.reset();
+-    m_objects.clear();
+-    m_dbusProxy.reset();
+-  } catch (const std::exception& e) {
+-    kLog.warn("screensaver D-Bus registration failed: {}", e.what());
+-    m_connection.reset();
+-    m_objects.clear();
+-    m_dbusProxy.reset();
++  } else {
++    kLog.info("org.freedesktop.ScreenSaver registration disabled by config");
+   }
+ 
+   registerLogindIdleMonitor(systemBus);
+diff -ruN a/src/dbus/idle/screensaver_service.h b/src/dbus/idle/screensaver_service.h
+--- a/src/dbus/idle/screensaver_service.h	2026-12-29 10:34:03.680573501 -0700
++++ b/src/dbus/idle/screensaver_service.h	2026-12-29 10:34:03.724132397 -0700
+@@ -16,7 +16,7 @@
+ public:
+   using ChangeCallback = std::function<void(std::int64_t inhibitLocks)>;
+ 
+-  explicit ScreenSaverService(SystemBus* systemBus);
++  explicit ScreenSaverService(SystemBus* systemBus, bool claimScreenSaverBus = true);
+   ~ScreenSaverService();
+ 
+   ScreenSaverService(const ScreenSaverService&) = delete;
+diff -ruN a/tests/config_schema_roundtrip_test.cpp b/tests/config_schema_roundtrip_test.cpp
+--- a/tests/config_schema_roundtrip_test.cpp	2026-12-29 10:34:03.697573779 -0700
++++ b/tests/config_schema_roundtrip_test.cpp	2026-12-29 10:34:03.725075717 -0700
+@@ -493,6 +493,7 @@
+     c.hooks.commands[0] = {"notify-send hi"};
+     c.hooks.commands[2] = {"cmd-a", "cmd-b"};
+     c.idle.preActionFadeSeconds = 3.0F;
++    c.idle.dbusScreensaver = false;
+     // Explicit normalized actions so normalizeIdleBehaviorAction is a no-op on read.
+     c.idle.behaviors = {
+         {"dim", true, 60, "lock", "", "", true},

@@ -2,35 +2,49 @@
   pkgs,
   unstable-pkgs,
   appearance,
-  inputs,
   isWorkMachine,
   isWorkstation ? false,
   lib,
   lockScreen ? false,
   useNoctalia ? false,
+  weatherLocation ? null,
   ...
 }:
 
 let
-  # Same derivation as home/scripts/default.nix installs to
-  # ~/.local/bin/screensaver — referenced here by store path so swayidle
-  # doesn't depend on the user PATH inside its systemd unit.
-  screensaver = import ../scripts/_screensaver.nix { inherit pkgs inputs isWorkMachine; };
+  screensaverBundle = import ../scripts/_screensaver.nix {
+    inherit
+      pkgs
+      isWorkMachine
+      appearance
+      weatherLocation
+      ;
+  };
 
-  # Lock wrapper: the animation is a foreground TTY app, so it stays running
-  # under swaylock unless killed first. (The screensaver script's EXIT
-  # trap nukes it on key-press, but the timeout-driven lock can fire
-  # while the screensaver is up.)
-  screensaverLock = pkgs.writeShellScript "screensaver-lock" ''
-    #!/usr/bin/env bash
-    ${pkgs.procps}/bin/pkill -f '[s]creensaver-effect' 2>/dev/null || true
-    exec ${pkgs.swaylock-effects}/bin/swaylock -f
-  '';
+  noctaliaPkg = unstable-pkgs.callPackage ../../pkgs/noctalia.nix { };
 
-  wantLock = lockScreen && !useNoctalia;
+  wantSwaylock = lockScreen && !useNoctalia;
+
+  lockSession = pkgs.writeShellApplication {
+    name = "desktop-lock-session";
+    runtimeInputs = [
+      screensaverBundle.screensaverStop
+    ]
+    ++ lib.optionals useNoctalia [ noctaliaPkg ]
+    ++ lib.optionals wantSwaylock [ pkgs.swaylock-effects ];
+    text = ''
+      screensaver-stop
+      ${
+        if useNoctalia then
+          "exec ${lib.getExe noctaliaPkg} msg session lock"
+        else
+          "exec ${pkgs.swaylock-effects}/bin/swaylock -f"
+      }
+    '';
+  };
 
   # Toggle monitor DPMS power on workstation after 90 min idle (overnight energy
-  # savings). Resolves the active Hyprland/Niri socket because swayidle runs
+  # savings). Resolves the active Hyprland/Niri socket because idle daemons run
   # with a minimal systemd user environment.
   displayPower = pkgs.writeShellApplication {
     name = "workstation-display-power";
@@ -64,7 +78,7 @@ let
       fi
 
       if [ -n "''${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -S "$runtime_dir/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock" ]; then
-        exec hyprctl dispatch dpms "$mode"
+        exec hyprctl dispatch "hl.dsp.dpms({ action = \"$mode\" })"
       fi
 
       if [ -z "''${NIRI_SOCKET:-}" ]; then
@@ -83,18 +97,21 @@ let
       fi
     '';
   };
+  lockWithNoctalia = lockScreen && useNoctalia;
 in
 
 {
-  # swayidle drives the 15-minute screensaver on every desktop host.
-  # On hosts with lockScreen=true && !useDms it also drives swaylock at
-  # 25 minutes (10 minutes after the screensaver appears) and on
-  # before-sleep / lock events. DMS-managed hosts let DMS own the lock
-  # screen; servers and Darwin never import this module.
-  home.packages = [ pkgs.swayidle ] ++ lib.optionals wantLock [ pkgs.swaylock-effects ];
+  # hypridle drives Hyprland sessions; swayidle drives Niri/other Wayland
+  # sessions. With Noctalia lockscreen enabled, locking at 15m shows the
+  # live screensaver plugin immediately behind the auto-hidden login box;
+  # standalone hosts (e.g. prl-dev-vm) run wayland-screensaver directly.
+  home.packages = [
+    pkgs.hypridle
+    pkgs.swayidle
+  ]
+  ++ lib.optionals wantSwaylock [ pkgs.swaylock-effects ];
 
-  # Swaylock configuration with Catppuccin Mocha theme
-  xdg.configFile."swaylock/config" = lib.mkIf wantLock {
+  xdg.configFile."swaylock/config" = lib.mkIf wantSwaylock {
     text = appearance.render ''
       # Catppuccin-themed lock screen with screenshot background
       screenshots
@@ -142,45 +159,131 @@ in
     '';
   };
 
-  # Swayidle: screensaver at 15 min. On lockScreen=true && !useDms hosts
-  # also locks at 25 min (10-min gap after the screensaver appears) and
-  # on before-sleep / lock events. On workstation, power off displays after
-  # 90 minutes idle to save energy overnight.
+  services.hypridle = {
+    enable = true;
+    settings = {
+      general = {
+        ignore_dbus_inhibit = false;
+        before_sleep_cmd =
+          if lockScreen then
+            "${lib.getExe screensaverBundle.screensaverStop}; loginctl lock-session"
+          else
+            lib.getExe screensaverBundle.screensaverStop;
+      }
+      // lib.optionalAttrs lockScreen {
+        lock_cmd = lib.getExe lockSession;
+        on_lock_cmd = lib.getExe screensaverBundle.screensaverStop;
+        on_unlock_cmd = lib.getExe screensaverBundle.screensaverStop;
+      }
+      // lib.optionalAttrs isWorkstation {
+        after_sleep_cmd = "${lib.getExe displayPower} on";
+      };
+
+      listener =
+        (
+          if lockWithNoctalia then
+            [
+              {
+                timeout = 900; # 15 minutes
+                on-timeout = "loginctl lock-session";
+              }
+            ]
+          else
+            [
+              {
+                timeout = 900; # 15 minutes
+                on-timeout = lib.getExe screensaverBundle.screensaverBg;
+                on-resume = lib.getExe screensaverBundle.screensaverStop;
+              }
+            ]
+            ++ lib.optionals lockScreen [
+              {
+                timeout = 1200; # 20 minutes
+                on-timeout = "${lib.getExe screensaverBundle.screensaverStop}; loginctl lock-session";
+              }
+            ]
+        )
+        ++ lib.optionals isWorkstation [
+          {
+            timeout = 5400; # 90 minutes
+            on-timeout = "${lib.getExe screensaverBundle.screensaverStop}; ${lib.getExe displayPower} off";
+            on-resume = "${lib.getExe displayPower} on";
+          }
+        ];
+    };
+  };
+
+  systemd.user.services.hypridle.Unit = {
+    ConditionEnvironment = lib.mkForce [
+      "WAYLAND_DISPLAY"
+      "HYPRLAND_INSTANCE_SIGNATURE"
+    ];
+    Conflicts = [ "swayidle.service" ];
+  };
+
   services.swayidle = {
     enable = true;
-    timeouts = [
-      {
-        timeout = 900; # 15 minutes
-        command = "${screensaver} &";
-      }
-    ]
-    ++ lib.optionals wantLock [
-      {
-        timeout = 1500; # 25 minutes
-        command = "${screensaverLock}";
-      }
-    ]
-    ++ lib.optionals isWorkstation [
-      {
-        timeout = 5400; # 90 minutes
-        command = "${lib.getExe displayPower} off";
-        resumeCommand = "${lib.getExe displayPower} on";
-      }
-    ];
+    timeouts =
+      (
+        if lockWithNoctalia then
+          [
+            {
+              timeout = 900; # 15 minutes
+              command = "loginctl lock-session";
+            }
+          ]
+        else
+          [
+            {
+              timeout = 900; # 15 minutes
+              command = lib.getExe screensaverBundle.screensaverBg;
+              resumeCommand = lib.getExe screensaverBundle.screensaverStop;
+            }
+          ]
+          ++ lib.optionals lockScreen [
+            {
+              timeout = 1200; # 20 minutes
+              command = lib.getExe lockSession;
+            }
+          ]
+      )
+      ++ lib.optionals isWorkstation [
+        {
+          timeout = 5400; # 90 minutes
+          command = "${lib.getExe screensaverBundle.screensaverStop}; ${lib.getExe displayPower} off";
+          resumeCommand = "${lib.getExe displayPower} on";
+        }
+      ];
     events =
-      lib.optionalAttrs wantLock {
-        before-sleep = "${pkgs.swaylock-effects}/bin/swaylock -f";
-        lock = "${pkgs.swaylock-effects}/bin/swaylock -f";
-      }
+      (
+        if lockScreen then
+          {
+            before-sleep = lib.getExe lockSession;
+            lock = lib.getExe lockSession;
+            unlock = lib.getExe screensaverBundle.screensaverStop;
+          }
+        else
+          {
+            before-sleep = lib.getExe screensaverBundle.screensaverStop;
+          }
+      )
       // lib.optionalAttrs isWorkstation {
         after-resume = "${lib.getExe displayPower} on";
       };
   };
 
+  systemd.user.services.swayidle.Unit = {
+    ConditionEnvironment = lib.mkForce [
+      "WAYLAND_DISPLAY"
+      "!HYPRLAND_INSTANCE_SIGNATURE"
+    ];
+    Conflicts = [ "hypridle.service" ];
+  };
+
   # Surfaced for window-manager keybindings that want to invoke the lock
   # without hardcoding the swaylock path. Only meaningful where swaylock
   # is the lock implementation.
-  home.sessionVariables = lib.mkIf wantLock {
+  home.sessionVariables = lib.mkIf wantSwaylock {
     LOCK_COMMAND = "${pkgs.swaylock-effects}/bin/swaylock -f";
   };
 }
