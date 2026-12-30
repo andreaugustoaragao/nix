@@ -14,10 +14,10 @@ let
   # executes zero Python or remote code from model repositories.
   llama-cpp-metal = pkgs.stdenvNoCC.mkDerivation {
     pname = "llama-cpp";
-    version = "b13171";
+    version = "b13810";
     src = pkgs.fetchurl {
-      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-macos-arm64.tar.gz";
-      hash = "sha256-KqvGvkf3KHwwxzTGryEYp2W44dsXvehK86NME0Vh2Es=";
+      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13810/llama-b13810-bin-macos-arm64.tar.gz";
+      hash = "sha256-zQU6bQmJJz+VJ8lvCfneQj2r85QNep9vFXL28PgSwZI=";
     };
     dontConfigure = true;
     dontBuild = true;
@@ -30,17 +30,17 @@ let
     '';
   };
 
-  # Strata v0.2.28 pieces that served the Mac vision trial:
-  # Control 0.1.75.2 and the Metal q4-lite engine 0.1.75.1.
+  # Strata v0.2.46 pieces for macOS Metal:
+  # Control 0.1.98 and the Metal q4-lite engine 0.1.98.
   # Both archives are flat and the binaries are Mach-O, so they are
   # copied into place and not strip/fixup'd. The engine is started by
   # absolute path from the profile; only Control's `strata` is on PATH.
   strataControl = pkgs.stdenvNoCC.mkDerivation {
     pname = "strata-control";
-    version = "0.1.75.2";
+    version = "0.1.98";
     src = pkgs.fetchurl {
-      url = "https://github.com/Niko1221/Strata/releases/download/v0.2.28/strata-control-0.1.75.2-macos-arm64.tar.gz";
-      sha256 = "a324198c05f061f955b3f62283e97d9f6104f45b159064bf8d90e4f53d4488bb";
+      url = "https://github.com/Niko1221/Strata/releases/download/v0.2.46/strata-control-0.1.98-macos-arm64.tar.gz";
+      sha256 = "aa9f73125393211ec92d47bcfa2674061e8ffe5555bc99d72d2f08aec8054982";
     };
     dontUnpack = true;
     dontConfigure = true;
@@ -56,10 +56,10 @@ let
 
   strataEngine = pkgs.stdenvNoCC.mkDerivation {
     pname = "strata-q4-lite";
-    version = "0.1.75.1-metal";
+    version = "0.1.98-metal";
     src = pkgs.fetchurl {
-      url = "https://github.com/Niko1221/Strata/releases/download/v0.2.28/strata-q4-lite-0.1.75.1-macos-arm64-metal.tar.gz";
-      sha256 = "0a77ed0f35b95f894ae6e4d8a1249e34735eed6c156f7875ed823fb60764696f";
+      url = "https://github.com/Niko1221/Strata/releases/download/v0.2.46/strata-q4-lite-0.1.98-macos-arm64-metal.tar.gz";
+      sha256 = "f42ac3c7655fe0d9e7d1c53a6b4a2087f18a7ee8ea210038493114646024944a";
     };
     dontUnpack = true;
     dontConfigure = true;

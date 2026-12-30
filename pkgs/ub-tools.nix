@@ -95,6 +95,8 @@ let
 in
 {
   inherit crapper;
+  # Held before upstream Swift PRs (dryer ad371d4, mutator 264dc96):
+  # those require a newer tree-sitter-swift grammar than nixpkgs's 0.7.4.
   dryer = makeTool {
     pname = "dryer";
     rev = "66ff6d21a42c04afcad89c78a80066176d1294b0";

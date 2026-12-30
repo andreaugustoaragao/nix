@@ -9,13 +9,13 @@ let
   upstream = pkgs.fetchFromGitHub {
     owner = "felipebasurto";
     repo = "unslop-ui";
-    rev = "78cf65d311da128c7f0a9ea25f62731056834251";
-    hash = "sha256-Pe32ZvpzDOWJ7QNjqHrjDSCrsIbxGk3HGFnNGDXpc5Y=";
+    rev = "073666a5afcfdf64d9ad890cbc4ed2d7681a3594";
+    hash = "sha256-t2g7CmtZA4YyCcyKPZQ/aKMMzrWWXkHLujd2Vxh1Yxo=";
   };
 
   unslopUiSkill = explicitSkill.build {
     name = "unslop-ui";
-    drvName = "unslop-ui-skill-1.0.2";
+    drvName = "unslop-ui-skill-2.0.0";
     src = "${upstream}/skills/unslop-ui";
     extraInstall = ''cp ${upstream}/LICENSE "$out/LICENSE"'';
   };

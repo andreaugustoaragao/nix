@@ -24,7 +24,7 @@ in
     src = fetchurl releases.codex.sources.${system};
     launcher = fetchurl {
       url = "https://registry.npmjs.org/@openai/codex/-/codex-${releases.codex.version}.tgz";
-      hash = "sha256-h11yyUgFJrYN285wyWn++MbIHbyJC50jSDvbjKlv+kE=";
+      hash = "sha256-6QHL66EiTVRfZTuEx+FcEF8NIOJJg0wKtuUlsMusZSQ=";
     };
     nativeBuildInputs = [ makeWrapper ];
     dontBuild = true;

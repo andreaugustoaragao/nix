@@ -14,11 +14,11 @@
 # requires a baseline build of both Rust and native dependencies.
 rustPlatform.buildRustPackage rec {
   pname = "palpo";
-  version = "0.6.0";
+  version = "0.7.0";
   src = fetchurl {
     url = "https://codeload.github.com/palpo-im/palpo/tar.gz/refs/tags/v${version}";
     name = "palpo-${version}.tar.gz";
-    sha256 = "28b424110f245082e2ab965b44050efc22fe55999fc75d6ecd55314ee7cb1f93";
+    sha256 = "0c6a1c2eae6e5ad9d096a1ee88c9d7122cfbc6b65371923a7a2d065ea271dd18";
   };
   cargoLock = {
     lockFile = ./palpo-Cargo.lock;
@@ -39,10 +39,10 @@ rustPlatform.buildRustPackage rec {
   # Identify both discovery and signed requests, leaving push gateways alone.
   postPatch = ''
     substituteInPlace crates/server/src/sending.rs \
-      --replace-fail 'restricted_client_builder(crate::config::get(), 10)' \
-        'restricted_client_builder(crate::config::get(), 10).map(|b| b.user_agent("Palpo/${version}"))' \
-      --replace-fail 'restricted_client_builder(conf, 10)' \
-        'restricted_client_builder(conf, 10).map(|b| b.user_agent("Palpo/${version}"))'
+      --replace-fail 'restricted_client_builder_with_denied(conf, 10, use_scoped_srv, denied)' \
+        'restricted_client_builder_with_denied(conf, 10, use_scoped_srv, denied).map(|b| b.user_agent("Palpo/${version}"))' \
+      --replace-fail 'restricted_client_builder(conf, 10, false)' \
+        'restricted_client_builder(conf, 10, false).map(|b| b.user_agent("Palpo/${version}"))'
   '';
   preBuild = ''
     unset AWS_LC_SYS_USE_SYSTEM

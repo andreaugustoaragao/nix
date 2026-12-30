@@ -5,19 +5,19 @@
 }:
 
 let
-  version = "2.4.0";
+  version = "2.7.1";
   sources = {
     x86_64-linux = {
       target = "x86_64-unknown-linux-musl";
-      sha256 = "882ca1c8a2ffe9000ce98048bd4f38b08299a14b84130fb02b972e1b9abae1f5";
+      sha256 = "c92c574c788a48c0d7322b94f1e2379d1d8ea47b58b5dfc6eab4a92b24cd0521";
     };
     aarch64-linux = {
       target = "aarch64-unknown-linux-musl";
-      sha256 = "4bbe93b9b5692f461a262c4559d3b3a7458593b125e8f15521793983bb4849f6";
+      sha256 = "5edbd0d0b2371023d10d4ae76775eb5a39b71433a79822a18bf94dbc89ff7a40";
     };
     aarch64-darwin = {
       target = "aarch64-apple-darwin";
-      sha256 = "0e666dbad163e381c0be7e39170ed3bd8f132f284dfb064bcb0a68ecb6b975c8";
+      sha256 = "417a77cbc04ad9f10eb24821d1a8f0dce092b093880c4b792d82a4248575b460";
     };
   };
   source = sources.${stdenvNoCC.hostPlatform.system};

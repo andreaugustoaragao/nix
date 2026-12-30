@@ -7,18 +7,18 @@
   runtimeShell,
 }:
 let
-  version = "0.4.4";
+  version = "0.5.0";
   extensionId = "mhglniaepbokfgnpeennihlifandcgjh";
   hostName = "com.bhp.omareader";
 
   crx = fetchurl {
     url = "https://github.com/badenpiland/omareader/releases/download/v${version}/omareader.crx";
-    hash = "sha256-Vi3U3s9zw8z2+D728FyLIsj/OOJQji8BntaCbLBk3HY=";
+    hash = "sha256-wNWx7bjKsK0AfDQ5xQx9QfCusg4UeM4DKOONnFkzNF4=";
   };
 
   hostScript = fetchurl {
     url = "https://raw.githubusercontent.com/badenpiland/omareader/v${version}/host/omareader-host";
-    hash = "sha256-kUPxa2JDWunphDzX+drPyqsm4SJnaacKVAMKvArr0Cw=";
+    hash = "sha256-ZfOAV6RjM+xiBPxwlzYTSaTh1thb3A3qJuehfGfckNU=";
   };
 in
 stdenvNoCC.mkDerivation {

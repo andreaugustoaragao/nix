@@ -6,14 +6,14 @@
 }:
 
 let
-  version = "1.0.4";
+  version = "1.0.5";
   explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
   inherit (explicitSkill) python;
   inherit (unstable-pkgs) bun;
 
   tarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/modern-web-guidance/-/modern-web-guidance-${version}.tgz";
-    hash = "sha256-D3KNLsgfz22c8r1t9g8fO+nwDpcshfIj7F61RU6HcuY=";
+    hash = "sha256-0KoZTQdCrFZJo3St70J/BaLPrCkPgB6dToyEyt9Tp1Q=";
   };
 
   modernWebGuidance = pkgs.stdenvNoCC.mkDerivation {

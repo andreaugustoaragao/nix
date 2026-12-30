@@ -18,18 +18,18 @@
 }:
 
 let
-  releaseTag = "v0.2.28";
-  controlVersion = "0.1.76";
-  engineVersion = "0.1.76";
+  releaseTag = "v0.2.46";
+  controlVersion = "0.1.98";
+  engineVersion = "0.1.98";
 
   controlSrc = fetchurl {
     url = "https://github.com/Niko1221/Strata/releases/download/${releaseTag}/strata-control-${controlVersion}-linux-x86_64.tar.gz";
-    sha256 = "789524bf1d9b140260c519648bc4afe3df63810b258838b98e1872dae9bb5274";
+    sha256 = "30abf11c5e81b180e527f59200f690856aded0c34424aad38ad275dfe5c04f3e";
   };
 
   engineSrc = fetchurl {
     url = "https://github.com/Niko1221/Strata/releases/download/${releaseTag}/strata-q4-lite-${engineVersion}-linux-x86_64-hip-rx9070.tar.gz";
-    sha256 = "463d8be00ac14ee0d17555056a0d8e3f8f990d99d084aafc7458fbaf4b2d8cda";
+    sha256 = "1be4ae92593f74edd3f71ca4a8aae43520ab37235c7ec5af99eb01b088902489";
   };
 in
 stdenv.mkDerivation {

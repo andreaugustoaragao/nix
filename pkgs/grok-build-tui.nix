@@ -9,18 +9,18 @@ let
   sources = {
     x86_64-linux = {
       arch = "x86_64";
-      hash = "sha256-IP/gzmdkLY4kCS7A5j164MMQjIqvgE+SkGamP1g8988=";
+      hash = "sha256-CW3MJsYlx0XcBFdhtcowJcLJW5VPBJrx3ktK9uxih/w=";
     };
     aarch64-linux = {
       arch = "aarch64";
-      hash = "sha256-l6si1ET/OjDsesVN1RtS62r4vIZnkSLE1nC+SY79jrc=";
+      hash = "sha256-qGLC3fgKgYsDcwpQd3JfRvvlzB0YaeAZTO7OzeCG/8E=";
     };
   };
   source = sources.${stdenvNoCC.hostPlatform.system};
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "grok-build-tui";
-  version = "2.0.15";
+  version = "2.0.31";
   src = fetchurl {
     url = "https://x.ai/cli/unified/agent-host-${finalAttrs.version}-linux-${source.arch}";
     inherit (source) hash;

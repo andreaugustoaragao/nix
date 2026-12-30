@@ -13,18 +13,15 @@
 
 stdenv.mkDerivation {
   pname = "voxcpm2-rocm";
-  version = "0-unstable-2026-12-28";
+  version = "0-unstable-2026-12-29";
 
   src = fetchurl {
-    url = "https://codeload.github.com/tc-mb/llama.cpp-omni/tar.gz/81368f5598677eeb870d5e22241ae8ed1879d5c4";
-    name = "llama-cpp-omni-81368f55.tar.gz";
-    hash = "sha256-dAO/oDTzErc4gL7lGLQT4f7cazVWF9D4R3uNOEv9fEA=";
+    url = "https://codeload.github.com/tc-mb/llama.cpp-omni/tar.gz/0f7114f0cbe46ae487f6befe2ccd38afaff20ff2";
+    name = "llama-cpp-omni-0f7114f0.tar.gz";
+    hash = "sha256-/CaNJbDQLikE2hxcVwmkFWhTs+e7vxiy/63xbEsMxCU=";
   };
 
   postPatch = ''
-    substituteInPlace src/llama-model-loader.cpp \
-      --replace-fail '    template bool llama_model_loader::get_key_or_arr<std::array<uint32_t, 512>>(enum llm_kv kid, std::array<uint32_t, 512> & result, uint32_t n, bool required);' \
-                     '    // duplicate of LLAMA_MAX_LAYERS (512) instantiation at line 406'
     substituteInPlace src/llama-quant.cpp \
       --replace-fail 'static const char * requires[] = { "moe.expert_major_packed_v1" };' \
                      'static const char * les_requires[] = { "moe.expert_major_packed_v1" };' \

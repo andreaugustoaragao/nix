@@ -1,10 +1,10 @@
 { stdenvNoCC, fetchurl }:
 stdenvNoCC.mkDerivation {
   pname = "pi-vim";
-  version = "1.7.0";
+  version = "1.8.1";
   src = fetchurl {
-    url = "https://registry.npmjs.org/@burneikis/pi-vim/-/pi-vim-1.7.0.tgz";
-    hash = "sha512-T2lwdGHah/hAHYGtFoXDXIbc2/dv4CPGiosFBcmXYL1h3WDj3LNOtWwOtNpIpaT+nCIhc1IxVNjmFTxKH0ZI6A==";
+    url = "https://registry.npmjs.org/@burneikis/pi-vim/-/pi-vim-1.8.1.tgz";
+    hash = "sha512-eS26wsvqo7Bqr7U125JiEOP0602feKfCPU1btrElckUrOKufRnSbucZp8swhzx0vzDA3YPZmaUEFd8ZY1YFMAQ==";
   };
   dontBuild = true;
   installPhase = ''
