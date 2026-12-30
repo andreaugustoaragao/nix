@@ -63,6 +63,9 @@ let
               if m and m.enabled and m.width > 0 and m.height > 0 then
                 rule.mode = string.format("%dx%d@%.3f", m.width, m.height, m.refresh_rate)
                 rule.position = string.format("%dx%d", m.x, m.y)
+                if m.scale and m.scale > 0 then
+                  rule.scale = m.scale
+                end
               end
               return rule
             end)()

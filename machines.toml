@@ -45,8 +45,8 @@ useFulcrumV2 = true
 useTyler = true
 vaultSyncRole = "primary"
 vaultCheckpointActive = true
-# Portrait framebuffer 2160x3840 at Niri scale 1.25 (Retina stays enabled).
-dp2Dimensions = { width = 1728, height = 3072 }
+# Portrait logical dimensions match workstation's 27" 4K side displays (1440x2560).
+dp2Dimensions = { width = 1440, height = 2560 }
 
 # Dedicated cluster VM. This profile uses system/kubernetes, with its
 # own credentials and no desktop/Home Manager or shared SOPS imports.

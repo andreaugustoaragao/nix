@@ -54,8 +54,9 @@ let
   inherit (config.my) displays;
   inherit (config.my.displays) dp2Dimensions;
   useStaticVirtualPositions = hostName != "prl-dev-vm";
-  # prl-dev-vm renders at twice the Mac's logical resolution (Retina).
-  # Match workstation's 1.25x scaling across all outputs.
+  # Default Virtual-* scale before prl-display-layout adjusts docked outputs
+  # to match workstation's 3072x1728 (32" landscape) and 1440x2560 (27" portrait)
+  # logical dimensions across Parallels resolution modes.
   virtualOutputScale = if hostName == "prl-dev-vm" then "1.25" else "2.0";
   startGraphicalSession = pkgs.writeShellScript "start-niri-graphical-session" ''
     set -euo pipefail

@@ -47,8 +47,6 @@ in
         "HYPRCTL_BIN=${pkgs.hyprland}/bin/hyprctl"
         "TAIL_BIN=${pkgs.coreutils}/bin/tail"
         "UDEVADM_BIN=${pkgs.systemd}/bin/udevadm"
-        # Preserve the requested Hyprland scale when external heads connect.
-        "PRL_HYPRLAND_SCALE=1.25"
       ];
       ExecStart = "${layoutSync}/bin/prl-display-layout";
       Restart = "on-failure";

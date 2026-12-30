@@ -23,9 +23,28 @@ DRM_ROOT = Path("/sys/class/drm")
 DRM_EVENT = object()
 MODE_SETTLE_ATTEMPTS = 6
 MODE_SETTLE_INTERVAL = 0.15
+VIRTUAL_OUTPUTS = ("Virtual-1", "Virtual-2", "Virtual-3")
 VIRTUAL1_SMALL_MAX_WIDTH = 2560
 VIRTUAL1_SMALL_SCALE = 1.25
 VIRTUAL1_LARGE_SCALE = 1.25
+# Match workstation's logical desktop geometry when docked to the 3x 4K setup:
+# 32" center landscape DP-3 -> 3072x1728 (1.25x @ 4K),
+# 27" side portraits DP-5/DP-4 -> 1440x2560 (1.5x @ 4K).
+DOCKED_LANDSCAPE_TARGET_WIDTH = 3072
+DOCKED_PORTRAIT_TARGET_WIDTH = 1440
+DOCKED_PORTRAIT_TARGET_HEIGHT = 2560
+SCALE_GRID = 120
+MIN_SCALE = 1.0
+
+
+def format_scale(scale):
+    return f"{scale:.6f}".rstrip("0").rstrip(".")
+
+
+def snap_wayland_scale(raw_scale, min_scale=MIN_SCALE):
+    if raw_scale <= min_scale:
+        return min_scale
+    return round(max(min_scale, round(raw_scale * SCALE_GRID) / SCALE_GRID), 6)
 
 
 def target_scale_for_width(
@@ -36,27 +55,63 @@ def target_scale_for_width(
     docked=False,
 ):
     if docked:
-        return large_scale
+        return snap_wayland_scale(width / DOCKED_LANDSCAPE_TARGET_WIDTH)
     return small_scale if width <= threshold else large_scale
 
 
-def desired_scale(outputs, output_name="Virtual-1"):
-    output = outputs.get(output_name)
-    if not output or not output.get("logical"):
+def target_scale_for_mode(
+    pixel_width,
+    pixel_height=None,
+    docked=False,
+    portrait_hint=False,
+):
+    if not pixel_width:
         return None
+    if not docked:
+        return target_scale_for_width(pixel_width)
+    if pixel_height:
+        if pixel_height > pixel_width:
+            return snap_wayland_scale(pixel_height / DOCKED_PORTRAIT_TARGET_HEIGHT)
+        return snap_wayland_scale(pixel_width / DOCKED_LANDSCAPE_TARGET_WIDTH)
+    if portrait_hint:
+        return snap_wayland_scale(pixel_width / DOCKED_PORTRAIT_TARGET_WIDTH)
+    return snap_wayland_scale(pixel_width / DOCKED_LANDSCAPE_TARGET_WIDTH)
+
+
+def desired_scales(outputs):
     docked = any(
         (outputs.get(name) or {}).get("logical") for name in ("Virtual-2", "Virtual-3")
     )
-    if docked:
-        return VIRTUAL1_LARGE_SCALE
-    current_mode = output.get("current_mode")
-    modes = output.get("modes") or []
-    if current_mode is None or not (0 <= current_mode < len(modes)):
-        return None
-    width = modes[current_mode].get("width")
-    if not width:
-        return None
-    return target_scale_for_width(width)
+    scales = {}
+    for name in VIRTUAL_OUTPUTS:
+        output = outputs.get(name)
+        if not output or not output.get("logical"):
+            continue
+        current_mode = output.get("current_mode")
+        modes = output.get("modes") or []
+        if current_mode is None or not (0 <= current_mode < len(modes)):
+            continue
+        mode = modes[current_mode]
+        width = mode.get("width")
+        height = mode.get("height")
+        if not width:
+            continue
+        transform = str(output["logical"].get("transform") or "")
+        if height and ("90" in transform or "270" in transform):
+            width, height = height, width
+        scale = target_scale_for_mode(
+            width,
+            height,
+            docked=docked,
+            portrait_hint=name != "Virtual-1",
+        )
+        if scale is not None:
+            scales[name] = scale
+    return scales
+
+
+def desired_scale(outputs, output_name="Virtual-1"):
+    return desired_scales(outputs).get(output_name)
 
 
 def read_drm_preferred_modes(drm_root=DRM_ROOT):
@@ -114,27 +169,44 @@ def hyprland_mode_spec(monitor, target_size=None):
     return f"{width}x{height}@60"
 
 
-def hyprland_desired_scale(monitors, output_name="Virtual-1", drm_modes=None):
+def hyprland_desired_scales(monitors, drm_modes=None):
     by_name = {monitor.get("name"): monitor for monitor in monitors if monitor.get("name")}
-    monitor = by_name.get(output_name)
-    if not monitor or not monitor.get("width"):
-        return None
-    # An explicit user preference takes precedence over the docking heuristic.
     scale_preference = os.environ.get("PRL_HYPRLAND_SCALE")
     if scale_preference:
-        return float(scale_preference)
+        preferred = float(scale_preference)
+        return {
+            name: preferred
+            for name in VIRTUAL_OUTPUTS
+            if by_name.get(name, {}).get("width")
+        }
     docked = any(
         by_name.get(name, {}).get("width") for name in ("Virtual-2", "Virtual-3")
     )
-    if docked:
-        return VIRTUAL1_LARGE_SCALE
-    transform = monitor.get("transform", 0)
-    if drm_modes and output_name in drm_modes:
-        width, height = drm_modes[output_name]
-    else:
-        width, height = monitor["width"], monitor["height"]
-    pixel_width = height if transform % 2 == 1 else width
-    return target_scale_for_width(pixel_width)
+    scales = {}
+    for name in VIRTUAL_OUTPUTS:
+        monitor = by_name.get(name)
+        if not monitor or not monitor.get("width"):
+            continue
+        transform = monitor.get("transform", 0)
+        if drm_modes and name in drm_modes:
+            width, height = drm_modes[name]
+        else:
+            width, height = monitor["width"], monitor.get("height")
+        if height and transform % 2 == 1:
+            width, height = height, width
+        scale = target_scale_for_mode(
+            width,
+            height,
+            docked=docked,
+            portrait_hint=name != "Virtual-1",
+        )
+        if scale is not None:
+            scales[name] = scale
+    return scales
+
+
+def hyprland_desired_scale(monitors, output_name="Virtual-1", drm_modes=None):
+    return hyprland_desired_scales(monitors, drm_modes=drm_modes).get(output_name)
 
 
 
@@ -237,22 +309,25 @@ def apply_niri_layout(layout, niri_bin, dry_run=False):
             return json.loads(result.stdout)
 
         outputs = read_outputs()
-        scale_target = desired_scale(outputs)
-        if scale_target is not None:
-            current_scale = outputs["Virtual-1"]["logical"]["scale"]
+        scales_changed = False
+        for name, scale_target in desired_scales(outputs).items():
+            current_scale = outputs[name]["logical"]["scale"]
             if not math.isclose(current_scale, scale_target, abs_tol=1e-3):
+                scale_str = format_scale(scale_target)
                 if dry_run:
-                    print(f"Parallels scale: Virtual-1 -> {scale_target:g}", flush=True)
+                    print(f"Parallels scale: {name} -> {scale_str}", flush=True)
                 else:
                     subprocess.run(
-                        [niri_bin, "msg", "output", "Virtual-1", "scale", f"{scale_target:g}"],
+                        [niri_bin, "msg", "output", name, "scale", scale_str],
                         check=True,
                         capture_output=True,
                         text=True,
                         timeout=5,
                     )
-                    print(f"Applied Parallels scale: Virtual-1 -> {scale_target:g}", flush=True)
-                    outputs = read_outputs()
+                    print(f"Applied Parallels scale: {name} -> {scale_str}", flush=True)
+                    scales_changed = True
+        if scales_changed:
+            outputs = read_outputs()
 
         if layout is None:
             return True
@@ -294,21 +369,27 @@ def hyprland_monitor_eval(name, mode, position, scale, transform=0):
         f'output = "{name}"',
         f'mode = "{mode}"',
         f'position = "{position}"',
-        f"scale = {scale:g}",
+        f"scale = {format_scale(scale)}",
     ]
     if transform:
         fields.append(f"transform = {transform}")
     return f"hl.monitor({{ {', '.join(fields)} }})"
 
 
-def hyprland_monitor_plan(layout, monitors, modes, scale_target):
+def hyprland_monitor_plan(layout, monitors, modes, scale_targets):
     """Compute all offsets from the sizes that will be active after this update."""
+    if scale_targets is None:
+        scale_map = {}
+    elif isinstance(scale_targets, dict):
+        scale_map = scale_targets
+    else:
+        scale_map = {"Virtual-1": scale_targets}
     targets = {}
     applied_modes = {}
     needs_update = False
     current = {m["name"]: m for m in monitors if m.get("name")}
     for name, monitor in current.items():
-        if name not in ("Virtual-1", "Virtual-2", "Virtual-3"):
+        if name not in VIRTUAL_OUTPUTS:
             continue
         target = monitor.copy()
         targets[name] = target
@@ -316,7 +397,8 @@ def hyprland_monitor_plan(layout, monitors, modes, scale_target):
             target["width"], target["height"] = modes[name]
             applied_modes[name] = modes[name]
             needs_update = True
-        if name == "Virtual-1" and scale_target is not None:
+        scale_target = scale_map.get(name)
+        if scale_target is not None:
             if not math.isclose(monitor["scale"], scale_target, abs_tol=1e-3):
                 target["scale"] = scale_target
                 needs_update = True
@@ -394,9 +476,9 @@ def apply_hyprland_layout(
                 raise subprocess.SubprocessError(result.stdout.strip())
             print("Applied Parallels layout:", *expressions, sep="\n", flush=True)
 
-        scale_target = hyprland_desired_scale(monitors, drm_modes=active_drm_modes)
+        scale_targets = hyprland_desired_scales(monitors, drm_modes=active_drm_modes)
         expressions, applied_modes = hyprland_monitor_plan(
-            layout, monitors, active_drm_modes, scale_target
+            layout, monitors, active_drm_modes, scale_targets
         )
         if not expressions:
             return True

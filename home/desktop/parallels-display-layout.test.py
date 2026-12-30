@@ -129,30 +129,88 @@ class HeadLayoutTests(unittest.TestCase):
             self.assertEqual(layout_module.hyprland_desired_scale(monitors[:1]), 1.25)
             self.assertEqual(layout_module.hyprland_desired_scale(monitors), 1.25)
 
-    def test_docked_portrait_outputs_force_large_scale_even_at_1920_width(self):
+    def test_docked_scales_match_workstation_logical_geometry_across_modes(self):
+        # Parallels Scaled (current live modes): 3008x1692 + 1688x3008 -> 1.0 + 1.175
+        self.assertEqual(
+            layout_module.hyprland_desired_scales(
+                [
+                    {"name": "Virtual-1", "width": 3008, "height": 1692, "scale": 1.25, "transform": 0},
+                    {"name": "Virtual-2", "width": 1688, "height": 3008, "scale": 1.25, "transform": 0},
+                    {"name": "Virtual-3", "width": 1688, "height": 3008, "scale": 1.25, "transform": 0},
+                ]
+            ),
+            {"Virtual-1": 1.0, "Virtual-2": 1.175, "Virtual-3": 1.175},
+        )
+        # Native 4K: 3840x2160 + 2160x3840 -> exact workstation 1.25 + 1.5
+        self.assertEqual(
+            layout_module.hyprland_desired_scales(
+                [
+                    {"name": "Virtual-1", "width": 3840, "height": 2160, "scale": 1.0, "transform": 0},
+                    {"name": "Virtual-2", "width": 2160, "height": 3840, "scale": 1.25, "transform": 0},
+                    {"name": "Virtual-3", "width": 2160, "height": 3840, "scale": 1.25, "transform": 0},
+                ]
+            ),
+            {"Virtual-1": 1.25, "Virtual-2": 1.5, "Virtual-3": 1.5},
+        )
+        # Retina 2x: 6016x3384 + 3384x6016 -> 235/120 (1.958333) + 282/120 (2.35)
+        self.assertEqual(
+            layout_module.hyprland_desired_scales(
+                [
+                    {"name": "Virtual-1", "width": 6016, "height": 3384, "scale": 2.0, "transform": 0},
+                    {"name": "Virtual-2", "width": 3384, "height": 6016, "scale": 2.0, "transform": 0},
+                    {"name": "Virtual-3", "width": 3384, "height": 6016, "scale": 2.0, "transform": 0},
+                ]
+            ),
+            {"Virtual-1": 1.958333, "Virtual-2": 2.35, "Virtual-3": 2.35},
+        )
+        # Niri docked scales match the same workstation logical targets
+        self.assertEqual(
+            layout_module.desired_scales(
+                {
+                    "Virtual-1": {
+                        "logical": {"width": 2406, "scale": 1.25},
+                        "current_mode": 0,
+                        "modes": [{"width": 3008, "height": 1692}],
+                    },
+                    "Virtual-2": {
+                        "logical": {"width": 1350, "scale": 1.25},
+                        "current_mode": 0,
+                        "modes": [{"width": 1688, "height": 3008}],
+                    },
+                    "Virtual-3": {
+                        "logical": {"width": 1350, "scale": 1.25},
+                        "current_mode": 0,
+                        "modes": [{"width": 1688, "height": 3008}],
+                    },
+                }
+            ),
+            {"Virtual-1": 1.0, "Virtual-2": 1.175, "Virtual-3": 1.175},
+        )
+
+    def test_docked_low_resolution_clamps_scale_to_one(self):
         self.assertEqual(
             layout_module.desired_scale(
                 {
                     "Virtual-1": {
                         "logical": {"width": 1536, "scale": 1.25},
                         "current_mode": 0,
-                        "modes": [{"width": 1920}],
+                        "modes": [{"width": 1920, "height": 1080}],
                     },
-                    "Virtual-2": {"logical": {"width": 1728, "scale": 1.25}},
-                    "Virtual-3": {"logical": {"width": 1728, "scale": 1.25}},
+                    "Virtual-2": {"logical": {"width": 1440, "scale": 1.5}},
+                    "Virtual-3": {"logical": {"width": 1440, "scale": 1.5}},
                 }
             ),
-            1.25,
+            1.0,
         )
         self.assertEqual(
-            layout_module.hyprland_desired_scale(
+            layout_module.hyprland_desired_scales(
                 [
                     {"name": "Virtual-1", "width": 1920, "height": 1080, "scale": 1.25, "transform": 0},
                     {"name": "Virtual-2", "width": 2160, "height": 3840, "scale": 1.25, "transform": 0},
                     {"name": "Virtual-3", "width": 2160, "height": 3840, "scale": 1.25, "transform": 0},
                 ]
             ),
-            1.25,
+            {"Virtual-1": 1.0, "Virtual-2": 1.5, "Virtual-3": 1.5},
         )
 
     def test_apply_niri_layout_scales_single_laptop_display_without_three_heads(self):
@@ -385,12 +443,14 @@ class HeadLayoutTests(unittest.TestCase):
 
             commands = [c[2] for c in calls if c[1] == "eval"]
             self.assertEqual(len(commands), 1)
+            # 3360 / 3072 = 1.09375 -> snapped to 131/120 = 1.091667 -> round(3360/1.091667) = 3078
+            # 2160x3840 -> 3840 / 2560 = 1.5 -> width = 1440
             self.assertEqual(
                 commands[0].splitlines(),
                 [
                     'hl.monitor({ output = "Virtual-3", mode = "2160x3840@60.00", position = "0x0", scale = 1.5 })',
-                    'hl.monitor({ output = "Virtual-1", mode = "3360x1890@60.00", position = "1440x0", scale = 1.25 })',
-                    'hl.monitor({ output = "Virtual-2", mode = "2160x3840@60.00", position = "4128x0", scale = 1.5 })',
+                    'hl.monitor({ output = "Virtual-1", mode = "3360x1890@60.00", position = "1440x0", scale = 1.091667 })',
+                    'hl.monitor({ output = "Virtual-2", mode = "2160x3840@60.00", position = "4518x0", scale = 1.5 })',
                 ],
             )
 
@@ -401,14 +461,13 @@ class HeadLayoutTests(unittest.TestCase):
             dict(name="Virtual-3", width=1688, height=3008, scale=1.25, x=2033, y=0),
         ]
         after = [
-            dict(before[0], width=3008, height=1692, scale=1.25, x=1350),
-            dict(before[1], x=3756),
-            dict(before[2], x=0),
+            dict(before[0], width=3008, height=1692, scale=1.0, x=1437),
+            dict(before[1], scale=1.175, x=4445),
+            dict(before[2], scale=1.175, x=0),
         ]
         layout = ("Virtual-3", "Virtual-2")
         modes = {"Virtual-1": (3008, 1692)}
         with (
-            mock.patch.dict(os.environ, {"PRL_HYPRLAND_SCALE": "1.25"}),
             mock.patch.object(layout_module, "read_drm_preferred_modes", return_value=modes),
             mock.patch.object(layout_module.subprocess, "run") as run,
         ):
@@ -420,11 +479,19 @@ class HeadLayoutTests(unittest.TestCase):
             self.assertTrue(layout_module.apply_hyprland_layout(layout, "hyprctl"))
         self.assertEqual([call.args[0][1] for call in run.call_args_list], ["-j", "eval", "-j"])
         self.assertEqual(run.call_args_list[1].args[0][2].splitlines(), [
-            'hl.monitor({ output = "Virtual-3", mode = "1688x3008@60", position = "0x0", scale = 1.25 })',
-            'hl.monitor({ output = "Virtual-1", mode = "3008x1692@60", position = "1350x0", scale = 1.25 })',
-            'hl.monitor({ output = "Virtual-2", mode = "1688x3008@60", position = "3756x0", scale = 1.25 })',
+            'hl.monitor({ output = "Virtual-3", mode = "1688x3008@60", position = "0x0", scale = 1.175 })',
+            'hl.monitor({ output = "Virtual-1", mode = "3008x1692@60", position = "1437x0", scale = 1 })',
+            'hl.monitor({ output = "Virtual-2", mode = "1688x3008@60", position = "4445x0", scale = 1.175 })',
         ])
-        self.assertEqual(layout_module.hyprland_monitor_plan(layout, after, modes, 1.25), ([], {}))
+        self.assertEqual(
+            layout_module.hyprland_monitor_plan(
+                layout,
+                after,
+                modes,
+                {"Virtual-1": 1.0, "Virtual-2": 1.175, "Virtual-3": 1.175},
+            ),
+            ([], {}),
+        )
 
     def test_apply_hyprland_layout_stops_retrying_rejected_mode_until_drm_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
