@@ -522,8 +522,12 @@ in
             run mkdir -p "${homeDir}/Applications"
             desired_stamp="${t3code.desktop}"
             if [ ! -d "${darwinDestApp}" ] || [ ! -f "${darwinStampFile}" ] || [ "$(cat "${darwinStampFile}")" != "$desired_stamp" ]; then
+              if [ -e "${darwinDestApp}" ]; then
+                run chmod -R u+w "${darwinDestApp}"
+              fi
               run rm -rf "${darwinDestApp}"
               run /usr/bin/ditto "${darwinSrcApp}" "${darwinDestApp}"
+              run chmod -R u+w "${darwinDestApp}"
               if [ -z "''${DRY_RUN:-}" ]; then
                 printf '%s\n' "$desired_stamp" > "${darwinStampFile}"
               fi

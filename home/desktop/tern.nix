@@ -287,8 +287,12 @@ in
       run mkdir -p "${homeDir}/Applications"
       desired_stamp="${ternPkg}"
       if [ ! -d "${destApp}" ] || [ ! -f "${stampFile}" ] || [ "$(cat "${stampFile}")" != "$desired_stamp" ]; then
+        if [ -e "${destApp}" ]; then
+          run chmod -R u+w "${destApp}"
+        fi
         run rm -rf "${destApp}"
         run /usr/bin/ditto "${srcApp}" "${destApp}"
+        run chmod -R u+w "${destApp}"
         if [ -z "''${DRY_RUN:-}" ]; then
           printf '%s\n' "$desired_stamp" > "${stampFile}"
         fi
