@@ -557,7 +557,7 @@
               umlViewer
             ];
           };
-          graphify = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/graphify.nix { };
+          graphify = pkgs.callPackage ./pkgs/graphify.nix { };
           glove80-zmk = pkgs.callPackage ./pkgs/glove80-zmk.nix {
             inherit (inputs.zmk-nix.lib.buildersFor pkgs) buildKeyboard;
           };
