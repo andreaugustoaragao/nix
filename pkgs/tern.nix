@@ -21,6 +21,7 @@
   libpulseaudio,
   alsa-lib,
   linux-pam,
+  rasterThreads ? null,
 }:
 
 let
@@ -109,6 +110,9 @@ stdenv.mkDerivation {
   postFixup = lib.optionalString isLinux ''
     autoPatchelf "$out/bin/tern"
     wrapProgram "$out/bin/tern" \
+      ${
+        lib.optionalString (rasterThreads != null) "--set-default LP_NUM_THREADS ${toString rasterThreads}"
+      } \
       --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${lib.makeLibraryPath libraries}"
 
     reg_tmp="$TMPDIR/tern-register"

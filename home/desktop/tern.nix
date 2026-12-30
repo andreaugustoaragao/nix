@@ -3,11 +3,14 @@
   lib,
   pkgs,
   appearance,
+  hostName,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isDarwin;
-  ternPkg = pkgs.callPackage ../../pkgs/tern.nix { };
+  parallels = hostName == "prl-dev-vm";
+  # Stable Tern falls back to software Vulkan on Parallels' OpenGL 4.0 GPU.
+  ternPkg = pkgs.callPackage ../../pkgs/tern.nix (lib.optionalAttrs parallels { rasterThreads = 2; });
   homeDir = config.home.homeDirectory;
   srcApp = "${ternPkg}/Applications/Tern.app";
   destApp = "${homeDir}/Applications/Tern.app";
@@ -229,6 +232,12 @@ let
         style = "text";
       }
     ];
+  }
+  // lib.optionalAttrs parallels {
+    # A blinking caret alone repaints the Retina window even at an idle prompt.
+    cursor.blink = false;
+    reduce_motion = "on";
+    frame_rate = "30";
   };
   ternSettingsFile = jsonFormat.generate "tern-settings.json" ternSettings;
   outlinePlugin = {
@@ -256,6 +265,19 @@ let
 in
 {
   home.packages = if isDarwin then [ ternLauncher ] else [ ternPkg ];
+
+  # The standalone installer leaves higher-priority launchers in both paths.
+  xdg.dataFile = lib.mkIf parallels (
+    lib.genAttrs
+      [
+        "applications/so.stencil.tern.desktop"
+        "applications/so.stencil.tern.open.desktop"
+        "applications/so.stencil.tern.url.desktop"
+      ]
+      (name: {
+        source = "${ternPkg}/share/${name}";
+      })
+  );
 
   # Sync Tern.app to a stable real bundle under ~/Applications on macOS so
   # LaunchServices, Spotlight, and macOS permissions attach to one path across
@@ -286,15 +308,19 @@ in
     "tern/plugins/agent-interact" = agentInteractPlugin;
   };
 
-  home.file = lib.mkIf isDarwin {
-    "Library/Application Support/Tern/settings.json".source = ternSettingsFile;
-    "Library/Application Support/Tern/themes/${themeDark}-base.json".source = ternThemeFiles.dark;
-    "Library/Application Support/Tern/themes/${themeLight}-base.json".source = ternThemeFiles.light;
-    "Library/Application Support/Tern/themes/${themeDark}.css".source = ternCssThemeFiles.dark;
-    "Library/Application Support/Tern/themes/${themeLight}.css".source = ternCssThemeFiles.light;
-    "Library/Application Support/Tern/plugins/outline" = outlinePlugin;
-    "Library/Application Support/Tern/plugins/hud" = hudPlugin;
-  };
+  home.file =
+    lib.optionalAttrs parallels {
+      ".local/bin/tern".source = lib.getExe ternPkg;
+    }
+    // lib.optionalAttrs isDarwin {
+      "Library/Application Support/Tern/settings.json".source = ternSettingsFile;
+      "Library/Application Support/Tern/themes/${themeDark}-base.json".source = ternThemeFiles.dark;
+      "Library/Application Support/Tern/themes/${themeLight}-base.json".source = ternThemeFiles.light;
+      "Library/Application Support/Tern/themes/${themeDark}.css".source = ternCssThemeFiles.dark;
+      "Library/Application Support/Tern/themes/${themeLight}.css".source = ternCssThemeFiles.light;
+      "Library/Application Support/Tern/plugins/outline" = outlinePlugin;
+      "Library/Application Support/Tern/plugins/hud" = hudPlugin;
+    };
 
   systemd.user.services.tern-remote = lib.mkIf (!isDarwin) {
     Unit = {
