@@ -102,6 +102,17 @@ let
 in
 {
   options.my.tyler = {
+    command = {
+      editing_mode = lib.mkOption {
+        type = lib.types.enum [
+          "vim"
+          "standard"
+        ];
+        default = "vim";
+        description = "Editing mode for Tyler's Command Bar and interactive pickers (secret and confirmation prompts always use standard).";
+      };
+    };
+
     userscripts = {
       enabled = lib.mkOption {
         type = lib.types.bool;
@@ -454,6 +465,10 @@ in
           inherit (cfg.userscripts) enabled;
         };
 
+        command = {
+          inherit (cfg.command) editing_mode;
+        };
+
         preview = {
           markdown = {
             inherit (cfg.preview.markdown)
@@ -492,7 +507,7 @@ in
           agent = {
             mcp_enabled = true;
             trust_level = "autonomous";
-            eval_js = "always";
+            eval_js = "ephemeral_and_loopback";
             mcp_allow_ephemeral_tabs = true;
             idle_shutdown_secs = 0;
           };

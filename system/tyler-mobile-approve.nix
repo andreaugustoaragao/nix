@@ -89,6 +89,19 @@ let
       sync "$current_tmp"
       mv -f "$current_tmp" "$auth_conf"
       current_tmp=""
+
+      pub_dir="/var/lib/tyler-mobile-approve-pub"
+      if [[ -L "$pub_dir" ]]; then
+        echo "tyler-mobile-approve-token: refusing symlink at ''${pub_dir}" >&2
+        exit 1
+      fi
+      if [[ -e "$pub_dir" && ! -d "$pub_dir" ]]; then
+        echo "tyler-mobile-approve-token: refusing non-directory at ''${pub_dir}" >&2
+        exit 1
+      fi
+      install -d -o tyler-approve -g tyler-approve -m 0755 "$pub_dir"
+      chown tyler-approve:tyler-approve "$pub_dir"
+      chmod 0755 "$pub_dir"
     '';
   };
 in
@@ -200,6 +213,10 @@ in
     iptables -w -t nat -I nixos-nat-pre 1 -i lan0 -s 192.168.60.4/32 -d 192.168.10.75/32 -p tcp --dport 443 -j RETURN
   '';
 
+  systemd.tmpfiles.rules = [
+    "d /var/lib/tyler-mobile-approve-pub 0755 tyler-approve tyler-approve -"
+  ];
+
   systemd.services.tyler-mobile-approve-token = {
     description = "Provision Tyler Mobile Approval Gateway shared auth token and HMAC key";
     after = [ "local-fs.target" ];
@@ -301,6 +318,7 @@ in
       ];
       StateDirectory = "tyler-mobile-approve";
       StateDirectoryMode = "0700";
+      ReadWritePaths = [ "/var/lib/tyler-mobile-approve-pub" ];
       RuntimeDirectory = "tyler-mobile-approve-ctl";
       RuntimeDirectoryMode = "0700";
       ExecStart = lib.concatStringsSep " " [
@@ -310,6 +328,7 @@ in
         "--origin https://tyler-approve.faragao.net"
         "--rp-id tyler-approve.faragao.net"
         "--state-file /var/lib/tyler-mobile-approve/approvers.json"
+        "--public-approvers-file /var/lib/tyler-mobile-approve-pub/approvers-pub.json"
         "--ctl-socket /run/tyler-mobile-approve-ctl/ctl.sock"
         "--ctl-root-only"
         "--bridge-socket /run/tyler-mobile-approve-bridge/bridge.sock"
