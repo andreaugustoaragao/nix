@@ -257,7 +257,10 @@
         owner = "acme";
         group = "acme";
         mode = "0400";
-        restartUnits = [ "acme-fulcrum.faragao.net.service" ];
+        restartUnits = [
+          "acme-order-renew-fulcrum.faragao.net.service"
+          "acme-order-renew-t3-work.faragao.net.service"
+        ];
       };
     }
     // lib.optionalAttrs (isServer && hostName != "tala") {
@@ -355,7 +358,10 @@
         owner = "acme";
         group = "acme";
         mode = "0400";
-        restartUnits = [ "acme-tyler-approve.faragao.net.service" ];
+        restartUnits = [
+          "acme-order-renew-tyler-approve.faragao.net.service"
+          "acme-order-renew-t3-ws.faragao.net.service"
+        ];
       };
     };
     templates = lib.mkIf (hostName == "workstation" && wirelessInterface != null) {

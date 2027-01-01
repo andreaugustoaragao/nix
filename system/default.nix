@@ -39,10 +39,16 @@
     ./sunshine.nix
     ./android.nix
   ]
-  ++ lib.optionals (builtins.elem hostName [
-    "workstation"
-    "prl-dev-vm"
-  ]) [ ./workstation-build-client.nix ]
+  ++
+    lib.optionals
+      (builtins.elem hostName [
+        "workstation"
+        "prl-dev-vm"
+      ])
+      [
+        ./workstation-build-client.nix
+        ./t3code-https.nix
+      ]
   ++ lib.optionals (hostName == "prl-dev-vm") [ ./prl-linux-builder.nix ]
   ++ lib.optionals (!personalOnly) [
     ./auto-upgrade.nix

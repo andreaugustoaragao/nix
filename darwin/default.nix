@@ -101,7 +101,7 @@
     ::1             localhost
 
     # Dev VMs hosted on this laptop.
-    10.211.55.4     prl-dev-vm prl-dev-vm.local
+    10.211.55.4     prl-dev-vm prl-dev-vm.local t3-work.faragao.net
   '';
 
   # stateVersion lives in the NixOS-side as `system.stateVersion` but
