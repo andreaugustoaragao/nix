@@ -32,6 +32,9 @@ in
 
   # Match workstation's mainline kernel and firmware for T700/R9700/NIC support.
   boot.kernelPackages = pkgs.linuxPackages_latest;
+  # The migration ISO targets btrfs/LUKS2 only; disable ZFS so
+  # linuxPackages_latest does not pull broken zfs-kernel builds.
+  boot.supportedFilesystems.zfs = lib.mkForce false;
   hardware.enableRedistributableFirmware = true;
 
   nix.settings.experimental-features = [
