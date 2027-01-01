@@ -437,8 +437,8 @@ in
         theme = "gruvbox-dark";
 
         chrome = {
-          layout = "hud";
-          visibility = "hidden";
+          layout = "hairline";
+          visibility = "visible";
           auto_peek = true;
         };
 
