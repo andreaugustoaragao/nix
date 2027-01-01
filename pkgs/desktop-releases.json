@@ -2,9 +2,9 @@
   "folio": {
     "systems": {
       "aarch64-linux": {
-        "version": "0.2.0",
-        "sourceRevision": "e8e6d77387e3e3ca8fa87d89687e9576411e4534",
-        "hash": "sha256-JoiKHpN/xNepZMkqje4nuZcn7PpoJzAAX7GwpmpvyeA="
+        "version": "0.2.1",
+        "sourceRevision": "c97f243c636225514650e08e5dc91c42ac0dce3c",
+        "hash": "sha256-kpVaR9oiCFd0LXbKKxj0A/iMl9X9tCRqZP6bLB1iIus="
       },
       "x86_64-linux": {
         "version": "0.2.1",
@@ -16,9 +16,9 @@
   "vereda": {
     "systems": {
       "aarch64-linux": {
-        "version": "0.1.2",
-        "sourceRevision": "5a8f4a46765525d2142f7e81b3b35a9d6ca88e04",
-        "hash": "sha256-fXS7h9rYBuh+krNkcHOpQBDgYOBQye8TLufuXL4R29w="
+        "version": "0.1.4",
+        "sourceRevision": "b5bc04f148a402b0f2a340fb848b1f042aa83512",
+        "hash": "sha256-SogG7dLQ2rtD/3UiG5SFgBhDWui2SJY4Va9k/J14Wi4="
       },
       "x86_64-linux": {
         "version": "0.1.4",
@@ -30,9 +30,9 @@
   "vitals": {
     "systems": {
       "aarch64-linux": {
-        "version": "0.1.2",
-        "sourceRevision": "c03c3a540308a3ae5422ecfa8a3cdafaab6538c6",
-        "hash": "sha256-O6SZJgCKGj9uX2/dJ0PlDrHhXcwC6DIfZMvPVD7jTxw="
+        "version": "0.1.4",
+        "sourceRevision": "26ab35a97a53ec6ca96d29ddf5d72bcd822c9a21",
+        "hash": "sha256-h7UMZWTW8SoRkngU78gCT5W/xrHoxrRf8jIFP470uyw="
       },
       "x86_64-linux": {
         "version": "0.1.4",
