@@ -8,6 +8,15 @@
 let
   inherit (pkgs) lib;
   explicitSkill = import ./explicit-skill.nix { inherit lib pkgs; };
+  antigravityParity = import ./antigravity-skills-parity.nix {
+    inherit
+      pkgs
+      vmHome
+      workstationHome
+      workerHome
+      darwinHome
+      ;
+  };
   homes = [
     vmHome
     workstationHome
@@ -434,6 +443,7 @@ assert lib.assertMsg
     )
   )
   "T3 Code version, Gruvbox theme, client/desktop/server settings, shared provider instances, and service contract must stay in parity across prl-dev-vm, workstation, and mac-work.";
+assert antigravityParity.assertValid;
 pkgs.runCommand "check-agent-harness-parity" { } ''
   ${explicitSkill.checkCmd} \
     ${
@@ -442,5 +452,6 @@ pkgs.runCommand "check-agent-harness-parity" { } ''
       ) ambientSkills
     } \
     ${lib.concatMapStringsSep " \\\n    " lib.escapeShellArg nativeSkillEntries}
+  ${antigravityParity.checkScript}
   touch "$out"
 ''

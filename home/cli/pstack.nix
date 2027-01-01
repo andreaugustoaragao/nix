@@ -32,9 +32,10 @@ let
     cp ${./pstack/harness-omp.md} "$out/docs/harness/omp.md"
     cp ${./pstack/harness-cursor.md} "$out/docs/harness/cursor.md"
     cp ${./pstack/harness-codex.md} "$out/docs/harness/codex.md"
-    ${lib.getExe python} ${./pstack/patch-pstack.py} "$out"
+    cp ${./pstack/harness-antigravity.md} "$out/docs/harness/antigravity.md"
+    ${lib.getExe python} ${./pstack/patch-pstack.py} --contract ${./pstack/harness-contract.json} "$out"
     # Enforce explicit-only invocation across all pstack skills (including setup-pstack)
-    # for OMP, Cursor, and Codex.
+    # for OMP, Cursor, Codex, and Antigravity.
     ${explicitSkill.enforceCmd} "$out"/skills/*
 
     # Pi also discovers ordinary Markdown in nested skill directories.
@@ -52,6 +53,7 @@ in
 
   # Codex and Pi discover this global Agent Skills directory recursively;
   # OMP loads skills/ via skills.customDirectories in omp.nix;
+  # Antigravity loads skills/ (excluding swarm) via antigravity-skills.nix;
   # Cursor loads this bundle via --plugin-dir in cursor.nix.
   home.file.".agents/skills/pstack".source = pstackSkills;
 }

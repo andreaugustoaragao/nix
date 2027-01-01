@@ -361,6 +361,8 @@ let
 in
 {
   my.agentHarness.ompMcp = if enabled then desiredMcp else { };
+  my.agentHarness.ompSkillCustomDirs =
+    if enabled then desiredConfig.skills.customDirectories else [ ];
 
   home.packages = lib.optionals enabled (
     [

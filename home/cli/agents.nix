@@ -35,6 +35,7 @@ in
     ./agent-projects.nix
     ./herdr-helpers.nix
     ./pstack.nix
+    ./antigravity-skills.nix
     ./portable-skills.nix
     ./pocock.nix
     ./graphify.nix
@@ -103,6 +104,11 @@ in
       inherit (pkgs.formats.json { }) type;
       readOnly = true;
       description = "Managed OMP MCP server map used by parity checks.";
+    };
+    ompSkillCustomDirs = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      readOnly = true;
+      description = "Managed OMP skills.customDirectories list used by cross-harness parity checks.";
     };
   };
 }

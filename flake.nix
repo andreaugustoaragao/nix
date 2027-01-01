@@ -2035,6 +2035,14 @@
             workerHome = self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao;
             darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           };
+          antigravity-skills-parity =
+            (import ./home/cli/antigravity-skills-parity.nix {
+              inherit pkgs;
+              vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
+              workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
+              workerHome = self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao;
+              darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
+            }).check;
           workstation-jobs =
             pkgs.runCommand "check-workstation-jobs"
               {
@@ -2303,6 +2311,7 @@
               self.checks.${system}.web-apps-icons
               self.checks.${system}.herdr-mods
               self.checks.${system}.work-tls-parity
+              self.checks.${system}.antigravity-skills-parity
             ]
             ++ nixpkgs.lib.optionals (nixpkgs.lib.hasSuffix "-linux" system) [
               self.checks.${system}.drv-isolation
@@ -3182,7 +3191,11 @@
               wsNiriFile = pkgs.writeText "workstation-niri.kdl" wsNiriText;
               wsNoctaliaFile = wsHome.xdg.configFile."noctalia/config.toml".source;
               rawLlmStart = wsHome.systemd.user.services.local-llm.Service.ExecStart;
-              wsLlmStart = if builtins.isList rawLlmStart then builtins.head rawLlmStart else rawLlmStart;
+              # The check only inspects the ExecStart flags; discard string context so
+              # llama-cpp-rocm bumps do not force a full ROCm build inside checks.*.fast.
+              wsLlmStart = builtins.unsafeDiscardStringContext (
+                if builtins.isList rawLlmStart then builtins.head rawLlmStart else rawLlmStart
+              );
               niriPkg = unstablePkgsBySystem.${system}.niri;
               wsDisplays = metadata.machines.workstation.displays;
             in
