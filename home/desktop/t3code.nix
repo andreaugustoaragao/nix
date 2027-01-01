@@ -485,6 +485,17 @@ let
     "vereda"
     "vitals"
   ];
+  projectIconsDir = ./t3code/projects;
+  projectIconNames = [
+    "cofre"
+    "folio"
+    "gridshot"
+    "mimidoku"
+    "mimikoban"
+    "tyler"
+    "vereda"
+    "vitals"
+  ];
   managedSettingsJson = pkgs.writeText "t3code-settings.json" (builtins.toJSON managedSettings);
   managedClientSettingsJson = pkgs.writeText "t3code-client-settings.json" (
     builtins.toJSON managedClientSettings
@@ -699,6 +710,17 @@ in
               install -m 0644 ${lib.escapeShellArg "${podIconsDir}/${name}.svg"} "$pod_target.tmp.$$"
               mv -f "$pod_target.tmp.$$" "$pod_target"
             '') podIconNames}
+
+            projects_dir="$userdata_dir/icons/projects"
+            mkdir -p "$projects_dir"
+            ${lib.concatMapStringsSep "\n" (name: ''
+              project_target="$projects_dir/${name}.svg"
+              if [[ -L "$project_target" ]]; then
+                rm -f "$project_target"
+              fi
+              install -m 0644 ${lib.escapeShellArg "${projectIconsDir}/${name}.svg"} "$project_target.tmp.$$"
+              mv -f "$project_target.tmp.$$" "$project_target"
+            '') projectIconNames}
           ''
           + lib.optionalString runServer (
             if hasLocalLlm then

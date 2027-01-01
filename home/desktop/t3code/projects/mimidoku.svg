@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="48" height="48" role="img" aria-label="Mimidoku">
+  <defs>
+    <clipPath id="clip-fav">
+      <rect x="2" y="2" width="96" height="96" rx="22"/>
+    </clipPath>
+  </defs>
+  
+    <defs>
+      <linearGradient id="q-tl-fav" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#FFE066"/>
+        <stop offset="48%" stop-color="#FFC933"/>
+        <stop offset="100%" stop-color="#F2AD18"/>
+      </linearGradient>
+      <linearGradient id="q-tr-fav" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#9356F7"/>
+        <stop offset="48%" stop-color="#7C3AED"/>
+        <stop offset="100%" stop-color="#6224CC"/>
+      </linearGradient>
+      <linearGradient id="q-bl-fav" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#38BDF8"/>
+        <stop offset="48%" stop-color="#0EA5E9"/>
+        <stop offset="100%" stop-color="#0284C7"/>
+      </linearGradient>
+      <linearGradient id="q-br-fav" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#34D399"/>
+        <stop offset="48%" stop-color="#10B981"/>
+        <stop offset="100%" stop-color="#059669"/>
+      </linearGradient>
+      <radialGradient id="mimi-hi-fav" cx="36%" cy="28%" r="72%">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+        <stop offset="52%" stop-color="#EE7E5D" stop-opacity="0"/>
+        <stop offset="100%" stop-color="#D96645" stop-opacity="0.22"/>
+      </radialGradient>
+      <filter id="badge-sh-fav" x="-60%" y="-60%" width="220%" height="220%">
+        <feDropShadow dx="0" dy="1.40" stdDeviation="1.10" flood-color="#2E1A47" flood-opacity="0.34"/>
+      </filter>
+      <filter id="x-sh-fav" x="-60%" y="-60%" width="220%" height="220%">
+        <feDropShadow dx="0" dy="1.40" stdDeviation="1.00" flood-color="#2E1A47" flood-opacity="0.32"/>
+      </filter>
+    </defs>
+  
+  <g clip-path="url(#clip-fav)">
+    
+    <g>
+      <rect x="0" y="0" width="50" height="50" fill="url(#q-tl-fav)"/>
+      <rect x="50" y="0" width="50" height="50" fill="url(#q-tr-fav)"/>
+      <rect x="0" y="50" width="50" height="50" fill="url(#q-bl-fav)"/>
+      <rect x="50" y="50" width="50" height="50" fill="url(#q-br-fav)"/>
+
+      <!-- Crisp top-edge jewel highlights inside each quadrant -->
+      <rect x="3.5000000000000004" y="3.5000000000000004" width="40.25" height="16.905" rx="4" fill="#FFFFFF" opacity="0.16"/>
+      <rect x="56.25" y="3.5000000000000004" width="40.25" height="16.905" rx="4" fill="#FFFFFF" opacity="0.15"/>
+      <rect x="3.5000000000000004" y="56.25" width="40.25" height="16.905" rx="4" fill="#FFFFFF" opacity="0.15"/>
+      <rect x="56.25" y="56.25" width="40.25" height="16.905" rx="4" fill="#FFFFFF" opacity="0.15"/>
+
+      <!-- Chunky deep dark-plum 2x2 region seams -->
+      <line x1="50" y1="0" x2="50" y2="100" stroke="#2E1A47" stroke-width="5.5" stroke-linecap="butt"/>
+      <line x1="0" y1="50" x2="100" y2="50" stroke="#2E1A47" stroke-width="5.5" stroke-linecap="butt"/>
+
+      <!-- Center junction gem -->
+      <circle cx="50" cy="50" r="5.20" fill="#2E1A47"/>
+      <path d="M50 47.80 L52.20 50 L50 52.20 L47.80 50 Z" fill="#FFE066"/>
+    </g>
+  
+    
+    
+    <g filter="url(#x-sh-fav)">
+      <line x1="63.40" y1="17.40" x2="82.60" y2="36.60" stroke="#2E1A47" stroke-width="11" stroke-linecap="round"/>
+      <line x1="82.60" y1="17.40" x2="63.40" y2="36.60" stroke="#2E1A47" stroke-width="11" stroke-linecap="round"/>
+      <line x1="63.40" y1="17.40" x2="82.60" y2="36.60" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round"/>
+      <line x1="82.60" y1="17.40" x2="63.40" y2="36.60" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round"/>
+    </g>
+  
+    
+    <g filter="url(#x-sh-fav)">
+      <line x1="17.40" y1="63.40" x2="36.60" y2="82.60" stroke="#2E1A47" stroke-width="11" stroke-linecap="round"/>
+      <line x1="36.60" y1="63.40" x2="17.40" y2="82.60" stroke="#2E1A47" stroke-width="11" stroke-linecap="round"/>
+      <line x1="17.40" y1="63.40" x2="36.60" y2="82.60" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round"/>
+      <line x1="36.60" y1="63.40" x2="17.40" y2="82.60" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round"/>
+    </g>
+  
+    
+    <g filter="url(#badge-sh-fav)">
+      <circle cx="27" cy="27" r="16" fill="#FFFFFF" stroke="#2E1A47" stroke-width="2"/>
+      <g transform="translate(27, 29.24) scale(0.362) translate(-50, -41)">
+        <!-- Distinct pointy coral cat ears with crisp dark-plum outline -->
+        <path d="M17 44 L21 4 L47 29 Z" fill="#EE7E5D" stroke="#2E1A47" stroke-width="3.4" stroke-linejoin="round"/>
+        <path d="M83 44 L79 4 L53 29 Z" fill="#EE7E5D" stroke="#2E1A47" stroke-width="3.4" stroke-linejoin="round"/>
+        <!-- Inner ear triangles behind head ellipse -->
+        <path d="M24.5 34 L25.5 14 L39 28.5 Z" fill="#FFF6E5"/>
+        <path d="M75.5 34 L74.5 14 L61 28.5 Z" fill="#FFF6E5"/>
+        <!-- Head body with generous coral border -->
+        <ellipse cx="50" cy="45.5" rx="34.5" ry="30.5" fill="#EE7E5D" stroke="#2E1A47" stroke-width="3.4"/>
+        <!-- Soft coral sheen -->
+        <ellipse cx="50" cy="45.5" rx="32.5" ry="28.5" fill="url(#mimi-hi-fav)"/>
+        <!-- Cream face patch (sized so signature coral plush rim stays bold at 48dp) -->
+        <ellipse cx="50" cy="48.5" rx="23.5" ry="22.5" fill="#FFF6E5"/>
+        <!-- Rosy cheeks -->
+        <ellipse cx="32.5" cy="54.5" rx="4.8" ry="3.0" fill="#FF8A75" opacity="0.48"/>
+        <ellipse cx="67.5" cy="54.5" rx="4.8" ry="3.0" fill="#FF8A75" opacity="0.48"/>
+        <!-- Bold deep-red eyes, nose & smile for crisp 48dp readability -->
+        <ellipse cx="40.2" cy="46.5" rx="3.9" ry="5.8" fill="#9E132B"/>
+        <ellipse cx="59.8" cy="46.5" rx="3.9" ry="5.8" fill="#9E132B"/>
+        <circle cx="38.8" cy="44.0" r="1.5" fill="#FFFFFF"/>
+        <circle cx="58.4" cy="44.0" r="1.5" fill="#FFFFFF"/>
+        <ellipse cx="50" cy="54.2" rx="2.7" ry="3.4" fill="#9E132B"/>
+        <path d="M43.5 61.5 Q50 66.2 56.5 61.5" stroke="#9E132B" stroke-width="3.0" fill="none" stroke-linecap="round"/>
+
+        <!-- Sparkling golden 3-point crown nestled between the cat ears -->
+        <g transform="translate(50, 15.5) scale(0.82)">
+          <path d="M-19 10 L-22 -7 L-9 2 L0 -14 L9 2 L22 -7 L19 10 Z" fill="#FFD43B" stroke="#2E1A47" stroke-width="4.2" stroke-linejoin="round"/>
+          <path d="M-15.5 7 L15.5 7" stroke="#F59F00" stroke-width="2.2" stroke-linecap="round" opacity="0.72"/>
+          <circle cx="0" cy="1.5" r="4.1" fill="#FF3D73" stroke="#2E1A47" stroke-width="1.6"/>
+          <circle cx="-1.1" cy="0.4" r="1.1" fill="#FFFFFF" opacity="0.9"/>
+        </g>
+
+        <!-- Crisp white 4-point sparkle beside the crown -->
+        <path d="M83 2.4000000000000004 L85.5 7.5 L90.6 10 L85.5 12.5 L83 17.6 L80.5 12.5 L75.4 10 L80.5 7.5 Z" fill="#FFFFFF" stroke="#2E1A47" stroke-width="1.9" stroke-linejoin="round"/>
+      </g>
+    </g>
+  
+    
+    <g filter="url(#badge-sh-fav)">
+      <circle cx="73" cy="73" r="16" fill="#FFFFFF" stroke="#2E1A47" stroke-width="2"/>
+      <g transform="translate(73, 75.24) scale(0.362) translate(-50, -41)">
+        <!-- Distinct pointy coral cat ears with crisp dark-plum outline -->
+        <path d="M17 44 L21 4 L47 29 Z" fill="#EE7E5D" stroke="#2E1A47" stroke-width="3.4" stroke-linejoin="round"/>
+        <path d="M83 44 L79 4 L53 29 Z" fill="#EE7E5D" stroke="#2E1A47" stroke-width="3.4" stroke-linejoin="round"/>
+        <!-- Inner ear triangles behind head ellipse -->
+        <path d="M24.5 34 L25.5 14 L39 28.5 Z" fill="#FFF6E5"/>
+        <path d="M75.5 34 L74.5 14 L61 28.5 Z" fill="#FFF6E5"/>
+        <!-- Head body with generous coral border -->
+        <ellipse cx="50" cy="45.5" rx="34.5" ry="30.5" fill="#EE7E5D" stroke="#2E1A47" stroke-width="3.4"/>
+        <!-- Soft coral sheen -->
+        <ellipse cx="50" cy="45.5" rx="32.5" ry="28.5" fill="url(#mimi-hi-fav)"/>
+        <!-- Cream face patch (sized so signature coral plush rim stays bold at 48dp) -->
+        <ellipse cx="50" cy="48.5" rx="23.5" ry="22.5" fill="#FFF6E5"/>
+        <!-- Rosy cheeks -->
+        <ellipse cx="32.5" cy="54.5" rx="4.8" ry="3.0" fill="#FF8A75" opacity="0.48"/>
+        <ellipse cx="67.5" cy="54.5" rx="4.8" ry="3.0" fill="#FF8A75" opacity="0.48"/>
+        <!-- Bold deep-red eyes, nose & smile for crisp 48dp readability -->
+        <ellipse cx="40.2" cy="46.5" rx="3.9" ry="5.8" fill="#9E132B"/>
+        <ellipse cx="59.8" cy="46.5" rx="3.9" ry="5.8" fill="#9E132B"/>
+        <circle cx="38.8" cy="44.0" r="1.5" fill="#FFFFFF"/>
+        <circle cx="58.4" cy="44.0" r="1.5" fill="#FFFFFF"/>
+        <ellipse cx="50" cy="54.2" rx="2.7" ry="3.4" fill="#9E132B"/>
+        <path d="M43.5 61.5 Q50 66.2 56.5 61.5" stroke="#9E132B" stroke-width="3.0" fill="none" stroke-linecap="round"/>
+
+        <!-- Sparkling golden 3-point crown nestled between the cat ears -->
+        <g transform="translate(50, 15.5) scale(0.82)">
+          <path d="M-19 10 L-22 -7 L-9 2 L0 -14 L9 2 L22 -7 L19 10 Z" fill="#FFD43B" stroke="#2E1A47" stroke-width="4.2" stroke-linejoin="round"/>
+          <path d="M-15.5 7 L15.5 7" stroke="#F59F00" stroke-width="2.2" stroke-linecap="round" opacity="0.72"/>
+          <circle cx="0" cy="1.5" r="4.1" fill="#FF3D73" stroke="#2E1A47" stroke-width="1.6"/>
+          <circle cx="-1.1" cy="0.4" r="1.1" fill="#FFFFFF" opacity="0.9"/>
+        </g>
+
+        <!-- Crisp white 4-point sparkle beside the crown -->
+        <path d="M17 2.4000000000000004 L19.5 7.5 L24.6 10 L19.5 12.5 L17 17.6 L14.5 12.5 L9.4 10 L14.5 7.5 Z" fill="#FFFFFF" stroke="#2E1A47" stroke-width="1.9" stroke-linejoin="round"/>
+      </g>
+    </g>
+  
+  
+  </g>
+  <rect x="3.1" y="3.1" width="93.8" height="93.8" rx="20.9" fill="none" stroke="#2E1A47" stroke-width="2.6"/>
+</svg>

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <clipPath id="vitals-scope-clip">
+      <rect x="20.5" y="20.5" width="87" height="62" rx="8.5"/>
+    </clipPath>
+    <clipPath id="vitals-meter-cpu-clip">
+      <rect x="20.5" y="93.5" width="24" height="13" rx="3.5"/>
+    </clipPath>
+    <clipPath id="vitals-meter-ram-clip">
+      <rect x="52" y="93.5" width="24" height="13" rx="3.5"/>
+    </clipPath>
+    <clipPath id="vitals-meter-gpu-clip">
+      <rect x="83.5" y="93.5" width="24" height="13" rx="3.5"/>
+    </clipPath>
+    <linearGradient id="vitals-trace-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fb4934" stop-opacity="0.36"/>
+      <stop offset="68%" stop-color="#cc241d" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#cc241d" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="vitals-dot-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fbf1c7" stop-opacity="0.88"/>
+      <stop offset="45%" stop-color="#fabd2f" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#fb4934" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vitals-cpu-fill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#cc241d"/>
+      <stop offset="100%" stop-color="#fb4934"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#1d2021" stroke="#504945" stroke-width="4"/>
+
+  <rect x="19" y="19" width="90" height="65" rx="10" fill="#282828"/>
+
+  <g clip-path="url(#vitals-scope-clip)">
+    <g stroke="#3c3836" stroke-width="3" opacity="0.55">
+      <line x1="20" y1="38" x2="108" y2="38"/>
+      <line x1="20" y1="58" x2="108" y2="58"/>
+      <line x1="42" y1="20" x2="42" y2="83"/>
+      <line x1="64" y1="20" x2="64" y2="83"/>
+      <line x1="86" y1="20" x2="86" y2="83"/>
+    </g>
+
+    <path d="M 20 58 L 35 58 L 41 66 L 53 29 L 65 71 L 74 47 L 82 58 L 95 58 L 95 84 L 20 84 Z" fill="url(#vitals-trace-fill)"/>
+
+    <path d="M 20 58 L 35 58 L 41 66 L 53 29 L 65 71 L 74 47 L 82 58 L 95 58" fill="none" stroke="#cc241d" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" opacity="0.30"/>
+    <path d="M 20 58 L 35 58 L 41 66 L 53 29 L 65 71 L 74 47 L 82 58 L 95 58" fill="none" stroke="#fb4934" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <circle cx="95" cy="58" r="11" fill="url(#vitals-dot-glow)"/>
+    <circle cx="95" cy="58" r="5.6" fill="#fabd2f"/>
+    <circle cx="95" cy="58" r="2.7" fill="#fbf1c7"/>
+  </g>
+
+  <rect x="19" y="19" width="90" height="65" rx="10" fill="none" stroke="#504945" stroke-width="3.2"/>
+
+  <rect x="19" y="92" width="27" height="16" rx="5" fill="#282828"/>
+  <g clip-path="url(#vitals-meter-cpu-clip)">
+    <rect x="20.5" y="93.5" width="19.5" height="13" fill="url(#vitals-cpu-fill)"/>
+  </g>
+  <rect x="19" y="92" width="27" height="16" rx="5" fill="none" stroke="#504945" stroke-width="3"/>
+
+  <rect x="50.5" y="92" width="27" height="16" rx="5" fill="#282828"/>
+  <g clip-path="url(#vitals-meter-ram-clip)">
+    <rect x="52" y="93.5" width="15.5" height="13" fill="#b8bb26"/>
+  </g>
+  <rect x="50.5" y="92" width="27" height="16" rx="5" fill="none" stroke="#504945" stroke-width="3"/>
+
+  <rect x="82" y="92" width="27" height="16" rx="5" fill="#282828"/>
+  <g clip-path="url(#vitals-meter-gpu-clip)">
+    <rect x="83.5" y="93.5" width="13" height="13" fill="#83a598"/>
+  </g>
+  <rect x="82" y="92" width="27" height="16" rx="5" fill="none" stroke="#504945" stroke-width="3"/>
+</svg>

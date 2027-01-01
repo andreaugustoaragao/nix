@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <clipPath id="tyler-tile-top">
+      <rect x="22" y="22" width="84" height="33" rx="7"/>
+    </clipPath>
+    <clipPath id="tyler-tile-bl">
+      <rect x="22" y="65" width="37" height="41" rx="7"/>
+    </clipPath>
+    <clipPath id="tyler-tile-br">
+      <rect x="69" y="65" width="37" height="41" rx="7"/>
+    </clipPath>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#1d2021" stroke="#504945" stroke-width="4"/>
+  <rect x="19" y="19" width="90" height="39" rx="10" fill="#282828"/>
+  <rect x="19" y="66" width="41" height="43" rx="10" fill="#282828"/>
+  <rect x="68" y="66" width="41" height="43" rx="10" fill="#282828"/>
+  <g clip-path="url(#tyler-tile-top)" stroke="#fabd2f" stroke-width="4" fill="none">
+    <circle cx="64" cy="64" r="34"/>
+    <ellipse cx="64" cy="64" rx="16" ry="34"/>
+    <line x1="34.6" y1="47" x2="93.4" y2="47"/>
+  </g>
+  <g clip-path="url(#tyler-tile-bl)" stroke="#ebdbb2" stroke-width="4" fill="none">
+    <circle cx="64" cy="64" r="34"/>
+    <ellipse cx="64" cy="64" rx="16" ry="34"/>
+    <line x1="34.6" y1="81" x2="93.4" y2="81"/>
+  </g>
+  <g clip-path="url(#tyler-tile-br)" stroke="#83a598" stroke-width="4" fill="none">
+    <circle cx="64" cy="64" r="34"/>
+    <ellipse cx="64" cy="64" rx="16" ry="34"/>
+    <line x1="34.6" y1="81" x2="93.4" y2="81"/>
+  </g>
+  <rect x="19" y="19" width="90" height="39" rx="10" fill="none" stroke="#fabd2f" stroke-width="3.8"/>
+  <rect x="19" y="66" width="41" height="43" rx="10" fill="none" stroke="#504945" stroke-width="3.2"/>
+  <rect x="68" y="66" width="41" height="43" rx="10" fill="none" stroke="#504945" stroke-width="3.2"/>
+</svg>

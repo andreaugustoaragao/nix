@@ -422,6 +422,33 @@ assert lib.assertMsg
     && !(lib.hasInfix "icons/pods" (
       builtins.unsafeDiscardStringContext darwinHome.home.activation.configureT3Code.data
     ))
+    && lib.hasInfix "icons/projects" (
+      builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
+    )
+    &&
+      lib.all
+        (
+          name:
+          lib.hasInfix "${name}.svg" (
+            builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
+          )
+        )
+        [
+          "cofre"
+          "folio"
+          "gridshot"
+          "mimidoku"
+          "mimikoban"
+          "tyler"
+          "vereda"
+          "vitals"
+        ]
+    && !(lib.hasInfix "icons/projects" (
+      builtins.unsafeDiscardStringContext vmHome.home.activation.configureT3Code.data
+    ))
+    && !(lib.hasInfix "icons/projects" (
+      builtins.unsafeDiscardStringContext darwinHome.home.activation.configureT3Code.data
+    ))
     && sameT3 (home: home.my.t3code.clientSettings)
     && sameT3 (home: home.my.t3code.desktopSettings)
     && vmHome.my.t3code.desktopSettings.localEnvironmentEnabled == false

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <radialGradient id="cofre-core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fabd2f" stop-opacity="0.58"/>
+      <stop offset="55%" stop-color="#fabd2f" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#fabd2f" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="cofre-door-clip">
+      <rect x="26" y="23" width="76" height="82" rx="9"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer Gruvbox badge matching tyler and gridshot visual language -->
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#1d2021" stroke="#504945" stroke-width="4"/>
+
+  <!-- Heavy vault safe door plate -->
+  <rect x="24" y="21" width="80" height="86" rx="11" fill="#282828" stroke="#689d6a" stroke-width="4"/>
+
+  <!-- Left hinges (outer edge x=17, matching bolts outer edge x=111) -->
+  <rect x="17" y="31" width="12" height="19" rx="4" fill="#689d6a"/>
+  <rect x="20.5" y="35" width="4" height="11" rx="2" fill="#8ec07c"/>
+  <rect x="17" y="78" width="12" height="19" rx="4" fill="#689d6a"/>
+  <rect x="20.5" y="82" width="4" height="11" rx="2" fill="#8ec07c"/>
+
+  <!-- Right locking bolts -->
+  <rect x="99" y="32" width="12" height="10" rx="4" fill="#8ec07c"/>
+  <rect x="99" y="59" width="12" height="10" rx="4" fill="#8ec07c"/>
+  <rect x="99" y="86" width="12" height="10" rx="4" fill="#8ec07c"/>
+
+  <!-- Recessed dial well and warm gold core glow -->
+  <g clip-path="url(#cofre-door-clip)">
+    <circle cx="64" cy="64" r="30.5" fill="#1d2021"/>
+    <circle cx="64" cy="64" r="27" fill="url(#cofre-core-glow)"/>
+  </g>
+
+  <!-- Spoked safe combination wheel in Gruvbox aqua -->
+  <g stroke="#8ec07c" stroke-width="5.5" stroke-linecap="round" fill="none">
+    <line x1="46.3" y1="46.3" x2="81.7" y2="81.7"/>
+    <line x1="81.7" y1="46.3" x2="46.3" y2="81.7"/>
+    <circle cx="64" cy="64" r="20.5"/>
+  </g>
+
+  <!-- Glowing gold center hub & symmetric keyhole -->
+  <circle cx="64" cy="64" r="12" fill="#fabd2f"/>
+  <circle cx="64" cy="61.2" r="4" fill="#1d2021"/>
+  <path d="M 61.5 63.4 L 66.5 63.4 L 67.6 70.6 Q 67.7 71.8 66.5 71.8 L 61.5 71.8 Q 60.3 71.8 60.4 70.6 Z" fill="#1d2021"/>
+</svg>

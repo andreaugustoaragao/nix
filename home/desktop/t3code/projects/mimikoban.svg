@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="48" height="48" role="img" aria-label="Mimikoban">
+  <defs>
+    <clipPath id="clip-fav">
+      <rect x="4" y="4" width="92" height="92" rx="24"/>
+    </clipPath>
+    
+    <radialGradient id="mimi-body-sh-fav" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#ffaa8a" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#ee7e5d" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#d95b38" stop-opacity="0.32"/>
+    </radialGradient>
+    <linearGradient id="crate-front-fav" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f4a940"/>
+      <stop offset="100%" stop-color="#d9791a"/>
+    </linearGradient>
+    <linearGradient id="crate-top-fav" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffd58e"/>
+      <stop offset="100%" stop-color="#f09c38"/>
+    </linearGradient>
+    <linearGradient id="star-fill-fav" x1="20%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#fff59d"/>
+      <stop offset="48%" stop-color="#ffd43b"/>
+      <stop offset="100%" stop-color="#f59f00"/>
+    </linearGradient>
+    <radialGradient id="star-aura-fav" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff9db" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#ffd43b" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#fab005" stop-opacity="0"/>
+    </radialGradient>
+  
+  </defs>
+  
+    <defs>
+      <linearGradient id="bg-grad-fav" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#58cc3e"/>
+        <stop offset="55%" stop-color="#2b9348"/>
+        <stop offset="100%" stop-color="#1b6930"/>
+      </linearGradient>
+      <radialGradient id="bg-sun-fav" cx="68%" cy="28%" r="58%">
+        <stop offset="0%" stop-color="#ffe066" stop-opacity="0.68"/>
+        <stop offset="45%" stop-color="#fab005" stop-opacity="0.28"/>
+        <stop offset="100%" stop-color="#2b9348" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="bg-floor-fav" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stop-color="#76d84f" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#185a2a" stop-opacity="0.34"/>
+      </linearGradient>
+    </defs>
+  
+  <g clip-path="url(#clip-fav)">
+    
+    <rect x="0" y="0" width="100" height="100" fill="url(#bg-grad-fav)"/>
+    <rect x="0" y="0" width="100" height="100" fill="url(#bg-sun-fav)"/>
+    <!-- Subtle sunlit meadow floor horizon + Sokoban checkerboard tiles -->
+    <rect x="0" y="61" width="100" height="39" fill="url(#bg-floor-fav)"/>
+    <path d="M0 61 H100" stroke="#ffe066" stroke-opacity="0.22" stroke-width="0.9"/>
+    <g>
+      <rect x="0" y="61" width="25" height="19.5" fill="#fff3bf" fill-opacity="0.15"/>
+      <rect x="50" y="61" width="25" height="19.5" fill="#fff3bf" fill-opacity="0.15"/>
+      <rect x="25" y="80.5" width="25" height="19.5" fill="#fff3bf" fill-opacity="0.15"/>
+      <rect x="75" y="80.5" width="25" height="19.5" fill="#fff3bf" fill-opacity="0.15"/>
+      <rect x="25" y="61" width="25" height="19.5" fill="#0f3d1c" fill-opacity="0.10"/>
+      <rect x="75" y="61" width="25" height="19.5" fill="#0f3d1c" fill-opacity="0.10"/>
+      <rect x="0" y="80.5" width="25" height="19.5" fill="#0f3d1c" fill-opacity="0.10"/>
+      <rect x="50" y="80.5" width="25" height="19.5" fill="#0f3d1c" fill-opacity="0.10"/>
+    </g>
+  
+    <g transform="translate(50, 50) scale(0.98) translate(-50, -50)">
+      
+    <g transform="translate(0, -1.5)">
+      <!-- Grounded contact shadows beneath crate and Mimi -->
+      <ellipse cx="22.8" cy="69.2" rx="10.2" ry="3.2" fill="#0d3818" opacity="0.34"/>
+      <ellipse cx="50.6" cy="69.2" rx="16.8" ry="3.9" fill="#0d3818" opacity="0.36"/>
+
+      <!-- 3. GLOWING GOLDEN FLOOR STAR TARGET (right) -->
+      <g>
+        <!-- Soft radial floor aura -->
+        <ellipse cx="78.8" cy="59.8" rx="12.0" ry="8.8" fill="url(#star-aura-fav)"/>
+        <!-- Dashed golden floor target ring -->
+        <ellipse cx="78.8" cy="61.6" rx="10.2" ry="4.4" fill="#fff3bf" fill-opacity="0.42" stroke="#ffe066" stroke-width="1.9" stroke-dasharray="3.8 2.2"/>
+        <ellipse cx="78.8" cy="61.6" rx="5.8" ry="2.3" fill="#ffd43b" fill-opacity="0.62"/>
+        <!-- Halo behind hovering 5-point golden star -->
+        <circle cx="78.8" cy="48.2" r="11.2" fill="url(#star-aura-fav)"/>
+        <!-- Crisp plump 5-point golden star -->
+        <path d="M78.80 37.80 L81.68 44.04 L88.50 44.85 L83.46 49.51 L84.80 56.25 L78.80 52.90 L72.80 56.25 L74.14 49.51 L69.10 44.85 L75.92 44.04 Z" fill="url(#star-fill-fav)" stroke="#8c4600" stroke-width="1.75" stroke-linejoin="round"/>
+        <!-- Clean inner specular highlight (kept strictly away from stroke edge) -->
+        <ellipse cx="76.9" cy="45.8" rx="1.6" ry="0.95" transform="rotate(-32 76.9 45.8)" fill="#ffffff" opacity="0.88"/>
+        <circle cx="79.2" cy="43.9" r="0.85" fill="#ffffff" opacity="0.85"/>
+      </g>
+
+      <!-- 2. CHUNKY 3D WOODEN SOKOBAN CRATE (center hero) -->
+      <g>
+        <!-- Top face bevel (extruded up-right by +5.0, -6.8) -->
+        <path d="M35.0 39.4 L40.0 32.6 L66.6 32.6 L61.6 39.4 Z" fill="url(#crate-top-fav)" stroke="#4d2204" stroke-width="1.95" stroke-linejoin="round"/>
+        <!-- Top plank groove -->
+        <path d="M37.5 36.0 H64.1" stroke="#7a3708" stroke-width="1.15" stroke-opacity="0.44"/>
+        <!-- Top bright edge highlight -->
+        <path d="M40.8 34.0 H64.6" stroke="#fff3bf" stroke-width="1.25" stroke-linecap="round" opacity="0.72"/>
+
+        <!-- Right 3D shaded side face -->
+        <path d="M61.6 39.4 L66.6 32.6 L66.6 60.4 L61.6 67.2 Z" fill="#a65614" stroke="#4d2204" stroke-width="1.95" stroke-linejoin="round"/>
+        <!-- Right face plank grooves -->
+        <path d="M62.1 48.6 L66.1 42.2" stroke="#4d2204" stroke-width="1.05" stroke-opacity="0.42"/>
+        <path d="M62.1 57.8 L66.1 51.4" stroke="#4d2204" stroke-width="1.05" stroke-opacity="0.42"/>
+
+        <!-- Main front oak frame -->
+        <rect x="34.2" y="39.4" width="27.4" height="27.8" rx="2.8" fill="#8f480e" stroke="#4d2204" stroke-width="2.0" stroke-linejoin="round"/>
+        <!-- Recessed inner plank cavity -->
+        <rect x="37.6" y="42.9" width="20.6" height="20.8" rx="1.2" fill="url(#crate-front-fav)" stroke="#7a3708" stroke-width="1.3"/>
+        <!-- Horizontal wood-plank seams inside cavity -->
+        <path d="M38.0 49.8 H57.8" stroke="#7a3708" stroke-width="1.1" stroke-opacity="0.54"/>
+        <path d="M38.0 56.8 H57.8" stroke="#7a3708" stroke-width="1.1" stroke-opacity="0.54"/>
+
+        <!-- Bold diagonal X cross-brace (two crisp overlapping timber straps) -->
+        <polygon points="37.9,43.2 42.8,43.2 57.9,58.5 57.9,63.4 53.0,63.4 37.9,48.1" fill="#f8c66b" stroke="#7a3708" stroke-width="1.2" stroke-linejoin="round"/>
+        <polygon points="53.0,43.2 57.9,43.2 57.9,48.1 42.8,63.4 37.9,63.4 37.9,58.5" fill="#fbd17e" stroke="#7a3708" stroke-width="1.2" stroke-linejoin="round"/>
+        <!-- Subtle top highlight sheen on the front diagonal strap -->
+        <path d="M54.2 44.8 L39.8 59.4" stroke="#fff3bf" stroke-width="1.15" stroke-linecap="round" opacity="0.62"/>
+
+        <!-- Outer rim bevel highlight -->
+        <path d="M36.6 41.2 H59.2" stroke="#ffe4a3" stroke-width="1.35" stroke-linecap="round" opacity="0.72"/>
+
+        <!-- Four chunky corner studs -->
+        <circle cx="36.8" cy="42.0" r="1.15" fill="#ffd07b" stroke="#6e3408" stroke-width="0.75"/>
+        <circle cx="59.0" cy="42.0" r="1.15" fill="#ffd07b" stroke="#6e3408" stroke-width="0.75"/>
+        <circle cx="36.8" cy="64.6" r="1.15" fill="#ffd07b" stroke="#6e3408" stroke-width="0.75"/>
+        <circle cx="59.0" cy="64.6" r="1.15" fill="#ffd07b" stroke="#6e3408" stroke-width="0.75"/>
+      </g>
+
+      <!-- 1. CUTE CORAL MIMI PUSHING FORWARD (left) -->
+      <g>
+        <!-- Grounded feet (back left, front right bracing against the push) -->
+        <ellipse cx="17.8" cy="66.8" rx="4.0" ry="2.6" fill="#d95b38" stroke="#5a2110" stroke-width="1.75"/>
+        <ellipse cx="26.0" cy="67.8" rx="4.0" ry="2.6" fill="#ee7e5d" stroke="#5a2110" stroke-width="1.75"/>
+
+        <!-- Back pushing arm behind torso reaching to crate -->
+        <path d="M27.4 53.6 Q31.4 52.8 34.4 53.8" stroke="#5a2110" stroke-width="6.4" stroke-linecap="round" fill="none"/>
+        <path d="M27.4 53.6 Q31.4 52.8 34.4 53.8" stroke="#d95b38" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+
+        <!-- Leaning torso + head rotated right (+7deg) toward the crate -->
+        <g transform="translate(22.4, 47.0) rotate(7)">
+          <!-- Plush torso -->
+          <ellipse cx="0.2" cy="11.4" rx="8.6" ry="8.0" fill="#ee7e5d" stroke="#5a2110" stroke-width="1.75"/>
+          <ellipse cx="0.2" cy="11.4" rx="8.6" ry="8.0" fill="url(#mimi-body-sh-fav)"/>
+
+          <!-- Back ear (right side, closer to crate) -->
+          <path d="M2.2 -9.4 L8.4 -18.0 L10.8 -5.4 Z" fill="#ee7e5d" stroke="#5a2110" stroke-width="1.75" stroke-linejoin="round"/>
+          <path d="M4.2 -9.2 L7.7 -14.4 L8.9 -7.4 Z" fill="#f4ead6"/>
+
+          <!-- Front ear (left side) -->
+          <path d="M-10.2 -4.2 L-7.4 -18.2 L-0.4 -9.2 Z" fill="#ee7e5d" stroke="#5a2110" stroke-width="1.75" stroke-linejoin="round"/>
+          <path d="M-8.0 -6.4 L-6.4 -14.0 L-2.6 -9.0 Z" fill="#f4ead6"/>
+
+          <!-- Main rounded head -->
+          <ellipse cx="0" cy="-0.4" rx="11.2" ry="10.2" fill="#ee7e5d" stroke="#5a2110" stroke-width="1.75"/>
+          <ellipse cx="0" cy="-0.4" rx="11.2" ry="10.2" fill="url(#mimi-body-sh-fav)"/>
+
+          <!-- Cream face shifted right in 3/4 pushing view -->
+          <ellipse cx="2.0" cy="0.4" rx="8.5" ry="8.0" fill="#f4ead6"/>
+
+          <!-- Rosy cheeks -->
+          <ellipse cx="-2.4" cy="3.4" rx="2.0" ry="1.3" fill="#ff8a75" opacity="0.52"/>
+          <ellipse cx="7.4" cy="3.2" rx="1.5" ry="1.1" fill="#ff8a75" opacity="0.46"/>
+
+          <!-- Bright crimson eyes looking right at the crate -->
+          <ellipse cx="0.2" cy="-0.1" rx="1.55" ry="2.25" fill="#b01e34"/>
+          <ellipse cx="6.2" cy="-0.2" rx="1.45" ry="2.15" fill="#b01e34"/>
+          <circle cx="-0.3" cy="-1.0" r="0.62" fill="#ffffff" opacity="0.95"/>
+          <circle cx="5.7" cy="-1.1" r="0.58" fill="#ffffff" opacity="0.95"/>
+
+          <!-- Cute nose + fully unobstructed happy pushing smile -->
+          <ellipse cx="3.5" cy="2.7" rx="0.95" ry="1.12" fill="#b01e34"/>
+          <path d="M1.2 4.8 Q3.7 6.3 6.2 4.6" stroke="#b01e34" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+        </g>
+
+        <!-- Seamless foreground pushing arm & paw below Mimi's face, pressing flat onto crate -->
+        <path d="M22.2 60.2 Q28.2 60.8 33.8 59.6" stroke="#5a2110" stroke-width="6.8" stroke-linecap="round" fill="none"/>
+        <path d="M22.2 60.2 Q28.2 60.8 33.8 59.6" stroke="#ee7e5d" stroke-width="3.6" stroke-linecap="round" fill="none"/>
+        <!-- Soft coral shoulder blend covering stroke end cleanly -->
+        <circle cx="22.1" cy="60.1" r="2.1" fill="#ee7e5d"/>
+      </g>
+    </g>
+  
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="vereda-folder-grad" x1="64" y1="43" x2="64" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d79921"/>
+      <stop offset="1" stop-color="#b57614"/>
+    </linearGradient>
+    <clipPath id="vereda-front-clip">
+      <path d="M20 50C20 46.1 23.1 43 27 43H101C104.9 43 108 46.1 108 50V92C108 97.5 103.5 102 98 102H30C24.5 102 20 97.5 20 92Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer Gruvbox Dark squircle badge matching tyler and gridshot -->
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#1d2021" stroke="#504945" stroke-width="4"/>
+
+  <!-- Tabbed folder back -->
+  <path d="M20 34C20 29.6 23.6 26 28 26H47.5C50.2 26 52.8 27.1 54.6 29.1L60.2 35H101C104.9 35 108 38.1 108 42V91C108 97.1 103.1 102 97 102H31C24.9 102 20 97.1 20 91Z" fill="#b57614"/>
+
+  <!-- Concentric dark seam carving clean separation between back tab and front flap -->
+  <path d="M20 50C20 46.1 23.1 43 27 43H101C104.9 43 108 46.1 108 50V92C108 97.5 103.5 102 98 102H30C24.5 102 20 97.5 20 92Z" fill="#1d2021" stroke="#1d2021" stroke-width="6"/>
+
+  <!-- Front folder flap -->
+  <path d="M20 50C20 46.1 23.1 43 27 43H101C104.9 43 108 46.1 108 50V92C108 97.5 103.5 102 98 102H30C24.5 102 20 97.5 20 92Z" fill="url(#vereda-folder-grad)"/>
+
+  <g clip-path="url(#vereda-front-clip)">
+    <!-- Bold amber upper lip highlight -->
+    <line x1="20" y1="45" x2="108" y2="45" stroke="#fabd2f" stroke-width="4"/>
+
+    <!-- Winding S-curve trail (vereda) pointing toward the waypoint -->
+    <path d="M39 105C37 91.5 43.5 82 56.5 75.2C64.8 70.9 68.8 66.8 71.2 62.6C72.5 60.4 75.6 60.2 77.3 62C79 63.8 78.8 66.8 77 68.7C72.8 73.2 67.5 77.8 62 82.6C55.2 88.5 56.8 96 64.5 105Z" fill="#fbf1c7"/>
+
+    <!-- Subtle waypoint dot ahead of the trail -->
+    <circle cx="84" cy="54.5" r="5.5" fill="#fbf1c7"/>
+  </g>
+</svg>
