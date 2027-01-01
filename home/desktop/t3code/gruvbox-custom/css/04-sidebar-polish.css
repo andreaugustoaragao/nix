@@ -55,13 +55,84 @@ a[aria-label="T3 Code home"]:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-thread-item] [data-sidebar-row] img[alt=""][class*="object-contain"] {
+  [data-thread-item] [data-sidebar-row] img[alt=""][class*="object-contain"],
+  [data-project-folder] img[alt=""][class*="object-contain"] {
     animation: none !important;
     transition: none !important;
   }
 }
 
 /* === v0.1.18 structural selectors (re-check on upstream upgrades) === */
+
+/* Boring sidebar: project folder headers & unclipped 22px project icons. */
+[data-project-folder] {
+  min-height: 2.125rem;
+  gap: 0.5rem !important;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+[data-project-folder] img[alt=""][class*="object-contain"] {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 0 !important;
+  transition: transform 150ms ease, filter 150ms ease;
+}
+
+[data-project-folder]:hover img[alt=""][class*="object-contain"] {
+  transform: translateY(-1px) scale(1.04);
+}
+
+[data-project-folder][aria-expanded="true"] > span:first-of-type {
+  color: var(--sidebar-foreground);
+}
+
+[data-project-folder][aria-expanded="false"] {
+  color: var(--sidebar-muted-foreground);
+}
+
+[data-project-folder][aria-expanded="false"]:hover {
+  color: var(--sidebar-foreground);
+}
+
+/* Nested folder thread rows (align text under 22px folder icon + 8px gap). */
+[data-thread-item] [data-sidebar-row][data-testid="sidebar-row-folder"] {
+  padding-inline-start: 2.5rem !important;
+  gap: 0.125rem;
+}
+
+/* Thread group headers, outline member icons, and subtle framing on tinted groups. */
+li[class*="group/thread-group"] > button[data-sidebar-row] {
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+[data-thread-item] [data-sidebar-row][data-testid="sidebar-row-outline"] img[alt=""][class*="object-contain"] {
+  width: 20px !important;
+  height: 20px !important;
+}
+
+li[class*="group/thread-group"][class*="before:"]::before {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--border) 45%, transparent),
+    inset 1px 0 0 color-mix(in srgb, var(--border) 35%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--border) 35%, transparent);
+}
+
+li[class*="group/thread-group"][class*="before:rounded-b-md"]::before {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 40%, transparent);
+}
+
+[data-thread-item][class*="before:"]:has(> [data-testid="sidebar-row-outline"])::before {
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--border) 35%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--border) 35%, transparent);
+}
+
+[data-thread-item][class*="before:rounded-b-md"]:has(> [data-testid="sidebar-row-outline"])::before {
+  box-shadow:
+    inset 1px 0 0 color-mix(in srgb, var(--border) 35%, transparent),
+    inset -1px 0 0 color-mix(in srgb, var(--border) 35%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--border) 45%, transparent);
+}
 
 div:has(> span > input[aria-label="Search threads"]) {
   border-radius: 8px !important;

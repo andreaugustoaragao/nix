@@ -407,6 +407,11 @@ assert lib.assertMsg
     && sameT3 (home: home.my.t3code.theme)
     && workstationHome.my.t3code.themeId == "gruvbox-custom"
     && workstationHome.my.t3code.settings.defaultTheme == "gruvbox-custom"
+    && workstationHome.my.t3code.settings.threadGroupsEnabled == true
+    && workstationHome.my.t3code.clientSettings.boringSidebarEnabled == true
+    && workstationHome.my.t3code.clientSettings.boringSidebarMultilineRows == true
+    && workstationHome.my.t3code.clientSettings.sidebarThreadGroupTint == true
+    && workstationHome.my.t3code.clientSettings.labsWarningAccepted == true
     && lib.hasInfix "themes/gruvbox-system.json" (
       builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
     )

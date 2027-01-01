@@ -373,6 +373,7 @@ let
     defaultTheme = themeId;
     defaultAppearance = "system";
     defaultSidebarRowLayout = managedSidebarRowLayout;
+    threadGroupsEnabled = true;
     addProjectBaseDirectory = projectsBaseDir;
     inherit providerInstances;
   };
@@ -406,6 +407,10 @@ let
     hostRequestNotificationsEnabled = true;
     sidebarWorkingShelfEnabled = true;
     sidebarRowLayout = managedSidebarRowLayout;
+    boringSidebarEnabled = true;
+    boringSidebarMultilineRows = true;
+    sidebarThreadGroupTint = true;
+    labsWarningAccepted = true;
     fontFamilySans = appearance.fonts.sans;
     fontFamilyCode = appearance.fonts.mono;
     fontFamilyTerminal = appearance.fonts.mono;
