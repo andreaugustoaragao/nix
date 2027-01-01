@@ -443,6 +443,9 @@ assert lib.assertMsg
     )
   )
   "T3 Code version, Gruvbox theme, client/desktop/server settings, shared provider instances, and service contract must stay in parity across prl-dev-vm, workstation, and mac-work.";
+assert lib.assertMsg
+  (lib.all (name: vmHome.home.file ? ".agents/skills/${name}") vmHome.my.agentHarness.workOnlySkills)
+  "prl-dev-vm must install every skill declared in my.agentHarness.workOnlySkills under ~/.agents/skills.";
 assert antigravityParity.assertValid;
 pkgs.runCommand "check-agent-harness-parity" { } ''
   ${explicitSkill.checkCmd} \

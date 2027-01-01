@@ -19,7 +19,7 @@ boundaries when active).
 | `comment-sicko` | `delegate_task` or `invoke_subagent` (`TypeName: "self"`) with `<pstack>/agents/comment-sicko.md` instructions. |
 | `AskQuestion` | `ask_question` (multiple-choice with the recommended option first; use plain text for trivial yes/no questions). |
 | Open a todolist | `update_steps` (3-12 short imperative steps). |
-| Run another pstack skill | `read_file` on `<pstack>/skills/<name>/SKILL.md` and follow it. Note that pstack's `swarm` skill is intentionally excluded in `~/.gemini/config/skills.json` so Antigravity's built-in `/swarm` owns swarm orchestration cleanly. |
+| Run another pstack skill | `read_file` on `<pstack>/skills/<name>/SKILL.md` and follow it. Inside T3 Code (`agy acp` with isolated `GEMINI_HOME`), `~/.gemini/config/skills.json` excludes pstack's `swarm` skill so Antigravity's built-in `/swarm` owns swarm orchestration cleanly; standalone `agy` 1.6.2 auto-discovers `~/.agents/skills` natively and does not enforce `skills.json` exclusions. |
 | `environment: "cloud"` | `isolation: "worktree"` on `delegate_task` (or `Workspace: "share"` / `"branch"` on `invoke_subagent`); Antigravity has no Cursor cloud agents. |
 | `run_in_background: true` | Both `delegate_task` (`mode: "async"` default) and `invoke_subagent` run asynchronously and wake on completion; never poll. |
 | `/loop` | `schedule` tool (one-shot `DurationSeconds` with optional `TimerCondition`, or 5-field `CronExpression` with optional `MaxIterations`; cancel via `manage_task`; never use shell `sleep`). |
@@ -76,34 +76,32 @@ Strict personal boundary: **never** route to `litellm/*`, `cursor`, `codex`,
 
 ### Regime 2: Standalone `agy` (`invoke_subagent` — Gemini-only)
 
-Allowed `Model` enum values on `invoke_subagent`:
+Standalone `agy` 1.6.2 only supports these 4 `Model` enum values on
+`invoke_subagent` (not display names or explicit model slugs):
 
-- Shortcuts: `inherit`, `pro`, `flash`, `flash_lite`
-- Explicit models: `Gemini Neon (XHigh|High|Medium|Low)`,
-  `Gemini Carbon (High|Medium|Low)`, `Gemini Helium (XHigh|High|Medium|Low)`,
-  `Gemini Hydrogen (XHigh|High|Medium|Low)`, `Orchestrator (Neon)`,
-  `Orchestrator (Carbon)`
+- `inherit`, `pro`, `flash`, `flash_lite`
 
 | Pstack role | Standalone `invoke_subagent` `Model` |
 | --- | --- |
-| `feature, refactoring` | `Orchestrator (Neon)` (or `Gemini Neon (High)`) |
-| `bug-fix` | `Gemini Neon (High)` |
-| `perf-issue` | `Gemini Carbon (High)` |
-| `hillclimb` | `Gemini Carbon (High)` |
-| `judgment and prose` | `Gemini Carbon (High)` |
-| `how` | `Gemini Carbon (High)` (`TypeName: "research"`) |
-| `arena runners` | `Gemini Neon (XHigh)`, `Gemini Carbon (High)` |
+| `feature, refactoring` | `pro` (or `inherit` when inheriting parent) |
+| `bug-fix` | `pro` |
+| `perf-issue` | `pro` |
+| `hillclimb` | `pro` |
+| `judgment and prose` | `pro` |
+| `how` | `pro` (`TypeName: "research"`) |
+| `arena runners` | `pro` *(same-model only in standalone `agy`; multi-runner model diversity requires T3 Code's `delegate_task`)* |
 | `arena cross-judge pool` | *(none — Gemini-only; see below)* |
-| `swarm workers` | `Gemini Helium (High)` |
-| `interrogate reviewers` | `Gemini Neon (XHigh)`, `Gemini Carbon (High)` |
+| `swarm workers` | `flash` (or `flash_lite` for trivial high-volume tasks; never security-boundary code) |
+| `interrogate reviewers` | `pro` *(same-model only in standalone `agy`; multi-runner model diversity requires T3 Code's `delegate_task`)* |
 
 #### Model diversity vs. family diversity (standalone `agy`)
 
-All standalone `invoke_subagent` models belong to the `gemini` family.
-Therefore, when `delegate_task` is unavailable:
+Standalone `agy` 1.6.2 exposes only those 4 Gemini-family enum values on
+`invoke_subagent`. Therefore, when `delegate_task` is unavailable:
 
-- Multi-runner panels (`arena runners`, `interrogate reviewers`) provide
-  **within-Gemini model diversity**, not cross-family diversity.
+- **Multi-runner model diversity and cross-family judging require T3 Code's
+  `delegate_task`.** Standalone `arena runners` and `interrogate reviewers`
+  run the same `pro` tier across independent subagent contexts.
 - For **Arena Phase C (Cross-judge)** and any other step requiring a different
   model family from a Gemini parent, **no qualifying non-Gemini family is
   available**. Skip Phase C, pick the base alone in Phase D, and report that no
@@ -114,7 +112,7 @@ Therefore, when `delegate_task` is unavailable:
 
 Classify model families after stripping any `provider/` prefix:
 
-- `gemini`: `gemini-*`, `Gemini *`, `Orchestrator (*)`
+- `gemini`: `gemini-*`, `pro`, `flash`, `flash_lite` (and `inherit` when parent is Gemini)
 - `claude`: `claude-*`
 - `local`: `llama-cpp/*`
 
@@ -137,6 +135,10 @@ cross into work providers or violate cross-family judging constraints.
 This guide is Nix-managed in
 `~/projects/personal/nix/home/cli/pstack/harness-antigravity.md` (packaged by
 `home/cli/pstack.nix`, with `~/.gemini/config/skills.json` managed in
-`home/cli/antigravity-skills.nix`). Do not edit Nix store files, overwrite
-runtime profile configs, or write legacy Cursor model rule files under
+`home/cli/antigravity-skills.nix`). Note that `~/.gemini/config/skills.json`
+exclusions (such as `pstack/swarm`, `aragao-mode`, and work-only skills on
+non-work `workstation`) apply inside T3 Code (`agy acp` with isolated
+`GEMINI_HOME`); standalone `agy` 1.6.2 auto-discovers `~/.agents/skills`
+natively and does not enforce those exclusions. Do not edit Nix store files,
+overwrite runtime profile configs, or write legacy Cursor model rule files under
 `~/.cursor/rules/`. Update the Nix source and activate to change role mappings.

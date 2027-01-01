@@ -17,6 +17,22 @@ let
   nativePstack = nativePstackHome.my.agentHarness.pstackPackage;
   contract = builtins.fromJSON (builtins.readFile ./pstack/harness-contract.json);
   unmanagedRootExcludes = [ "aragao-mode" ];
+  workOnlySkills = workstationHome.my.agentHarness.workOnlySkills;
+  installedAgentSkills =
+    home:
+    lib.unique (
+      map (path: builtins.head (lib.splitString "/" (lib.removePrefix ".agents/skills/" path))) (
+        builtins.filter (lib.hasPrefix ".agents/skills/") (builtins.attrNames home.home.file)
+      )
+    );
+  wsInstalledWorkOnly = builtins.filter (s: builtins.elem s workOnlySkills) (
+    installedAgentSkills workstationHome
+  );
+  wsRootExclude =
+    (builtins.elemAt
+      (builtins.fromJSON workstationHome.home.file.".gemini/config/skills.json".text).entries
+      0
+    ).exclude or [ ];
   pstackExcludes =
     (builtins.elemAt workstationHome.my.agentHarness.agySkillsConfig.entries 2).exclude or [ ];
 
@@ -69,13 +85,23 @@ let
     true;
 
   assertValid =
-    assert checkAgySkills "workstation" workstationHome [
-      "aragao-mode"
-      "avaya-infinity-video"
-      "chat-send"
-      "email-send"
-      "gws"
-    ];
+    assert lib.assertMsg (
+      workOnlySkills != [ ]
+      && lib.all (home: home.my.agentHarness.workOnlySkills == workOnlySkills) [
+        workstationHome
+        vmHome
+        workerHome
+        darwinHome
+      ]
+    ) "All hosts must expose the same non-empty my.agentHarness.workOnlySkills list.";
+    assert lib.assertMsg (wsInstalledWorkOnly != [ ])
+      "workstation must actually install at least one skill from my.agentHarness.workOnlySkills so the exclusion check is non-vacuous.";
+    assert lib.assertMsg
+      (builtins.filter (s: !(builtins.elem s wsRootExclude)) wsInstalledWorkOnly == [ ])
+      "workstation: installed workOnlySkills must all be excluded in .gemini/config/skills.json (workstation skills ∩ workOnlySkills ⊆ exclude).";
+    assert checkAgySkills "workstation" workstationHome (
+      lib.sort builtins.lessThan ([ "aragao-mode" ] ++ wsInstalledWorkOnly)
+    );
     assert checkAgySkills "mac-work" darwinHome [ "aragao-mode" ];
     assert lib.assertMsg (
       !(vmHome.home.file ? ".gemini/config/skills.json")
@@ -88,41 +114,64 @@ let
     true;
 
   checkScript = ''
-    pstack_dir=${lib.escapeShellArg (toString nativePstack)}
-    agy_doc="$pstack_dir/docs/harness/antigravity.md"
-    test -s "$agy_doc"
+        pstack_dir=${lib.escapeShellArg (toString nativePstack)}
+        agy_doc="$pstack_dir/docs/harness/antigravity.md"
+        orch_personal=${../desktop/t3code/orchestrator-personal.md}
+        test -s "$agy_doc"
+        test -s "$orch_personal"
 
-    for tok in ${lib.escapeShellArgs contract.antigravityRequiredTokens}; do
-      if ! grep -Fq -- "$tok" "$agy_doc"; then
-        echo "Missing required token in docs/harness/antigravity.md: $tok" >&2
-        exit 1
-      fi
-    done
+        for tok in ${lib.escapeShellArgs contract.antigravityRequiredTokens}; do
+          if ! grep -Fq -- "$tok" "$agy_doc"; then
+            echo "Missing required token in docs/harness/antigravity.md: $tok" >&2
+            exit 1
+          fi
+        done
 
-    for tok in ${lib.escapeShellArgs contract.antigravityForbiddenTokens}; do
-      if grep -Fq -- "$tok" "$agy_doc"; then
-        echo "Forbidden upstream/work token remained in docs/harness/antigravity.md: $tok" >&2
-        exit 1
-      fi
-    done
+        for tok in ${lib.escapeShellArgs contract.antigravityForbiddenTokens}; do
+          if grep -Fq -- "$tok" "$agy_doc"; then
+            echo "Forbidden upstream/work token remained in docs/harness/antigravity.md: $tok" >&2
+            exit 1
+          fi
+        done
 
-    for skill in ${lib.escapeShellArgs contract.bannerSkills}; do
-      skill_md="$pstack_dir/skills/$skill/SKILL.md"
-      if ! grep -Fq -- "docs/harness/antigravity.md" "$skill_md"; then
-        echo "Missing docs/harness/antigravity.md reference in $skill_md" >&2
-        exit 1
-      fi
-    done
+        # Assert every antigravity model slug referenced in harness-antigravity.md
+        # is listed in home/desktop/t3code/orchestrator-personal.md.
+        agy_slugs="$(
+          {
+            grep -oE '`(gemini|claude)-[a-z0-9.-]+`' "$agy_doc" || true
+            grep -oE '`antigravity` / `[^`]+`' "$agy_doc" | sed -E 's/^`antigravity` \/ `([^`]+)`$/`\1`/' || true
+          } | tr -d '`' | sort -u
+        )"
+        if [ -z "$agy_slugs" ]; then
+          echo "No antigravity model slugs extracted from $agy_doc" >&2
+          exit 1
+        fi
+        while IFS= read -r slug; do
+          if ! grep -Fq -- "\`$slug\`" "$orch_personal"; then
+            echo "Antigravity model slug '$slug' in docs/harness/antigravity.md is missing from orchestrator-personal.md" >&2
+            exit 1
+          fi
+        done <<EOF
+    $agy_slugs
+    EOF
 
-    for excluded in ${lib.escapeShellArgs pstackExcludes}; do
-      if [ ! -f "$pstack_dir/skills/$excluded/SKILL.md" ]; then
-        echo "Stale pstack/skills exclude '$excluded': missing $pstack_dir/skills/$excluded/SKILL.md" >&2
-        exit 1
-      fi
-    done
+        for skill in ${lib.escapeShellArgs contract.bannerSkills}; do
+          skill_md="$pstack_dir/skills/$skill/SKILL.md"
+          if ! grep -Fq -- "docs/harness/antigravity.md" "$skill_md"; then
+            echo "Missing docs/harness/antigravity.md reference in $skill_md" >&2
+            exit 1
+          fi
+        done
 
-    cp ${./pstack/patch-pstack.py} "$TMPDIR/patch-pstack.py"
-    PYTHONDONTWRITEBYTECODE=1 ${lib.getExe pkgs.python3} -m py_compile "$TMPDIR/patch-pstack.py"
+        for excluded in ${lib.escapeShellArgs pstackExcludes}; do
+          if [ ! -f "$pstack_dir/skills/$excluded/SKILL.md" ]; then
+            echo "Stale pstack/skills exclude '$excluded': missing $pstack_dir/skills/$excluded/SKILL.md" >&2
+            exit 1
+          fi
+        done
+
+        cp ${./pstack/patch-pstack.py} "$TMPDIR/patch-pstack.py"
+        PYTHONDONTWRITEBYTECODE=1 ${lib.getExe pkgs.python3} -m py_compile "$TMPDIR/patch-pstack.py"
   '';
 in
 {

@@ -27,8 +27,7 @@
     "claude-opus-5-5",
     "llama-cpp/local-default",
     "google-ai-ultra/gemini-4-neon",
-    "Orchestrator (Neon)",
-    "Orchestrator (Carbon)"
+    "flash_lite"
   ],
   "antigravityForbiddenTokens": [
     "claude-opus-5-5-",
@@ -38,6 +37,12 @@
     "gpt-6",
     "codex-openai",
     "codex-webai",
-    "cursor-grok"
+    "cursor-grok",
+    "Orchestrator (Neon)",
+    "Orchestrator (Carbon)",
+    "Gemini Neon (",
+    "Gemini Carbon (",
+    "Gemini Helium (",
+    "Gemini Hydrogen ("
   ]
 }
