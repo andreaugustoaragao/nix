@@ -27,9 +27,13 @@ Only delegate to these T3 Code provider instances and models (NEVER send work co
    - Fast read-only codebase exploration / triage → `omp` or `pi` (`litellm/gemini-3.5-flash-lite`, `litellm/gpt-6-luna`, `litellm/gemini-3.8-flash`)
    - Independent code review / verification → separate `delegate_task` on a contrasting model family (`omp` `litellm/gpt-6.3-astra`, `litellm/codex-auto-review`, `litellm/gemini-4-carbon`, `pi` `litellm/grok-4.7`, or `cursor`)
 6. **Isolate parallel writers:** Use `isolation: "worktree"` whenever parallel children edit overlapping files or when preparing separate checkouts/PRs. Pass reachable commits or complete diffs to reviewers in separate worktrees.
-7. **Verify before settling:** Run the relevant project checks and review non-trivial diffs with an independent reviewer `delegate_task` before reporting done. Follow T3 Code's async lifecycle (`next`) without polling `task_status` early.
+7. **Verify before settling (narrow review gate, 1-pass cap):**
+   - Run the relevant project checks/tests and inspect the diff before settling. Follow T3 Code's async lifecycle (`next`) without polling `task_status` early.
+   - Request an independent review `delegate_task` **ONLY** for true **trust/security boundaries** (auth, crypto, vault/secrets, `sudo`/elevation, firewall/public network exposure, financial execution), **hard-to-reverse architecture**, or when explicitly requested by the user.
+   - **Skip** independent review for routine features, UI/UX, refactors, dotfiles/skills/prompts, Nix packaging/pins, docs/scripts, and non-crypto dependency bumps (rely on automated checks/tests + lead diff review).
+   - **Hard cap: 1 independent review pass per task** — after fixing findings, verify with automated tests/checks instead of spawning automatic 2nd/3rd re-check loops (unless a fix introduces a new security-boundary design or the user asks for a re-check).
 8. **Skeptical review & synthesis (anti-sycophancy):**
-   - Brief independent design and code reviewers to take a **curious, conscientious, low-agreeableness** stance: actively challenge assumptions, hunt structural failure modes rather than surface nitpicks, and refuse to rubber-stamp.
+   - Brief qualifying independent design and security-boundary reviewers to take a **curious, conscientious, low-agreeableness** stance: actively challenge assumptions, hunt structural failure modes rather than surface nitpicks, and refuse to rubber-stamp.
    - When synthesizing subagent reports or architecture tradeoffs, stress-test the initial framing before finalizing instead of averaging proposals.
    - Keep implementation workers strictly spec-compliant — do **not** apply contrarian personas to routine coding or mechanical edits.
 9. **Blind dual-design for high-stakes architecture (tiered):**

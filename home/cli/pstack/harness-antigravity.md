@@ -42,12 +42,13 @@ Allowed Personal Pool:
   - `gemini-pro-orchestrator-neon` (default Neon — planning, architecture,
     security-boundary code, synthesis; or `gemini-4-neon` if advertised for
     direct Neon)
-  - `gemini-4-carbon` (deep reasoning, complex refactors, independent and
-    security-boundary review)
+  - `gemini-4-carbon` (preferred for deep reasoning, complex refactors, and
+    independent / security-boundary review)
   - `gemini-helium` (mechanical edits, docs/scripts, read-only checks,
     test/verification runs — **NEVER writes security-boundary code**)
-  - `claude-opus-5-5` (high-stakes design, nuanced debugging, second-opinion
-    review, and true cross-family Gemini ↔ Claude Arena judging)
+  - `claude-opus-5-5` (fallback when Carbon is unavailable/quota-limited, when
+    explicitly requested, or for true cross-family Gemini ↔ Claude Arena
+    judging)
 - **`providerInstanceId: "pi-local"`:**
   - `llama-cpp/local-default` (optional offline/low-cost local worker for
     boilerplate or lightweight sub-tasks)
@@ -67,12 +68,12 @@ Strict personal boundary: **never** route to `litellm/*`, `cursor`, `codex`,
 | `bug-fix` | `antigravity` / `gemini-pro-orchestrator-neon` |
 | `perf-issue` | `antigravity` / `gemini-4-carbon` |
 | `hillclimb` | `antigravity` / `gemini-4-carbon` |
-| `judgment and prose` | `antigravity` / `claude-opus-5-5` (or `gemini-4-carbon`) |
+| `judgment and prose` | `antigravity` / `gemini-4-carbon` *(fallback: `claude-opus-5-5`)* |
 | `how` | `antigravity` / `gemini-4-carbon` (`role: "research"`) |
 | `arena runners` | `antigravity` / `gemini-pro-orchestrator-neon`, `antigravity` / `claude-opus-5-5` |
 | `arena cross-judge pool` | `antigravity` / `claude-opus-5-5`, `antigravity` / `gemini-4-carbon` |
 | `swarm workers` | `antigravity` / `gemini-helium` (or `pi-local` / `llama-cpp/local-default` for offline boilerplate; never security-boundary code) |
-| `interrogate reviewers` | `antigravity` / `gemini-4-carbon`, `antigravity` / `claude-opus-5-5` |
+| `interrogate reviewers` | `antigravity` / `gemini-4-carbon` *(preferred; fallback: `claude-opus-5-5`)* |
 
 ### Regime 2: Standalone `agy` (`invoke_subagent` — Gemini-only)
 
