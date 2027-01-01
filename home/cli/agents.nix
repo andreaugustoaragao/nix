@@ -1,4 +1,5 @@
 {
+  config,
   lib,
   pkgs,
   hostName,
@@ -52,15 +53,7 @@ in
     home.packages = [
       mcpNixos
     ]
-    ++
-      lib.optionals
-        (builtins.elem hostName [
-          "workstation"
-          "mac-work"
-        ])
-        [
-          unstable-pkgs.antigravity-cli
-        ]
+    ++ lib.optional config.my.agentHarness.antigravityEnable unstable-pkgs.antigravity-cli
     ++ lib.optional (hostName == "workstation") unstable-pkgs.muse-code;
   };
   options.my.agentHarness = {
@@ -68,6 +61,14 @@ in
       type = lib.types.package;
       readOnly = true;
       description = "Shared mcp-nixos launcher with the host CA bundle as its default.";
+    };
+    antigravityEnable = lib.mkOption {
+      type = lib.types.bool;
+      default = builtins.elem hostName [
+        "workstation"
+        "mac-work"
+      ];
+      description = "Install Antigravity CLI, T3 Code skills exclusions, and local-decision Antigravity plugin.";
     };
     grokBuild.enable = lib.mkEnableOption "the Grok Build terminal agent" // {
       default = builtins.elem hostName [

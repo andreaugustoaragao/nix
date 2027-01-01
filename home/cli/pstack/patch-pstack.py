@@ -141,7 +141,7 @@ def patch_arena(root: Path) -> None:
     replace_regex(
         path,
         r"^3\. Pick the runners from the `arena runners` line.*$",
-        "3. Pick the runners from the `arena runners` role in the active harness adapter (`docs/harness/{omp,cursor,codex,antigravity}.md`). An `auto` or `inherit-parent` entry runs on the parent model (omit `model`) only when the parent belongs to that harness's allowed families. Classify model families after stripping any `provider/` prefix and `:effort` suffix: `openai` (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`), `gemini` (`gemini-*`, `Gemini *`, `Orchestrator (*)`), `grok` (`grok-*`, `cursor-grok-*`), `composer` (`composer-*`), and `claude` (`claude-*`). If the harness rejects a configured entry, fall back to the closest valid slug of the same family per the active harness adapter and say so, or drop the seat when none exists. If dropped seats leave fewer than two runners, add runners on a remaining runner's model (or omit `model` only when the parent belongs to that harness's allowed families; otherwise stop and report the shortfall). Note explicitly when a harness's runners share one family (e.g. Codex OpenAI Astra + Sol or standalone `agy` Gemini Neon + Carbon = model diversity, not cross-family diversity). Spawn more for multiple design directions, and repeat one model when the work is generation-bound, not judgment-sensitive. Pick reasoning effort per the Subagents section of **poteto-mode**.",
+        "3. Pick the runners from the `arena runners` role in the active harness adapter (`docs/harness/{omp,cursor,codex,antigravity}.md`). An `auto` or `inherit-parent` entry runs on the parent model (omit `model`) only when the parent belongs to that harness's allowed families. Classify model families after stripping any `provider/` prefix and `:effort` suffix: `openai` (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`), `gemini` (`gemini-*`, `pro`, `flash`, `flash_lite`), `grok` (`grok-*`, `cursor-grok-*`), `composer` (`composer-*`), and `claude` (`claude-*`). If the harness rejects a configured entry, fall back to the closest valid slug of the same family per the active harness adapter and say so, or drop the seat when none exists. If dropped seats leave fewer than two runners, add runners on a remaining runner's model (or omit `model` only when the parent belongs to that harness's allowed families; otherwise stop and report the shortfall). Note explicitly when a harness's runners share one family (e.g. Codex OpenAI Astra + Sol = model diversity, or standalone `agy` `pro` = same-model contexts — neither provides cross-family diversity). Spawn more for multiple design directions, and repeat one model when the work is generation-bound, not judgment-sensitive. Pick reasoning effort per the Subagents section of **poteto-mode**.",
     )
     replace_regex(
         path,
@@ -222,6 +222,12 @@ def verify_clean(root: Path, contract: dict[str, list[str]]) -> None:
         skill_md = root / "skills" / skill / "SKILL.md"
         if "docs/harness/antigravity.md" not in skill_md.read_text(encoding="utf-8"):
             leaks.append(f"docs/harness/antigravity.md missing from {skill_md.relative_to(root)}")
+    arena_md = root / "skills" / "arena" / "SKILL.md"
+    if arena_md.is_file():
+        arena_text = arena_md.read_text(encoding="utf-8")
+        for stale in ("Orchestrator (", "Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen"):
+            if stale in arena_text:
+                leaks.append(f"{stale} remained in {arena_md.relative_to(root)}")
     for subdir in ("skills", "agents"):
         for md in sorted((root / subdir).rglob("*.md")):
             text = md.read_text(encoding="utf-8")
@@ -242,7 +248,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--contract",
         type=Path,
-        default=Path(__file__).resolve().parent / "harness-contract.json",
+        required=True,
         help="Path to shared harness-contract.json",
     )
     parser.add_argument("pstack_root", type=Path, help="Path to unpacked pstack bundle")

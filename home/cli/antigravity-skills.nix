@@ -2,15 +2,11 @@
   config,
   lib,
   pkgs,
-  hostName,
   isWorkMachine ? false,
   ...
 }:
 let
-  hasAntigravity = builtins.elem hostName [
-    "workstation"
-    "mac-work"
-  ];
+  hasAntigravity = config.my.agentHarness.antigravityEnable;
   homeDir = config.home.homeDirectory;
   workOnlySkills = [
     "avaya-infinity-video"

@@ -1,16 +1,13 @@
 {
+  config,
   lib,
   pkgs,
-  hostName ? "",
   ...
 }:
 let
   localDecisionCtl = pkgs.callPackage ../../pkgs/local-decision-ctl { };
   ctlBin = lib.getExe localDecisionCtl;
-  hasAntigravity = builtins.elem hostName [
-    "workstation"
-    "mac-work"
-  ];
+  hasAntigravity = config.my.agentHarness.antigravityEnable;
 
   mkAgyPlugin =
     {
@@ -83,7 +80,7 @@ in
   my.agentHarness.agyLocalDecisionPlugin = agyLocalDecisionPlugin;
   my.agentHarness.agyLocalDecisionOrchPlugin = agyLocalDecisionOrchPlugin;
 
-  home.file = lib.optionalAttrs hasAntigravity {
+  home.file = lib.mkIf hasAntigravity {
     ".gemini/config/plugins/local-decision".source = agyLocalDecisionPlugin;
   };
 }
