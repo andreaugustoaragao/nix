@@ -41,8 +41,10 @@ import {
 	inferAttention,
 	mergeCompletedMilestones,
 	parseBriefResponse,
+	prepareKeptBrief,
 	resolveBriefReasoning,
 	selectBriefModel,
+	shouldSkipBriefRefresh,
 	truncateText,
 	type AttentionKind,
 	type BriefRuntimeState,
@@ -155,6 +157,7 @@ export default function (pi: ExtensionAPI, options: SessionBriefOptions = {}) {
 	let lastHerdrKey: string | undefined;
 	let lastOscBriefKey: string | undefined;
 	let lastOsc26Key: string | undefined;
+	let lastAttentionKind: AttentionKind | undefined;
 
 	const mapOsc26Status = (kind: AttentionKind): Osc26Status => {
 		switch (kind) {
@@ -424,6 +427,8 @@ export default function (pi: ExtensionAPI, options: SessionBriefOptions = {}) {
 						return;
 					}
 					if (decisionRes) {
+						const deterministicAttention = inferAttention(facts, brief, runtime).kind;
+						const prevAttention = lastAttentionKind ?? deterministicAttention;
 						const attentionChoice = extractChoiceResult(decisionRes.answers.attention);
 						const changeChoice = extractChoiceResult(decisionRes.answers.change);
 						if (
@@ -435,21 +440,24 @@ export default function (pi: ExtensionAPI, options: SessionBriefOptions = {}) {
 							syncTitleAndHerdr(ctx);
 							refreshWidget(ctx);
 						}
+						const nextAttention = inferAttention(facts, brief, runtime).kind;
 						const hasPriorLlmBrief = Boolean(
 							brief && (brief.source === "llm" || Boolean(brief.modelLabel)),
 						);
 						if (
-							hasPriorLlmBrief &&
 							brief &&
-							changeChoice?.choice === "same_topic_no_milestone" &&
-							changeChoice.probability >= BRIEF_DECISION_CONFIDENCE
+							shouldSkipBriefRefresh({
+								prevAttention,
+								deterministicAttention,
+								nextAttention,
+								hasPriorLlmBrief,
+								hasPriorWaitingOn: Boolean(brief.waitingOn),
+								changeChoice,
+							})
 						) {
-							persistBrief({
-								...brief,
-								updatedAt: Date.now(),
-								turnCountAtUpdate: facts.turnCount,
-							});
-							lastStatus = `kept via local decision (same_topic_no_milestone, ${Math.round(changeChoice.probability * 100)}%)`;
+							persistBrief(prepareKeptBrief(brief, nextAttention, facts.turnCount));
+							lastAttentionKind = nextAttention;
+							lastStatus = `kept via local decision (same_topic_no_milestone, ${Math.round(changeChoice!.probability * 100)}%)`;
 							syncTitleAndHerdr(ctx);
 							refreshWidget(ctx);
 							return;
@@ -537,6 +545,7 @@ export default function (pi: ExtensionAPI, options: SessionBriefOptions = {}) {
 				modelLabel: `${model.provider}/${model.id}`,
 			};
 			persistBrief(nextBrief);
+			lastAttentionKind = inferAttention(facts, nextBrief, runtime).kind;
 			lastStatus = `updated via ${model.provider}/${model.id} (${elapsed}ms)`;
 			syncTitleAndHerdr(ctx);
 			refreshWidget(ctx);
@@ -585,6 +594,7 @@ export default function (pi: ExtensionAPI, options: SessionBriefOptions = {}) {
 		runtime = { running: false, hidden: runtime.hidden, decisionAttention: undefined };
 		brief = readSavedBrief(ctx);
 		syncFacts(ctx);
+		lastAttentionKind = inferAttention(facts, brief, runtime).kind;
 		syncTitleAndHerdr(ctx);
 		refreshWidget(ctx);
 	};

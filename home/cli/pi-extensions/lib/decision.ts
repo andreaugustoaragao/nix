@@ -8,7 +8,8 @@
  * Explicit tool invocations may fall back to `DEFAULT_DECISION_URL`.
  */
 
-import { readFile, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
 
 export const DEFAULT_DECISION_URL = "http://127.0.0.1:8090/v1/systemone";
@@ -458,36 +459,48 @@ export async function loadDecisionImage(
 		return { ok: false, error: "imagePath must be a non-empty file path" };
 	}
 	const resolvedPath = resolve(cwd, cleaned);
-	let info;
-	try {
-		info = await stat(resolvedPath);
-	} catch (err) {
-		return {
-			ok: false,
-			error: `cannot access image "${cleaned}": ${err instanceof Error ? err.message : String(err)}`,
-		};
-	}
-	if (!info.isFile()) {
-		return { ok: false, error: `image path "${cleaned}" is not a regular file` };
-	}
-	if (info.size <= 0) {
-		return { ok: false, error: `image file "${cleaned}" is empty` };
-	}
-	if (info.size > MAX_IMAGE_BYTES) {
-		return {
-			ok: false,
-			error: `image file "${cleaned}" exceeds ${MAX_IMAGE_BYTES} byte limit (${info.size} bytes)`,
-		};
-	}
-
+	let fh: FileHandle | undefined;
 	let buf: Buffer;
 	try {
-		buf = await readFile(resolvedPath);
+		const flags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+		fh = await open(resolvedPath, flags);
+		const info = await fh.stat();
+		if (!info.isFile()) {
+			return { ok: false, error: `image path "${cleaned}" is not a regular file` };
+		}
+		if (info.size <= 0) {
+			return { ok: false, error: `image file "${cleaned}" is empty` };
+		}
+		if (info.size > MAX_IMAGE_BYTES) {
+			return {
+				ok: false,
+				error: `image file "${cleaned}" exceeds ${MAX_IMAGE_BYTES} byte limit (${info.size} bytes)`,
+			};
+		}
+
+		const cap = MAX_IMAGE_BYTES + 1;
+		const chunks: Buffer[] = [];
+		let total = 0;
+		while (total < cap) {
+			const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, cap - total));
+			const { bytesRead } = await fh.read(chunk, 0, chunk.length, null);
+			if (bytesRead === 0) break;
+			chunks.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+			total += bytesRead;
+		}
+		buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
 	} catch (err) {
 		return {
 			ok: false,
 			error: `failed to read image "${cleaned}": ${err instanceof Error ? err.message : String(err)}`,
 		};
+	} finally {
+		if (fh) {
+			await fh.close().catch(() => {});
+		}
+	}
+	if (buf.length <= 0) {
+		return { ok: false, error: `image file "${cleaned}" is empty` };
 	}
 	if (buf.length > MAX_IMAGE_BYTES) {
 		return {

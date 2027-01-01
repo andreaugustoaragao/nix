@@ -273,19 +273,10 @@ let
       rules = lib.optionals hasLocalDecision [
         {
           tools = [ "bash" ];
-          pattern = "\\bgit\\s+(?:commit|push|reset\\s+--hard|rebase)\\b";
-          question = "Does this bash command actually execute a git commit, push, rebase, or hard reset (not merely echo, grep, or mention it in a string or comment)?";
-          threshold = 0.7;
-          whenPolicy = "prompt";
-          message = "Git history/remote mutation detected — confirm the user explicitly requested committing, pushing, or rewriting history.";
-        }
-        {
-          tools = [ "bash" ];
           pattern = "(?:secrets/[^\\s]+\\.ya?ml|\\.ssh/id_|\\.gnupg/)";
           question = "Does this bash command read, modify, or exfiltrate plaintext secret files or private keys directly (not merely checking filenames, git status, or sops encryption status)?";
           threshold = 0.7;
-          whenPolicy = "prompt";
-          message = "Direct secret/key file access detected — confirm this is intended and never expose plaintext secrets.";
+          message = "Blocked: direct shell access to secret files or private keys is disallowed; use sops or the vault helper instead.";
         }
       ];
     };

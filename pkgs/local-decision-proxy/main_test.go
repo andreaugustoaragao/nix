@@ -559,9 +559,13 @@ func TestValidateListenAddr(t *testing.T) {
 		"   ",
 		":8090",
 		"0.0.0.0:8090",
+		"0.0:8090",
+		"0x0:8090",
 		"[::]:8090",
+		"[::%lo]:8090",
 		"[0:0:0:0:0:0:0:0]:8090",
 		"[::ffff:0.0.0.0]:8090",
+		"example.com:8090",
 		"*:8090",
 		"0:8090",
 		"127.0.0.1",
@@ -586,6 +590,24 @@ func TestValidateListenAddr(t *testing.T) {
 		if err := validateListenAddr(addr); err != nil {
 			t.Errorf("validateListenAddr(%q) failed unexpectedly: %v", addr, err)
 		}
+	}
+
+	wildcardLn, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("bind wildcard test listener: %v", err)
+	}
+	if err := ensureBoundAddrNonUnspecified(wildcardLn, "0.0.0.0:0"); err == nil {
+		_ = wildcardLn.Close()
+		t.Fatalf("expected ensureBoundAddrNonUnspecified to reject 0.0.0.0 listener")
+	}
+
+	loopbackLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind loopback test listener: %v", err)
+	}
+	defer loopbackLn.Close()
+	if err := ensureBoundAddrNonUnspecified(loopbackLn, "127.0.0.1:0"); err != nil {
+		t.Fatalf("expected ensureBoundAddrNonUnspecified to accept 127.0.0.1 listener: %v", err)
 	}
 
 	h := newHandler("http://127.0.0.1:8091", nil)

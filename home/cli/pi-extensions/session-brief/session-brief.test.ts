@@ -583,7 +583,7 @@ test("session-brief local decision skips LLM on same_topic_no_milestone, runs on
 		modelLabel: "litellm/gemini-helium",
 	};
 
-	// 1. Skip LLM on same_topic_no_milestone (p >= 0.80) and apply confident attention immediately.
+	// 1. Skip LLM on same_topic_no_milestone (p >= 0.80) when attention is unchanged (done -> done).
 	let decisionCalls = 0;
 	const skipH = createDecisionHarness({
 		priorBrief,
@@ -591,7 +591,7 @@ test("session-brief local decision skips LLM on same_topic_no_milestone, runs on
 			decisionCalls++;
 			return {
 				answers: {
-					attention: { type: "choice", choice: "waiting_user", probabilities: { waiting_user: 0.91 } },
+					attention: { type: "choice", choice: "done", probabilities: { done: 0.91 } },
 					change: { type: "choice", choice: "same_topic_no_milestone", probabilities: { same_topic_no_milestone: 0.88 } },
 				},
 			};
@@ -602,9 +602,34 @@ test("session-brief local decision skips LLM on same_topic_no_milestone, runs on
 	await skipH.flush();
 	assert.equal(decisionCalls, 1);
 	assert.equal(skipH.llmCalls, 0);
-	assert.ok(skipH.title?.includes("[waiting]"));
 	assert.equal(skipH.appended.length, 1);
 	assert.equal((skipH.appended[0]!.data as { turnCountAtUpdate: number }).turnCountAtUpdate, 2);
+
+	// 1b. Never skip LLM on same_topic_no_milestone when transitioning into waiting_user or error.
+	for (const nextAttn of ["waiting_user", "error"] as const) {
+		const transitionH = createDecisionHarness({
+			priorBrief,
+			decisionQuery: async () => ({
+				answers: {
+					attention: { type: "choice", choice: nextAttn, probabilities: { [nextAttn]: 0.91 } },
+					change: { type: "choice", choice: "same_topic_no_milestone", probabilities: { same_topic_no_milestone: 0.92 } },
+				},
+			}),
+		});
+		await transitionH.emit("session_start");
+		await transitionH.emit("agent_settled", { aborted: false });
+		await transitionH.flush();
+		assert.equal(transitionH.llmCalls, 1, `expected LLM refresh on transition to ${nextAttn}`);
+		if (nextAttn === "waiting_user") {
+			assert.ok(transitionH.title?.includes("[waiting]"));
+		}
+	}
+
+	// 1c. prepareKeptBrief clears stale waitingOn when attention is done or awaiting_review.
+	const withWaiting = { ...priorBrief, waitingOn: "Confirm choice", source: "llm" as const };
+	assert.equal(briefMod.prepareKeptBrief(withWaiting, "done", 3, 5000).waitingOn, undefined);
+	assert.equal(briefMod.prepareKeptBrief(withWaiting, "awaiting_review", 3, 5000).waitingOn, undefined);
+	assert.equal(briefMod.prepareKeptBrief(withWaiting, "waiting_user", 3, 5000).waitingOn, "Confirm choice");
 
 	// 2. Run LLM on new_milestone_or_drift and still apply confident attention.
 	const driftH = createDecisionHarness({

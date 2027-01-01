@@ -75,11 +75,16 @@ type preInvocationHookOutput struct {
 	InjectSteps []injectStep `json:"injectSteps,omitempty"`
 }
 
+type pendingVerifyCall struct {
+	id string
+}
+
 type transcriptSummary struct {
-	toolCalls         []string
-	sawEditTool       bool
-	sawVerifyCommand  bool
-	lastAssistantText string
+	toolCalls          []string
+	pendingVerifyCalls []pendingVerifyCall
+	sawEditTool        bool
+	sawVerifyCommand   bool
+	lastAssistantText  string
 }
 
 type debounceState struct {
@@ -197,19 +202,11 @@ func runHookStop(ctx context.Context, rawURL string, stdin io.Reader, stdout io.
 }
 
 func parseTranscriptTail(path string) (transcriptSummary, error) {
-	f, err := os.Open(path)
+	f, info, err := openRegularFileReadOnly(path)
 	if err != nil {
 		return transcriptSummary{}, err
 	}
 	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return transcriptSummary{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return transcriptSummary{}, fmt.Errorf("transcript is not a regular file")
-	}
 
 	truncated := false
 	if info.Size() > maxTranscriptTailBytes {
@@ -219,7 +216,7 @@ func parseTranscriptTail(path string) (transcriptSummary, error) {
 		truncated = true
 	}
 
-	data, err := io.ReadAll(io.LimitReader(f, maxTranscriptTailBytes+1024))
+	data, err := io.ReadAll(io.LimitReader(f, maxTranscriptTailBytes+1))
 	if err != nil {
 		return transcriptSummary{}, err
 	}
@@ -253,6 +250,7 @@ func processTranscriptEntry(obj map[string]any, summary *transcriptSummary) {
 
 	if isUserInputEntry(obj, entryType, role) {
 		summary.toolCalls = nil
+		summary.pendingVerifyCalls = nil
 		summary.sawEditTool = false
 		summary.sawVerifyCommand = false
 		summary.lastAssistantText = ""
@@ -345,7 +343,8 @@ func recordToolCallMap(m map[string]any, summary *transcriptSummary) {
 	cmd := firstNonEmptyString(args, "CommandLine", "command", "cmd")
 	pathArg := firstNonEmptyString(args, "Path", "path", "file_path", "TargetFile")
 	if cmd != "" && isVerifyCommand(cmd) {
-		summary.sawVerifyCommand = true
+		callID := firstNonEmptyString(m, "id", "tool_call_id", "toolCallId")
+		summary.pendingVerifyCalls = append(summary.pendingVerifyCalls, pendingVerifyCall{id: callID})
 	}
 
 	desc := name
@@ -377,18 +376,60 @@ func extractArgsMap(m map[string]any) map[string]any {
 }
 
 func extractToolResultNote(obj map[string]any, entryType string, summary *transcriptSummary) {
-	if errMsg := stringField(obj, "error"); errMsg != "" {
+	errMsg := stringField(obj, "error")
+	isErrFlag := false
+	if b, ok := obj["is_error"].(bool); ok && b {
+		isErrFlag = true
+	}
+	if b, ok := obj["isError"].(bool); ok && b {
+		isErrFlag = true
+	}
+	var exitCode float64
+	hasExitCode := false
+	for _, key := range []string{"exit_code", "exitCode"} {
+		if codeRaw, exists := obj[key]; exists {
+			if code, ok := toFloat(codeRaw); ok {
+				exitCode = code
+				hasExitCode = true
+				break
+			}
+		}
+	}
+	status := strings.ToUpper(stringField(obj, "status"))
+	isFailureStatus := status == "ERROR" || status == "FAILED" || status == "FAILURE" ||
+		status == "CANCELLED" || status == "CANCELED" || status == "TIMEOUT"
+
+	if entryType == "GENERIC" || entryType == "TOOL_RESULT" {
+		failed := errMsg != "" || isErrFlag || (hasExitCode && int(exitCode) != 0) || isFailureStatus
+		succeeded := !failed && hasExitCode && int(exitCode) == 0
+		resID := firstNonEmptyString(obj, "tool_call_id", "toolCallId", "call_id", "tool_use_id")
+		if resID != "" {
+			for i, p := range summary.pendingVerifyCalls {
+				if p.id == resID {
+					summary.pendingVerifyCalls = slices.Delete(summary.pendingVerifyCalls, i, i+1)
+					if succeeded {
+						summary.sawVerifyCommand = true
+					}
+					break
+				}
+			}
+		} else if len(summary.pendingVerifyCalls) > 0 {
+			summary.pendingVerifyCalls = summary.pendingVerifyCalls[1:]
+			if succeeded {
+				summary.sawVerifyCommand = true
+			}
+		}
+	}
+
+	if errMsg != "" {
 		summary.toolCalls = append(summary.toolCalls, "error: "+truncateRunes(singleLine(errMsg), 180))
 		return
 	}
-	if codeRaw, exists := obj["exit_code"]; exists {
-		if code, ok := toFloat(codeRaw); ok && code != 0 {
-			summary.toolCalls = append(summary.toolCalls, fmt.Sprintf("exit_code=%d", int(code)))
-			return
-		}
+	if hasExitCode && int(exitCode) != 0 {
+		summary.toolCalls = append(summary.toolCalls, fmt.Sprintf("exit_code=%d", int(exitCode)))
+		return
 	}
-	if status := strings.ToUpper(stringField(obj, "status")); (entryType == "GENERIC" || entryType == "TOOL_RESULT") &&
-		(status == "ERROR" || status == "FAILED" || status == "FAILURE") {
+	if (entryType == "GENERIC" || entryType == "TOOL_RESULT") && isFailureStatus {
 		summary.toolCalls = append(summary.toolCalls, "status="+status)
 	}
 }
@@ -478,51 +519,168 @@ func isEditTool(name string) bool {
 	}
 }
 
-func isVerifyCommand(cmd string) bool {
-	lower := strings.ToLower(cmd)
-	patterns := []string{
-		"go test", "go vet", "go build",
-		"cargo test", "cargo check", "cargo build", "cargo clippy",
-		"nix build", "nix flake check", "nix eval", "nix run .#check", "nix run .#nix-flake-check", "nixfmt",
-		"pytest", "vitest", "jest", "bun test",
-		"npm test", "npm run test", "npm run build", "npm run check", "npm run lint",
-		"pnpm test", "pnpm build", "pnpm check", "yarn test",
-		"tsc", "make test", "make check", "make build", "ctest",
-		"ruff", "mypy", "pyright", "eslint", "shellcheck", "statix", "deadnix", "golangci-lint",
+func splitVerifySegments(cmd string) []string {
+	var segments []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+
+	flush := func() {
+		if seg := strings.TrimSpace(cur.String()); seg != "" {
+			segments = append(segments, seg)
+		}
+		cur.Reset()
 	}
-	for _, p := range patterns {
-		if containsWordSeq(lower, p) {
-			return true
+
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if inSingle {
+			cur.WriteByte(ch)
+			if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if ch == '\\' {
+			cur.WriteByte(ch)
+			escaped = true
+			continue
+		}
+		if inDouble {
+			cur.WriteByte(ch)
+			if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+			cur.WriteByte(ch)
+		case '"':
+			inDouble = true
+			cur.WriteByte(ch)
+		case ';', '\n', '\r':
+			flush()
+		case '&':
+			if i+1 < len(cmd) && cmd[i+1] == '&' {
+				flush()
+				i++
+			} else {
+				flush()
+			}
+		case '|':
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				flush()
+				i++
+			} else {
+				flush()
+			}
+		default:
+			cur.WriteByte(ch)
 		}
 	}
-	return false
+	flush()
+	return segments
 }
 
-func containsWordSeq(haystack, needle string) bool {
-	start := 0
-	for {
-		idx := strings.Index(haystack[start:], needle)
-		if idx < 0 {
+func isEnvAssignment(word string) bool {
+	eq := strings.IndexByte(word, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := word[i]
+		if i == 0 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+				return false
+			}
+		} else if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
 			return false
 		}
-		pos := start + idx
-		end := pos + len(needle)
-		leftOK := pos == 0 || isCmdBoundary(haystack[pos-1])
-		rightOK := end == len(haystack) || isCmdBoundary(haystack[end])
-		if leftOK && rightOK {
-			return true
-		}
-		start = pos + 1
 	}
+	return true
 }
 
-func isCmdBoundary(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\r', ';', '&', '|', '(', ')', '/', '"', '\'':
+func isVerifySegment(words []string) bool {
+	idx := 0
+	for idx < len(words) && (isEnvAssignment(words[idx]) || words[idx] == "time") {
+		idx++
+	}
+	if idx >= len(words) {
+		return false
+	}
+	head := strings.ToLower(filepath.Base(words[idx]))
+	rest := words[idx+1:]
+	sub := ""
+	if len(rest) > 0 {
+		sub = strings.ToLower(rest[0])
+	}
+
+	switch head {
+	case "go":
+		return sub == "test" || sub == "vet" || sub == "build"
+	case "cargo":
+		return sub == "test" || sub == "check" || sub == "build" || sub == "clippy"
+	case "nix":
+		if sub == "build" || sub == "eval" {
+			return true
+		}
+		if sub == "flake" && len(rest) >= 2 && strings.ToLower(rest[1]) == "check" {
+			return true
+		}
+		if sub == "run" && len(rest) >= 2 {
+			target := rest[1]
+			return target == ".#check" || target == ".#nix-flake-check"
+		}
+		return false
+	case "npm", "pnpm", "yarn":
+		if sub == "run" && len(rest) >= 2 {
+			script := strings.ToLower(rest[1])
+			return script == "test" || script == "build" || script == "check" || script == "lint" || script == "typecheck"
+		}
+		return sub == "test" || sub == "build" || sub == "check" || sub == "lint" || sub == "typecheck"
+	case "bun":
+		if sub == "test" {
+			return true
+		}
+		if sub == "run" && len(rest) >= 2 {
+			script := strings.ToLower(rest[1])
+			return script == "test" || script == "build" || script == "check" || script == "lint" || script == "typecheck"
+		}
+		return false
+	case "node":
+		return slices.Contains(rest, "--test")
+	case "make":
+		return sub == "test" || sub == "check" || sub == "build"
+	case "python", "python3":
+		return len(rest) >= 2 && rest[0] == "-m" && (rest[1] == "pytest" || rest[1] == "unittest")
+	case "nixfmt", "pytest", "vitest", "jest", "tsc", "ctest",
+		"ruff", "mypy", "pyright", "eslint", "shellcheck",
+		"statix", "deadnix", "golangci-lint":
 		return true
 	default:
 		return false
 	}
+}
+
+func isVerifyCommand(cmd string) bool {
+	for _, seg := range splitVerifySegments(cmd) {
+		words, ok := tokenizeShellSegment(seg)
+		if !ok || len(words) == 0 {
+			continue
+		}
+		if isVerifySegment(words) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatStopState(lastUserInput string, summary transcriptSummary) string {
@@ -835,15 +993,48 @@ func tokenizeShellSegment(seg string) ([]string, bool) {
 	return words, true
 }
 
+func referencesSensitivePath(tok string) bool {
+	parts := []string{tok}
+	if eq := strings.IndexByte(tok, '='); eq >= 0 {
+		parts = append(parts, tok[eq+1:])
+	}
+	for _, part := range parts {
+		lower := strings.ToLower(part)
+		if strings.Contains(lower, "/run/secrets") ||
+			strings.Contains(lower, ".ssh/") ||
+			strings.Contains(lower, ".gnupg/") ||
+			strings.Contains(lower, ".aws/") ||
+			strings.Contains(lower, "sops/age/") ||
+			strings.Contains(lower, ".netrc") ||
+			strings.Contains(lower, "secrets/") {
+			return true
+		}
+		base := filepath.Base(lower)
+		if base == ".env" || strings.HasPrefix(base, ".env.") {
+			return true
+		}
+	}
+	return false
+}
+
 func hasDangerousArg(words []string) bool {
 	for _, w := range words[1:] {
 		switch {
 		case w == "-o", strings.HasPrefix(w, "-o="),
 			w == "--output", strings.HasPrefix(w, "--output="),
 			w == "--out-link", strings.HasPrefix(w, "--out-link="),
-			w == "-exec", w == "-execdir", w == "-ok", w == "-okdir",
+			w == "-exec", strings.HasPrefix(w, "-exec="),
+			w == "-execdir", strings.HasPrefix(w, "-execdir="),
+			w == "-toolexec", strings.HasPrefix(w, "-toolexec="),
+			w == "--toolexec", strings.HasPrefix(w, "--toolexec="),
+			w == "-ok", w == "-okdir",
 			w == "--exec", strings.HasPrefix(w, "--exec="),
 			w == "--exec-batch", strings.HasPrefix(w, "--exec-batch="),
+			w == "--pre", strings.HasPrefix(w, "--pre="),
+			w == "--impure",
+			w == "--expr", strings.HasPrefix(w, "--expr="),
+			w == "--option", strings.HasPrefix(w, "--option="),
+			w == "--config", strings.HasPrefix(w, "--config="),
 			w == "--ext-diff", w == "--textconv",
 			w == "--upload-pack", strings.HasPrefix(w, "--upload-pack="):
 			return true
@@ -866,7 +1057,8 @@ func isSafeGitBranch(args []string) bool {
 			}
 			switch flagName {
 			case "--delete", "--move", "--copy", "--force",
-				"--set-upstream-to", "--unset-upstream", "--edit-description":
+				"--set-upstream-to", "--unset-upstream", "--edit-description",
+				"--create-reflog":
 				return false
 			case "--list":
 				hasList = true
@@ -876,10 +1068,8 @@ func isSafeGitBranch(args []string) bool {
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
 			for _, ch := range a[1:] {
 				switch ch {
-				case 'd', 'D', 'm', 'M', 'c', 'C', 'f':
+				case 'd', 'D', 'm', 'M', 'c', 'C', 'f', 'l', 'u':
 					return false
-				case 'l':
-					hasList = true
 				}
 			}
 			continue
@@ -890,7 +1080,7 @@ func isSafeGitBranch(args []string) bool {
 }
 
 func isSafeCommandWords(words []string) bool {
-	if len(words) == 0 || hasDangerousArg(words) {
+	if len(words) == 0 || hasDangerousArg(words) || slices.ContainsFunc(words, referencesSensitivePath) {
 		return false
 	}
 	cmd := words[0]
@@ -909,7 +1099,13 @@ func isSafeCommandWords(words []string) bool {
 		}
 	case "fd":
 		for _, a := range words[1:] {
-			if a == "-x" || a == "-X" || strings.HasPrefix(a, "-x=") || strings.HasPrefix(a, "-X=") {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "--") {
+				continue
+			}
+			if strings.HasPrefix(a, "-") && len(a) > 1 && strings.ContainsAny(a[1:], "xX") {
 				return false
 			}
 		}
@@ -1070,7 +1266,7 @@ func preInvocationDebounceKey(conversationID, lastUserInput string) string {
 }
 
 func loadDebounceState(path string) debounceState {
-	data, err := os.ReadFile(path)
+	data, err := readRegularFileBounded(path, maxDebounceFileBytes)
 	if err != nil {
 		return debounceState{}
 	}

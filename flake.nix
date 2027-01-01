@@ -3200,6 +3200,7 @@
                 && wsHome.systemd.user.services ? local-decision-proxy
                 && !(wsHome.systemd.user.services ? local-decision-box)
                 && (wsHome.home.sessionVariables.LOCAL_DECISION_URL or null) == "http://127.0.0.1:8090/v1/systemone"
+                && builtins.elem "LOCAL_DECISION_URL=http://127.0.0.1:8090/v1/systemone" wsHome.systemd.user.services.t3code.Service.Environment
                 && wsHome.home.file ? ".gemini/config/plugins/local-decision"
                 && hasPkg wsHome "local-decision-ctl"
               )
@@ -3212,6 +3213,7 @@
                 && !(prlHome.systemd.user.services ? local-decision-proxy)
                 &&
                   (prlHome.home.sessionVariables.LOCAL_DECISION_URL or null) == "http://127.0.0.1:8090/v1/systemone"
+                && builtins.elem "LOCAL_DECISION_URL=http://127.0.0.1:8090/v1/systemone" prlHome.systemd.user.services.t3code.Service.Environment
                 && !(prlHome.home.file ? ".gemini/config/plugins/local-decision")
                 && hasPkg prlHome "local-decision-ctl"
               )

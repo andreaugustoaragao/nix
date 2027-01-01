@@ -144,7 +144,7 @@ func runQuery(args []string, stdout, stderr io.Writer) int {
 
 	var state any = *stateStr
 	if *stateFile != "" {
-		data, err := os.ReadFile(*stateFile)
+		data, err := readRegularFileBounded(*stateFile, maxInputFileBytes)
 		if err != nil {
 			fmt.Fprintf(stderr, "error reading --state-file: %v\n", err)
 			return 1
@@ -154,7 +154,7 @@ func runQuery(args []string, stdout, stderr io.Writer) int {
 
 	qRaw := []byte(*questionsStr)
 	if *questionsFile != "" {
-		data, err := os.ReadFile(*questionsFile)
+		data, err := readRegularFileBounded(*questionsFile, maxInputFileBytes)
 		if err != nil {
 			fmt.Fprintf(stderr, "error reading --questions-file: %v\n", err)
 			return 1

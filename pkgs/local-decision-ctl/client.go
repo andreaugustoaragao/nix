@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +27,8 @@ const (
 	defaultMCPTimeout    = 30 * time.Second
 	defaultModel         = "d1-2b"
 	maxImageBytes        = 16 << 20 // 16 MiB
+	maxInputFileBytes    = 4 << 20  // 4 MiB
+	maxDebounceFileBytes = 1 << 20  // 1 MiB
 	maxHTTPResponseBytes = 16 << 20 // 16 MiB
 )
 
@@ -317,49 +320,58 @@ func detectImageFormat(data []byte) (string, bool) {
 	}
 }
 
+func openRegularFileReadOnly(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	return f, info, nil
+}
+
+func readRegularFileBounded(path string, maxBytes int64) ([]byte, error) {
+	f, info, err := openRegularFileReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("%q exceeds %d byte limit", path, maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%q exceeds %d byte limit", path, maxBytes)
+	}
+	return data, nil
+}
+
 func loadAndEncodeImage(path string) (EncodedImage, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return EncodedImage{}, fmt.Errorf("image path must not be empty")
 	}
 
-	info, err := os.Stat(path)
+	data, err := readRegularFileBounded(path, maxImageBytes)
 	if err != nil {
-		return EncodedImage{}, fmt.Errorf("stat image %q: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return EncodedImage{}, fmt.Errorf("image %q is not a regular file", path)
-	}
-	if info.Size() > maxImageBytes {
-		return EncodedImage{}, fmt.Errorf("image %q exceeds 16 MiB limit", path)
-	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		return EncodedImage{}, fmt.Errorf("open image %q: %w", path, err)
-	}
-	defer f.Close()
-
-	fInfo, err := f.Stat()
-	if err != nil {
-		return EncodedImage{}, fmt.Errorf("stat open image %q: %w", path, err)
-	}
-	if !fInfo.Mode().IsRegular() {
-		return EncodedImage{}, fmt.Errorf("image %q is not a regular file", path)
-	}
-	if fInfo.Size() > maxImageBytes {
-		return EncodedImage{}, fmt.Errorf("image %q exceeds 16 MiB limit", path)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, maxImageBytes+1))
-	if err != nil {
+		if strings.Contains(err.Error(), "byte limit") {
+			return EncodedImage{}, fmt.Errorf("image %q exceeds 16 MiB limit", path)
+		}
 		return EncodedImage{}, fmt.Errorf("read image %q: %w", path, err)
 	}
 	if len(data) == 0 {
 		return EncodedImage{}, fmt.Errorf("image %q is empty", path)
-	}
-	if len(data) > maxImageBytes {
-		return EncodedImage{}, fmt.Errorf("image %q exceeds 16 MiB limit", path)
 	}
 
 	format, ok := detectImageFormat(data)

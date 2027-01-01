@@ -383,6 +383,8 @@ export class SemanticProgressTracker {
 	private pendingTools = new Set<string>();
 	private pendingFiles = new Set<string>();
 	private pendingErrors: string[] = [];
+	private pendingErrorIds = new Set<string>();
+	private pendingErrorKeys = new Set<string>();
 
 	reset(): void {
 		this.digests = [];
@@ -394,6 +396,18 @@ export class SemanticProgressTracker {
 		this.pendingTools.clear();
 		this.pendingFiles.clear();
 		this.pendingErrors = [];
+		this.pendingErrorIds.clear();
+		this.pendingErrorKeys.clear();
+	}
+
+	private pushError(excerpt: string, toolCallId?: string): void {
+		if (toolCallId) {
+			if (this.pendingErrorIds.has(toolCallId)) return;
+			this.pendingErrorIds.add(toolCallId);
+		}
+		if (this.pendingErrorKeys.has(excerpt)) return;
+		this.pendingErrorKeys.add(excerpt);
+		this.pendingErrors.push(excerpt);
 	}
 
 	recordToolCall(toolName: string, input: unknown): void {
@@ -403,11 +417,11 @@ export class SemanticProgressTracker {
 		}
 	}
 
-	recordToolEnd(toolName: string, isError: boolean, result: unknown): void {
+	recordToolEnd(toolName: string, isError: boolean, result: unknown, toolCallId?: string): void {
 		if (toolName) this.pendingTools.add(toolName);
 		if (!isError) return;
-		const excerpt = clipDigestText(extractTextFromResult(result), 120);
-		this.pendingErrors.push(excerpt || `${toolName || "tool"} failed`);
+		const excerpt = clipDigestText(extractTextFromResult(result), 120) || `${toolName || "tool"} failed`;
+		this.pushError(excerpt, toolCallId);
 	}
 
 	finishTurn(turn: number, message: unknown, toolResults: readonly unknown[]): TurnDigestEntry {
@@ -425,12 +439,12 @@ export class SemanticProgressTracker {
 		}
 		for (const tr of toolResults) {
 			if (!tr || typeof tr !== "object") continue;
-			const r = tr as { toolName?: unknown; isError?: unknown };
+			const r = tr as { toolName?: unknown; isError?: unknown; toolCallId?: unknown };
 			if (r.isError === true) {
-				const excerpt = clipDigestText(extractTextFromResult(tr), 120);
-				this.pendingErrors.push(
-					excerpt || `${typeof r.toolName === "string" ? r.toolName : "tool"} failed`,
-				);
+				const excerpt =
+					clipDigestText(extractTextFromResult(tr), 120) ||
+					`${typeof r.toolName === "string" ? r.toolName : "tool"} failed`;
+				this.pushError(excerpt, typeof r.toolCallId === "string" ? r.toolCallId : undefined);
 			}
 		}
 
@@ -488,8 +502,15 @@ export default function registerLoopGuard(
 	const config = resolveConfig(env);
 	const tracker = new LoopGuardTracker(config);
 	const semantic = new SemanticProgressTracker();
+	let generation = 0;
+	let inFlightController: AbortController | undefined;
 
 	const reset = () => {
+		generation += 1;
+		if (inFlightController) {
+			inFlightController.abort();
+			inFlightController = undefined;
+		}
 		tracker.reset();
 		semantic.reset();
 	};
@@ -517,7 +538,7 @@ export default function registerLoopGuard(
 	pi.on("tool_execution_end", (event) => {
 		if (!config.enabled) return;
 		if (event.parentToolCallId) return;
-		semantic.recordToolEnd(event.toolName, Boolean(event.isError), event.result);
+		semantic.recordToolEnd(event.toolName, Boolean(event.isError), event.result, event.toolCallId);
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
@@ -555,13 +576,23 @@ export default function registerLoopGuard(
 		if (!decisionUrl || !semantic.shouldCheck(budget.turns)) return;
 
 		semantic.markChecked(budget.turns);
-		const assessment = await classifyChoice(
-			semantic.formatState(),
-			"loop_progress",
-			"Classify the agent's progress over these recent 3 turns.",
-			SEMANTIC_LOOP_CRITERIA,
-			{ url: decisionUrl, fetchImpl: opts.fetchImpl },
-		);
+		if (inFlightController) inFlightController.abort();
+		const controller = new AbortController();
+		inFlightController = controller;
+		const myGen = generation;
+		let assessment;
+		try {
+			assessment = await classifyChoice(
+				semantic.formatState(),
+				"loop_progress",
+				"Classify the agent's progress over these recent 3 turns.",
+				SEMANTIC_LOOP_CRITERIA,
+				{ url: decisionUrl, signal: controller.signal, fetchImpl: opts.fetchImpl },
+			);
+		} finally {
+			if (inFlightController === controller) inFlightController = undefined;
+		}
+		if (myGen !== generation || controller.signal.aborted) return;
 		if (
 			assessment &&
 			assessment.probability >= SEMANTIC_CONFIDENCE_THRESHOLD &&
@@ -592,7 +623,7 @@ export default function registerLoopGuard(
 			} else if (sub === "off") {
 				config.enabled = false;
 			} else if (sub === "reset") {
-				tracker.reset();
+				reset();
 			} else if (sub !== "status") {
 				if (ctx.hasUI) ctx.ui.notify("Usage: /loop-guard [status | on | off | reset]", "warning");
 				return;

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -254,6 +255,32 @@ func TestImageValidation(t *testing.T) {
 	if img.Format != "webp" || !strings.HasPrefix(img.DataURL, "data:image/webp;base64,") {
 		t.Fatalf("unexpected webp result: %#v", img)
 	}
+
+	// Non-regular files (FIFO and /dev/zero) must fail immediately without hanging or OOM.
+	fifo := filepath.Join(tmp, "pipe.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	for _, nonReg := range []string{fifo, "/dev/zero"} {
+		if _, err := loadAndEncodeImage(nonReg); err == nil {
+			t.Fatalf("expected loadAndEncodeImage to reject %s", nonReg)
+		}
+		if _, err := parseTranscriptTail(nonReg); err == nil {
+			t.Fatalf("expected parseTranscriptTail to reject %s", nonReg)
+		}
+		if st := loadDebounceState(nonReg); len(st.Seen) != 0 {
+			t.Fatalf("expected loadDebounceState to ignore %s, got %#v", nonReg, st)
+		}
+		var out, errBuf bytes.Buffer
+		if code := run([]string{"query", "--url", "http://127.0.0.1:1", "--state-file", nonReg, "--questions", `{"q":{"type":"noul","instructions":"ok?"}}`}, nil, &out, &errBuf); code != 1 {
+			t.Fatalf("expected query --state-file %s to exit 1, got %d", nonReg, code)
+		}
+		out.Reset()
+		errBuf.Reset()
+		if code := run([]string{"query", "--url", "http://127.0.0.1:1", "--state", "hi", "--questions-file", nonReg}, nil, &out, &errBuf); code != 1 {
+			t.Fatalf("expected query --questions-file %s to exit 1, got %d", nonReg, code)
+		}
+	}
 }
 
 func TestHookStop(t *testing.T) {
@@ -364,6 +391,100 @@ func TestHookStop(t *testing.T) {
 	mu.Unlock()
 	if got := callStop(fmt.Sprintf(`{"terminationReason":"NO_TOOL_CALL","lastUserInput":"fix foo.go","transcriptPath":%q}`, verifiedTranscript)); got.Decision != "" {
 		t.Fatalf("expected {} when verify command ran, got %#v", got)
+	}
+
+	// Failed, error-status, missing-result, and prose/echo verify commands do NOT suppress unverified_claim.
+	unverifiedCases := []struct {
+		name  string
+		lines []string
+	}{
+		{
+			name: "failed exit code",
+			lines: []string{
+				`{"type":"USER_INPUT","content":"fix foo.go"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"/tmp/foo.go"}}]}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+				`{"type":"GENERIC","status":"DONE","exit_code":1,"content":"FAIL"}`,
+				`{"type":"PLANNER_RESPONSE","content":"All tests pass!"}`,
+			},
+		},
+		{
+			name: "error status with zero exit code",
+			lines: []string{
+				`{"type":"USER_INPUT","content":"fix foo.go"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"/tmp/foo.go"}}]}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+				`{"type":"GENERIC","status":"ERROR","exit_code":0,"content":"boom"}`,
+				`{"type":"PLANNER_RESPONSE","content":"All tests pass!"}`,
+			},
+		},
+		{
+			name: "verify command without tool result",
+			lines: []string{
+				`{"type":"USER_INPUT","content":"fix foo.go"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"/tmp/foo.go"}}]}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+				`{"type":"PLANNER_RESPONSE","content":"All tests pass!"}`,
+			},
+		},
+		{
+			name: "id-correlated edit ok and verify failed",
+			lines: []string{
+				`{"type":"USER_INPUT","content":"fix foo.go"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"c1","name":"edit_file","args":{"Path":"/tmp/foo.go"}},{"id":"c2","name":"run_command","args":{"CommandLine":"go test ./..."}}]}`,
+				`{"type":"GENERIC","tool_call_id":"c1","status":"DONE","exit_code":0,"content":"edited"}`,
+				`{"type":"GENERIC","tool_call_id":"c2","status":"DONE","exit_code":1,"content":"FAIL"}`,
+				`{"type":"PLANNER_RESPONSE","content":"All tests pass!"}`,
+			},
+		},
+		{
+			name: "echo prose false positive",
+			lines: []string{
+				`{"type":"USER_INPUT","content":"fix foo.go"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"/tmp/foo.go"}}]}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo \"go test\""}}]}`,
+				`{"type":"GENERIC","status":"DONE","exit_code":0,"content":"go test"}`,
+				`{"type":"PLANNER_RESPONSE","content":"All tests pass!"}`,
+			},
+		},
+		{
+			name: "rg prose false positive",
+			lines: []string{
+				`{"type":"USER_INPUT","content":"fix foo.go"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"/tmp/foo.go"}}]}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"rg \"go test\" pkgs/"}}]}`,
+				`{"type":"GENERIC","status":"DONE","exit_code":0,"content":"hit"}`,
+				`{"type":"PLANNER_RESPONSE","content":"All tests pass!"}`,
+			},
+		},
+	}
+	for _, tc := range unverifiedCases {
+		tp := makeTranscript(tc.lines...)
+		if got := callStop(fmt.Sprintf(`{"terminationReason":"NO_TOOL_CALL","lastUserInput":"fix foo.go","transcriptPath":%q}`, tp)); got.Decision != "continue" {
+			t.Fatalf("%s: expected continue, got %#v", tc.name, got)
+		}
+	}
+
+	// Verify command head detection handles env prefixes/pipelines and rejects non-verify heads.
+	for _, cmd := range []string{
+		`cd pkgs && CGO_ENABLED=0 go test ./... | tail -n 5`,
+		`nix run .#check -- fast`,
+		`python3 -m pytest tests/`,
+		`cargo clippy --all-targets`,
+	} {
+		if !isVerifyCommand(cmd) {
+			t.Fatalf("expected isVerifyCommand(%q) == true", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		`echo "go test"`,
+		`rg "go test" pkgs/`,
+		`printf 'cargo test\n'`,
+		`git log --grep="pytest"`,
+	} {
+		if isVerifyCommand(cmd) {
+			t.Fatalf("expected isVerifyCommand(%q) == false", cmd)
+		}
 	}
 
 	// Unverified claim suppressed when NO edit tool was used.
@@ -499,11 +620,35 @@ func TestHookPreToolUse(t *testing.T) {
 		"(git status)",
 		"git diff --output=/tmp/x",
 		"go test -exec sh ./...",
+		"go test -exec=sh ./...",
+		"go test -toolexec sh ./...",
+		"go test -toolexec=sh ./...",
 		"fd . -x rm",
+		"fd -Hx rm",
+		"fd . -HX rm",
+		"rg --pre sh foo",
+		"rg --pre=sh foo",
+		"nix eval --impure --expr 1",
+		"nix build --option sandbox false .#x",
+		"cargo check --config build.rustc-wrapper=sh",
+		"cargo check --config=build.rustc-wrapper=sh",
 		"git -c core.pager=sh status",
 		"git branch -D main",
+		"git branch -l foo",
+		"git branch -u origin/main",
+		"git branch newbranch",
+		"git branch --create-reflog main",
 		"nixfmt a.nix",
 		`echo "unbalanced`,
+		"cat /run/secrets/foo",
+		"cat ~/.ssh/id_ed25519",
+		"cat ~/.gnupg/secring.gpg",
+		"cat ~/.aws/credentials",
+		"cat ~/.config/sops/age/keys.txt",
+		"cat ~/.netrc",
+		"cat .env",
+		"cat .env.local",
+		"cat secrets/tala.yaml",
 	}
 	mu.Lock()
 	riskClass, riskProb = "destructive_local", 0.91

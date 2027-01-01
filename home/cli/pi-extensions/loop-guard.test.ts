@@ -443,4 +443,55 @@ test("semantic loop guard warns on thrashing and blocked_on_env, honors cooldown
 	tracker.recordToolEnd("bash", true, { content: [{ type: "text", text: "E".repeat(1000) }] });
 	const entry = tracker.finishTurn(1, { content: [{ type: "toolCall", name: "edit", arguments: { path: "a".repeat(300) } }] }, []);
 	assert.ok(entry.summary.length <= 400, `digest length ${entry.summary.length} exceeded 400`);
+
+	// 7. Deduplicate same error reported in both recordToolEnd and finishTurn (with and without toolCallId).
+	const dedupWithId = new SemanticProgressTracker();
+	dedupWithId.recordToolEnd("bash", true, { content: [{ type: "text", text: "boom error" }] }, "tc-err-1");
+	const dedupEntry1 = dedupWithId.finishTurn(
+		1,
+		{ content: [] },
+		[{ toolCallId: "tc-err-1", toolName: "bash", isError: true, content: [{ type: "text", text: "boom error" }] }],
+	);
+	assert.equal(dedupEntry1.summary.split("boom error").length - 1, 1);
+
+	const dedupNoId = new SemanticProgressTracker();
+	dedupNoId.recordToolEnd("bash", true, { content: [{ type: "text", text: "same failure" }] });
+	const dedupEntry2 = dedupNoId.finishTurn(
+		1,
+		{ content: [] },
+		[{ toolName: "bash", isError: true, content: [{ type: "text", text: "same failure" }] }],
+	);
+	assert.equal(dedupEntry2.summary.split("same failure").length - 1, 1);
+
+	// 8. Stale async turn_end warning is aborted and suppressed on /loop-guard reset (which resets semantic tracker too).
+	let capturedSignal: AbortSignal | undefined;
+	let resolveFetch: ((res: Response) => void) | undefined;
+	let staleFetchCount = 0;
+	const hReset = createHarness(env, {
+		hasUI: true,
+		fetchImpl: async (_url, init) => {
+			staleFetchCount++;
+			capturedSignal = init?.signal ?? undefined;
+			return new Promise<Response>((resolve) => {
+				resolveFetch = resolve;
+			});
+		},
+	});
+	for (let t = 1; t <= 2; t++) {
+		await hReset.emit("tool_call", { type: "tool_call", toolCallId: `r-${t}`, toolName: "edit", input: { path: "s.ts" } });
+		await hReset.emit("turn_end", makeAssistantTurnEnd(0.01));
+	}
+	await hReset.emit("tool_call", { type: "tool_call", toolCallId: "r-3", toolName: "edit", input: { path: "s.ts" } });
+	const pendingTurn = hReset.emit("turn_end", makeAssistantTurnEnd(0.01));
+	assert.equal(staleFetchCount, 1);
+	await hReset.runCommand("reset");
+	assert.equal(capturedSignal?.aborted, true);
+	resolveFetch?.(makeSemanticResponse("thrashing", 0.99));
+	await pendingTurn;
+	// Only the info status message from /loop-guard reset should appear — no warning!
+	assert.equal(hReset.notifications.some((n) => n.level === "warning"), false);
+	// Semantic tracker was reset too, so a single subsequent edit must not trigger a semantic check.
+	await hReset.emit("tool_call", { type: "tool_call", toolCallId: "r-after", toolName: "edit", input: { path: "s.ts" } });
+	await hReset.emit("turn_end", makeAssistantTurnEnd(0.01));
+	assert.equal(staleFetchCount, 1);
 });

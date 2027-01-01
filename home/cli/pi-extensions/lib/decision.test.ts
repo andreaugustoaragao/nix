@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -385,7 +386,9 @@ test("locateTargets batches noul+box in one d1-2b request, computes pixels, and 
 		badFetchCalls++;
 		return new Response("{}", { status: 200 });
 	};
-	for (const badTarget of [dir, badTextPath, emptyPath, bigPath]) {
+	const fifoPath = join(dir, "pipe.fifo");
+	execFileSync("mkfifo", [fifoPath]);
+	for (const badTarget of [dir, badTextPath, emptyPath, bigPath, fifoPath, "/dev/zero"]) {
 		const failed = await locateTargets(badTarget, ["x"], {
 			url: "http://decision.test/v1/systemone",
 			fetchImpl: failFetch,

@@ -35,6 +35,7 @@ let
   ompEnabled = config.my.agentHarness.omp.enable or false;
   grokEnabled = config.my.agentHarness.grokBuild.enable or false;
   hasLocalLlm = config.services.piModels.providers ? llama-cpp;
+  localDecisionUrl = config.home.sessionVariables.LOCAL_DECISION_URL or null;
   antigravityEnabled = !isWorkMachine && hostName == "workstation";
   orchestratorSkills = [
     "orchestrate-work"
@@ -807,7 +808,8 @@ in
             Environment = [
               "T3CODE_HOME=${homeDir}/.t3"
               "PATH=${homeDir}/.local/bin:/etc/profiles/per-user/${config.home.username}/bin:/run/current-system/sw/bin"
-            ];
+            ]
+            ++ lib.optional (localDecisionUrl != null) "LOCAL_DECISION_URL=${localDecisionUrl}";
             ExecStart = "${t3code}/bin/t3 serve --host ${serverHost} --port 3773";
             KillMode = "mixed";
             OOMPolicy = "continue";

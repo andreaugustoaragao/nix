@@ -19,6 +19,44 @@ export type DecisionAttentionKind = "waiting_user" | "done" | "error" | "awaitin
 
 export const BRIEF_DECISION_CONFIDENCE = 0.8;
 
+export interface SkipBriefInput {
+	prevAttention: AttentionKind;
+	deterministicAttention: AttentionKind;
+	nextAttention: AttentionKind;
+	hasPriorLlmBrief: boolean;
+	hasPriorWaitingOn: boolean;
+	changeChoice: { choice: string; probability: number } | null;
+}
+
+export function shouldSkipBriefRefresh(input: SkipBriefInput): boolean {
+	if (!input.hasPriorLlmBrief) return false;
+	if (
+		!input.changeChoice ||
+		input.changeChoice.choice !== "same_topic_no_milestone" ||
+		input.changeChoice.probability < BRIEF_DECISION_CONFIDENCE
+	) {
+		return false;
+	}
+	if (input.nextAttention !== input.prevAttention) return false;
+	if (input.nextAttention !== input.deterministicAttention) return false;
+	if (input.nextAttention === "waiting_user" && !input.hasPriorWaitingOn) return false;
+	return true;
+}
+
+export function prepareKeptBrief(
+	brief: PersistedBrief,
+	attention: AttentionKind,
+	turnCount: number,
+	nowMs = Date.now(),
+): PersistedBrief {
+	return {
+		...brief,
+		waitingOn: attention === "done" || attention === "awaiting_review" ? undefined : brief.waitingOn,
+		updatedAt: nowMs,
+		turnCountAtUpdate: turnCount,
+	};
+}
+
 export const BRIEF_DECISION_QUESTIONS = {
 	attention: {
 		type: "choice" as const,

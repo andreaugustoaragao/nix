@@ -96,13 +96,29 @@ func validateListenAddr(addr string) error {
 	if zoneIdx := strings.IndexByte(hostNoZone, '%'); zoneIdx >= 0 {
 		hostNoZone = hostNoZone[:zoneIdx]
 	}
-	if ip := net.ParseIP(hostNoZone); ip != nil && ip.IsUnspecified() {
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ipAddr, err := netip.ParseAddr(hostNoZone)
+	if err != nil {
+		return fmt.Errorf("listen address %q host must be localhost or a literal IP address: %w", addr, err)
+	}
+	if ipAddr.IsUnspecified() || ipAddr.Unmap().IsUnspecified() {
 		return fmt.Errorf("refusing wildcard listen address %q", addr)
 	}
-	if ipAddr, err := netip.ParseAddr(host); err == nil {
-		if ipAddr.IsUnspecified() || ipAddr.Unmap().IsUnspecified() {
-			return fmt.Errorf("refusing wildcard listen address %q", addr)
-		}
+	return nil
+}
+
+func ensureBoundAddrNonUnspecified(ln net.Listener, addr string) error {
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.IP == nil {
+		_ = ln.Close()
+		return fmt.Errorf("listener for %q returned non-TCP or nil address %v", addr, ln.Addr())
+	}
+	ip, ok := netip.AddrFromSlice(tcpAddr.IP)
+	if !ok || ip.IsUnspecified() || ip.Unmap().IsUnspecified() {
+		_ = ln.Close()
+		return fmt.Errorf("refusing wildcard bound listen address %s (from %q)", ln.Addr(), addr)
 	}
 	return nil
 }
@@ -132,6 +148,9 @@ func runProxy(ctx context.Context, listenAddr, extraListenAddr string, handler h
 	primaryLn, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", listenAddr, err)
+	}
+	if err := ensureBoundAddrNonUnspecified(primaryLn, listenAddr); err != nil {
+		return err
 	}
 	if hooks.onPrimary != nil {
 		hooks.onPrimary(primaryLn.Addr())
@@ -201,6 +220,10 @@ func serveExtraWithRetry(ctx context.Context, addr string, srv *http.Server, ret
 				return
 			}
 			continue
+		}
+		if err := ensureBoundAddrNonUnspecified(ln, addr); err != nil {
+			log.Printf("extra listener rejected: %v", err)
+			return
 		}
 
 		lastErr = ""

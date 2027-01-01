@@ -389,11 +389,10 @@ class OmpConfigureTest(unittest.TestCase):
         rules_v1 = [
             {
                 "tools": ["bash"],
-                "pattern": r"\bgit\s+(?:commit|push|reset\s+--hard|rebase)\b",
-                "question": "Does this execute a git mutation?",
+                "pattern": r"(?:secrets/[^\s]+\.ya?ml|\.ssh/id_|\.gnupg/)",
+                "question": "Does this access secrets?",
                 "threshold": 0.7,
-                "whenPolicy": "prompt",
-                "message": "Confirm git mutation.",
+                "message": "Blocked: direct shell access to secret files or private keys is disallowed; use sops or the vault helper instead.",
             }
         ]
         desired_v1 = {"toolInterceptor": {"enabled": True, "rules": rules_v1}}
@@ -401,15 +400,15 @@ class OmpConfigureTest(unittest.TestCase):
         cfg1, rec1 = MOD.reconcile_config(desired_v1, {}, {})
         roundtripped = yaml.safe_load(yaml.safe_dump(cfg1, sort_keys=False))
         self.assertEqual(roundtripped["toolInterceptor"]["rules"], rules_v1)
+        self.assertNotIn("whenPolicy", roundtripped["toolInterceptor"]["rules"][0])
 
         rules_v2 = rules_v1 + [
             {
                 "tools": ["bash"],
-                "pattern": r"(?:secrets/[^\s]+\.ya?ml|\.ssh/id_|\.gnupg/)",
-                "question": "Does this access secrets?",
+                "pattern": r"\.aws/credentials",
+                "question": "Does this access cloud credentials?",
                 "threshold": 0.7,
-                "whenPolicy": "prompt",
-                "message": "Confirm secret access.",
+                "message": "Blocked: use the vault helper instead of reading credential files directly.",
             }
         ]
         desired_v2 = {"toolInterceptor": {"enabled": True, "rules": rules_v2}}
