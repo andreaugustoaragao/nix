@@ -1502,6 +1502,22 @@
                 touch "$out"
               '';
           omp-orchestrator =
+            let
+              ompOrchestratorExt = pkgs.runCommand "omp-orchestrator-check-ext" { } ''
+                cp -r ${./home/cli/omp-extensions/orchestrator} "$out"
+                chmod -R u+w "$out"
+                rm -f "$out"/*.test.ts
+                for f in protocol.ts evidence.ts policy.ts check-read.ts check-deployment.ts; do
+                  cp "${./home/cli/pi-extensions/orchestrator}/$f" "$out/$f"
+                  chmod u+w "$out/$f"
+                done
+                substituteInPlace "$out/protocol.ts" \
+                  --replace-fail 'import type { ToolAnnotations } from "@earendil-works/pi-coding-agent";' \
+                  'export interface ToolAnnotations { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean; }'
+                substituteInPlace "$out/index.ts" "$out/ui.ts" \
+                  --replace-fail "../../pi-extensions/orchestrator/" "./"
+              '';
+            in
             pkgs.runCommand "check-omp-orchestrator"
               {
                 nativeBuildInputs = [
@@ -1509,9 +1525,12 @@
                   pkgs.typescript
                 ];
                 PI_EXTENSION_NODE_MODULES = "${agents.pi}/lib/node_modules";
+                OMP_BIN = "${self.packages.${system}.omp}/bin/omp";
+                OMP_ORCHESTRATOR_EXT = "${ompOrchestratorExt}/index.ts";
               }
               ''
                 node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/orchestrator/orchestrator.test.ts
+                node --experimental-strip-types --test ${self.outPath}/home/cli/omp-extensions/orchestrator/transport.test.ts
                 cat > omp-ambient.d.ts <<'EOF'
                 declare module "@earendil-works/pi-coding-agent" {
                   export interface ToolAnnotations {
@@ -1570,7 +1589,9 @@
                       getArgumentCompletions?: (prefix: string) => Array<{ value: string; label: string }>;
                       handler(args: string, ctx: ExtensionContext): Promise<void> | void;
                     }): void;
-                    on(event: string, handler: (event: any, ctx: ExtensionContext) => unknown): void;
+                    on(event: "before_agent_start", handler: (event: { reason: "prompt" | "revive"; systemPrompt: string[] }, ctx: ExtensionContext) => { systemPrompt?: string[] } | void | Promise<{ systemPrompt?: string[] } | void>): void;
+                    on(event: "session_stop", handler: (event: { last_assistant_message?: { role: string; stopReason?: string; provider?: string; model?: string; errorStatus?: number } }, ctx: ExtensionContext) => unknown): void;
+                    on<E extends string>(event: E extends "before_agent_start" | "session_stop" ? never : E, handler: (event: any, ctx: ExtensionContext) => unknown): void;
                   }
                 }
                 EOF
@@ -1598,7 +1619,8 @@
                     "${self.outPath}/home/cli/omp-extensions/orchestrator/pair.ts",
                     "${self.outPath}/home/cli/omp-extensions/orchestrator/ui.ts",
                     "${self.outPath}/home/cli/omp-extensions/orchestrator/index.ts",
-                    "${self.outPath}/home/cli/omp-extensions/orchestrator/orchestrator.test.ts"
+                    "${self.outPath}/home/cli/omp-extensions/orchestrator/orchestrator.test.ts",
+                    "${self.outPath}/home/cli/omp-extensions/orchestrator/transport.test.ts"
                   ]
                 }
                 EOF

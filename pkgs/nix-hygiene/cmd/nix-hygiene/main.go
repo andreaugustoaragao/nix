@@ -1345,6 +1345,14 @@ func checkRuleTableConsistency(root string) []string {
 	const relPath = "AGENTS.md"
 	tableData, err := os.ReadFile(filepath.Join(root, relPath))
 	if err != nil {
+		if os.IsNotExist(err) {
+			if _, ferr := os.Stat(filepath.Join(root, "flake.nix")); ferr == nil {
+				return []string{"AGENTS.md: [rule-table-consistency] Missing `AGENTS.md` with `## Rule enforcement table`."}
+			}
+			if _, herr := os.Stat(filepath.Join(root, "pkgs", "nix-hygiene", "cmd", "nix-hygiene")); herr == nil {
+				return []string{"AGENTS.md: [rule-table-consistency] Missing `AGENTS.md` with `## Rule enforcement table`."}
+			}
+		}
 		return nil
 	}
 	lines := strings.Split(string(tableData), "\n")
@@ -1536,7 +1544,109 @@ func checkNoctaliaLuauNoStateJson(root string) []string {
 	return errs
 }
 
-var goPackageCheckRe = regexp.MustCompile(`(?m)^ {10}[\w-]+\s*=\s*(?:(?:[\w.]+|inputs\.nixpkgs-unstable\.legacyPackages\.\$\{system\})\.callPackage\s+\./pkgs/([\w-]+?)(?:-bin\.nix|\.nix)?\s*\{|self\.packages\.\$\{system\}\.([\w-]+)\s*;)`)
+var (
+	goPackageCheckRe     = regexp.MustCompile(`(?m)^ {10}[\w-]+\s*=\s*(?:(?:[\w.]+|inputs\.nixpkgs-unstable\.legacyPackages\.\$\{system\})\.callPackage\s+\./pkgs/([\w-]+?)(?:-bin\.nix|\.nix)?\s*\{|self\.packages\.\$\{system\}\.([\w-]+)\s*;)`)
+	nixDoCheckFalseRe    = regexp.MustCompile(`(?m)\bdoCheck\s*=\s*false\b`)
+	nixSubPackagesRe     = regexp.MustCompile(`(?s)\bsubPackages\s*=\s*\[(.*?)\]`)
+	nixCheckPhaseStartRe = regexp.MustCompile(`\bcheckPhase\s*=\s*''`)
+	goTestAllRe          = regexp.MustCompile(`\bgo\s+test\b[^\n]*\./\.\.\.`)
+	nixListStrRe         = regexp.MustCompile(`"([^"]+)"`)
+)
+
+func findGoPkgNixRecipe(pkgsDir, name string) (string, string) {
+	for _, cand := range []string{
+		filepath.Join(pkgsDir, name+".nix"),
+		filepath.Join(pkgsDir, name+"-bin.nix"),
+		filepath.Join(pkgsDir, name, "default.nix"),
+	} {
+		if b, err := os.ReadFile(cand); err == nil {
+			return filepath.ToSlash(filepath.Join("pkgs", strings.TrimPrefix(strings.TrimPrefix(cand, pkgsDir), string(filepath.Separator)))), string(b)
+		}
+	}
+	return "", ""
+}
+
+func nixRecipeCheckPhase(src string) string {
+	loc := nixCheckPhaseStartRe.FindStringIndex(src)
+	if loc == nil {
+		return ""
+	}
+	rest := src[loc[1]:]
+	end := strings.Index(rest, "'';")
+	if end < 0 {
+		return rest
+	}
+	return rest[:end]
+}
+
+func goPkgUncoveredTestDirs(recipeSrc string, testDirs []string) (doCheckFalse bool, uncovered []string) {
+	lines := strings.Split(recipeSrc, "\n")
+	var stripped strings.Builder
+	for _, l := range lines {
+		stripped.WriteString(stripNixLineComment(l))
+		stripped.WriteByte('\n')
+	}
+	code := stripped.String()
+
+	if nixDoCheckFalseRe.MatchString(code) {
+		return true, testDirs
+	}
+
+	m := nixSubPackagesRe.FindStringSubmatch(code)
+	if m == nil {
+		return false, nil
+	}
+
+	var subPkgs []string
+	for _, sm := range nixListStrRe.FindAllStringSubmatch(m[1], -1) {
+		p := strings.TrimPrefix(strings.TrimSpace(sm[1]), "./")
+		p = strings.TrimSuffix(p, "/")
+		if p == "" {
+			p = "."
+		}
+		subPkgs = append(subPkgs, p)
+	}
+	if slices.Contains(subPkgs, "./...") || slices.Contains(subPkgs, "...") {
+		return false, nil
+	}
+
+	checkBody := nixRecipeCheckPhase(code)
+	if goTestAllRe.MatchString(checkBody) {
+		return false, nil
+	}
+
+	for _, td := range testDirs {
+		covered := slices.Contains(subPkgs, td)
+		if !covered && checkBody != "" {
+			for _, line := range strings.Split(checkBody, "\n") {
+				if !strings.Contains(line, "go test") {
+					continue
+				}
+				if strings.Contains(line, "./"+td) || strings.Contains(line, td) {
+					covered = true
+					break
+				}
+				// Handle `./internal/...` style wildcard covering `internal/foo`.
+				for _, tok := range strings.Fields(line) {
+					if strings.HasSuffix(tok, "/...") {
+						prefix := strings.TrimSuffix(strings.TrimPrefix(tok, "./"), "/...")
+						if td == prefix || strings.HasPrefix(td, prefix+"/") {
+							covered = true
+							break
+						}
+					}
+				}
+				if covered {
+					break
+				}
+			}
+		}
+		if !covered {
+			uncovered = append(uncovered, td)
+		}
+	}
+	return false, uncovered
+}
 
 func checkWiredGoPkgTests(root string) []string {
 	flakeData, err := os.ReadFile(filepath.Join(root, "flake.nix"))
@@ -1566,7 +1676,7 @@ func checkWiredGoPkgTests(root string) []string {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 			continue
 		}
-		hasTest := false
+		testDirSet := map[string]bool{}
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, werr error) error {
 			if werr != nil {
 				return nil
@@ -1578,21 +1688,43 @@ func checkWiredGoPkgTests(root string) []string {
 				return nil
 			}
 			if strings.HasSuffix(d.Name(), "_test.go") {
-				hasTest = true
-				return filepath.SkipAll
+				relDir, _ := filepath.Rel(dir, filepath.Dir(p))
+				relDir = filepath.ToSlash(relDir)
+				testDirSet[relDir] = true
 			}
 			return nil
 		})
-		if !hasTest {
+		if len(testDirSet) == 0 {
 			continue
 		}
-		if wired[name] {
+		if !wired[name] {
+			errs = append(errs, fmt.Sprintf(
+				"pkgs/%s: [wired-go-pkg-tests] Go module contains `*_test.go` but has no buildable test registration in `flake.nix`. In `checks.<system>` register its test-enabled `callPackage` or alias its `self.packages.${system}` derivation for the supported systems.",
+				name,
+			))
 			continue
 		}
-		errs = append(errs, fmt.Sprintf(
-			"pkgs/%s: [wired-go-pkg-tests] Go module contains `*_test.go` but has no buildable test registration in `flake.nix`. In `checks.<system>` register its test-enabled `callPackage` or alias its `self.packages.${system}` derivation for the supported systems.",
-			name,
-		))
+		testDirs := make([]string, 0, len(testDirSet))
+		for td := range testDirSet {
+			testDirs = append(testDirs, td)
+		}
+		slices.Sort(testDirs)
+		recipeRel, recipeSrc := findGoPkgNixRecipe(pkgsDir, name)
+		if recipeSrc == "" {
+			continue
+		}
+		doCheckFalse, uncovered := goPkgUncoveredTestDirs(recipeSrc, testDirs)
+		if doCheckFalse {
+			errs = append(errs, fmt.Sprintf(
+				"%s: [wired-go-pkg-tests] Go package sets `doCheck = false` despite containing `*_test.go` (%s). Enable `doCheck = true` so `flake.nix` `checks` executes its tests.",
+				recipeRel, strings.Join(testDirs, ", "),
+			))
+		} else if len(uncovered) > 0 {
+			errs = append(errs, fmt.Sprintf(
+				"%s: [wired-go-pkg-tests] `subPackages` omits Go test package(s) (%s) and `checkPhase` does not run `go test ./...` (or cover them). Add `checkPhase` running `go test -v ./...`.",
+				recipeRel, strings.Join(uncovered, ", "),
+			))
+		}
 	}
 	return errs
 }

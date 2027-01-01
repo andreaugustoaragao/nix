@@ -50,7 +50,7 @@ let
   ompOrchestratorExtension = pkgs.runCommand "omp-orchestrator-extension" { } ''
     cp -r ${./omp-extensions/orchestrator} "$out"
     chmod -R u+w "$out"
-    rm -f "$out/orchestrator.test.ts"
+    rm -f "$out"/*.test.ts
     for f in protocol.ts evidence.ts policy.ts check-read.ts check-deployment.ts; do
       cp "${./pi-extensions/orchestrator}/$f" "$out/$f"
       chmod u+w "$out/$f"

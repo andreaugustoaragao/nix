@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { filePath } from "../../pi-extensions/orchestrator/check-read.ts";
 import {
@@ -116,6 +117,8 @@ interface Run {
 	pendingTransition?: {
 		phase: Phase;
 		skipReview: boolean;
+		route?: Route;
+		hit?: number | null;
 		brief?: Extract<HandoffPayload, { action: "execute" }>;
 	};
 }
@@ -194,61 +197,49 @@ function isSubagent(ctx: ExtensionContext): { sub: boolean; name: string } {
 	};
 }
 
-function buildHandoffSchema(pi: ExtensionAPI): unknown {
-	const tb = "typebox" in pi ? (pi as Record<string, unknown>).typebox : undefined;
-	const T = tb && typeof tb === "object" ? (tb as Record<string, (...args: unknown[]) => unknown>) : undefined;
-	if (T && typeof T.Object === "function" && typeof T.String === "function" && typeof T.Union === "function") {
-		const field = T.String({ minLength: 1 });
-		const CheckSchema = T.Union([
-			T.Object({ kind: T.Literal("read"), path: field }, { additionalProperties: false }),
-			T.Object({ kind: T.Literal("bash"), command: field }, { additionalProperties: false }),
-			T.Object({ kind: T.Literal("runtime"), command: field, expected: field }, { additionalProperties: false }),
-			T.String({ minLength: 1 }),
-		]);
-		return T.Object({
-			action: T.Union([T.Literal("execute"), T.Literal("replan"), T.Literal("review")], {
-				description:
-					"Transition action: execute (Planner -> Executor), replan (Executor -> Planner), or review (Executor -> Planner review).",
-			}),
-			summary: T.Optional(T.String({ minLength: 1, maxLength: 600, description: "One-line summary for execute or review." })),
-			steps: T.Optional(T.Array(T.String({ minLength: 1 }), { minItems: 1, description: "Concrete execution steps (execute)." })),
-			verification: T.Optional(
-				T.Array(CheckSchema, {
-					minItems: 1,
-					description:
-						"Pre-deployment observations. Standalone checks only; exact output line for runtime. Legacy bash:, read:, runtime: labels accepted.",
-				}),
-			),
-			selfContained: T.Optional(
-				T.Boolean({ description: "Current user request and brief are sufficient without earlier conversation (execute only)." }),
-			),
-			replanTriggers: T.Optional(T.Array(T.String({ minLength: 1 }), { description: "Optional conditions that should trigger replan (execute)." })),
-			skipReview: T.Optional(
-				T.Boolean({
-					description:
-						"Skip automatic Planner review (execute). Default true when deterministic verification checks or small/mechanical edits suffice; omit/false for multi-file architectural, security-sensitive, or hard-to-verify changes.",
-				}),
-			),
-			reason: T.Optional(T.String({ minLength: 1, description: "Specific blocker and evidence (replan)." })),
-			checksRun: T.Optional(T.Array(T.String({ minLength: 1 }), { description: "Verification checks run and outcomes (review)." })),
-		});
-	}
-	return {
-		type: "object",
-		properties: {
-			action: { type: "string", enum: ["execute", "replan", "review"] },
-			summary: { type: "string" },
-			steps: { type: "array", items: { type: "string" } },
-			verification: { type: "array", items: {} },
-			selfContained: { type: "boolean" },
-			replanTriggers: { type: "array", items: { type: "string" } },
-			skipReview: { type: "boolean" },
-			reason: { type: "string" },
-			checksRun: { type: "array", items: { type: "string" } },
+const HANDOFF_SCHEMA = {
+	type: "object",
+	properties: {
+		action: { type: "string", enum: ["execute", "replan", "review"] },
+		summary: { type: "string", minLength: 1, maxLength: 600 },
+		steps: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
+		verification: {
+			type: "array",
+			minItems: 1,
+			description: "Standalone pre-deployment checks. Runtime probes require an exact success line. Legacy check labels are accepted.",
+			items: {
+				anyOf: [
+					{
+						type: "object",
+						properties: { kind: { type: "string", enum: ["read"] }, path: { type: "string", minLength: 1 } },
+						required: ["kind", "path"],
+					},
+					{
+						type: "object",
+						properties: { kind: { type: "string", enum: ["bash"] }, command: { type: "string", minLength: 1 } },
+						required: ["kind", "command"],
+					},
+					{
+						type: "object",
+						properties: {
+							kind: { type: "string", enum: ["runtime"] },
+							command: { type: "string", minLength: 1 },
+							expected: { type: "string", minLength: 1 },
+						},
+						required: ["kind", "command", "expected"],
+					},
+					{ type: "string", minLength: 1 },
+				],
+			},
 		},
-		required: ["action"],
-	};
-}
+		selfContained: { type: "boolean", description: "The current request and brief suffice without earlier context." },
+		replanTriggers: { type: "array", items: { type: "string", minLength: 1 } },
+		skipReview: { type: "boolean", description: "Skip review for a mechanical change or deterministic passing checks; mandatory review still applies." },
+		reason: { type: "string", minLength: 1 },
+		checksRun: { type: "array", items: { type: "string", minLength: 1 } },
+	},
+	required: ["action"],
+} as const;
 
 function rejectedHandoff(action: HandoffToolDetails["action"], error: string) {
 	return {
@@ -435,7 +426,7 @@ export function registerOmpOrchestrator(
 		label: "Orchestrator Handoff",
 		description:
 			"Transition between Orchestrator phases (execute: Planner -> Executor; replan: Executor -> Planner; review: Executor -> Planner review). At most one call per turn; takes effect after any sibling tool calls in the turn finish.",
-		parameters: buildHandoffSchema(pi) as never,
+		parameters: HANDOFF_SCHEMA,
 		defaultInactive: true,
 		...handoffRenderers,
 		async execute(_toolCallId, rawArgs, _signal, _onUpdate, ctx) {
@@ -496,14 +487,30 @@ export function registerOmpOrchestrator(
 				const runtime = payload.verification.some((check) => /^runtime[:\s]/.test(check));
 				const forced = runtime || run.evidence?.requiresReview || run.mandatory || run.needsReview;
 				const skipReview = !forced && Boolean(payload.skipReview);
-				run.pendingTransition = { phase: "execute", skipReview, brief: payload };
+				const hit = recentHit(ctx);
+				const nextRoute = chooseRoute(mode(ctx), {
+					contextTokens: run.contextTokens,
+					hit,
+					plannerGap,
+					selfContained: payload.selfContained === true,
+					steps: payload.steps.length,
+					checks: payload.verification.length,
+					initial: !run.handoffs && !run.steering && !run.directEdits,
+					mandatory: Boolean(run.mandatory || run.evidence?.requiresReview || !skipReview),
+				});
+				run.pendingTransition = { phase: "execute", skipReview, route: nextRoute, hit, brief: payload };
+				// OMP's agent-loop pushes turn_end without awaiting extension handlers before
+				// prepareProviderCall reads config.getModel() for the next turn. Switch the
+				// model eagerly while keeping run.phase/status deferred until turn_end.
+				await applyRoleModel(ctx, nextRoute === "direct" ? "planner" : "executor");
 				return {
 					content: [
 						{
 							type: "text" as const,
 							text:
 								transitionNote("execute", { skipReview }) +
-								(forced ? " Independent review is mandatory for this revision." : ""),
+								(forced ? " Independent review is mandatory for this revision." : "") +
+								" Run declared shell checks separately in the session checkout; use foreground results as evidence.",
 						},
 					],
 					details: {
@@ -524,6 +531,7 @@ export function registerOmpOrchestrator(
 					return rejectedHandoff("replan", 'action "replan" is only valid during Executor phase.');
 				}
 				run.pendingTransition = { phase: "plan", skipReview: false };
+				await applyRoleModel(ctx, "planner");
 				return {
 					content: [{ type: "text" as const, text: transitionNote("plan", { planOnly: locked }) }],
 					details: {
@@ -541,6 +549,7 @@ export function registerOmpOrchestrator(
 				return rejectedHandoff("review", "Review budget exhausted.");
 			}
 			run.pendingTransition = { phase: "review", skipReview: false };
+			await applyRoleModel(ctx, "planner");
 			const finalReview =
 				run.reviews + 1 >= MAX_REVIEWS || run.handoffs >= MAX_HANDOFFS || run.repairs >= MAX_REPAIRS || locked;
 			return {
@@ -564,8 +573,7 @@ export function registerOmpOrchestrator(
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (isSubagent(ctx).sub) return;
-		const reason = (event as { reason?: string }).reason;
-		if (reason === "revive") return;
+		if (event.reason === "revive") return;
 		enabledCache = isOrchestratorEnabled(ctx, env);
 		if (!enabledCache) {
 			syncStatus(ctx);
@@ -584,11 +592,8 @@ export function registerOmpOrchestrator(
 		}
 		await applyPhaseModel(ctx, run);
 		syncStatus(ctx);
-		const basePrompt = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
-		if (!basePrompt.includes("intra-turn Planner + Executor orchestration")) {
-			return {
-				systemPrompt: basePrompt ? `${basePrompt}\n\n${STATIC_PROTOCOL}` : STATIC_PROTOCOL,
-			};
+		if (!event.systemPrompt.includes(STATIC_PROTOCOL)) {
+			return { systemPrompt: [...event.systemPrompt, STATIC_PROTOCOL] };
 		}
 	});
 
@@ -754,9 +759,24 @@ export function registerOmpOrchestrator(
 		const parentToolCallId = (event as { parentToolCallId?: string }).parentToolCallId;
 		const structuredContent = (event as { structuredContent?: unknown }).structuredContent;
 		const mutating = !ompReadOnly(event.toolName, args);
+		const bashDetails = event.toolName === "bash" ? event.details as {
+			async?: { state?: string };
+			backgroundJobs?: readonly unknown[];
+			outputIncomplete?: boolean;
+			cwd?: string;
+		} | undefined : undefined;
+		const pendingBash = bashDetails?.async?.state === "running" || Boolean(bashDetails?.backgroundJobs?.length);
+		const bashCwd = bashDetails?.cwd ?? (typeof args.cwd === "string" ? args.cwd : undefined);
+		const foreignCwd = event.toolName === "bash" && bashCwd !== undefined && resolve(ctx.cwd, bashCwd) !== resolve(ctx.cwd);
 		const failure = classifyFailure(event.toolName, args, event.isError, structuredContent, event.content);
-		const disposition = category(failure, event.details);
+		const disposition = pendingBash ? "benign" : category(failure, event.details);
 		toolAttempt(run, disposition, Boolean(parentToolCallId));
+		// A job id is not a successful exit. OMP's follow-up job notification
+		// does not go through this hook as a result of the original command.
+		if (pendingBash && run.evidence?.matchesDeclaredBash(String(args.command ?? ""))) {
+			run.seenResultIds.add(event.toolCallId);
+			return;
+		}
 
 		if (parentToolCallId) {
 			const children = run.nestedCalls.get(parentToolCallId) ?? [];
@@ -814,8 +834,8 @@ export function registerOmpOrchestrator(
 		const nonInvalidating = event.toolName === "bash" && nonInvalidatingBash(String(args.command ?? ""), ctx.cwd);
 		if (
 			mutating &&
-			!nonInvalidating &&
-			/home\/cli\/(?:pi-extensions|omp-extensions)\/|home\/cli\/[^/]*extension\.ts/.test(String(args.path ?? args.command ?? ""))
+			["edit", "write", "ast_edit"].includes(event.toolName) &&
+			/home\/cli\/(?:pi-extensions\/|omp-extensions\/|[^/]*extension\.ts)/.test(String(args.path ?? ""))
 		) {
 			run.evidence ??= new Evidence(ctx.cwd);
 		}
@@ -826,13 +846,14 @@ export function registerOmpOrchestrator(
 		} else {
 			const edited = run.evidence?.observe(
 				event.toolName,
-				args,
+				// An exact command in a different checkout is not evidence for this task.
+				foreignCwd ? { ...args, command: undefined } : args,
 				failure === "none",
 				mutating,
-				run.phase === "review",
+				run.phase === "review" && !bashDetails?.outputIncomplete,
 				output,
 				started,
-				truncated,
+				truncated || bashDetails?.outputIncomplete === true,
 				event.details,
 			);
 			if (edited) {
@@ -921,12 +942,16 @@ export function registerOmpOrchestrator(
 		if (!isActive(ctx) || !run) return;
 		const msg = (event as { message?: { role?: string; stopReason?: string } }).message;
 		if (msg?.role !== "assistant" || msg.stopReason === "aborted" || msg.stopReason === "error") {
+			const hadPending = Boolean(run.pendingTransition);
 			run.pendingTransition = undefined;
 			run.pendingNestedReceipts.length = 0;
 			run.nestedCalls.clear();
 			run.recoveredThisTurn = false;
 			run.failedCalls.clear();
 			run.seenResultIds.clear();
+			if (hadPending) {
+				await applyPhaseModel(ctx, run);
+			}
 			return;
 		}
 
@@ -935,7 +960,7 @@ export function registerOmpOrchestrator(
 		}
 
 		if (run.pendingTransition) {
-			const { brief, phase } = run.pendingTransition;
+			const { brief, phase, route: precomputedRoute, hit: precomputedHit } = run.pendingTransition;
 			if (brief) {
 				const repairing = run.phase === "review";
 				if (repairing) {
@@ -948,17 +973,19 @@ export function registerOmpOrchestrator(
 				run.evidence.reviewed = false;
 				run.mandatory ||= run.evidence.requiresReview || !run.pendingTransition.skipReview;
 				run.needsReview = run.mandatory;
-				const hit = recentHit(ctx);
-				run.route = chooseRoute(mode(ctx), {
-					contextTokens: run.contextTokens,
-					hit,
-					plannerGap,
-					selfContained: brief.selfContained === true,
-					steps: brief.steps.length,
-					checks: brief.verification.length,
-					initial: !run.handoffs && !run.steering && !run.directEdits,
-					mandatory: run.mandatory,
-				});
+				const hit = precomputedHit !== undefined ? precomputedHit : recentHit(ctx);
+				run.route =
+					precomputedRoute ??
+					chooseRoute(mode(ctx), {
+						contextTokens: run.contextTokens,
+						hit,
+						plannerGap,
+						selfContained: brief.selfContained === true,
+						steps: brief.steps.length,
+						checks: brief.verification.length,
+						initial: !run.handoffs && !run.steering && !run.directEdits,
+						mandatory: run.mandatory,
+					});
 				run.handoffs++;
 				run.entryPending = run.route !== "direct";
 				audit(run, {
@@ -1024,9 +1051,27 @@ export function registerOmpOrchestrator(
 		}
 	});
 
-	pi.on("session_stop", async (_event, ctx) => {
+	pi.on("session_stop", async (event, ctx) => {
 		if (!isActive(ctx) || !run || ctx.hasPendingMessages()) return;
 		const e = run.evidence;
+		const last = event.last_assistant_message;
+		if (last?.role === "assistant" && last.stopReason === "error") {
+			// OMP has already tried its transport recovery before this hook.
+			// Don't turn a terminal request error into a review of nonexistent work.
+			const model = last.provider && last.model ? `: ${last.provider}/${last.model}` : "";
+			const status = last.errorStatus ? ` (HTTP ${last.errorStatus})` : "";
+			const reason = `${PHASE_LABELS[run.phase]} model request failed${model}${status}`;
+			finishRepair(run, true);
+			if (e) audit(run, { ...e.audit(true), status: "failed" });
+			const data: VerificationEntryData = e
+				? { ...verificationEntry(run, e, reason), status: "failed" }
+				: { status: "failed", reason, checks: [], reviewRequired: false, reviewed: false, operatorBlocked: run.operatorBlocked };
+			emitReceipt(VERIFICATION_ENTRY_TYPE, `Orchestrator: not verified — ${reason}.`, data);
+			finish(run, "blocked", "failed");
+			resetRun(ctx);
+			await applyRoleModel(ctx, "planner");
+			return;
+		}
 		if (!run.handoffs && !run.reviews) {
 			audit(run, shadow(run.contextTokens, recentHit(ctx), undefined, run.directEdits));
 		}

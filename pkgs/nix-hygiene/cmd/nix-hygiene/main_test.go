@@ -38,6 +38,7 @@ func seedCleanRepo(t *testing.T, root string) {
 	writeFixture(t, root, "GLOSSARY-MAP.md", "- [System](./system/GLOSSARY.md)\n")
 	writeFixture(t, root, "scripts/legacy.py", "print('ok')\n")
 	writeFixture(t, root, baselineRelPath, "scripts/legacy.py\n")
+	writeFixture(t, root, "AGENTS.md", "# Repo\n\n## Rule enforcement table\n\n| Rule | Enforcement |\n| --- | --- |\n| Demo | `judgment` |\n")
 }
 
 func TestCleanRepoPasses(t *testing.T) {
@@ -756,6 +757,59 @@ func TestCatchesUnwiredGoPkgTests(t *testing.T) {
 			t.Fatalf("unexpected violation for %q in:\n%s", okName, joined)
 		}
 	}
+
+	// doCheck = false on a wired Go module fails.
+	writeFixture(t, root, "pkgs/wired-dir/default.nix", "{ buildGoModule }: buildGoModule { pname = \"wired-dir\"; doCheck = false; }\n")
+	// subPackages omitting internal test dirs without checkPhase fails.
+	writeFixture(t, root, "pkgs/partial/go.mod", "module example.com/partial\n")
+	writeFixture(t, root, "pkgs/partial/cmd/partial/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/partial/internal/core/core_test.go", "package core\n")
+	writeFixture(t, root, "pkgs/partial.nix", "{ buildGoModule }: buildGoModule {\n  subPackages = [ \"cmd/partial\" ];\n  doCheck = true;\n}\n")
+	// subPackages omitting internal test dirs WITH checkPhase go test ./... passes.
+	writeFixture(t, root, "pkgs/covered/go.mod", "module example.com/covered\n")
+	writeFixture(t, root, "pkgs/covered/cmd/covered/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/covered/internal/core/core_test.go", "package core\n")
+	writeFixture(t, root, "pkgs/covered.nix", "{ buildGoModule }: buildGoModule {\n  subPackages = [ \"cmd/covered\" ];\n  doCheck = true;\n  checkPhase = ''\n    runHook preCheck\n    go test -v ./...\n    runHook postCheck\n  '';\n}\n")
+	// subPackages = [ "." ] covers root tests only, not nested internal packages.
+	writeFixture(t, root, "pkgs/dotonly/go.mod", "module example.com/dotonly\n")
+	writeFixture(t, root, "pkgs/dotonly/main_test.go", "package main\n")
+	writeFixture(t, root, "pkgs/dotonly/internal/sub/sub_test.go", "package sub\n")
+	writeFixture(t, root, "pkgs/dotonly.nix", "{ buildGoModule }: buildGoModule {\n  subPackages = [ \".\" ];\n  doCheck = true;\n}\n")
+	writeFixture(t, root, "flake.nix", `{
+  outputs = _: {
+      packages = forEachAppSystem (system: {
+        wired-pkg = pkgs.callPackage ./pkgs/wired-pkg.nix { };
+      });
+      checks = forEachAppSystem (system: {
+          wired-dir = pkgs.callPackage ./pkgs/wired-dir { };
+          via-alias = self.packages.${system}.via-alias;
+          partial = pkgs.callPackage ./pkgs/partial.nix { };
+          covered = pkgs.callPackage ./pkgs/covered.nix { };
+          dotonly = pkgs.callPackage ./pkgs/dotonly.nix { };
+          # orphan-go = pkgs.callPackage ./pkgs/orphan-go { };
+          orphan-go-extra = pkgs.callPackage ./pkgs/orphan-go-extra.nix { };
+          unrelated = pkgs.runCommand "unrelated" {
+            note = "./pkgs/orphan-go";
+          } "touch $out";
+      });
+  };
+}
+`)
+	joined2 := strings.Join(checkWiredGoPkgTests(root), "\n")
+	for _, want := range []string{
+		"pkgs/wired-dir/default.nix: [wired-go-pkg-tests] Go package sets `doCheck = false`",
+		"pkgs/partial.nix: [wired-go-pkg-tests] `subPackages` omits Go test package(s) (internal/core)",
+		"pkgs/dotonly.nix: [wired-go-pkg-tests] `subPackages` omits Go test package(s) (internal/sub)",
+	} {
+		if !strings.Contains(joined2, want) {
+			t.Fatalf("expected %q in:\n%s", want, joined2)
+		}
+	}
+	for _, okName := range []string{"covered", "via-alias", "no-tests", "verify-only"} {
+		if strings.Contains(joined2, okName) {
+			t.Fatalf("unexpected violation for %q in:\n%s", okName, joined2)
+		}
+	}
 }
 
 func TestCatchesNoctaliaLuauStateJson(t *testing.T) {
@@ -875,6 +929,14 @@ func TestRuleTableCannotBeMovedOutOfAgentInstructions(t *testing.T) {
 		if len(errs) != 1 || !strings.HasPrefix(errs[0], "AGENTS.md: [rule-table-consistency]") {
 			t.Fatalf("expected missing rule table diagnostic for %q, got %v", contents, errs)
 		}
+	}
+	if err := os.Remove(filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, root, "flake.nix", "{}\n")
+	errs := checkRuleTableConsistency(root)
+	if len(errs) != 1 || !strings.Contains(errs[0], "AGENTS.md: [rule-table-consistency] Missing `AGENTS.md`") {
+		t.Fatalf("expected deleted AGENTS.md diagnostic, got %v", errs)
 	}
 }
 

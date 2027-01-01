@@ -72,8 +72,9 @@ let
 in
 {
   # Install wpa_gui when wireless is enabled
-  environment.systemPackages = lib.mkIf (wirelessInterface != null) [
+  environment.systemPackages = lib.optionals (wirelessInterface != null) [
     pkgs.wpa_supplicant_gui
+    pkgs.iw
   ];
   systemd = {
     network = {
@@ -216,6 +217,34 @@ in
         Priority = 100;
       }
     ];
+  };
+
+  # Empirical WLAN RF + AQM tuning (workstation only; WAN SQM is handled
+  # whole-network by OPNsense FQ-CoDel on igc1, so lan0 stays on clean fq):
+  # - Disable MT7925 Wi-Fi power_save (cuts unloaded hop-1 p95/p99 spikes)
+  # - Apply CAKE 480mbit AQM on 5 GHz wlp12s0
+  systemd.services.workstation-net-tuning = lib.mkIf (hostName == "workstation") {
+    description = "Apply workstation Wi-Fi power-save and CAKE AQM tuning";
+    after = [
+      "systemd-networkd.service"
+      "wpa_supplicant-wlp12s0.service"
+    ];
+    wants = [ "systemd-networkd.service" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "workstation-net-tuning" ''
+        set -euo pipefail
+        IW="${pkgs.iw}/bin/iw"
+        TC="${pkgs.iproute2}/bin/tc"
+
+        if [ -d /sys/class/net/wlp12s0 ]; then
+          "$IW" dev wlp12s0 set power_save off || true
+          "$TC" qdisc replace dev wlp12s0 root cake bandwidth 480mbit diffserv4 dual-srchost nat ack-filter || true
+        fi
+      '';
+    };
   };
 
   # Outbound WireGuard tunnel on prl-dev-vm to OPNsense wg0 so phone/iPad

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { HANDOFF_TOOL } from "../../pi-extensions/orchestrator/protocol.ts";
+import { HANDOFF_TOOL, STATIC_PROTOCOL } from "../../pi-extensions/orchestrator/protocol.ts";
 import { ompReadOnly, registerOmpOrchestrator } from "./index.ts";
 import { TRANSITION_RECEIPT_TYPE, VERIFICATION_ENTRY_TYPE } from "./ui.ts";
 
@@ -174,6 +174,7 @@ test("/orchestrator on|off toggles handoff tool, status, and restores model", as
 	const h = createHarness();
 	await h.emit("session_start");
 	assert.equal(h.activeTools.includes(HANDOFF_TOOL), false);
+	assert.equal(await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["BASE"] }), undefined);
 
 	await h.command("on");
 	assert.equal(h.activeTools.includes(HANDOFF_TOOL), true);
@@ -187,8 +188,10 @@ test("/orchestrator on|off toggles handoff tool, status, and restores model", as
 test("deferred handoff preserves NoMidTurnPhaseFlip and switches model on turn_end", async () => {
 	const h = createHarness({ env: { OMP_ORCHESTRATOR_ENABLED: "1" } });
 	await h.emit("session_start");
-	const startRes = (await h.emit("before_agent_start", { systemPrompt: "BASE" })) as { systemPrompt?: string };
-	assert.match(startRes.systemPrompt ?? "", /intra-turn Planner \+ Executor orchestration/);
+	const systemPrompt = ["BASE", "Earlier extension instructions"];
+	const start = await h.emit("before_agent_start", { reason: "prompt", systemPrompt });
+	assert.deepEqual(start, { systemPrompt: [...systemPrompt, STATIC_PROTOCOL] });
+	assert.equal(await h.emit("before_agent_start", { reason: "prompt", systemPrompt: [...systemPrompt, STATIC_PROTOCOL] }), undefined);
 	assert.equal(h.currentModel.id, "gemini-4-neon");
 
 	const res = await h.handoff({
@@ -200,18 +203,87 @@ test("deferred handoff preserves NoMidTurnPhaseFlip and switches model on turn_e
 	});
 	assert.equal(res.isError, undefined);
 	assert.equal(res.details?.accepted, true);
-	// Still Planner until sibling calls finish and turn_end commits the transition!
-	assert.equal(h.currentModel.id, "gemini-4-neon");
+	// Model switches eagerly on handoff acceptance so OMP's next prepareProviderCall
+	// cannot race an unawaited turn_end handler; phase/status remain Planner until turn_end.
+	assert.equal(h.currentModel.id, "gemini-helium");
+	assert.doesNotMatch(h.statuses.get("orchestrator") ?? "", /Executor/);
 
 	await h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
 	assert.equal(h.currentModel.id, "gemini-helium");
+	assert.match(h.statuses.get("orchestrator") ?? "", /Executor/);
+
+	// Aborted/errored turn_end rolls the eager model switch back to the uncommitted phase's role.
+	const rev = await h.handoff({
+		action: "review",
+		summary: "Done",
+		checksRun: ["npm test"],
+	});
+	assert.equal(rev.isError, undefined);
+	assert.equal(h.currentModel.id, "gemini-4-neon");
+	assert.match(h.statuses.get("orchestrator") ?? "", /Executor/);
+	await h.emit("turn_end", { message: { role: "assistant", stopReason: "error" } });
+	assert.equal(h.currentModel.id, "gemini-helium");
+	assert.match(h.statuses.get("orchestrator") ?? "", /Executor/);
+});
+
+test("review -> execute switches model eagerly while keeping sibling mutating tool_call blocked until turn_end", async () => {
+	const h = createHarness({ env: { OMP_ORCHESTRATOR_ENABLED: "1" } });
+	await h.emit("session_start");
+	await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["BASE"] });
+	await h.handoff({
+		action: "execute",
+		summary: "Initial",
+		steps: ["Edit foo.ts"],
+		verification: [{ kind: "bash", command: "npm test" }],
+		skipReview: false,
+	});
+	await h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+	await h.emit("tool_call", { toolCallId: "tc-e", toolName: "edit", input: { path: "foo.ts" } });
+	await h.emit("tool_result", {
+		toolCallId: "tc-e",
+		toolName: "edit",
+		input: { path: "foo.ts" },
+		isError: false,
+		content: [{ type: "text", text: "edited" }],
+	});
+	await h.handoff({ action: "review", summary: "Ready", checksRun: ["npm test"] });
+	await h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+	assert.equal(h.currentModel.id, "gemini-4-neon");
+	assert.match(h.statuses.get("orchestrator") ?? "", /Planner review/);
+
+	// Substantive inspection so repair handoff is allowed.
+	await h.emit("tool_call", { toolCallId: "tc-r", toolName: "read", input: { path: "foo.ts" } });
+	await h.emit("tool_result", {
+		toolCallId: "tc-r",
+		toolName: "read",
+		input: { path: "foo.ts" },
+		isError: false,
+		content: [{ type: "text", text: "export const x = 1;" }],
+	});
+
+	const repair = await h.handoff({
+		action: "execute",
+		summary: "Repair foo.ts",
+		steps: ["Fix bug"],
+		verification: [{ kind: "bash", command: "npm test" }],
+	});
+	assert.equal(repair.isError, undefined);
+	assert.equal(h.currentModel.id, "gemini-helium");
+	// Phase is still review until turn_end, so sibling mutating tool_call stays blocked.
+	const sibling = (await h.emit("tool_call", {
+		toolCallId: "tc-sib",
+		toolName: "write",
+		input: { path: "foo.ts", content: "x" },
+	})) as { block?: boolean } | undefined;
+	assert.equal(sibling?.block, true);
+	await h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
 	assert.match(h.statuses.get("orchestrator") ?? "", /Executor/);
 });
 
 test("evidence gate blocks deployment until checks pass and session_stop enforces review", async () => {
 	const h = createHarness({ env: { OMP_ORCHESTRATOR_ENABLED: "1" } });
 	await h.emit("session_start");
-	await h.emit("before_agent_start", { systemPrompt: "BASE" });
+	await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["BASE"] });
 	await h.handoff({
 		action: "execute",
 		summary: "Update Nix config and apply",
@@ -320,10 +392,48 @@ test("evidence gate blocks deployment until checks pass and session_stop enforce
 	);
 });
 
+test("terminal Executor request errors stop without consuming a Planner review", async () => {
+	const h = createHarness({ env: { OMP_ORCHESTRATOR_ENABLED: "1" } });
+	await h.emit("session_start");
+	await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["BASE"] });
+	await h.handoff({ action: "execute", summary: "Repair", steps: ["Update source"], verification: ["bash: go test ./..."] });
+	await h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+	const failed = { role: "assistant", stopReason: "error", provider: "litellm", model: "gemini-helium", errorStatus: 400, errorMessage: "raw request path\nstack trace" };
+	await h.emit("turn_end", { message: failed });
+	assert.equal(await h.emit("session_stop", { last_assistant_message: failed }), undefined);
+	const receipt = h.sentMessages.find((m) => m.payload.customType === VERIFICATION_ENTRY_TYPE);
+	assert.match(String(receipt?.payload.content), /Executor model request failed: litellm\/gemini-helium \(HTTP 400\)/);
+	assert.doesNotMatch(JSON.stringify(receipt), /stack trace|raw request path/);
+	assert.equal(h.sentMessages.some((m) => m.payload.customType === TRANSITION_RECEIPT_TYPE), false);
+	assert.equal(h.currentModel.id, PLANNER_MODEL.id);
+});
+
+test("deployment requires a completed check in the session checkout", async () => {
+	const h = createHarness({ env: { OMP_ORCHESTRATOR_ENABLED: "1" } });
+	await h.emit("session_start");
+	await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["BASE"] });
+	await h.handoff({ action: "execute", summary: "Repair", steps: ["Update source"], verification: ["bash: go test ./..."] });
+	await h.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
+	const deploy = (id: string) => h.emit("tool_call", {
+		toolCallId: id, toolName: "elevate", input: { argv: ["/run/current-system/sw/bin/nixos-rebuild", "switch"] },
+	}) as Promise<{ block?: boolean } | undefined>;
+	const check = async (id: string, details: unknown) => {
+		const call = { toolCallId: id, toolName: "bash", input: { command: "go test ./..." } };
+		await h.emit("tool_call", call);
+		await h.emit("tool_result", { ...call, isError: false, content: [], details });
+	};
+	await check("background", { async: { state: "running", jobId: "job-1" } });
+	assert.equal((await deploy("first"))?.block, true);
+	await check("foreign", { cwd: "/tmp/old-checkout" });
+	assert.equal((await deploy("second"))?.block, true);
+	await check("foreground", {});
+	assert.equal(await deploy("third"), undefined);
+});
+
 test("auto-replan triggers after 5 consecutive Executor failures", async () => {
 	const h = createHarness({ env: { OMP_ORCHESTRATOR_ENABLED: "1" } });
 	await h.emit("session_start");
-	await h.emit("before_agent_start", { systemPrompt: "BASE" });
+	await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["BASE"] });
 	await h.handoff({
 		action: "execute",
 		summary: "Fix test",
