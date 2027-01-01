@@ -1,0 +1,39 @@
+/* Dock the inline Thread Details panel flush right, leaving popover mode untouched. */
+
+[data-chat-canvas] {
+  --thread-details-panel-width: clamp(17.5rem, 17.5vw, 21rem);
+}
+
+[data-thread-details-panel="inline"] {
+  right: 0 !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  background-color: var(--background) !important;
+  border-left: 1px solid color-mix(in srgb, var(--border) 75%, transparent) !important;
+}
+
+[data-thread-details-panel="inline"] [data-thread-details-card] {
+  height: 100% !important;
+  max-height: 100% !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+[data-thread-details-panel="inline"] [data-thread-details-unit] {
+  position: relative;
+  border-top-color: transparent !important;
+}
+
+[data-thread-details-panel="inline"] [data-thread-details-unit]:has([data-thread-details-block] > *) ~ [data-thread-details-unit]::before {
+  content: "";
+  position: absolute;
+  inset: 0 16px auto;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  pointer-events: none;
+}

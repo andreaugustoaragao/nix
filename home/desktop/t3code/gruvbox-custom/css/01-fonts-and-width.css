@@ -1,0 +1,18 @@
+/* Fonts & wider chat lane (dark + light compatible via CSS variables). */
+:root,
+:root[data-chat-width="comfortable"] {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "FiraCode Nerd Font", "Fira Code", monospace;
+  --chat-content-max-width: 80rem;
+  --html-preview-max-width: var(--chat-content-max-width);
+}
+
+:root[data-chat-width="wide"] {
+  --chat-content-max-width: 96rem;
+  --html-preview-max-width: var(--chat-content-max-width);
+}
+
+:root[data-chat-width="full"] {
+  --chat-content-max-width: 100%;
+  --html-preview-max-width: 100%;
+}

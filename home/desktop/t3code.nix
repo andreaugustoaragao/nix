@@ -221,7 +221,8 @@ let
     };
   };
 
-  themeId = "${appearance.name}-system";
+  systemThemeId = "${appearance.name}-system";
+  themeId = if appearance.isGruvbox then "gruvbox-custom" else systemThemeId;
   themeDisplayName = if appearance.isGruvbox then "Gruvbox System" else "Catppuccin System";
 
   themeColorsFor =
@@ -423,7 +424,67 @@ let
     wordWrap = true;
   };
 
-  managedThemeJson = pkgs.writeText "t3code-theme-${themeId}.json" (builtins.toJSON managedTheme);
+  managedThemeJson = pkgs.writeText "t3code-theme-${systemThemeId}.json" (
+    builtins.toJSON managedTheme
+  );
+  gruvboxCustomThemeJson =
+    pkgs.runCommand "t3code-theme-gruvbox-custom.json"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+      }
+      ''
+        set -euo pipefail
+        export LC_ALL=C
+        shopt -s nullglob
+        css_dir=${./t3code/gruvbox-custom/css}
+        palette_file=${./t3code/gruvbox-custom/palette.json}
+
+        css_files=("$css_dir"/*.css)
+        if [[ ''${#css_files[@]} -eq 0 ]]; then
+          echo "error: no CSS files found in $css_dir" >&2
+          exit 1
+        fi
+
+        combined_css="$(
+          for f in "''${css_files[@]}"; do
+            printf '/* --- %s --- */\n' "$(basename "$f")"
+            cat "$f"
+            printf '\n'
+          done
+        )"
+
+        css_bytes="$(printf '%s' "$combined_css" | wc -c | tr -d ' ')"
+        if (( css_bytes >= 100000 )); then
+          echo "error: combined CSS is ''${css_bytes} bytes (limit is < 100000)" >&2
+          exit 1
+        fi
+
+        jq --arg css "$combined_css" '. + { css: $css }' "$palette_file" > "$out"
+
+        out_bytes="$(wc -c < "$out" | tr -d ' ')"
+        if (( out_bytes >= 100000 )); then
+          echo "error: gruvbox-custom.json is ''${out_bytes} bytes (limit is < 100000)" >&2
+          exit 1
+        fi
+
+        jq -e '.name and .appearance and .colors and .variants.light and (.css | type == "string")' "$out" >/dev/null
+      '';
+
+  podIconsDir = ./t3code/pods;
+  podIconNames = [
+    "cofre"
+    "folio"
+    "gridshot"
+    "hq"
+    "ltp"
+    "mimikoban"
+    "network"
+    "nix"
+    "t3code-custom"
+    "tyler"
+    "vereda"
+    "vitals"
+  ];
   managedSettingsJson = pkgs.writeText "t3code-settings.json" (builtins.toJSON managedSettings);
   managedClientSettingsJson = pkgs.writeText "t3code-client-settings.json" (
     builtins.toJSON managedClientSettings
@@ -462,6 +523,11 @@ in
       readOnly = true;
       description = "Declarative T3 Code theme definition.";
     };
+    customThemeFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      readOnly = true;
+      description = "Built gruvbox-custom.json theme derivation when appearance.isGruvbox is enabled.";
+    };
     settings = lib.mkOption {
       type = lib.types.attrs;
       readOnly = true;
@@ -497,6 +563,7 @@ in
         version = if enabled then t3code.version else null;
         themeId = if enabled then themeId else null;
         theme = if enabled then managedTheme else { };
+        customThemeFile = if enabled && appearance.isGruvbox then gruvboxCustomThemeJson else null;
         settings = if enabled then managedSettings else { };
         clientSettings = if enabled then managedClientSettings else { };
         desktopSettings = if enabled then managedDesktopSettings else { };
@@ -545,12 +612,12 @@ in
 
               # T3 Code's theme loader ignores symlinks, so install the Nix-derived
               # theme as a regular read-only file replaced on every switch.
-              theme_target="$userdata_dir/themes/${themeId}.json"
+              theme_target="$userdata_dir/themes/${systemThemeId}.json"
               if [[ -L "$theme_target" ]]; then
                 rm -f "$theme_target"
               fi
-              install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp"
-              mv -f "$theme_target.tmp" "$theme_target"
+              install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp.$$"
+              mv -f "$theme_target.tmp.$$" "$theme_target"
 
               settings_target="$userdata_dir/settings.json"
               if [[ -f "$settings_target" ]]; then
@@ -612,6 +679,26 @@ in
                 > "$desktop_target.tmp"
               mv "$desktop_target.tmp" "$desktop_target"
               chmod 0600 "$desktop_target"
+          ''
+          + lib.optionalString appearance.isGruvbox ''
+            custom_theme_target="$userdata_dir/themes/gruvbox-custom.json"
+            if [[ -L "$custom_theme_target" ]]; then
+              rm -f "$custom_theme_target"
+            fi
+            install -m 0444 ${lib.escapeShellArg gruvboxCustomThemeJson} "$custom_theme_target.tmp.$$"
+            mv -f "$custom_theme_target.tmp.$$" "$custom_theme_target"
+          ''
+          + lib.optionalString (!isWorkMachine) ''
+            pods_dir="$userdata_dir/icons/pods"
+            mkdir -p "$pods_dir"
+            ${lib.concatMapStringsSep "\n" (name: ''
+              pod_target="$pods_dir/${name}.svg"
+              if [[ -L "$pod_target" ]]; then
+                rm -f "$pod_target"
+              fi
+              install -m 0644 ${lib.escapeShellArg "${podIconsDir}/${name}.svg"} "$pod_target.tmp.$$"
+              mv -f "$pod_target.tmp.$$" "$pod_target"
+            '') podIconNames}
           ''
           + lib.optionalString runServer (
             if hasLocalLlm then

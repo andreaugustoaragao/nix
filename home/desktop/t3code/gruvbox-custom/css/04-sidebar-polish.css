@@ -1,0 +1,150 @@
+/* Sidebar polish: split into stable selectors and v0.1.18 structural selectors. */
+
+/* === Stable selectors === */
+
+[data-thread-item] [data-sidebar-row] {
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+[data-thread-item] [data-sidebar-row][aria-current="page"] {
+  box-shadow: inset 2px 0 0 var(--app-theme-accent);
+}
+
+a[aria-label="T3 Code home"] {
+  opacity: 0.72;
+  transition: opacity 150ms ease;
+}
+
+a[aria-label="T3 Code home"]:hover {
+  opacity: 1;
+}
+
+/* Herdr pod project icons: unclipped 22px silhouette, hover lift, Working-only bob. */
+[data-thread-item] [data-sidebar-row] img[alt=""][class*="object-contain"] {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 0 !important;
+  transition: transform 150ms ease, filter 150ms ease;
+}
+
+[data-thread-item] [data-sidebar-row]:hover img[alt=""][class*="object-contain"] {
+  transform: translateY(-1px) scale(1.04);
+}
+
+[data-chat-header] img[alt=""][class*="object-contain"] {
+  width: 18px !important;
+  height: 18px !important;
+  border-radius: 0 !important;
+}
+
+@keyframes herdr-pod-bob {
+  0%, 100% {
+    transform: translateY(-1.25px);
+    filter: drop-shadow(0 0 3px color-mix(in srgb, var(--app-theme-accent) 30%, transparent));
+  }
+  50% {
+    transform: translateY(1.25px);
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--app-theme-accent) 50%, transparent));
+  }
+}
+
+[data-thread-item][data-sidebar-section="working"] [data-sidebar-row] img[alt=""][class*="object-contain"],
+[data-thread-item]:has(svg.lucide-circle-dashed) [data-sidebar-row] img[alt=""][class*="object-contain"] {
+  animation: herdr-pod-bob 1600ms ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-thread-item] [data-sidebar-row] img[alt=""][class*="object-contain"] {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* === v0.1.18 structural selectors (re-check on upstream upgrades) === */
+
+div:has(> span > input[aria-label="Search threads"]) {
+  border-radius: 8px !important;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 65%, transparent) !important;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+
+div:has(> span > input[aria-label="Search threads"]):hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 85%, transparent) !important;
+}
+
+div:has(> span > input[aria-label="Search threads"]:focus) {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-theme-accent) 60%, transparent) !important;
+}
+
+/* Keep invisible menu focus guards out of flex flow so buttons do not shift. */
+div:has(> button[aria-label="New thread"]) > span {
+  position: absolute !important;
+}
+
+div:has(> button[aria-label="New thread"]) > button[aria-label="New thread"] {
+  margin-left: 4px !important;
+}
+
+div:has(> button[aria-label="New thread"]) > button {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: 8px !important;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent) !important;
+  box-shadow: none !important;
+  color: var(--sidebar-muted-foreground);
+  transition: background-color 150ms ease, color 150ms ease !important;
+}
+
+div:has(> button[aria-label="New thread"]) > button:hover,
+div:has(> button[aria-label="New thread"]) > button[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--foreground) 9%, transparent) !important;
+  color: var(--foreground) !important;
+}
+
+div:has(> button[aria-label="New thread"]) > button:hover > svg,
+div:has(> button[aria-label="New thread"]) > button[aria-expanded="true"] > svg {
+  color: var(--foreground) !important;
+}
+
+div:has(> button[aria-label="New thread"]) > button:focus-visible {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--app-theme-accent) 75%, transparent) !important;
+}
+
+/* Compact single-line draft rows. */
+[data-sidebar-row^="draft:"] > div {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 4px 32px 4px 10px !important;
+}
+
+[data-sidebar-row^="draft:"] > div > div:first-child {
+  flex: 0 0 auto !important;
+}
+
+[data-sidebar-row^="draft:"] > div > div:first-child > span:first-of-type {
+  display: none !important;
+}
+
+[data-sidebar-row^="draft:"] > div > div:first-child > span:last-child {
+  position: absolute !important;
+  right: 8px !important;
+  top: 6px !important;
+}
+
+[data-sidebar-row^="draft:"] > div > div:last-child {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  font-size: 12px !important;
+  line-height: 20px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}

@@ -405,6 +405,23 @@ assert lib.assertMsg
     && sameT3 (home: home.my.t3code.version)
     && sameT3 (home: home.my.t3code.themeId)
     && sameT3 (home: home.my.t3code.theme)
+    && workstationHome.my.t3code.themeId == "gruvbox-custom"
+    && workstationHome.my.t3code.settings.defaultTheme == "gruvbox-custom"
+    && lib.hasInfix "themes/gruvbox-system.json" (
+      builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
+    )
+    && lib.hasInfix "themes/gruvbox-custom.json" (
+      builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
+    )
+    && lib.hasInfix "icons/pods" (
+      builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
+    )
+    && !(lib.hasInfix "icons/pods" (
+      builtins.unsafeDiscardStringContext vmHome.home.activation.configureT3Code.data
+    ))
+    && !(lib.hasInfix "icons/pods" (
+      builtins.unsafeDiscardStringContext darwinHome.home.activation.configureT3Code.data
+    ))
     && sameT3 (home: home.my.t3code.clientSettings)
     && sameT3 (home: home.my.t3code.desktopSettings)
     && vmHome.my.t3code.desktopSettings.localEnvironmentEnabled == false
@@ -456,5 +473,6 @@ pkgs.runCommand "check-agent-harness-parity" { } ''
     } \
     ${lib.concatMapStringsSep " \\\n    " lib.escapeShellArg nativeSkillEntries}
   ${antigravityParity.checkScript}
+  test -s ${lib.escapeShellArg (toString nativeSkillHome.my.t3code.customThemeFile)}
   touch "$out"
 ''

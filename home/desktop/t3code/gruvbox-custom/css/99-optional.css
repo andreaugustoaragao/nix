@@ -1,0 +1,72 @@
+/* Optional tweaks — uncomment any block and run ./scripts/build-theme.sh to enable.
+ * All snippets use theme CSS variables so both Gruvbox Dark and Light stay balanced.
+ */
+
+/* --- 1. Hide top-left "T3 Code" logo and right-align back/forward arrows (v0.1.18 structural) ---
+a[aria-label="T3 Code home"] {
+  visibility: hidden !important;
+  width: 0 !important;
+}
+div:has(> div > div > a[aria-label="T3 Code home"]) {
+  padding-right: var(--sidebar-content-inset, 8px) !important;
+}
+div:has(> a[aria-label="T3 Code home"]) {
+  flex-grow: 1 !important;
+}
+a[aria-label="T3 Code home"] + div {
+  margin-left: auto !important;
+  gap: 4px !important;
+}
+a[aria-label="T3 Code home"] + div > button {
+  width: 32px !important;
+  border-radius: 8px !important;
+}
+*/
+
+/* --- 2. Hide hover "Settle thread" button (keep Archive only on hover; Settle stays in menu) ---
+[data-thread-item] [data-sidebar-row] button[aria-label="Settle thread"] {
+  display: none !important;
+}
+*/
+
+/* --- 3. Hide sidebar footer Pull requests & Issues links ---
+[data-sidebar="footer"] [data-sidebar="menu-item"]:has(> [aria-label="Pull requests"]),
+[data-sidebar="footer"] [data-sidebar="menu-item"]:has(> [aria-label="Issues"]) {
+  display: none !important;
+}
+*/
+
+/* --- 4. Gruvbox-adapted Chrome-style right-panel browser tabs (if agent browser is enabled) ---
+[data-right-panel-tabbar] {
+  background: var(--sidebar) !important;
+  padding-left: 0 !important;
+  box-shadow: inset 0 -1px 0 var(--border) !important;
+}
+[data-right-panel-tab-list] {
+  align-self: stretch !important;
+  height: 100% !important;
+}
+[data-right-panel-tab-list] [data-active-tab] {
+  height: 34px !important;
+  max-width: 220px !important;
+  border-radius: 10px 10px 0 0 !important;
+  padding: 0 14px 0 12px !important;
+  gap: 8px !important;
+  margin: 0 !important;
+  font-size: 12px !important;
+  box-shadow: none !important;
+}
+[data-right-panel-tab-list] [data-active-tab="false"] {
+  color: var(--sidebar-muted-foreground) !important;
+  background: linear-gradient(
+      color-mix(in srgb, var(--foreground) 14%, transparent),
+      color-mix(in srgb, var(--foreground) 14%, transparent)
+    ) right center / 1px 14px no-repeat transparent !important;
+}
+[data-right-panel-tab-list] [data-active-tab="true"] {
+  background: var(--background) !important;
+  color: var(--foreground) !important;
+  font-weight: 500 !important;
+  box-shadow: inset 1px 0 0 var(--border), inset -1px 0 0 var(--border), inset 0 1px 0 var(--border) !important;
+}
+*/
