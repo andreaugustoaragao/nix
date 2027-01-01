@@ -56,6 +56,7 @@ in
     # platform-specific (see gpg.nix on Linux).
   ]
   ++ lib.optionals (!isBuildWorker) [ ./k9s.nix ]
+  ++ lib.optionals (hostName == "workstation") [ ./android.nix ]
   ++
     lib.optionals
       (

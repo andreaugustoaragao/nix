@@ -25,6 +25,19 @@ let
           ++ (tc.components or [ ])
         );
       }
+    else if hostName == "workstation" then
+      let
+        tc = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain;
+      in
+      pkgs.rust-bin.stable.${tc.channel}.${tc.profile}.override {
+        extensions = tc.components or [ ];
+        targets = [
+          "aarch64-linux-android"
+          "armv7-linux-androideabi"
+          "x86_64-linux-android"
+          "wasm32-unknown-unknown"
+        ];
+      }
     else
       pkgs.callPackage ../../pkgs/rust-toolchain.nix { };
   ubTools = pkgs.callPackage ../../pkgs/ub-tools.nix { };

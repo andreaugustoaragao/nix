@@ -77,7 +77,12 @@ in
   # by reading journalctl after disks fill.
   systemd.services.nix-gc.onFailure = lib.optionals (!personalOnly) [ "matrix-alert@nix-gc.service" ];
 
-  nixpkgs.config.allowUnfree = true;
+  nixpkgs.config = {
+    allowUnfree = true;
+  }
+  // lib.optionalAttrs (hostName == "workstation") {
+    android_sdk.accept_license = true;
+  };
 
   # Allow root to treat the repo as safe when rebuilding from the system service
   programs.git = {

@@ -8,19 +8,27 @@
 }:
 
 {
-  users.users.${owner.name} = {
-    isNormalUser = true;
-    description = owner.fullName;
-    extraGroups = [
-      "wheel"
-      "audio"
-      "video"
-      "input"
-      "lp"
-      "scanner"
-    ]
-    ++ lib.optional (hostName != "prl-dev-vm" && hostName != "workstation" && !personalOnly) "docker";
-    shell = pkgs.zsh;
+  users = {
+    groups.adbusers = lib.mkIf (hostName == "workstation") { };
+
+    users.${owner.name} = {
+      isNormalUser = true;
+      description = owner.fullName;
+      extraGroups = [
+        "wheel"
+        "audio"
+        "video"
+        "input"
+        "lp"
+        "scanner"
+      ]
+      ++ lib.optional (hostName != "prl-dev-vm" && hostName != "workstation" && !personalOnly) "docker"
+      ++ lib.optionals (hostName == "workstation") [
+        "kvm"
+        "adbusers"
+      ];
+      shell = pkgs.zsh;
+    };
   };
 
   programs = {
