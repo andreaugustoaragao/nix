@@ -11,6 +11,7 @@
     ./ethernet.nix
     ./nginx.nix
     ./certs.nix
+    ./mimi-games.nix
     ./smb.nix
     ./household.nix
     ./immich.nix
