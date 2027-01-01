@@ -1,18 +1,30 @@
 {
   "folio": {
-    "version": "0.2.0",
-    "sourceRevision": "e8e6d77387e3e3ca8fa87d89687e9576411e4534",
-    "hashes": {
-      "aarch64-linux": "sha256-JoiKHpN/xNepZMkqje4nuZcn7PpoJzAAX7GwpmpvyeA=",
-      "x86_64-linux": "sha256-RVuaHnMWrVuh62N2eFwXtik4muExnF6+UnX2xO5DivM="
+    "systems": {
+      "aarch64-linux": {
+        "version": "0.2.0",
+        "sourceRevision": "e8e6d77387e3e3ca8fa87d89687e9576411e4534",
+        "hash": "sha256-JoiKHpN/xNepZMkqje4nuZcn7PpoJzAAX7GwpmpvyeA="
+      },
+      "x86_64-linux": {
+        "version": "0.2.1",
+        "sourceRevision": "c97f243c636225514650e08e5dc91c42ac0dce3c",
+        "hash": "sha256-luyOY3U/3pp8xaTB+1HCcZ2MV4wS1T66vK00qky2Cz4="
+      }
     }
   },
   "vereda": {
-    "version": "0.1.2",
-    "sourceRevision": "5a8f4a46765525d2142f7e81b3b35a9d6ca88e04",
-    "hashes": {
-      "aarch64-linux": "sha256-fXS7h9rYBuh+krNkcHOpQBDgYOBQye8TLufuXL4R29w=",
-      "x86_64-linux": "sha256-tRKv7El3B2kXXm1f7o5RDXxCmUudG/hiCg+uFrimmYk="
+    "systems": {
+      "aarch64-linux": {
+        "version": "0.1.2",
+        "sourceRevision": "5a8f4a46765525d2142f7e81b3b35a9d6ca88e04",
+        "hash": "sha256-fXS7h9rYBuh+krNkcHOpQBDgYOBQye8TLufuXL4R29w="
+      },
+      "x86_64-linux": {
+        "version": "0.1.4",
+        "sourceRevision": "b5bc04f148a402b0f2a340fb848b1f042aa83512",
+        "hash": "sha256-XNmcfvdCR0mWt7YkcRTfgsBG9dsZaNkIGTwtWBWfEV4="
+      }
     }
   },
   "vitals": {
@@ -23,9 +35,9 @@
         "hash": "sha256-O6SZJgCKGj9uX2/dJ0PlDrHhXcwC6DIfZMvPVD7jTxw="
       },
       "x86_64-linux": {
-        "version": "0.1.3",
-        "sourceRevision": "9ea86d3b869034e5f191013d33896f12714437ac",
-        "hash": "sha256-nJnhEiBziiYFmSTp/5/40ywU9UJxVx6VoJmlTMnNnwo="
+        "version": "0.1.4",
+        "sourceRevision": "26ab35a97a53ec6ca96d29ddf5d72bcd822c9a21",
+        "hash": "sha256-Pu5wnUVgOG5g/eQBVkn1lUoS9WvvgU+B+tVQur/t7YU="
       }
     }
   }

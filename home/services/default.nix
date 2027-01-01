@@ -55,12 +55,13 @@
   ++ lib.optionals (!personalOnly && isDarwinHost) [
     ./vault-checkpoint-darwin.nix
   ]
-  # local-llm.nix runs in three modes: workstation server (llama.cpp +
-  # ROCm + systemd), mac-work local client (its LaunchAgent), and VM
-  # client (mac-work's LaunchAgent over mDNS). The gate keeps it off
-  # hosts where none apply (tala).
+  # local-llm.nix and local-decision.nix run in three modes: workstation
+  # server (llama.cpp + systemd), mac-work local client (its LaunchAgent),
+  # and VM client (mac-work's LaunchAgent over mDNS). The gate keeps them
+  # off hosts where none apply (tala).
   ++ lib.optionals (hostName == "workstation" || hostName == "mac-work" || hostName == "prl-dev-vm") [
     ./local-llm.nix
+    ./local-decision.nix
   ]
   ++ lib.optionals (hostName == "workstation") [
     ./local-tts.nix

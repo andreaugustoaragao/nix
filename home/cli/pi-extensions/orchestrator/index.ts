@@ -21,6 +21,7 @@ import {
 } from "./policy.ts";
 import { Type, type Static } from "typebox";
 import { AUDIT, deployment, Evidence, nonInvalidatingBash, operation, shadow, validateCheck } from "./evidence.ts";
+import { classifyChoice, resolveDecisionUrl } from "../lib/decision.ts";
 import { branchData, defaults, overrides, PAIR_ENTRY, shortModelLabel, target, type Role } from "./pair.ts";
 import {
 	classifyFailure,
@@ -188,6 +189,51 @@ function rejectedHandoff(action: HandoffToolDetails["action"], error: string) {
 		content: [{ type: "text" as const, text: error }],
 		details: { action, accepted: false, error } satisfies HandoffToolDetails,
 	};
+}
+
+function extractShadowSettlementState(
+	ctx: ExtensionContext,
+	settledRun: Run,
+): Record<string, unknown> | undefined {
+	try {
+		const branch = ctx.sessionManager.getBranch();
+		let lastUser = "";
+		let lastAssistant = "";
+		for (let i = branch.length - 1; i >= 0 && (!lastUser || !lastAssistant); i--) {
+			const entry = branch[i];
+			if (!entry || entry.type !== "message") continue;
+			const msg = entry.message as { role?: unknown; content?: unknown };
+			const textOf = (content: unknown): string => {
+				if (typeof content === "string") return content.trim();
+				if (!Array.isArray(content)) return "";
+				return content
+					.map((b) =>
+						b && typeof b === "object" && (b as { type?: unknown }).type === "text"
+							? String((b as { text?: unknown }).text ?? "")
+							: "",
+					)
+					.join("\n")
+					.trim();
+			};
+			if (!lastAssistant && msg.role === "assistant") {
+				const t = textOf(msg.content);
+				if (t) lastAssistant = t.slice(0, 1500);
+			} else if (!lastUser && msg.role === "user") {
+				const t = textOf(msg.content);
+				if (t) lastUser = t.slice(0, 500);
+			}
+		}
+		if (!lastAssistant) return undefined;
+		return {
+			route: settledRun.route,
+			phase: settledRun.phase,
+			...(settledRun.evidence ? { evidenceStatus: settledRun.evidence.status } : {}),
+			...(lastUser ? { lastUser } : {}),
+			lastAssistant,
+		};
+	} catch {
+		return undefined;
+	}
 }
 
 export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, string | undefined> = process.env): void {
@@ -1045,9 +1091,68 @@ export function registerOrchestrator(pi: ExtensionAPI, env: Record<string, strin
 	});
 
 	pi.on("agent_settled", (event, ctx) => {
+		const settledRun = run;
+		const normalSettle = Boolean(settledRun && settledRun.closed && !event.aborted);
+		const decisionUrl = normalSettle ? resolveDecisionUrl(env) : null;
+		const shadowSnapshot =
+			normalSettle && decisionUrl && settledRun
+				? {
+						taskId: settledRun.taskId,
+						route: settledRun.route,
+						evidenceStatus: settledRun.evidence?.status,
+						sessionId: (() => {
+							try {
+								return ctx.sessionManager.getSessionId();
+							} catch {
+								return undefined;
+							}
+						})(),
+						state: extractShadowSettlementState(ctx, settledRun),
+					}
+				: undefined;
 		if (run && !run.closed) interrupt(run, event.aborted);
 		reset(ctx);
 		syncHandoffTool(ctx);
+		if (shadowSnapshot?.state && decisionUrl) {
+			void classifyChoice(
+				shadowSnapshot.state,
+				"settlement_audit",
+				"Advisory post-settle audit: classify whether this settled task appears complete and verified.",
+				{
+					complete_and_verified: "The final answer addresses the request and cites relevant observed checks/verification.",
+					missing_verification: "Work was done or claimed finished without citing observed verification checks.",
+					follow_up_needed: "Open questions, partial work, or unresolved issues still need follow-up.",
+				},
+				{ url: decisionUrl, timeoutMs: 1800 },
+			)
+				.then((result) => {
+					if (!result) return;
+					try {
+						if (
+							shadowSnapshot.sessionId !== undefined &&
+							ctx.sessionManager.getSessionId() !== shadowSnapshot.sessionId
+						) {
+							return;
+						}
+						pi.appendEntry(AUDIT, {
+							kind: "decision_shadow",
+							taskId: shadowSnapshot.taskId,
+							route: shadowSnapshot.route,
+							...(shadowSnapshot.evidenceStatus
+								? { evidenceStatus: shadowSnapshot.evidenceStatus }
+								: {}),
+							choice: result.choice,
+							probability: result.probability,
+							advisory: true,
+						});
+					} catch {
+						// Advisory shadow telemetry must never throw.
+					}
+				})
+				.catch(() => {
+					// Advisory shadow telemetry must never fail settlement.
+				});
+		}
 	});
 	pi.on("cache_warming_decision", (_event, ctx) => {
 		if (!isSelected(ctx) || run) return;

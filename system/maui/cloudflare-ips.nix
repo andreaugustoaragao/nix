@@ -23,4 +23,5 @@ in
 {
   inherit cidrs;
   nginxAllowBlock = builtins.concatStringsSep "\n" (map (cidr: "allow ${cidr};") cidrs);
+  nginxGeoBlock = builtins.concatStringsSep "\n" (map (cidr: "${cidr} 1;") cidrs);
 }

@@ -84,6 +84,29 @@ func TestCatchesNixViolations(t *testing.T) {
 	}
 }
 
+func TestCatchesHomePkgsClang(t *testing.T) {
+	root := t.TempDir()
+	seedCleanRepo(t, root)
+	writeFixture(t, root, "home/clang-direct.nix", "{ pkgs, ... }: { home.packages = [ pkgs.clang ]; }\n")
+	writeFixture(t, root, "home/clang-lowprio.nix", "{ lib, pkgs, ... }: { home.packages = [ (lib.lowPrio pkgs.clang) ]; }\n")
+	writeFixture(t, root, "home/clang-with-pkgs.nix", "{ pkgs, ... }: { home.packages = with pkgs; [ clang ]; }\n")
+	writeFixture(t, root, "home/clang-ok.nix", "# do not use pkgs.clang\n{ lib, pkgs, ... }: let clangOnly = pkgs.runCommand \"clang-only\" {} ''ln -s ${pkgs.clang}/bin/clang \"$out/bin/clang\"''; cc = lib.getExe pkgs.clang; in { home.packages = [ clangOnly ]; }\n")
+	errs := runAllChecks(root)
+	joined := strings.Join(errs, "\n")
+	for _, rel := range []string{
+		"home/clang-direct.nix",
+		"home/clang-lowprio.nix",
+		"home/clang-with-pkgs.nix",
+	} {
+		if !strings.Contains(joined, rel) || !strings.Contains(joined, "[no-home-pkgs-clang]") {
+			t.Errorf("expected [no-home-pkgs-clang] for %s, got:\n%s", rel, joined)
+		}
+	}
+	if strings.Contains(joined, "home/clang-ok.nix") {
+		t.Errorf("expected home/clang-ok.nix to pass, got:\n%s", joined)
+	}
+}
+
 func TestCatchesMissingFlakeFollows(t *testing.T) {
 	root := t.TempDir()
 	seedCleanRepo(t, root)

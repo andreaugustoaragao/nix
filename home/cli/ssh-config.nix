@@ -253,6 +253,19 @@ in
         IdentitiesOnly = true;
       };
 
+      "git.faragao.net" = lib.mkIf (hostName == "workstation") {
+        HostName = "192.168.40.3";
+        Port = 2222;
+        HostKeyAlias = "git.faragao.net";
+        User = "git";
+        IdentityFile = "~/.ssh/id_rsa_personal";
+        IdentitiesOnly = true;
+        ForwardAgent = false;
+        ConnectTimeout = 5;
+        StrictHostKeyChecking = "yes";
+        UserKnownHostsFile = "~/.ssh/known_hosts_peers";
+      };
+
       "workstation-mgmt" = {
         HostName = "192.168.50.75";
         User = "aragao";

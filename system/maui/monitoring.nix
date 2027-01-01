@@ -266,6 +266,7 @@ let
         probe_public "vaultwarden-public" "vw.faragao.net" "/alive" ""
         probe_public "matrix-public" "matrix.faragao.net" "/_matrix/client/versions" "\"versions\""
         probe_public "authentik-public" "auth.faragao.net" "/-/health/live/" ""
+        probe_public "forgejo-public" "git.faragao.net" "/api/healthz" "\"pass\""
 
         wan_ip="$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
         if [[ -z "$wan_ip" ]]; then
@@ -1146,6 +1147,8 @@ in
   # https://nixos.org/manual/nixos/stable/#module-services-prometheus-exporters-configuration
   services.prometheus = {
     enable = true;
+    # Sandbox promtool cannot stat /run/secrets/forgejo_metrics_token at build time.
+    checkConfig = "syntax-only";
     listenAddress = "127.0.0.1";
     globalConfig = {
       scrape_interval = "30s";
@@ -1281,6 +1284,25 @@ in
             labels = {
               device = "maui";
               role = "server";
+            };
+          }
+        ];
+      }
+      {
+        job_name = "forgejo";
+        scrape_interval = "30s";
+        metrics_path = "/metrics";
+        authorization = {
+          type = "Bearer";
+          credentials_file = config.sops.secrets.forgejo_metrics_token.path;
+        };
+        static_configs = [
+          {
+            targets = [ "192.168.40.10:3000" ];
+            labels = {
+              device = "tala";
+              role = "server";
+              service = "forgejo";
             };
           }
         ];
@@ -1441,6 +1463,16 @@ in
               module = "http_2xx";
             };
           }
+          {
+            targets = [ "https://127.0.0.1/api/healthz" ];
+            labels = {
+              virtual_host = "git.faragao.net";
+              device = "tala";
+              service = "forgejo";
+              role = "server";
+              module = "http_2xx";
+            };
+          }
         ];
         relabel_configs = [
           {
@@ -1517,6 +1549,14 @@ in
               device = "chief-tui";
               role = "standby-router";
               service = "standby-gui";
+            };
+          }
+          {
+            targets = [ "127.0.0.1:2222" ];
+            labels = {
+              device = "maui";
+              role = "server";
+              service = "forgejo-ssh-proxy";
             };
           }
         ];

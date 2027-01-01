@@ -61,6 +61,7 @@ let
     cairo
     pango
     gdk-pixbuf
+    fontconfig
   ];
 in
 stdenv.mkDerivation {

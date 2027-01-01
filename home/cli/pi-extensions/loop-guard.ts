@@ -16,6 +16,7 @@
 
 import { createHash } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { classifyChoice, resolveDecisionUrl, type FetchLike } from "./lib/decision.ts";
 
 const RING_BUFFER_SIZE = 32;
 const DEFAULT_REPEAT_LIMIT = 4;
@@ -23,6 +24,10 @@ const DEFAULT_CYCLE_REPEATS = 4;
 const DEFAULT_HARD_ABORT_BLOCKS = 4;
 const DEFAULT_MAX_TURNS = 150;
 const DEFAULT_MAX_COST_USD = 15.0;
+const SEMANTIC_WINDOW_TURNS = 3;
+const SEMANTIC_COOLDOWN_TURNS = 3;
+const MAX_TURN_DIGEST_CHARS = 400;
+const SEMANTIC_CONFIDENCE_THRESHOLD = 0.85;
 
 export interface LoopGuardConfig {
 	enabled: boolean;
@@ -317,14 +322,177 @@ function abortWithNotice(ctx: ExtensionContext, message: string, level: "error" 
 	ctx.abort();
 }
 
+export interface TurnDigestEntry {
+	turn: number;
+	tools: string[];
+	files: string[];
+	hasError: boolean;
+	summary: string;
+}
+
+const SEMANTIC_LOOP_CRITERIA = {
+	making_progress: "Each turn advances the task toward completion with meaningful new information or valid edits.",
+	thrashing: "The agent is repeatedly retrying, oscillating, or re-editing the same files/errors without real progress.",
+	blocked_on_env: "The agent is stuck on a missing tool, permission, service, network, or environment error it cannot fix alone.",
+};
+
+function clipDigestText(text: string, maxLen: number): string {
+	const clean = text.replace(/\s+/g, " ").trim();
+	if (clean.length <= maxLen) return clean;
+	return `${clean.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+function extractFilesFromInput(input: unknown): string[] {
+	if (!input || typeof input !== "object") return [];
+	const rec = input as Record<string, unknown>;
+	const out: string[] = [];
+	for (const key of ["path", "file", "filePath"]) {
+		if (typeof rec[key] === "string" && rec[key].trim()) out.push(rec[key].trim());
+	}
+	if (Array.isArray(rec.paths)) {
+		for (const p of rec.paths) {
+			if (typeof p === "string" && p.trim()) out.push(p.trim());
+		}
+	}
+	return out;
+}
+
+function extractTextFromResult(result: unknown): string {
+	if (!result || typeof result !== "object") return "";
+	const rec = result as { content?: unknown; error?: unknown; result?: unknown };
+	if (typeof rec.error === "string" && rec.error.trim()) return rec.error;
+	if (Array.isArray(rec.content)) {
+		const texts: string[] = [];
+		for (const part of rec.content) {
+			if (part && typeof part === "object") {
+				const p = part as { type?: unknown; text?: unknown };
+				if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
+					texts.push(p.text);
+				}
+			}
+		}
+		if (texts.length > 0) return texts.join(" ");
+	}
+	if (typeof rec.result === "string") return rec.result;
+	return "";
+}
+
+export class SemanticProgressTracker {
+	private digests: TurnDigestEntry[] = [];
+	private lastCheckTurn = 0;
+	private pendingTools = new Set<string>();
+	private pendingFiles = new Set<string>();
+	private pendingErrors: string[] = [];
+
+	reset(): void {
+		this.digests = [];
+		this.lastCheckTurn = 0;
+		this.clearPending();
+	}
+
+	private clearPending(): void {
+		this.pendingTools.clear();
+		this.pendingFiles.clear();
+		this.pendingErrors = [];
+	}
+
+	recordToolCall(toolName: string, input: unknown): void {
+		if (toolName) this.pendingTools.add(toolName);
+		for (const f of extractFilesFromInput(input)) {
+			this.pendingFiles.add(f);
+		}
+	}
+
+	recordToolEnd(toolName: string, isError: boolean, result: unknown): void {
+		if (toolName) this.pendingTools.add(toolName);
+		if (!isError) return;
+		const excerpt = clipDigestText(extractTextFromResult(result), 120);
+		this.pendingErrors.push(excerpt || `${toolName || "tool"} failed`);
+	}
+
+	finishTurn(turn: number, message: unknown, toolResults: readonly unknown[]): TurnDigestEntry {
+		if (message && typeof message === "object") {
+			const content = (message as { content?: unknown }).content;
+			if (Array.isArray(content)) {
+				for (const part of content) {
+					if (!part || typeof part !== "object") continue;
+					const tc = part as { type?: unknown; name?: unknown; arguments?: unknown };
+					if (tc.type === "toolCall" && typeof tc.name === "string") {
+						this.recordToolCall(tc.name, tc.arguments);
+					}
+				}
+			}
+		}
+		for (const tr of toolResults) {
+			if (!tr || typeof tr !== "object") continue;
+			const r = tr as { toolName?: unknown; isError?: unknown };
+			if (r.isError === true) {
+				const excerpt = clipDigestText(extractTextFromResult(tr), 120);
+				this.pendingErrors.push(
+					excerpt || `${typeof r.toolName === "string" ? r.toolName : "tool"} failed`,
+				);
+			}
+		}
+
+		const tools = [...this.pendingTools].slice(0, 8);
+		const files = [...this.pendingFiles].slice(0, 8);
+		const hasError = this.pendingErrors.length > 0;
+		const parts = [`t${turn}`];
+		if (tools.length > 0) parts.push(`tools:${tools.join(",")}`);
+		if (files.length > 0) parts.push(`files:${files.join(",")}`);
+		if (hasError) parts.push(`err:${this.pendingErrors.slice(0, 2).join(" | ")}`);
+		const summary = clipDigestText(parts.join(" "), MAX_TURN_DIGEST_CHARS);
+
+		const entry: TurnDigestEntry = { turn, tools, files, hasError, summary };
+		this.digests.push(entry);
+		if (this.digests.length > SEMANTIC_WINDOW_TURNS) {
+			this.digests.splice(0, this.digests.length - SEMANTIC_WINDOW_TURNS);
+		}
+		this.clearPending();
+		return entry;
+	}
+
+	shouldCheck(currentTurn: number): boolean {
+		if (this.digests.length < SEMANTIC_WINDOW_TURNS) return false;
+		if (currentTurn - this.lastCheckTurn < SEMANTIC_COOLDOWN_TURNS) return false;
+		if (this.digests.some((d) => d.hasError)) return true;
+		const fileCounts = new Map<string, number>();
+		for (const d of this.digests) {
+			for (const f of new Set(d.files)) {
+				const next = (fileCounts.get(f) ?? 0) + 1;
+				if (next >= 2) return true;
+				fileCounts.set(f, next);
+			}
+		}
+		return false;
+	}
+
+	markChecked(currentTurn: number): void {
+		this.lastCheckTurn = currentTurn;
+	}
+
+	formatState(): string {
+		return this.digests.map((d) => d.summary).join("\n");
+	}
+}
+
+export interface LoopGuardOptions {
+	fetchImpl?: FetchLike;
+}
+
 export default function registerLoopGuard(
 	pi: ExtensionAPI,
 	env: Record<string, string | undefined> = process.env,
+	opts: LoopGuardOptions = {},
 ): void {
 	const config = resolveConfig(env);
 	const tracker = new LoopGuardTracker(config);
+	const semantic = new SemanticProgressTracker();
 
-	const reset = () => tracker.reset();
+	const reset = () => {
+		tracker.reset();
+		semantic.reset();
+	};
 
 	pi.on("before_agent_start", () => reset());
 	pi.on("message_start", (event) => {
@@ -337,6 +505,7 @@ export default function registerLoopGuard(
 	pi.on("tool_call", (event, ctx) => {
 		if (!config.enabled) return;
 		if (event.parentToolCallId) return;
+		semantic.recordToolCall(event.toolName, event.input);
 		const result = tracker.recordToolCall(event.toolName, event.input);
 		if (result.action === "allow") return;
 		if (result.action === "hard-abort") {
@@ -345,32 +514,69 @@ export default function registerLoopGuard(
 		return { block: true, reason: result.reason };
 	});
 
+	pi.on("tool_execution_end", (event) => {
+		if (!config.enabled) return;
+		if (event.parentToolCallId) return;
+		semantic.recordToolEnd(event.toolName, Boolean(event.isError), event.result);
+	});
+
 	pi.on("turn_end", async (event, ctx) => {
 		if (!config.enabled) return;
 		if (event.message.role !== "assistant") return;
 
 		const budget = tracker.recordAssistantTurn(extractMessageCostUsd(event.message));
-		if (!budget.exceeded) return;
-
+		semantic.finishTurn(budget.turns, event.message, event.toolResults);
 		const isContinuing =
 			event.outcome === "completed" &&
 			(event.toolResults.length > 0 || event.message.stopReason === "toolUse" || event.continue === true);
-		if (!isContinuing) return;
 
-		const summary = `Loop guard: ${budget.reasons.join(" and ")}.`;
-		if (!ctx.hasUI) {
-			abortWithNotice(ctx, `${summary} Aborting headless run.`, "error");
+		if (budget.exceeded) {
+			if (!isContinuing) return;
+
+			const summary = `Loop guard: ${budget.reasons.join(" and ")}.`;
+			if (!ctx.hasUI) {
+				abortWithNotice(ctx, `${summary} Aborting headless run.`, "error");
+				return;
+			}
+
+			const stopOption = "Stop run (recommended)";
+			const continueOption = formatExtendLabel(config);
+			const choice = await ctx.ui.select(summary, [stopOption, continueOption]);
+			if (choice === continueOption) {
+				tracker.extendBudget();
+				return;
+			}
+			abortWithNotice(ctx, `${summary} Run stopped.`, "warning");
 			return;
 		}
 
-		const stopOption = "Stop run (recommended)";
-		const continueOption = formatExtendLabel(config);
-		const choice = await ctx.ui.select(summary, [stopOption, continueOption]);
-		if (choice === continueOption) {
-			tracker.extendBudget();
-			return;
+		if (!isContinuing || !ctx.hasUI) return;
+		const decisionUrl = resolveDecisionUrl(env);
+		if (!decisionUrl || !semantic.shouldCheck(budget.turns)) return;
+
+		semantic.markChecked(budget.turns);
+		const assessment = await classifyChoice(
+			semantic.formatState(),
+			"loop_progress",
+			"Classify the agent's progress over these recent 3 turns.",
+			SEMANTIC_LOOP_CRITERIA,
+			{ url: decisionUrl, fetchImpl: opts.fetchImpl },
+		);
+		if (
+			assessment &&
+			assessment.probability >= SEMANTIC_CONFIDENCE_THRESHOLD &&
+			(assessment.choice === "thrashing" || assessment.choice === "blocked_on_env")
+		) {
+			const pct = Math.round(assessment.probability * 100);
+			const hint =
+				assessment.choice === "blocked_on_env"
+					? "Check missing tools, services, or permissions before letting the run continue."
+					: "Consider steering with a different approach or narrowing the task.";
+			ctx.ui.notify(
+				`Loop guard semantic warning (${assessment.choice}, ${pct}%): ${hint}`,
+				"warning",
+			);
 		}
-		abortWithNotice(ctx, `${summary} Run stopped.`, "warning");
 	});
 
 	pi.registerCommand("loop-guard", {

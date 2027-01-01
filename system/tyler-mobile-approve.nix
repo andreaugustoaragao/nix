@@ -192,6 +192,14 @@ in
     };
   };
 
+  # Bypass workstation-kubernetes.nix's lan0 :443 DNAT (`172.30.75.2:443`) for
+  # the two WireGuard mobile approval peers so their HTTPS requests terminate
+  # locally on host nginx (`tyler-approve.faragao.net`) instead of the K8s VM.
+  networking.nat.extraCommands = ''
+    iptables -w -t nat -I nixos-nat-pre 1 -i lan0 -s 192.168.60.2/32 -d 192.168.10.75/32 -p tcp --dport 443 -j RETURN
+    iptables -w -t nat -I nixos-nat-pre 1 -i lan0 -s 192.168.60.4/32 -d 192.168.10.75/32 -p tcp --dport 443 -j RETURN
+  '';
+
   systemd.services.tyler-mobile-approve-token = {
     description = "Provision Tyler Mobile Approval Gateway shared auth token and HMAC key";
     after = [ "local-fs.target" ];

@@ -15,6 +15,7 @@
     ./netwatch.nix
     ./backup.nix
     ./authentik.nix
+    ./forgejo.nix
     ./immich.nix
     ./immich-dump.nix
     ./immich-oidc.nix

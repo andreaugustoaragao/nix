@@ -27,6 +27,7 @@ in
     ./omp.nix
     ./cursor.nix
     ./tyler-browser.nix
+    ./local-decision-agy.nix
     ./vault-v2-clients.nix
     ./herdr.nix
     ./herdr-preview.nix
@@ -59,7 +60,6 @@ in
         ])
         [
           unstable-pkgs.antigravity-cli
-          unstable-pkgs.antigravity-acp
         ]
     ++ lib.optional (hostName == "workstation") unstable-pkgs.muse-code;
   };
@@ -109,6 +109,16 @@ in
       type = lib.types.listOf lib.types.str;
       readOnly = true;
       description = "Managed OMP skills.customDirectories list used by cross-harness parity checks.";
+    };
+    agyLocalDecisionPlugin = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = "Antigravity plugin bundling local-decision hooks and stdio MCP tools.";
+    };
+    agyLocalDecisionOrchPlugin = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = "Antigravity plugin for T3 Personal Orchestrator with thin-desk PreInvocation hints.";
     };
   };
 }

@@ -20,6 +20,7 @@
     ./logging.nix
     ./snmp.nix
     ./vaultwarden.nix
+    ./forgejo.nix
     ./matrix.nix
     ./palpo.nix
     ./matrix-auth.nix

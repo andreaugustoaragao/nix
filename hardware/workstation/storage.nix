@@ -31,7 +31,7 @@ let
       : > "$state"
       chmod 0600 "$state"
 
-      for unit in local-llm.service pua-embedding.service; do
+      for unit in local-llm.service local-decision.service local-decision-box.service pua-embedding.service; do
         if systemctl --machine=aragao@.host --user is-active --quiet "$unit" 2>/dev/null; then
           echo "$unit" >> "$state"
           systemctl --machine=aragao@.host --user stop "$unit"

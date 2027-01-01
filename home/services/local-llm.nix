@@ -14,7 +14,7 @@ let
     id = "local-default";
     name =
       if isWorkstation then
-        "Muse Glimmer 1.5 30B Local (ROCm R9700 UD-Q4_K_XL + DFlash-2)"
+        "Muse Glimmer 1.5 30B Local (ROCm R9700 UD-Q4_K_XL + Thinkingless + DFlash-2)"
       else
         "Qwen4 35B A3B Local (UD-Q4_K_XL + MTP)";
     input = [
@@ -126,6 +126,13 @@ let
   modelUrl = "https://huggingface.co/${release}/${modelFile}?download=true";
   mmprojUrl = "https://huggingface.co/${release}/${mmprojFile}?download=true";
   dflashUrl = "https://huggingface.co/${release}/${dflashFile}?download=true";
+
+  loraHfRev = "aa09fba64b38ab2db6d3f2f27e9dfbdb377d5509";
+  loraRelease = "Ash-Eriga/Muse-Glimmer-1.5-30B-Thinkingless-GGUF/resolve/${loraHfRev}/adapters";
+  loraFile = "thinkingless_lora.gguf";
+  loraPath = "${modelDir}/${loraFile}";
+  loraSha256 = "8f81671666696cd12a9bd824b2fb6c27560f514ea48788b013195f5e0dd4fe16";
+  loraUrl = "https://huggingface.co/${loraRelease}/${loraFile}?download=true";
 
   commonPath = lib.makeBinPath [
     pkgs.coreutils
@@ -241,13 +248,14 @@ in
           fetch_verified ${lib.escapeShellArg modelPath} ${lib.escapeShellArg modelUrl} ${lib.escapeShellArg modelSha256} "${variant}"
           fetch_verified ${lib.escapeShellArg mmprojPath} ${lib.escapeShellArg mmprojUrl} ${lib.escapeShellArg mmprojSha256} "Muse Glimmer 1.5 BF16 vision projector"
           fetch_verified ${lib.escapeShellArg dflashPath} ${lib.escapeShellArg dflashUrl} ${lib.escapeShellArg dflashSha256} "Muse Glimmer 1.5 DFlash-2 Q4_K_M drafter"
+          fetch_verified ${lib.escapeShellArg loraPath} ${lib.escapeShellArg loraUrl} ${lib.escapeShellArg loraSha256} "Muse Glimmer 1.5 Thinkingless rank-1 LoRA"
 
           echo "${variant} ready in ${modelDir}"
         '')
         (pkgs.writeShellScriptBin "local-llm-start" ''
           set -euo pipefail
 
-          if [ ! -s ${lib.escapeShellArg modelPath} ] || [ ! -s ${lib.escapeShellArg mmprojPath} ] || [ ! -s ${lib.escapeShellArg dflashPath} ]; then
+          if [ ! -s ${lib.escapeShellArg modelPath} ] || [ ! -s ${lib.escapeShellArg mmprojPath} ] || [ ! -s ${lib.escapeShellArg dflashPath} ] || [ ! -s ${lib.escapeShellArg loraPath} ]; then
             local-llm-download
           fi
 
@@ -288,7 +296,7 @@ in
   # stays `llama-cpp` for cross-host compatibility across pi, pi-task,
   # herdr auto-namer, and pi-models activation checks.
   services.piModels = {
-    modelThinkingLevels = lib.mkIf isWorkstation { "llama-cpp/${model.id}" = "low"; };
+    modelThinkingLevels = lib.mkIf isWorkstation { "llama-cpp/${model.id}" = "xhigh"; };
     providers.llama-cpp = {
       inherit baseUrl;
       api = "openai-completions";
@@ -424,6 +432,7 @@ in
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg modelPath}"
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg mmprojPath}"
         "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg dflashPath}"
+        "${pkgs.coreutils}/bin/test -s ${lib.escapeShellArg loraPath}"
       ];
       ExecStart = lib.escapeShellArgs [
         "${llamaCpp}/bin/llama-server"
@@ -431,6 +440,8 @@ in
         "ROCm0"
         "--model"
         modelPath
+        "--lora"
+        loraPath
         "--mmproj"
         mmprojPath
         "--alias"

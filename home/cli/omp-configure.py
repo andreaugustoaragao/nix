@@ -181,11 +181,19 @@ def translate_provider_for_omp(provider):
     return out
 
 
-def reconcile_models(pi_models, existing_omp_models, prev_providers_receipt):
-    """Three-way merge Pi-managed providers into writable OMP models.yml."""
-    raw_providers = pi_models.get("providers") if isinstance(pi_models, dict) else {}
-    if not isinstance(raw_providers, dict):
-        raw_providers = {}
+def reconcile_models(
+    pi_models, existing_omp_models, prev_providers_receipt, extra_providers=None
+):
+    """Three-way merge Pi-managed and OMP-only providers into writable OMP models.yml."""
+    raw_providers = (
+        dict(pi_models["providers"])
+        if isinstance(pi_models, dict) and isinstance(pi_models.get("providers"), dict)
+        else {}
+    )
+    if isinstance(extra_providers, dict):
+        raw_providers.update(
+            {k: v for k, v in extra_providers.items() if isinstance(v, dict)}
+        )
     desired_providers = {
         name: translate_provider_for_omp(spec)
         for name, spec in raw_providers.items()
@@ -224,15 +232,22 @@ def is_symlink_to(path, target):
         return False
 
 
-def sync_models(pi_models_file, omp_models_file, receipt_file):
+def sync_models(
+    pi_models_file, omp_models_file, receipt_file, extra_providers_file=None
+):
     legacy_symlink = is_symlink_to(omp_models_file, pi_models_file)
     receipt = load_json_mapping(receipt_file)
     prev_providers = receipt.get("providers", {}) if isinstance(receipt.get("providers"), dict) else {}
+    extra_providers = (
+        load_json_mapping(extra_providers_file)
+        if extra_providers_file is not None
+        else {}
+    )
 
     if not pi_models_file.exists():
         if legacy_symlink:
             omp_models_file.unlink(missing_ok=True)
-        if not prev_providers:
+        if not extra_providers and not prev_providers:
             return
         pi_models = {}
     else:
@@ -240,7 +255,7 @@ def sync_models(pi_models_file, omp_models_file, receipt_file):
 
     existing_omp_models = {} if legacy_symlink else load_yaml_mapping(omp_models_file)
     next_models, next_providers_receipt = reconcile_models(
-        pi_models, existing_omp_models, prev_providers
+        pi_models, existing_omp_models, prev_providers, extra_providers
     )
     next_receipt = {
         "version": 1,
@@ -311,6 +326,7 @@ def main():
     parser.add_argument("--pi-models-file", type=Path)
     parser.add_argument("--omp-models-file", type=Path)
     parser.add_argument("--models-receipt-file", type=Path)
+    parser.add_argument("--extra-providers-file", type=Path)
     args = parser.parse_args()
 
     config_args = (
@@ -373,7 +389,12 @@ def main():
             atomic_write_text(args.receipt_file, json.dumps(next_receipt, indent=2) + "\n")
 
     if has_models:
-        sync_models(args.pi_models_file, args.omp_models_file, args.models_receipt_file)
+        sync_models(
+            args.pi_models_file,
+            args.omp_models_file,
+            args.models_receipt_file,
+            args.extra_providers_file,
+        )
 
 if __name__ == "__main__":
     try:

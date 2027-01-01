@@ -16,7 +16,7 @@ let
       rule {
         source_labels = ["__journal__systemd_unit", "__journal_syslog_identifier"]
         separator     = ";"
-        regex         = "^(docker-authentik-server\\.service|docker-authentik-worker\\.service|postgresql\\.service|netwatch\\.service|loki\\.service|alloy\\.service|nginx\\.service|sshd\\.service|sudo\\.service|nixos-upgrade\\.service|tala-storage-metrics\\.service|faragao-log-canary\\.service);.*|.*;(faragao-log-canary|sudo|sshd)$"
+        regex         = "^(docker-authentik-server\\.service|docker-authentik-worker\\.service|forgejo\\.service|forgejo-secrets\\.service|postgresql\\.service|netwatch\\.service|loki\\.service|alloy\\.service|nginx\\.service|sshd\\.service|sudo\\.service|nixos-upgrade\\.service|tala-storage-metrics\\.service|faragao-log-canary\\.service);.*|.*;(faragao-log-canary|sudo|sshd)$"
         action        = "keep"
       }
 

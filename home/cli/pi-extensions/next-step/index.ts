@@ -43,6 +43,24 @@ import {
 	type EditorComponent,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import { classifyChoice, resolveDecisionUrl, type FetchLike } from "../lib/decision.ts";
+
+export const NEXT_STEP_DECISION_THRESHOLD = 0.85;
+export const NEXT_STEP_DECISION_CRITERIA = {
+	suggest_helpful: "The assistant finished cleanly and left room for a useful follow-up request or next step from the user.",
+	skip_error_or_closed: "The conversation ended in a terminal error, refusal, failure, or a completely closed exchange where no follow-up suggestion is helpful.",
+};
+
+function extractLastAssistantExcerpt(messages: readonly Message[], maxChars = 1500): string {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i];
+		if (!msg || msg.role !== "assistant") continue;
+		const text = extractAssistantReplyText(msg).trim();
+		if (text.length <= maxChars) return text;
+		return `${text.slice(0, maxChars - 1).trimEnd()}…`;
+	}
+	return "";
+}
 
 const PREDICTION_ENTRY_KEY = "next-step:v1";
 const AUDIT_ENTRY_KEY = "next-step.audit.v1";
@@ -705,7 +723,11 @@ function predictionAudit(pi: ExtensionAPI) {
 	};
 }
 
-export default function (pi: ExtensionAPI, env: Record<string, string | undefined> = process.env) {
+export default function (
+	pi: ExtensionAPI,
+	env: Record<string, string | undefined> = process.env,
+	deps?: { fetchImpl?: FetchLike },
+) {
 	let choices: string[] = [];
 	let audit: ReturnType<typeof predictionAudit> | undefined;
 	let budget: ReturnType<typeof predictionBudget> | undefined;
@@ -869,6 +891,45 @@ export default function (pi: ExtensionAPI, env: Record<string, string | undefine
 		lastStatus = `running (${model.provider}/${model.id}${reasoning ? `, reasoning=${reasoning}` : ""})…`;
 
 		try {
+			if (!manual) {
+				const decisionUrl = resolveDecisionUrl(env);
+				if (decisionUrl) {
+					const excerpt = extractLastAssistantExcerpt(llmMessages);
+					if (excerpt) {
+						const gate = await classifyChoice(
+							excerpt,
+							"next_step_gate",
+							"Should the composer predict a follow-up user message after this assistant reply?",
+							NEXT_STEP_DECISION_CRITERIA,
+							{
+								url: decisionUrl,
+								model: "d1-2b",
+								signal: controller.signal,
+								fetchImpl: deps?.fetchImpl,
+							},
+						);
+						if (
+							inFlight !== controller ||
+							controller.signal.aborted ||
+							latestConversationalEntryId(ctx) !== anchorConvId ||
+							!ctx.isIdle() ||
+							ctx.hasPendingMessages()
+						) {
+							lastStatus = `dropped (aborted or stale, ${Date.now() - startedAt}ms)`;
+							return;
+						}
+						if (
+							gate &&
+							gate.choice === "skip_error_or_closed" &&
+							gate.probability >= NEXT_STEP_DECISION_THRESHOLD
+						) {
+							lastStatus = `skipped by local decision (skip_error_or_closed, ${Math.round(gate.probability * 100)}%)`;
+							return;
+						}
+					}
+				}
+			}
+
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
 			if (manual) ctx.ui.notify("Refreshing next-step predictions…", "info");
 			usage.start();

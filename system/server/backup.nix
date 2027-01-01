@@ -38,11 +38,13 @@ let
       pkgs.jq
       pkgs.rclone
       pkgs.restic
+      pkgs.rsync
       pkgs.util-linux
       config.services.postgresql.package
     ];
     text = ''
       export AUTHENTIK_VERSION=${lib.escapeShellArg config.services.faragao-authentik.version}
+      export FORGEJO_VERSION=${lib.escapeShellArg config.services.forgejo.package.version}
       ${builtins.readFile ./backup.sh}
     '';
   };
@@ -86,6 +88,7 @@ in
         "network-online.target"
         "time-sync.target"
         "postgresql.service"
+        "forgejo.service"
         "netwatch.service"
       ];
       wants = [

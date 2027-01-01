@@ -156,6 +156,21 @@ let
           advisory_url = "https://github.com/goauthentik/authentik/security/advisories";
           notes = "Pinned ghcr.io/goauthentik/server OCI on tala; tracked against goauthentik/authentik releases, GHSAs, and CISA KEV";
         }
+        {
+          device = "forgejo";
+          role = "git-forge";
+          vendor = "Forgejo";
+          product = "Forgejo LTS (tala)";
+          running_version = config.services.forgejo.package.version;
+          version_source = "declared_nix_pkg";
+          update_channel = "15.0-lts";
+          cadence = "Daily 03:00 switch (nixos-26.11) + 14d review";
+          auto_update = true;
+          last_verified_at = "2026-12-29T00:00:00Z";
+          review_interval_days = 14;
+          advisory_url = "https://codeberg.org/forgejo/forgejo/releases";
+          notes = "CVE-2026-159194 compile-time floor >= 15.0.15; Actions disabled; LAN/WG SSH :2222 only; public HTTPS via Cloudflare";
+        }
       ];
     }
   );

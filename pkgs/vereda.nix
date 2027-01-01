@@ -1,7 +1,7 @@
 {
   lib,
   callPackage,
-  rustPlatform,
+  makeRustPlatform,
   pkg-config,
   makeWrapper,
   glib,
@@ -25,7 +25,6 @@
   _7zz,
   zstd,
   exiftool,
-  libgit2,
   veredaSource ? null,
   zig ? null,
 }:
@@ -33,6 +32,11 @@ if veredaSource == null then
   callPackage ./desktop-release.nix { pname = "vereda"; }
 else
   let
+    rustToolchain = callPackage ./rust-toolchain.nix { };
+    rustPlatform = makeRustPlatform {
+      cargo = rustToolchain;
+      rustc = rustToolchain;
+    };
     runeSource = callPackage "${veredaSource}/nix/rune-source.nix" { };
     version = (builtins.fromTOML (builtins.readFile "${veredaSource}/Cargo.toml")).package.version;
     libraries = [
@@ -40,6 +44,7 @@ else
       cairo
       pango
       gdk-pixbuf
+      fontconfig
       wayland
       libxkbcommon
       vulkan-loader
@@ -69,7 +74,7 @@ else
       zig
       rustPlatform.bindgenHook
     ];
-    buildInputs = libraries ++ [ libgit2 ];
+    buildInputs = libraries;
     doCheck = false;
     env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16";
     postInstall = ''

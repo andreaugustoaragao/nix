@@ -10,11 +10,15 @@ const {
 	detectCycle,
 	LoopGuardTracker,
 	resolveConfig,
+	SemanticProgressTracker,
 } = await import("./loop-guard.ts");
 
 type Handler = (...args: unknown[]) => unknown;
 
-function createHarness(env: Record<string, string | undefined> = {}, opts?: { hasUI?: boolean; selectChoice?: string }) {
+function createHarness(
+	env: Record<string, string | undefined> = {},
+	opts?: { hasUI?: boolean; selectChoice?: string; fetchImpl?: typeof fetch },
+) {
 	const handlers = new Map<string, Handler[]>();
 	let commandHandler: ((args: string, ctx: ExtensionCommandContext) => Promise<void>) | undefined;
 	const notifications: Array<{ message: string; level: string }> = [];
@@ -34,7 +38,7 @@ function createHarness(env: Record<string, string | undefined> = {}, opts?: { ha
 		},
 	} as unknown as ExtensionAPI;
 
-	registerLoopGuard(pi, env);
+	registerLoopGuard(pi, env, { fetchImpl: opts?.fetchImpl });
 
 	const ctx = {
 		hasUI: opts?.hasUI ?? true,
@@ -336,4 +340,107 @@ test("state resets on lifecycle boundaries and /loop-guard command controls stat
 		blockedStreak: 0,
 		recentCalls: 0,
 	});
+});
+
+function makeSemanticResponse(choice: string, probability: number) {
+	return new Response(
+		JSON.stringify({
+			answers: {
+				loop_progress: {
+					type: "choice",
+					choice,
+					probabilities: { [choice]: probability },
+				},
+			},
+		}),
+		{ status: 200 },
+	);
+}
+
+test("semantic loop guard warns on thrashing and blocked_on_env, honors cooldown, ignores progress/low-conf, and fails open", async () => {
+	const env = { LOCAL_DECISION_URL: "http://decision.test/v1/systemone" };
+
+	// 1. Thrashing with p >= 0.85 warns without aborting, and enforces 3-turn cooldown.
+	let thrashCalls = 0;
+	const hThrash = createHarness(env, {
+		hasUI: true,
+		fetchImpl: async () => {
+			thrashCalls++;
+			return makeSemanticResponse("thrashing", 0.9);
+		},
+	});
+	for (let t = 1; t <= 6; t++) {
+		await hThrash.emit("tool_call", { type: "tool_call", toolCallId: `e-${t}`, toolName: "edit", input: { path: "foo.ts" } });
+		await hThrash.emit("turn_end", makeAssistantTurnEnd(0.01));
+	}
+	assert.equal(thrashCalls, 2);
+	assert.equal(hThrash.aborts, 0);
+	assert.equal(hThrash.notifications.length, 2);
+	assert.equal(hThrash.notifications[0]?.level, "warning");
+	assert.match(hThrash.notifications[0]?.message ?? "", /thrashing/);
+
+	// 2. blocked_on_env triggers warning without aborting.
+	const hBlocked = createHarness(env, {
+		hasUI: true,
+		fetchImpl: async () => makeSemanticResponse("blocked_on_env", 0.88),
+	});
+	for (let t = 1; t <= 3; t++) {
+		await hBlocked.emit("tool_execution_end", { toolName: "bash", isError: true, result: { content: [{ type: "text", text: "command not found: foo" }] } });
+		await hBlocked.emit("turn_end", makeAssistantTurnEnd(0.01));
+	}
+	assert.equal(hBlocked.aborts, 0);
+	assert.equal(hBlocked.notifications.length, 1);
+	assert.match(hBlocked.notifications[0]?.message ?? "", /blocked_on_env/);
+
+	// 3. making_progress and low-confidence thrashing remain silent.
+	const hProgress = createHarness(env, {
+		hasUI: true,
+		fetchImpl: async () => makeSemanticResponse("making_progress", 0.95),
+	});
+	const hLow = createHarness(env, {
+		hasUI: true,
+		fetchImpl: async () => makeSemanticResponse("thrashing", 0.7),
+	});
+	for (let t = 1; t <= 3; t++) {
+		await hProgress.emit("tool_call", { type: "tool_call", toolCallId: `p-${t}`, toolName: "edit", input: { path: "bar.ts" } });
+		await hProgress.emit("turn_end", makeAssistantTurnEnd(0.01));
+		await hLow.emit("tool_call", { type: "tool_call", toolCallId: `l-${t}`, toolName: "edit", input: { path: "baz.ts" } });
+		await hLow.emit("turn_end", makeAssistantTurnEnd(0.01));
+	}
+	assert.equal(hProgress.notifications.length, 0);
+	assert.equal(hLow.notifications.length, 0);
+
+	// 4. Fail-open on backend failure.
+	const hFail = createHarness(env, {
+		hasUI: true,
+		fetchImpl: async () => new Response("boom", { status: 503 }),
+	});
+	for (let t = 1; t <= 3; t++) {
+		await hFail.emit("tool_call", { type: "tool_call", toolCallId: `f-${t}`, toolName: "edit", input: { path: "err.ts" } });
+		await hFail.emit("turn_end", makeAssistantTurnEnd(0.01));
+	}
+	assert.equal(hFail.notifications.length, 0);
+	assert.equal(hFail.aborts, 0);
+
+	// 5. Headless mode skips semantic fetch entirely.
+	let headlessCalls = 0;
+	const hHeadless = createHarness(env, {
+		hasUI: false,
+		fetchImpl: async () => {
+			headlessCalls++;
+			return makeSemanticResponse("thrashing", 0.99);
+		},
+	});
+	for (let t = 1; t <= 3; t++) {
+		await hHeadless.emit("tool_call", { type: "tool_call", toolCallId: `h-${t}`, toolName: "edit", input: { path: "x.ts" } });
+		await hHeadless.emit("turn_end", makeAssistantTurnEnd(0.01));
+	}
+	assert.equal(headlessCalls, 0);
+	assert.equal(hHeadless.aborts, 0);
+
+	// 6. Per-turn digest stays strictly <= 400 chars.
+	const tracker = new SemanticProgressTracker();
+	tracker.recordToolEnd("bash", true, { content: [{ type: "text", text: "E".repeat(1000) }] });
+	const entry = tracker.finishTurn(1, { content: [{ type: "toolCall", name: "edit", arguments: { path: "a".repeat(300) } }] }, []);
+	assert.ok(entry.summary.length <= 400, `digest length ${entry.summary.length} exceeded 400`);
 });

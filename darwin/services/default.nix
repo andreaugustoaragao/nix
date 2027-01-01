@@ -22,6 +22,7 @@
   imports = [
     ./record-call-diarizer.nix
     ./local-llm.nix
+    ./local-decision.nix
     ./whisper-server.nix
   ];
 }

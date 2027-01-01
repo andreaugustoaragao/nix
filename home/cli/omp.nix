@@ -3,11 +3,17 @@
   lib,
   pkgs,
   personalOnly ? false,
+  hostName ? "",
   appearance,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
+  hasLocalDecision = builtins.elem hostName [
+    "workstation"
+    "mac-work"
+    "prl-dev-vm"
+  ];
   enabled = config.my.agentHarness.omp.enable;
   omp = pkgs.callPackage ../../pkgs/omp.nix { };
   piElevateAskpass = pkgs.callPackage ../../pkgs/pi-elevate { };
@@ -177,7 +183,7 @@ let
       widget = "cursor/composer-2.5:low,litellm/gpt-6-luna";
       slow = "cursor/gpt-6.3-astra:xhigh";
       advisor = "cursor/gemini-helium:medium";
-      judge = "cursor/gpt-6.1-terra:low";
+      judge = if hasLocalDecision then "local-decision/d1-2b" else "cursor/gpt-6.1-terra:low";
       tiny = "cursor/gpt-6-luna:low";
       web = "web/searxng";
       pstack_code = "cursor/gpt-6.2-sol:high";
@@ -232,7 +238,13 @@ let
       };
     };
     display.subagentLivePreview = true;
-    tui.vimMode = true;
+    tui = {
+      vimMode = true;
+      autoGraph = if hasLocalDecision then "smart" else "auto";
+    };
+    features.unexpectedStopDetection = if hasLocalDecision then "smart" else "mechanical";
+    find.enabled = if hasLocalDecision then "on" else "auto";
+    prewalk.enabled = hasLocalDecision;
     title.refreshAfterPrompts = 10;
     skills.customDirectories = [
       "${config.home.homeDirectory}/.agents/skills/pocock"
@@ -256,13 +268,35 @@ let
       reviewMode = "agent-end";
       continueSeverity = "blocker";
     };
-    toolInterceptor.enabled = true;
+    toolInterceptor = {
+      enabled = true;
+      rules = lib.optionals hasLocalDecision [
+        {
+          tools = [ "bash" ];
+          pattern = "\\bgit\\s+(?:commit|push|reset\\s+--hard|rebase)\\b";
+          question = "Does this bash command actually execute a git commit, push, rebase, or hard reset (not merely echo, grep, or mention it in a string or comment)?";
+          threshold = 0.7;
+          whenPolicy = "prompt";
+          message = "Git history/remote mutation detected — confirm the user explicitly requested committing, pushing, or rewriting history.";
+        }
+        {
+          tools = [ "bash" ];
+          pattern = "(?:secrets/[^\\s]+\\.ya?ml|\\.ssh/id_|\\.gnupg/)";
+          question = "Does this bash command read, modify, or exfiltrate plaintext secret files or private keys directly (not merely checking filenames, git status, or sops encryption status)?";
+          threshold = 0.7;
+          whenPolicy = "prompt";
+          message = "Direct secret/key file access detected — confirm this is intended and never expose plaintext secrets.";
+        }
+      ];
+    };
     ttsr = {
       enabled = true;
+      judge = if hasLocalDecision then "on" else "auto";
       repeatMode = "after-gap";
       repeatGap = 8;
     };
     task.perCallModel = "on";
+    task.autoParallel = if hasLocalDecision then "suggest" else "off";
     task.isolation.enabled = true;
     task.agentModelOverrides = {
       sonic = "cursor/composer-2.5-fast:medium,litellm/gemini-helium:medium";
@@ -306,7 +340,7 @@ let
         "litellm/gemini-4-neon:medium"
         "litellm/gpt-6.1-terra:medium"
       ];
-      judge = [
+      judge = lib.optional hasLocalDecision "cursor/gpt-6.1-terra:low" ++ [
         "litellm/gpt-6.1-terra:low"
         "cursor/grok-4.7-fast:low"
         "litellm/gpt-6-luna:low"
@@ -358,6 +392,38 @@ let
 
   desiredConfigFile = pkgs.writeText "omp-config.desired.json" (builtins.toJSON desiredConfig);
   desiredMcpFile = pkgs.writeText "omp-mcp.desired.json" (builtins.toJSON desiredMcp);
+  extraProviders = lib.optionalAttrs hasLocalDecision {
+    local-decision = {
+      api = "typesafe";
+      apiKey = "local";
+      baseUrl = "http://127.0.0.1:8090";
+      models = [
+        {
+          id = "d1-2b";
+          name = "LiquidAI d1-2B Local (TypeSafe API)";
+          api = "typesafe";
+          kind = "judge";
+          input = [
+            "text"
+            "image"
+          ];
+          imageInputDecoder = "stb";
+          reasoning = false;
+          supportsTools = false;
+          contextWindow = 16384;
+          cost = {
+            input = 0;
+            output = 0;
+            cacheRead = 0;
+            cacheWrite = 0;
+          };
+        }
+      ];
+    };
+  };
+  extraProvidersFile = pkgs.writeText "omp-extra-providers.desired.json" (
+    builtins.toJSON extraProviders
+  );
 in
 {
   my.agentHarness.ompMcp = if enabled then desiredMcp else { };
@@ -412,13 +478,15 @@ in
         run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
           --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-models.sha256"} \
           --store ${./omp-configure.py} \
+          --store ${extraProvidersFile} \
           --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
           --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
           --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
           -- ${lib.getExe python} ${./omp-configure.py} \
           --pi-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
           --omp-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
-          --models-receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"}
+          --models-receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
+          --extra-providers-file ${extraProvidersFile}
       fi
     '';
 

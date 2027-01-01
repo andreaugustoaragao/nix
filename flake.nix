@@ -71,11 +71,13 @@
     tyler = {
       url = "git+ssh://git@github-personal/andreaugustoaragao/tyler.git?ref=main";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.follows = "rust-overlay";
     };
 
     gridshot = {
       url = "git+ssh://git@github-personal/andreaugustoaragao/gridshot.git?ref=main";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.follows = "rust-overlay";
     };
 
     call-recorder = {
@@ -99,7 +101,7 @@
     };
 
     vereda-src = {
-      url = "git+ssh://git@github-work/andrearagao/vereda.git?rev=b06fa1acef236dc4fa2d63060c09dc7bdab74456";
+      url = "git+ssh://git@github-work/andrearagao/vereda.git?rev=b5bc04f148a402b0f2a340fb848b1f042aa83512";
       flake = false;
     };
 
@@ -546,6 +548,8 @@
           herdr-mod-sync = pkgs.callPackage ./pkgs/herdr-mod-sync.nix { };
           tyler-config-parity = pkgs.callPackage ./pkgs/tyler-config-parity.nix { };
           darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
+          local-decision-proxy = pkgs.callPackage ./pkgs/local-decision-proxy { };
+          local-decision-ctl = pkgs.callPackage ./pkgs/local-decision-ctl { };
           uml-viewer = umlViewer;
           inherit (ubTools) crapper dryer mutator;
           ub-tools = pkgs.symlinkJoin {
@@ -1316,7 +1320,7 @@
                   assert.deepEqual(result.errors, []);
                   assert.equal(result.extensions.length, names.length);
                   const tools = result.extensions.flatMap(extension => [...extension.tools.keys()]).sort();
-                  assert.deepEqual(tools, ["ask_user", "ast_edit", "ast_grep", "code_search", "code_summary", "context7", "edit", "lsp", "nixos", "session_search"]);
+                  assert.deepEqual(tools, ["ask_user", "ast_edit", "ast_grep", "code_search", "code_summary", "context7", "decision_classify", "decision_locate", "edit", "lsp", "nixos", "session_search"]);
                   // Verify co-located directory extensions resolve ../lib/* via symlinks with zero spawns.
                   const entries = await readdir(bundle, { withFileTypes: true });
                   const dirExts = [];
@@ -1920,6 +1924,8 @@
               '';
           netskope-k8s-wrap = pkgs.callPackage ./pkgs/netskope-k8s-wrap.nix { };
           pua-inference = pkgs.callPackage ./pkgs/pua-inference { };
+          local-decision-proxy = self.packages.${system}.local-decision-proxy;
+          local-decision-ctl = self.packages.${system}.local-decision-ctl;
           tyler-vault-hook-guard = pkgs.callPackage ./pkgs/tyler-vault-hook-guard.nix { };
           tyler-vault-pair = pkgs.callPackage ./pkgs/tyler-vault-pair.nix { };
           yt-summarize = pkgs.callPackage ./pkgs/yt-summarize { };
@@ -2321,6 +2327,7 @@
             ++ nixpkgs.lib.optionals (system == "x86_64-linux") [
               self.checks.${system}.server-no-private-ssh
               self.checks.${system}.local-llm-model-parity
+              self.checks.${system}.local-decision-parity
               self.checks.${system}.workstation-display-gpu
               self.checks.${system}.workstation-encrypted-eval
               self.checks.${system}.workstation-encrypt-migrate-guards
@@ -3177,6 +3184,86 @@
               grep -Eq "^export FULCRUM_LOCAL_LLM_MAX_TOKENS=['\"]?${toString wsLocal.maxTokens}['\"]?$" ${wsFulcrumStart}
               touch "$out"
             '';
+          local-decision-parity =
+            let
+              wsHome = self.nixosConfigurations.workstation.config.home-manager.users.${metadata.user.name};
+              prlHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.${metadata.user.name};
+              macCfg = self.darwinConfigurations.mac-work.config;
+              macHome = macCfg.home-manager.users.${metadata.user.name};
+              hasPkg = home: pname: builtins.any (p: (p.pname or p.name or "") == pname) home.home.packages;
+              wsPlugin = wsHome.my.agentHarness.agyLocalDecisionPlugin;
+              wsOrchPlugin = wsHome.my.agentHarness.agyLocalDecisionOrchPlugin;
+            in
+            assert nixpkgs.lib.assertMsg
+              (
+                wsHome.systemd.user.services ? local-decision
+                && wsHome.systemd.user.services ? local-decision-proxy
+                && !(wsHome.systemd.user.services ? local-decision-box)
+                && (wsHome.home.sessionVariables.LOCAL_DECISION_URL or null) == "http://127.0.0.1:8090/v1/systemone"
+                && wsHome.home.file ? ".gemini/config/plugins/local-decision"
+                && hasPkg wsHome "local-decision-ctl"
+              )
+              "workstation must run local-decision + proxy (no local-decision-box), export LOCAL_DECISION_URL, install local-decision-ctl, and wire the Antigravity plugin.";
+            assert nixpkgs.lib.assertMsg
+              (
+                prlHome.systemd.user.sockets ? local-decision-forward
+                && prlHome.systemd.user.services ? local-decision-forward
+                && !(prlHome.systemd.user.services ? local-decision)
+                && !(prlHome.systemd.user.services ? local-decision-proxy)
+                &&
+                  (prlHome.home.sessionVariables.LOCAL_DECISION_URL or null) == "http://127.0.0.1:8090/v1/systemone"
+                && !(prlHome.home.file ? ".gemini/config/plugins/local-decision")
+                && hasPkg prlHome "local-decision-ctl"
+              )
+              "prl-dev-vm must forward local-decision via socket proxy, omit local server/proxy and Antigravity plugin, export LOCAL_DECISION_URL, and install local-decision-ctl.";
+            assert nixpkgs.lib.assertMsg
+              (
+                macCfg.launchd.user.agents ? local-decision
+                && macCfg.launchd.user.agents ? local-decision-proxy
+                &&
+                  (macHome.home.sessionVariables.LOCAL_DECISION_URL or null) == "http://127.0.0.1:8090/v1/systemone"
+                && macHome.home.file ? ".gemini/config/plugins/local-decision"
+                && (
+                  !(macHome ? systemd)
+                  || ((macHome.systemd.user.services or { }) == { } && (macHome.systemd.user.sockets or { }) == { })
+                )
+                && hasPkg macHome "local-decision-ctl"
+              )
+              "mac-work must define local-decision launchd agents, export LOCAL_DECISION_URL, wire the Antigravity plugin, have no systemd units, and install local-decision-ctl.";
+            pkgs.runCommand "check-local-decision-parity"
+              {
+                nativeBuildInputs = [ pkgs.jq ];
+              }
+              ''
+                set -euo pipefail
+                jq -e '.name == "local-decision"' ${wsPlugin}/plugin.json >/dev/null
+                jq -e '
+                  (.["local-decision"].Stop[0].command | contains("hook stop"))
+                  and .["local-decision"].PreToolUse[0].matcher == "run_command"
+                  and (.["local-decision"].PreToolUse[0].hooks[0].command | contains("hook pre-tool-use"))
+                  and (.["local-decision"].PreInvocation[0].command | contains("hook pre-invocation"))
+                  and (.["local-decision"].PreInvocation[0].command | contains("LOCAL_DECISION_THIN_DESK=1") | not)
+                ' ${wsPlugin}/hooks.json >/dev/null
+                jq -e '
+                  (.mcpServers["local-decision"].command | endswith("/bin/local-decision-ctl"))
+                  and .mcpServers["local-decision"].args == ["mcp"]
+                ' ${wsPlugin}/mcp_config.json >/dev/null
+
+                jq -e '.name == "local-decision"' ${wsOrchPlugin}/plugin.json >/dev/null
+                jq -e '
+                  (.["local-decision"].Stop[0].command | contains("hook stop"))
+                  and .["local-decision"].PreToolUse[0].matcher == "run_command"
+                  and (.["local-decision"].PreToolUse[0].hooks[0].command | contains("hook pre-tool-use"))
+                  and (.["local-decision"].PreInvocation[0].command | contains("hook pre-invocation"))
+                  and (.["local-decision"].PreInvocation[0].command | contains("LOCAL_DECISION_THIN_DESK=1"))
+                ' ${wsOrchPlugin}/hooks.json >/dev/null
+                jq -e '
+                  (.mcpServers["local-decision"].command | endswith("/bin/local-decision-ctl"))
+                  and .mcpServers["local-decision"].args == ["mcp"]
+                ' ${wsOrchPlugin}/mcp_config.json >/dev/null
+
+                touch "$out"
+              '';
           workstation-display-gpu =
             let
               wsHome = self.nixosConfigurations.workstation.config.home-manager.users.${metadata.user.name};
@@ -3295,7 +3382,7 @@
                 builtins.toJSON (builtins.attrNames wsHome.my.tyler.agent)
               );
               renderedConfig = wsHome.xdg.configFile."tyler/config.toml".source;
-              agentRs = "${inputs.tyler.outPath}/crates/tyler-core/src/agent.rs";
+              agentRs = "${inputs.tyler.outPath}/crates/tyler-ipc/src/agent_types.rs";
             in
             pkgs.runCommand "check-tyler-agent-config-parity"
               {
@@ -3338,6 +3425,9 @@
             assert builtins.elem "github:NixOS/nixpkgs/nixos-26.11" talaEval.config.system.autoUpgrade.flags;
             assert mauiEval.config.system.autoUpgrade.enable;
             assert builtins.elem "github:NixOS/nixpkgs/nixos-26.11" mauiEval.config.system.autoUpgrade.flags;
+            assert talaEval.config.services.forgejo.enable;
+            assert builtins.elem "network-online.target" talaEval.config.systemd.services.forgejo.after;
+            assert builtins.elem "network-online.target" mauiEval.config.systemd.services.nginx.after;
             builtins.seq talaEval.config.system.build.toplevel.drvPath (
               builtins.seq mauiEval.config.system.build.toplevel.drvPath (
                 pkgs.runCommand "check-server-no-private-ssh" { } ''touch "$out"''

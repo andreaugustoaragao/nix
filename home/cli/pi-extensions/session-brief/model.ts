@@ -15,6 +15,31 @@ export type AttentionKind =
 	| "done"
 	| "idle";
 
+export type DecisionAttentionKind = "waiting_user" | "done" | "error" | "awaiting_review";
+
+export const BRIEF_DECISION_CONFIDENCE = 0.8;
+
+export const BRIEF_DECISION_QUESTIONS = {
+	attention: {
+		type: "choice" as const,
+		instructions: "What attention state best matches the session right now?",
+		criteria: {
+			waiting_user: "The assistant asked a question, needs approval, or is blocked waiting for user input.",
+			done: "The user's request is answered or completed cleanly with no file edits needing review.",
+			error: "The latest turn failed, errored, or hit an unresolved failure.",
+			awaiting_review: "Edits or commits were made and work is complete pending user review.",
+		},
+	},
+	change: {
+		type: "choice" as const,
+		instructions: "Compared to the previous brief, did this turn add a new milestone or shift topics?",
+		criteria: {
+			same_topic_no_milestone: "Minor follow-up, status check, or continuation on the same topic without a new major milestone.",
+			new_milestone_or_drift: "No prior brief exists, a meaningful new milestone finished, the goal/topic shifted, or a new blocker/error arose.",
+		},
+	},
+};
+
 export interface PersistedBrief {
 	topic: string;
 	goal: string;
@@ -61,6 +86,7 @@ export interface BriefRuntimeState {
 	activeToolSummary?: string;
 	refreshing?: boolean;
 	hidden?: boolean;
+	decisionAttention?: DecisionAttentionKind;
 }
 
 export interface AttentionCue {
@@ -407,6 +433,43 @@ export function inferAttention(
 	const ageMs = facts.lastActivityAt !== undefined ? Math.max(0, nowMs - facts.lastActivityAt) : undefined;
 	const ageText = ageMs !== undefined ? formatAge(ageMs) : undefined;
 
+	if (runtime.decisionAttention) {
+		switch (runtime.decisionAttention) {
+			case "error":
+				return {
+					kind: "error",
+					label: ageText ? `Error ${ageText}` : "Error",
+					detail: facts.lastAssistantError ? truncateText(facts.lastAssistantError, 48) : undefined,
+					ageText,
+					icon: "✖",
+				};
+			case "waiting_user": {
+				const waitingText = brief?.waitingOn ? cleanText(brief.waitingOn) : "";
+				return {
+					kind: "waiting_user",
+					label: ageText ? `Waiting ${ageText}` : "Waiting",
+					detail: waitingText || "needs your reply",
+					ageText,
+					icon: "◐",
+				};
+			}
+			case "awaiting_review":
+				return {
+					kind: "awaiting_review",
+					label: ageText ? `Done ${ageText}` : "Done",
+					ageText,
+					icon: "✓",
+				};
+			case "done":
+				return {
+					kind: "done",
+					label: ageText ? `Idle ${ageText}` : "Idle",
+					ageText,
+					icon: "✓",
+				};
+		}
+	}
+
 	if (facts.lastAssistantStopReason === "error") {
 		return {
 			kind: "error",
@@ -496,6 +559,44 @@ export function resolveBriefReasoning(
 ): ThinkingLevel | undefined {
 	if (!model.reasoning || sessionThinkingLevel === "off") return undefined;
 	return "minimal";
+}
+
+export function buildBriefDecisionState(
+	facts: SessionFacts,
+	brief: PersistedBrief | undefined,
+): Record<string, unknown> {
+	return {
+		turnCount: facts.turnCount,
+		userTurns: facts.userTurns,
+		assistantTurns: facts.assistantTurns,
+		lastUserPrompt: facts.lastUserPrompt ? truncateText(facts.lastUserPrompt, 400) : undefined,
+		lastAssistantText: facts.lastAssistantText ? truncateText(facts.lastAssistantText, 900) : undefined,
+		lastAssistantStopReason: facts.lastAssistantStopReason,
+		lastAssistantError: facts.lastAssistantError ? truncateText(facts.lastAssistantError, 300) : undefined,
+		lastAssistantEndedWithQuestion: facts.lastAssistantEndedWithQuestion,
+		touchedFiles: facts.touchedFiles,
+		commits: facts.commits,
+		workPlan: facts.workPlan
+			? {
+					title: facts.workPlan.title,
+					done: facts.workPlan.done,
+					total: facts.workPlan.total,
+					blocked: facts.workPlan.blocked,
+					activeStep: facts.workPlan.activeStep,
+				}
+			: undefined,
+		previousBrief: brief
+			? {
+					topic: brief.topic,
+					goal: brief.goal,
+					completed: brief.completed,
+					now: brief.now,
+					waitingOn: brief.waitingOn,
+					turnCountAtUpdate: brief.turnCountAtUpdate,
+					source: brief.source,
+				}
+			: undefined,
+	};
 }
 
 export function buildBriefContext(

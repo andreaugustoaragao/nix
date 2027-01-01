@@ -42,6 +42,9 @@ var (
 	displaysDefaultBlockRe          = regexp.MustCompile(`\bdisplays\s*\?\s*\{`)
 	displayOptionExampleRe          = regexp.MustCompile(`^\s*example\s*=`)
 	displaysFallbackElseRe          = regexp.MustCompile(`\bdisplays\.dp[123]\b.*\belse\s+"DP-[345]"`)
+	homePkgsClangRe                 = regexp.MustCompile(`(?:^|[\s(\[])pkgs\.clang(?:[\s)\]]|$)`)
+	homePackagesWithPkgsRe          = regexp.MustCompile(`\b(?:home\.)?packages\s*=\s*with\s+pkgs\s*;\s*\[`)
+	bareClangItemRe                 = regexp.MustCompile(`(?:^|[\s(\[])clang(?:[\s)\]]|$)`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -211,6 +214,12 @@ func checkNixFiles(root string) []string {
 					rel, lineno, m,
 				))
 			}
+			if strings.HasPrefix(rel, "home/") && homePkgsClangRe.MatchString(code) && !strings.Contains(code, "lib.getExe") {
+				errs = append(errs, fmt.Sprintf(
+					"%s:%d: [no-home-pkgs-clang] Do not add full `pkgs.clang` (even with `lib.lowPrio`) to Home Manager packages; its `bin/c++` collides with `gcc-wrapper` in `home-manager-path`. Expose only `bin/clang` and `bin/clang++` via `pkgs.runCommand` (see `clangOnly` in `home/cli/rust.nix`).",
+					rel, lineno,
+				))
+			}
 		}
 		// Check systemd.user blocks for ManagedOOMMemoryPressure*, which fail to load in systemd 262 user managers.
 		src := string(data)
@@ -232,6 +241,28 @@ func checkNixFiles(root string) []string {
 						"%s:%d: [no-user-managed-oom-pressure] Do not set `ManagedOOMMemoryPressure*` inside `systemd.user`; it fails to load in systemd 262 user managers. Set it on system `systemd.slices.user.sliceConfig` instead.",
 						rel, baseLine+off,
 					))
+				}
+			}
+		}
+		if strings.HasPrefix(rel, "home/") {
+			for _, loc := range homePackagesWithPkgsRe.FindAllStringIndex(src, -1) {
+				openIdx := strings.LastIndexByte(src[:loc[1]], '[')
+				if openIdx < 0 {
+					continue
+				}
+				block, ok := extractBracketBlock(src, openIdx)
+				if !ok {
+					continue
+				}
+				baseLine := strings.Count(src[:openIdx], "\n") + 1
+				for off, rawLine := range strings.Split(block, "\n") {
+					code := stripNixLineComment(rawLine)
+					if bareClangItemRe.MatchString(code) {
+						errs = append(errs, fmt.Sprintf(
+							"%s:%d: [no-home-pkgs-clang] Do not add full `pkgs.clang` (even with `lib.lowPrio`) to Home Manager packages; its `bin/c++` collides with `gcc-wrapper` in `home-manager-path`. Expose only `bin/clang` and `bin/clang++` via `pkgs.runCommand` (see `clangOnly` in `home/cli/rust.nix`).",
+							rel, baseLine+off,
+						))
+					}
 				}
 			}
 		}
@@ -320,6 +351,50 @@ func extractBraceBlock(text string, openBraceIdx int) (string, bool) {
 			depth--
 			if depth == 0 {
 				return text[openBraceIdx : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func extractBracketBlock(text string, openIdx int) (string, bool) {
+	depth := 0
+	inString := false
+	escaped := false
+	inComment := false
+	for i := openIdx; i < len(text); i++ {
+		c := text[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+			}
+			continue
+		}
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '#':
+			inComment = true
+		case '"':
+			inString = true
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return text[openIdx : i+1], true
 			}
 		}
 	}

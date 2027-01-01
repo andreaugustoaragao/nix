@@ -153,6 +153,13 @@ _: {
           "faragao-matrix-ops.service"
         ];
       };
+
+      "forgejo_metrics_token" = {
+        owner = "prometheus";
+        group = "prometheus";
+        mode = "0400";
+        restartUnits = [ "prometheus.service" ];
+      };
     };
   };
 }

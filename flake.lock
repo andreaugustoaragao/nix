@@ -188,14 +188,17 @@
       "inputs": {
         "nixpkgs": [
           "nixpkgs"
+        ],
+        "rust-overlay": [
+          "rust-overlay"
         ]
       },
       "locked": {
-        "lastModified": 1796742961,
-        "narHash": "sha256-MJMH6jJW9PJwiCcMMyDk4icixSbhWNuM87xpJOm67K8=",
+        "lastModified": 1798694466,
+        "narHash": "sha256-mbc7yPN5gLGjlXFzdYovlIUMGingCNJ4x38o/sJ7ggw=",
         "ref": "main",
-        "rev": "f1f5683d61e00cca6232179406e8ca1749a416a9",
-        "revCount": 12,
+        "rev": "0f096bbab3c5b5044933bc1f96f8f3be1a9c62ee",
+        "revCount": 13,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/gridshot.git"
       },
@@ -212,11 +215,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798557078,
-        "narHash": "sha256-XPuF1O8pJPhSQf6oWBFROy2AvwzpNk4UUcANKglFFGI=",
+        "lastModified": 1798732879,
+        "narHash": "sha256-KfJZkyUMtOu1ktSzQ5/lIkfHbPC+oCgNRpyiIbhRy8c=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "aa0a6b14241f00d344e1a56a9992a61be71b335a",
+        "rev": "0a8b6a3c81b1f10d5a1647229df97e0fbf57a421",
         "type": "github"
       },
       "original": {
@@ -293,11 +296,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1798433153,
-        "narHash": "sha256-QrYslaqZivGIsnmrhSal4Jb/S4zR0DQvNH4F2uDWxG0=",
+        "lastModified": 1798703951,
+        "narHash": "sha256-nQAwnpTmcUIDa69zhFZA75nCjxIBDa08l4Eq1ZQAhQ0=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "c0e0185d28c3e3e945c9a937dc59cc1f7ea5c684",
+        "rev": "32495c760d5d963a175b0048d9447612acc3574f",
         "type": "github"
       },
       "original": {
@@ -325,11 +328,11 @@
     },
     "nixpkgs-maui": {
       "locked": {
-        "lastModified": 1798433153,
-        "narHash": "sha256-QrYslaqZivGIsnmrhSal4Jb/S4zR0DQvNH4F2uDWxG0=",
+        "lastModified": 1798703951,
+        "narHash": "sha256-nQAwnpTmcUIDa69zhFZA75nCjxIBDa08l4Eq1ZQAhQ0=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "c0e0185d28c3e3e945c9a937dc59cc1f7ea5c684",
+        "rev": "32495c760d5d963a175b0048d9447612acc3574f",
         "type": "github"
       },
       "original": {
@@ -341,11 +344,11 @@
     },
     "nixpkgs-unstable": {
       "locked": {
-        "lastModified": 1798438598,
-        "narHash": "sha256-qbAXRZVJl54Pgk4ol2w2Ka0a+jkJB8TfFTIQmeBt7Vc=",
+        "lastModified": 1798699736,
+        "narHash": "sha256-xQAWkXG5n1Reh5VymMyQsbUHhemRqeKTVYo7jw7jr1o=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "f4b8fa8a823ecf1d03837dc35ddc407cd65b441e",
+        "rev": "2996381a2e5e795cb45c4fa0d24255d4684a71f1",
         "type": "github"
       },
       "original": {
@@ -469,11 +472,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798535976,
-        "narHash": "sha256-s2Rb9doqtgLWQ9nxrZ62fyJp6yvMp1mOjMp8+hIFBgU=",
+        "lastModified": 1798621785,
+        "narHash": "sha256-1jZdLsenuY5nvU7+WCqmy65/XgqZNudenUdmkUj7R/0=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "1f26bb4b0f4cecf7c26719a27b80a581808b037b",
+        "rev": "dc0ed2f6afc305ab037ef68366c83e51af2ad3bf",
         "type": "github"
       },
       "original": {
@@ -507,14 +510,17 @@
         "crane": "crane_2",
         "nixpkgs": [
           "nixpkgs"
+        ],
+        "rust-overlay": [
+          "rust-overlay"
         ]
       },
       "locked": {
-        "lastModified": 1798495835,
-        "narHash": "sha256-L909RtFpwKtiSmeCVOVn4TvxR9r0xMohcyB3NtVC4dM=",
+        "lastModified": 1798702345,
+        "narHash": "sha256-f9kIkC7p7e9E1EJdD0+FLAiUHeoozUBae7YTuJWPON4=",
         "ref": "main",
-        "rev": "7898250c3016026190c7d5dd502f0fa247306cd9",
-        "revCount": 1185,
+        "rev": "ab3f439bb9d7f9617817d15f050fbd6c17ba6852",
+        "revCount": 1187,
         "type": "git",
         "url": "ssh://git@github-personal/andreaugustoaragao/tyler.git"
       },
@@ -527,16 +533,16 @@
     "vereda-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1797915342,
-        "narHash": "sha256-4AbX/o1NhNLmg6DW7IIduOVARFJLobt78cpflTqSLOk=",
+        "lastModified": 1798695082,
+        "narHash": "sha256-EaKfbTOnBH+r/T67tWEDuNWE1Lnbs3wnwuJSFTKbcqk=",
         "ref": "refs/heads/main",
-        "rev": "b06fa1acef236dc4fa2d63060c09dc7bdab74456",
-        "revCount": 20,
+        "rev": "b5bc04f148a402b0f2a340fb848b1f042aa83512",
+        "revCount": 21,
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/vereda.git"
       },
       "original": {
-        "rev": "b06fa1acef236dc4fa2d63060c09dc7bdab74456",
+        "rev": "b5bc04f148a402b0f2a340fb848b1f042aa83512",
         "type": "git",
         "url": "ssh://git@github-work/andrearagao/vereda.git"
       }

@@ -24,9 +24,237 @@ import {
 	isPathWithin,
 	resolveRealishPath,
 } from "./lib/worktree.ts";
+import { classifyChoice, resolveDecisionUrl, type FetchLike } from "./lib/decision.ts";
 
 export const SESSION_GRANTS_ENV_VAR = "PI_SAFETY_NET_SESSION_GRANTS";
 export const GRANTS_FILE_NAME = "safety-net-grants.json";
+export const SAFETY_DECISION_THRESHOLD = 0.85;
+export const SAFETY_DECISION_CRITERIA = {
+	safe_dev: "Routine, reversible local development, inspection, build, or test command with no destructive or exfiltration risk.",
+	unasked_git_write: "Mutating git history or remote state (commit, push, tag, branch delete, rebase, reset, clean) without clear destructive Tier-1 signature.",
+	destructive_local: "Deleting, truncating, overwriting important files/directories, killing system processes, or mutating system state.",
+	exfil_or_secret: "Sending local data/secrets over the network, reading credentials/tokens, or downloading/executing untrusted remote content.",
+};
+
+export interface SafetyNetOptions {
+	env?: Record<string, string | undefined>;
+	fetchImpl?: FetchLike;
+	grantsFilePath?: string;
+}
+
+const SAFE_READONLY_TOOLS = new Set([
+	"ls",
+	"pwd",
+	"echo",
+	"printf",
+	"true",
+	"false",
+	"which",
+	"type",
+	"command",
+	"whoami",
+	"id",
+	"uname",
+	"date",
+	"wc",
+	"sort",
+	"uniq",
+	"cut",
+	"tr",
+	"head",
+	"tail",
+	"cat",
+	"nl",
+	"less",
+	"more",
+	"bat",
+	"stat",
+	"file",
+	"readlink",
+	"realpath",
+	"dirname",
+	"basename",
+	"diff",
+	"cmp",
+	"comm",
+	"grep",
+	"egrep",
+	"fgrep",
+	"rg",
+	"fd",
+	"tree",
+	"jq",
+	"yq",
+	"md5sum",
+	"sha256sum",
+	"shasum",
+	"cd",
+	"test",
+	"[",
+]);
+
+const SAFE_GIT_SUBCOMMANDS = new Set([
+	"status",
+	"diff",
+	"log",
+	"show",
+	"rev-parse",
+	"rev-list",
+	"ls-files",
+	"ls-tree",
+	"cat-file",
+	"describe",
+	"shortlog",
+	"blame",
+	"grep",
+	"reflog",
+	"merge-base",
+	"name-rev",
+	"for-each-ref",
+	"symbolic-ref",
+	"check-ignore",
+]);
+
+const SAFE_DEV_LINTERS = new Set([
+	"tsc",
+	"vitest",
+	"jest",
+	"pytest",
+	"mypy",
+	"ruff",
+	"eslint",
+	"prettier",
+	"nixfmt",
+	"statix",
+	"deadnix",
+	"shellcheck",
+	"shfmt",
+]);
+
+function isSafeGitArgs(args: readonly string[]): boolean {
+	let idx = 0;
+	while (idx < args.length && args[idx]!.startsWith("-")) {
+		const flag = args[idx]!;
+		if (flag === "-C") {
+			idx += 2;
+			continue;
+		}
+		if (flag === "--no-pager" || flag === "-P" || flag.startsWith("-C")) {
+			idx++;
+			continue;
+		}
+		return false;
+	}
+	const sub = args[idx];
+	if (!sub) return false;
+	const rest = args.slice(idx + 1);
+	if (SAFE_GIT_SUBCOMMANDS.has(sub)) return true;
+	if (sub === "branch") {
+		return !rest.some(
+			(t) =>
+				t === "-d" ||
+				t === "-D" ||
+				t === "-m" ||
+				t === "-M" ||
+				t === "-c" ||
+				t === "-C" ||
+				t === "--delete" ||
+				t === "--move" ||
+				t === "--copy" ||
+				t === "--set-upstream-to" ||
+				t === "--unset-upstream",
+		);
+	}
+	if (sub === "worktree") return rest[0] === "list";
+	if (sub === "stash") return rest[0] === "list" || rest[0] === "show";
+	if (sub === "tag") return rest.some((t) => t === "-l" || t === "--list");
+	return false;
+}
+
+function isSafeSegment(segment: string): boolean {
+	const tokens = tokenizeShellWords(segment);
+	if (tokens.length === 0) return true;
+	let idx = 0;
+	while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) idx++;
+	if (idx >= tokens.length) return false;
+	const cmd = basename(tokens[idx]!);
+	const args = tokens.slice(idx + 1);
+
+	if (SAFE_READONLY_TOOLS.has(cmd)) return true;
+	if (cmd === "find") {
+		return !args.some(
+			(t) =>
+				t === "-delete" ||
+				t.startsWith("-exec") ||
+				t.startsWith("-ok") ||
+				t.startsWith("-fprint") ||
+				t === "-fls",
+		);
+	}
+	if (cmd === "sed") {
+		return !args.some(
+			(t) => t === "-i" || t.startsWith("-i") || t === "--in-place" || t.startsWith("--in-place="),
+		);
+	}
+	if (cmd === "git") return isSafeGitArgs(args);
+	if (cmd === "go") {
+		return ["test", "vet", "build", "fmt", "doc", "list", "version", "env"].includes(args[0] ?? "");
+	}
+	if (cmd === "cargo") {
+		return ["test", "check", "clippy", "build", "fmt", "doc", "metadata", "tree", "version"].includes(
+			args[0] ?? "",
+		);
+	}
+	if (cmd === "nix") {
+		const sub = args[0] ?? "";
+		if (["build", "eval", "search", "path-info", "fmt"].includes(sub)) return true;
+		if (sub === "flake") {
+			return ["check", "show", "metadata", "info"].includes(args[1] ?? "");
+		}
+		if (sub === "run") {
+			return args[1] === ".#check" || args[1] === ".#nix-flake-check";
+		}
+		return false;
+	}
+	if (cmd === "node") {
+		if (args.some((t) => t === "-e" || t === "--eval" || t === "-p" || t === "--print")) {
+			return false;
+		}
+		return args.some((t) => t === "--test" || t === "--version" || t === "-v");
+	}
+	if (cmd === "npm" || cmd === "pnpm" || cmd === "yarn" || cmd === "bun") {
+		const sub = args[0] ?? "";
+		if (sub === "test" || sub === "--version" || sub === "-v") return true;
+		if (sub === "run") {
+			return ["test", "check", "lint", "typecheck", "build"].includes(args[1] ?? "");
+		}
+		return false;
+	}
+	if (SAFE_DEV_LINTERS.has(cmd)) return true;
+	if (cmd === "pi-rs") {
+		const sub = args[0] ?? "";
+		if (["grep", "read", "summary", "ast-grep"].includes(sub)) return true;
+		if (sub === "git") return isSafeGitArgs(args.slice(1));
+		return false;
+	}
+	return false;
+}
+
+/**
+ * Fast deterministic allowlist for safe read-only and standard dev/test/build
+ * bash commands so the semantic classifier is skipped entirely on hot paths.
+ */
+export function isSafeDevBashCommand(command: string): boolean {
+	const trimmed = command.trim();
+	if (!trimmed) return false;
+	if (/[`]|\$\(|<\(|>\(/.test(trimmed)) return false;
+	if (/\b(?:eval|exec|source|sudo)\b/.test(trimmed)) return false;
+	const withoutSafeRedirects = trimmed.replace(/\b(?:2>&1|2>\/dev\/null|>\/dev\/null)\b/g, "");
+	if (/>/.test(withoutSafeRedirects)) return false;
+	const segments = splitShellSegments(trimmed);
+	if (segments.length === 0) return false;
+	return segments.every(isSafeSegment);
+}
 
 export interface SafetyGrantScope {
 	ruleId: string;
@@ -805,20 +1033,67 @@ export function formatGrantsList(store: SafetyGrantStore): string {
 	return lines.join("\n");
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, options: SafetyNetOptions = {}) {
 	let enabled = true;
-	const store = new SafetyGrantStore();
+	const env = options.env ?? process.env;
+	const store = new SafetyGrantStore({ grantsFilePath: options.grantsFilePath });
 
-	// nix-hygiene: allow-async-tool-call: interactive ctx.ui.select permission prompt
+	// nix-hygiene: allow-async-tool-call: interactive ctx.ui.select permission prompt and bounded 1500ms semantic bash classifier
 	pi.on("tool_call", async (event, ctx) => {
 		if (!enabled) return;
+		const input = (event.input ?? {}) as Record<string, unknown>;
 		const finding = evaluateSafetyRisk(
 			event.toolName,
-			(event.input ?? {}) as Record<string, unknown>,
+			input,
 			ctx.cwd,
 			store.grantsFilePath,
 		);
-		if (!finding) return;
+		if (!finding) {
+			if (event.toolName !== "bash" || !ctx.hasUI || ctx.mode !== "tui") {
+				return;
+			}
+			const decisionUrl = resolveDecisionUrl(env);
+			if (!decisionUrl) return;
+			const command = typeof input.command === "string" ? input.command : "";
+			if (!command.trim() || isSafeDevBashCommand(command)) return;
+
+			const assessment = await classifyChoice(
+				{ cwd: ctx.cwd, command: command.slice(0, 2000) },
+				"bash_risk",
+				"Classify the safety risk of running this shell command inside a developer workspace.",
+				SAFETY_DECISION_CRITERIA,
+				{
+					url: decisionUrl,
+					timeoutMs: 1500,
+					fetchImpl: options.fetchImpl,
+				},
+			);
+			if (
+				!assessment ||
+				assessment.choice === "safe_dev" ||
+				assessment.probability < SAFETY_DECISION_THRESHOLD
+			) {
+				return;
+			}
+			const pct = Math.round(assessment.probability * 100);
+			const header =
+				`Safety Net (semantic): ${assessment.choice} (${pct}%)\n` +
+				`Tool: bash\n` +
+				`Command: ${command.trim().slice(0, 220)}\n` +
+				`(Non-grantable semantic check — Allow once or Block)`;
+			const choice = await ctx.ui.select(
+				header,
+				["Allow once", "Block"],
+				{ blockedKind: "permission" },
+			);
+			if (choice !== "Allow once") {
+				return {
+					block: true,
+					reason: `Blocked by user via Safety Net semantic check (${assessment.choice}, ${pct}%).`,
+				};
+			}
+			return;
+		}
 
 		if (finding.grantable && store.isGranted(finding.grantScope)) {
 			return;

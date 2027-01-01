@@ -19,6 +19,7 @@ let
     config.sops.secrets.loki_query_env.path
     config.sops.secrets.maui_backup_env.path
     config.sops.secrets.maui_backup_rclone.path
+    config.sops.secrets.forgejo_metrics_token.path
   ];
 
   mauiVerify = pkgs.writeShellApplication {
@@ -117,7 +118,8 @@ let
       for target in \
         "matrix.faragao.net/_matrix/client/versions" \
         "vw.faragao.net/alive" \
-        "monitoring.faragao.net/api/health"; do
+        "monitoring.faragao.net/api/health" \
+        "git.faragao.net/api/healthz"; do
         host="''${target%%/*}"
         curl -fsS --max-time 20 --resolve "$host:443:127.0.0.1" "https://$target" >/dev/null
         printf 'PASS HTTPS %s\n' "$host"

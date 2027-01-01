@@ -12,7 +12,7 @@ export RCLONE_CONFIG="$CREDENTIALS_DIRECTORY/tala_backup_rclone"
 # shellcheck disable=SC2154
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY RESTIC_PASSWORD RESTIC_TEKA_REPO RESTIC_R2_REPO
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
-max_r2_bytes="${MAX_R2_BYTES:-1073741824}"
+max_r2_bytes="${MAX_R2_BYTES:-1610612736}"
 
 fleet_token="$(awk -F= '/^NETWATCH_FLEET_TOKEN=/{print $2; exit}' "$CREDENTIALS_DIRECTORY/netwatch_env" | tr -d "\r\n\"' ")"
 if [[ -z "$fleet_token" ]]; then
@@ -82,7 +82,7 @@ update_job_status() {
         snapshot_id: (if $snap != "" then $snap else ($prev.snapshot_id // "") end),
         duration_sec: $dur,
         repo_bytes: (if $repo_bytes > 0 then $repo_bytes else ($prev.repo_bytes // 0) end),
-        staged_bytes: $staged_bytes,
+        staged_bytes: (if $ok then $staged_bytes else ($prev.staged_bytes // 0) end),
         max_age_hours: 36,
         last_verify_at: ($prev.last_verify_at // null),
         last_verify_ok: ($prev.last_verify_ok // false),
@@ -126,6 +126,31 @@ elif ! pg_restore --list "$stage/authentik.dump" > "$work/pg-list" || ! grep -q 
 fi
 
 if [[ "$stage_ok" == true ]]; then
+  if ! runuser -u postgres -- pg_dump --format=custom --compress=0 --no-password --dbname=forgejo > "$stage/forgejo.dump"; then
+    stage_ok=false
+    stage_err="pg_dump forgejo failed"
+  elif ! pg_restore --list "$stage/forgejo.dump" > "$work/pg-forgejo-list" \
+    || ! grep -Eq ' TABLE( DATA)? public (user|"user") ' "$work/pg-forgejo-list" \
+    || ! grep -Eq ' TABLE( DATA)? public repository ' "$work/pg-forgejo-list"; then
+    stage_ok=false
+    stage_err="pg_restore --list validation failed (missing forgejo user or repository table)"
+  fi
+fi
+
+if [[ "$stage_ok" == true ]]; then
+  install -d -m 0700 "$stage/forgejo" "$stage/forgejo/custom" "$stage/forgejo/data" "$stage/forgejo/repositories"
+  if [[ ! -d /var/lib/forgejo/custom || ! -d /var/lib/forgejo/data || ! -d /var/lib/forgejo/repositories ]]; then
+    stage_ok=false
+    stage_err="forgejo state directories missing under /var/lib/forgejo"
+  elif ! rsync -a --delete --exclude='/conf/app.ini' "/var/lib/forgejo/custom/" "$stage/forgejo/custom/" \
+    || ! rsync -a --delete --exclude='/indexers/' --exclude='/queues/' --exclude='/sessions/' --exclude='/tmp/' "/var/lib/forgejo/data/" "$stage/forgejo/data/" \
+    || ! rsync -a --delete "/var/lib/forgejo/repositories/" "$stage/forgejo/repositories/"; then
+    stage_ok=false
+    stage_err="rsync /var/lib/forgejo failed"
+  fi
+fi
+
+if [[ "$stage_ok" == true ]]; then
   for sub in media certs templates; do
     if [[ -d "/var/lib/authentik/$sub" ]]; then
       cp -a "/var/lib/authentik/$sub" "$stage/authentik/$sub"
@@ -140,8 +165,9 @@ if [[ "$stage_ok" == true ]]; then
     --arg ts "$run_ts" \
     --arg nixos "$nix_build" \
     --arg authentik "${AUTHENTIK_VERSION:-pinned}" \
+    --arg forgejo "${FORGEJO_VERSION:-pinned}" \
     --arg pg "$(pg_dump --version 2>/dev/null | head -n1 || echo unknown)" \
-    '{host:"tala", created_at:$ts, nixos_build:$nixos, authentik_version:$authentik, pg_dump:$pg}' > "$stage/manifest.json"
+    '{host:"tala", created_at:$ts, nixos_build:$nixos, authentik_version:$authentik, forgejo_version:$forgejo, pg_dump:$pg}' > "$stage/manifest.json"
 fi
 
 if [[ "$stage_ok" != true ]]; then
@@ -179,10 +205,26 @@ run_target() {
     cur_bytes=0
   fi
 
-  if [[ "$tgt" == "r2" ]] && (( cur_bytes + staged_bytes > max_r2_bytes )); then
+  local prev_staged=0 delta_bytes=0 dump_bytes=0 est_added="$staged_bytes"
+  prev_staged="$(jq -r '.jobs.r2.staged_bytes // 0' "$status_file" 2>/dev/null || echo 0)"
+  if [[ ! "$prev_staged" =~ ^[0-9]+$ ]]; then
+    prev_staged=0
+  fi
+  if (( staged_bytes > prev_staged )); then
+    delta_bytes=$(( staged_bytes - prev_staged ))
+  fi
+  dump_bytes="$(stat -c %s "$stage/authentik.dump" "$stage/forgejo.dump" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+  if [[ ! "$dump_bytes" =~ ^[0-9]+$ ]]; then
+    dump_bytes=0
+  fi
+  if (( cur_bytes > 0 && prev_staged > 0 )); then
+    est_added=$(( delta_bytes + dump_bytes / 5 + 33554432 ))
+  fi
+
+  if [[ "$tgt" == "r2" ]] && (( cur_bytes >= max_r2_bytes || cur_bytes + est_added > max_r2_bytes )); then
     t1="$(date +%s)"
     dur=$((t1 - t0))
-    update_job_status "$tgt" "$tgt" false "R2 circuit breaker tripped: existing=${cur_bytes} + staged=${staged_bytes} > cap=${max_r2_bytes}" "" "$dur" "$cur_bytes" "$staged_bytes"
+    update_job_status "$tgt" "$tgt" false "R2 circuit breaker tripped: existing=${cur_bytes} + est_added=${est_added} (staged=${staged_bytes}) > cap=${max_r2_bytes}" "" "$dur" "$cur_bytes" "$staged_bytes"
     overall_rc=1
     return
   fi

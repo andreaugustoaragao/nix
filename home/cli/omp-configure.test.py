@@ -278,6 +278,153 @@ class OmpConfigureTest(unittest.TestCase):
             self.assertFalse(omp_models.exists())
             self.assertFalse(omp_models.is_symlink())
 
+    def test_models_sync_merges_and_prunes_extra_omp_only_providers(self):
+        import subprocess, sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            receipt = root / "state/omp/models-managed-state.json"
+            extra_file = root / "extra-providers.json"
+            pi_models.parent.mkdir(parents=True)
+            omp_models.parent.mkdir(parents=True)
+
+            pi_original = {
+                "providers": {
+                    "llama-cpp": {
+                        "api": "openai-completions",
+                        "apiKey": "local",
+                        "baseUrl": "http://127.0.0.1:8080/v1",
+                        "models": [{"id": "local-default"}],
+                    }
+                }
+            }
+            pi_models.write_text(json.dumps(pi_original, indent=2) + "\n")
+
+            extra_v1 = {
+                "local-decision": {
+                    "api": "typesafe",
+                    "apiKey": "local",
+                    "baseUrl": "http://127.0.0.1:8090",
+                    "models": [
+                        {
+                            "id": "d1-2b",
+                            "api": "typesafe",
+                            "kind": "judge",
+                        }
+                    ],
+                }
+            }
+            extra_file.write_text(json.dumps(extra_v1))
+
+            cmd = [
+                sys.executable,
+                str(Path(__file__).with_name("omp-configure.py")),
+                "--pi-models-file", str(pi_models),
+                "--omp-models-file", str(omp_models),
+                "--models-receipt-file", str(receipt),
+                "--extra-providers-file", str(extra_file),
+            ]
+            res1 = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+
+            # Pi models.json stays untouched
+            self.assertEqual(json.loads(pi_models.read_text()), pi_original)
+
+            omp_doc1 = yaml.safe_load(omp_models.read_text())
+            self.assertIn("llama-cpp", omp_doc1["providers"])
+            self.assertEqual(omp_doc1["providers"]["local-decision"], extra_v1["local-decision"])
+
+            # Add an unmanaged provider, then update extra provider
+            omp_doc1["providers"]["user-custom"] = {"baseUrl": "http://127.0.0.1:9999"}
+            omp_models.write_text(yaml.safe_dump(omp_doc1, sort_keys=False))
+
+            extra_v2 = copy_v2 = json.loads(json.dumps(extra_v1))
+            copy_v2["local-decision"]["models"][0]["contextWindow"] = 16384
+            extra_file.write_text(json.dumps(extra_v2))
+            res2 = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+
+            omp_doc2 = yaml.safe_load(omp_models.read_text())
+            self.assertEqual(
+                omp_doc2["providers"]["local-decision"]["models"][0]["contextWindow"],
+                16384,
+            )
+            self.assertIn("user-custom", omp_doc2["providers"])
+
+            # Empty extra providers prunes local-decision while keeping llama-cpp and user-custom
+            extra_file.write_text("{}")
+            res3 = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+
+            omp_doc3 = yaml.safe_load(omp_models.read_text())
+            self.assertNotIn("local-decision", omp_doc3["providers"])
+            self.assertIn("llama-cpp", omp_doc3["providers"])
+            self.assertIn("user-custom", omp_doc3["providers"])
+
+    def test_models_sync_writes_extra_providers_without_pi_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            receipt = root / "state/omp/models-managed-state.json"
+            extra_file = root / "extra-providers.json"
+            extra_payload = {
+                "local-decision": {
+                    "api": "typesafe",
+                    "apiKey": "local",
+                    "baseUrl": "http://127.0.0.1:8090",
+                    "models": [{"id": "d1-2b", "kind": "judge"}],
+                }
+            }
+            extra_file.write_text(json.dumps(extra_payload))
+
+            MOD.sync_models(pi_models, omp_models, receipt, extra_file)
+            self.assertTrue(omp_models.exists())
+            omp_doc = yaml.safe_load(omp_models.read_text())
+            self.assertEqual(omp_doc["providers"]["local-decision"], extra_payload["local-decision"])
+
+    def test_tool_interceptor_rules_reconcile_update_prune_and_yaml_roundtrip(self):
+        rules_v1 = [
+            {
+                "tools": ["bash"],
+                "pattern": r"\bgit\s+(?:commit|push|reset\s+--hard|rebase)\b",
+                "question": "Does this execute a git mutation?",
+                "threshold": 0.7,
+                "whenPolicy": "prompt",
+                "message": "Confirm git mutation.",
+            }
+        ]
+        desired_v1 = {"toolInterceptor": {"enabled": True, "rules": rules_v1}}
+
+        cfg1, rec1 = MOD.reconcile_config(desired_v1, {}, {})
+        roundtripped = yaml.safe_load(yaml.safe_dump(cfg1, sort_keys=False))
+        self.assertEqual(roundtripped["toolInterceptor"]["rules"], rules_v1)
+
+        rules_v2 = rules_v1 + [
+            {
+                "tools": ["bash"],
+                "pattern": r"(?:secrets/[^\s]+\.ya?ml|\.ssh/id_|\.gnupg/)",
+                "question": "Does this access secrets?",
+                "threshold": 0.7,
+                "whenPolicy": "prompt",
+                "message": "Confirm secret access.",
+            }
+        ]
+        desired_v2 = {"toolInterceptor": {"enabled": True, "rules": rules_v2}}
+        cfg2, rec2 = MOD.reconcile_config(desired_v2, roundtripped, rec1)
+        roundtripped2 = yaml.safe_load(yaml.safe_dump(cfg2, sort_keys=False))
+        self.assertEqual(roundtripped2["toolInterceptor"]["rules"], rules_v2)
+
+        desired_empty = {"toolInterceptor": {"enabled": True, "rules": []}}
+        cfg3, _ = MOD.reconcile_config(desired_empty, roundtripped2, rec2)
+        self.assertEqual(cfg3["toolInterceptor"]["rules"], [])
+
+        desired_omitted = {"toolInterceptor": {"enabled": True}}
+        cfg4, _ = MOD.reconcile_config(desired_omitted, roundtripped2, rec2)
+        self.assertNotIn("rules", cfg4["toolInterceptor"])
+
 
 if __name__ == "__main__":
     unittest.main()

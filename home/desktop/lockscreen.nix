@@ -1,4 +1,5 @@
 {
+  config,
   pkgs,
   unstable-pkgs,
   appearance,
@@ -98,6 +99,9 @@ let
     '';
   };
   lockWithNoctalia = lockScreen && useNoctalia;
+  loginctl = lib.getExe' pkgs.systemd "loginctl";
+  hypridleConflicts = lib.toList (config.systemd.user.services.hypridle.Unit.Conflicts or [ ]);
+  swayidleConflicts = lib.toList (config.systemd.user.services.swayidle.Unit.Conflicts or [ ]);
 in
 
 {
@@ -166,7 +170,7 @@ in
         ignore_dbus_inhibit = false;
         before_sleep_cmd =
           if lockScreen then
-            "${lib.getExe screensaverBundle.screensaverStop}; loginctl lock-session"
+            "${lib.getExe screensaverBundle.screensaverStop}; ${loginctl} lock-session"
           else
             lib.getExe screensaverBundle.screensaverStop;
       }
@@ -185,7 +189,7 @@ in
             [
               {
                 timeout = 900; # 15 minutes
-                on-timeout = "loginctl lock-session";
+                on-timeout = "${loginctl} lock-session";
               }
             ]
           else
@@ -199,7 +203,7 @@ in
             ++ lib.optionals lockScreen [
               {
                 timeout = 1200; # 20 minutes
-                on-timeout = "${lib.getExe screensaverBundle.screensaverStop}; loginctl lock-session";
+                on-timeout = "${lib.getExe screensaverBundle.screensaverStop}; ${loginctl} lock-session";
               }
             ]
         )
@@ -213,12 +217,16 @@ in
     };
   };
 
+  # Mutual ConditionEnvironment (HYPRLAND_INSTANCE_SIGNATURE vs
+  # !HYPRLAND_INSTANCE_SIGNATURE) already enforces exclusivity. Do not set
+  # Conflicts= on sibling WantedBy=graphical-session.target units: systemd
+  # resolves Conflicts= before evaluating ConditionEnvironment=, which kills
+  # the active daemon when the skipped sibling is queued.
   systemd.user.services.hypridle.Unit = {
     ConditionEnvironment = lib.mkForce [
       "WAYLAND_DISPLAY"
       "HYPRLAND_INSTANCE_SIGNATURE"
     ];
-    Conflicts = [ "swayidle.service" ];
   };
 
   services.swayidle = {
@@ -229,7 +237,7 @@ in
           [
             {
               timeout = 900; # 15 minutes
-              command = "loginctl lock-session";
+              command = "${loginctl} lock-session";
             }
           ]
         else
@@ -272,13 +280,23 @@ in
       };
   };
 
+  # See hypridle.service comment: rely on mutual ConditionEnvironment rather
+  # than Conflicts= so systemd does not stop hypridle before skipping swayidle.
   systemd.user.services.swayidle.Unit = {
     ConditionEnvironment = lib.mkForce [
       "WAYLAND_DISPLAY"
       "!HYPRLAND_INSTANCE_SIGNATURE"
     ];
-    Conflicts = [ "hypridle.service" ];
   };
+
+  assertions = [
+    {
+      assertion =
+        !(builtins.elem "swayidle.service" hypridleConflicts)
+        && !(builtins.elem "hypridle.service" swayidleConflicts);
+      message = "home/desktop/lockscreen.nix: hypridle.service and swayidle.service must not declare Conflicts= on each other; systemd evaluates Conflicts= before ConditionEnvironment=, causing mutually-conditioned WantedBy=graphical-session.target units to kill each other.";
+    }
+  ];
 
   # Surfaced for window-manager keybindings that want to invoke the lock
   # without hardcoding the swaylock path. Only meaningful where swaylock

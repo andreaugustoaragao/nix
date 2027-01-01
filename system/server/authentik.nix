@@ -91,7 +91,8 @@ in
         max_connections = 150;
       };
       authentication = lib.mkOverride 10 ''
-        local all all peer
+        local all postgres peer
+        local sameuser all peer
         host authentik authentik 127.0.0.1/32 scram-sha-256
         host authentik authentik ::1/128 scram-sha-256
       '';

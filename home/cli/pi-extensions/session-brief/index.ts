@@ -21,9 +21,18 @@ import {
 import { execFile } from "node:child_process";
 import { emitOsc26, emitOsc7501, type Osc26Status } from "../lib/osc.ts";
 import {
+	extractChoiceResult,
+	queryDecision,
+	resolveDecisionUrl,
+	type FetchLike,
+} from "../lib/decision.ts";
+import {
+	BRIEF_DECISION_CONFIDENCE,
+	BRIEF_DECISION_QUESTIONS,
 	BRIEF_MAX_TOKENS,
 	SESSION_BRIEF_ENTRY_KEY,
 	buildBriefContext,
+	buildBriefDecisionState,
 	buildHerdrBriefPayload,
 	cleanText,
 	extractSessionFacts,
@@ -37,6 +46,7 @@ import {
 	truncateText,
 	type AttentionKind,
 	type BriefRuntimeState,
+	type DecisionAttentionKind,
 	type PersistedBrief,
 	type SessionFacts,
 } from "./model.ts";
@@ -114,8 +124,25 @@ function latestConversationalEntryId(ctx: ExtensionContext): string | undefined 
 	return undefined;
 }
 
-export default function (pi: ExtensionAPI) {
-	const subagentDepth = Number(process.env.PI_SUBAGENT_DEPTH ?? "0");
+export interface SessionBriefOptions {
+	env?: Record<string, string | undefined>;
+	fetchImpl?: FetchLike;
+	decisionQuery?: typeof queryDecision;
+}
+
+function isDecisionAttentionKind(value: string): value is DecisionAttentionKind {
+	return (
+		value === "waiting_user" ||
+		value === "done" ||
+		value === "error" ||
+		value === "awaiting_review"
+	);
+}
+
+export default function (pi: ExtensionAPI, options: SessionBriefOptions = {}) {
+	const env = options.env ?? process.env;
+	const decisionQuery = options.decisionQuery ?? queryDecision;
+	const subagentDepth = Number(env.PI_SUBAGENT_DEPTH ?? process.env.PI_SUBAGENT_DEPTH ?? "0");
 	if (Number.isFinite(subagentDepth) && subagentDepth > 0) return;
 
 	let brief: PersistedBrief | undefined;
@@ -361,25 +388,10 @@ export default function (pi: ExtensionAPI) {
 		syncFacts(ctx);
 		if (facts.turnCount === 0 && !force) return;
 
-		const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-		const model = selectBriefModel(available, ctx.model, modelOverride);
-		if (!model || !ctx.modelRegistry?.streamSimple) {
-			lastStatus =
-				modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
-					? "disabled"
-					: "skipped (no model)";
-			return;
+		if (force) {
+			runtime.decisionAttention = undefined;
 		}
 
-		const sessionContext = buildSessionContext(
-			ctx.sessionManager.getEntries(),
-			ctx.sessionManager.getLeafId(),
-		);
-		const llmMessages = convertToLlm(sessionContext.messages);
-		if (llmMessages.length === 0) return;
-
-		const briefContext = buildBriefContext(facts, brief, llmMessages);
-		const reasoning = resolveBriefReasoning(model, ctx.thinkingLevel);
 		const anchorSessionId = ctx.sessionManager.getSessionId();
 		const anchorConvId = latestConversationalEntryId(ctx);
 		const controller = new AbortController();
@@ -389,6 +401,82 @@ export default function (pi: ExtensionAPI) {
 
 		const startedAt = Date.now();
 		try {
+			if (!force) {
+				const decisionUrl = resolveDecisionUrl(env);
+				if (decisionUrl) {
+					const decisionRes = await decisionQuery(
+						{
+							state: buildBriefDecisionState(facts, brief),
+							questions: BRIEF_DECISION_QUESTIONS,
+						},
+						{
+							url: decisionUrl,
+							signal: controller.signal,
+							fetchImpl: options.fetchImpl,
+						},
+					);
+					if (inFlight !== controller || controller.signal.aborted) return;
+					if (
+						ctx.sessionManager.getSessionId() !== anchorSessionId ||
+						latestConversationalEntryId(ctx) !== anchorConvId
+					) {
+						lastStatus = `stale branch (${Date.now() - startedAt}ms)`;
+						return;
+					}
+					if (decisionRes) {
+						const attentionChoice = extractChoiceResult(decisionRes.answers.attention);
+						const changeChoice = extractChoiceResult(decisionRes.answers.change);
+						if (
+							attentionChoice &&
+							attentionChoice.probability >= BRIEF_DECISION_CONFIDENCE &&
+							isDecisionAttentionKind(attentionChoice.choice)
+						) {
+							runtime.decisionAttention = attentionChoice.choice;
+							syncTitleAndHerdr(ctx);
+							refreshWidget(ctx);
+						}
+						const hasPriorLlmBrief = Boolean(
+							brief && (brief.source === "llm" || Boolean(brief.modelLabel)),
+						);
+						if (
+							hasPriorLlmBrief &&
+							brief &&
+							changeChoice?.choice === "same_topic_no_milestone" &&
+							changeChoice.probability >= BRIEF_DECISION_CONFIDENCE
+						) {
+							persistBrief({
+								...brief,
+								updatedAt: Date.now(),
+								turnCountAtUpdate: facts.turnCount,
+							});
+							lastStatus = `kept via local decision (same_topic_no_milestone, ${Math.round(changeChoice.probability * 100)}%)`;
+							syncTitleAndHerdr(ctx);
+							refreshWidget(ctx);
+							return;
+						}
+					}
+				}
+			}
+
+			const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+			const model = selectBriefModel(available, ctx.model, modelOverride);
+			if (!model || !ctx.modelRegistry?.streamSimple) {
+				lastStatus =
+					modelOverride?.toLowerCase() === "off" || modelOverride?.toLowerCase() === "none"
+						? "disabled"
+						: "skipped (no model)";
+				return;
+			}
+
+			const sessionContext = buildSessionContext(
+				ctx.sessionManager.getEntries(),
+				ctx.sessionManager.getLeafId(),
+			);
+			const llmMessages = convertToLlm(sessionContext.messages);
+			if (llmMessages.length === 0) return;
+
+			const briefContext = buildBriefContext(facts, brief, llmMessages);
+			const reasoning = resolveBriefReasoning(model, ctx.thinkingLevel);
 			const signal = AbortSignal.any([
 				controller.signal,
 				AbortSignal.timeout(DEFAULT_BRIEF_TIMEOUT_MS),
@@ -494,7 +582,7 @@ export default function (pi: ExtensionAPI) {
 
 	const restoreFromBranch = (ctx: ExtensionContext) => {
 		cancelInFlight();
-		runtime = { running: false, hidden: runtime.hidden };
+		runtime = { running: false, hidden: runtime.hidden, decisionAttention: undefined };
 		brief = readSavedBrief(ctx);
 		syncFacts(ctx);
 		syncTitleAndHerdr(ctx);
@@ -536,6 +624,7 @@ export default function (pi: ExtensionAPI) {
 		runtime.phase = "Working";
 		runtime.activeTool = undefined;
 		runtime.activeToolSummary = undefined;
+		runtime.decisionAttention = undefined;
 		syncFacts(ctx);
 		syncTitleAndHerdr(ctx);
 		refreshWidget(ctx);

@@ -779,6 +779,14 @@ in
               ${lib.escapeShellArg agyPersonalOrchProfileHash} \
               "t3-personal-orchestrator" \
               ${lib.escapeShellArg agyPersonalOrchestratorPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyDefaultProfileHash} \
+              "local-decision" \
+              ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+              "local-decision" \
+              ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionOrchPlugin}
           ''
         );
       }

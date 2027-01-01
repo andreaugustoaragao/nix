@@ -428,3 +428,225 @@ test("session-brief skips registration in headless child subagents (PI_SUBAGENT_
 		else process.env.PI_SUBAGENT_DEPTH = prev;
 	}
 });
+
+function createDecisionHarness(opts: {
+	env?: Record<string, string | undefined>;
+	priorBrief?: Record<string, unknown>;
+	decisionQuery?: (req: any, options?: any) => Promise<any>;
+}) {
+	const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
+	const commands = new Map<string, (args: string, ctx: any) => Promise<void>>();
+	const appended: Array<{ type: string; data: unknown }> = [];
+	const notifications: string[] = [];
+	let title: string | undefined;
+	let llmCalls = 0;
+
+	const piStub = {
+		on: (event: string, fn: (event: any, ctx: any) => any) => {
+			const list = handlers.get(event) ?? [];
+			list.push(fn);
+			handlers.set(event, list);
+		},
+		registerShortcut: () => {},
+		registerCommand: (name: string, def: { handler: (args: string, ctx: any) => Promise<void> }) => {
+			commands.set(name, def.handler);
+		},
+		appendEntry: (type: string, data: unknown) => {
+			appended.push({ type, data });
+		},
+		appendUsage: () => {},
+		getSessionName: () => undefined,
+		setSessionName: () => {},
+	};
+
+	briefMod.default(piStub as never, {
+		env: opts.env ?? { LOCAL_DECISION_URL: "http://decision.test/v1/systemone" },
+		decisionQuery: opts.decisionQuery as never,
+	});
+
+	const branchEntries: any[] = [
+		{ type: "message", id: "u1", message: { role: "user", content: "Check status", timestamp: 1000 } },
+		{
+			type: "message",
+			id: "a1",
+			message: {
+				role: "assistant",
+				stopReason: "stop",
+				timestamp: 2000,
+				content: [{ type: "text", text: "Looks fine." }],
+			},
+		},
+	];
+	if (opts.priorBrief) {
+		branchEntries.push({
+			type: "custom",
+			customType: briefMod.SESSION_BRIEF_ENTRY_KEY,
+			data: opts.priorBrief,
+		});
+	}
+
+	const model = { provider: "litellm", id: "gemini-helium", reasoning: false };
+	const ctxStub = {
+		cwd: "/repo",
+		mode: "tui",
+		hasUI: true,
+		model,
+		thinkingLevel: "off",
+		modelRegistry: {
+			getAvailable: () => [model],
+			streamSimple: () => {
+				llmCalls++;
+				return {
+					result: async () => ({
+						role: "assistant",
+						stopReason: "stop",
+						provider: model.provider,
+						model: model.id,
+						content: [
+							{
+								type: "text",
+								text: JSON.stringify({
+									topic: "Updated Brief",
+									goal: "Updated goal",
+									completed: ["Milestone A"],
+									now: "Ready",
+									waitingOn: "",
+								}),
+							},
+						],
+					}),
+				};
+			},
+		},
+		sessionManager: {
+			getBranch: () => branchEntries,
+			getEntries: () => branchEntries,
+			getLeafId: () => "a1",
+			getSessionId: () => "sess-dec-1",
+		},
+		ui: {
+			setWidget: () => {},
+			setTitle: (t: string) => { title = t; },
+			notify: (msg: string) => { notifications.push(msg); },
+		},
+	};
+
+	const emit = async (name: string, event: any = {}) => {
+		for (const fn of handlers.get(name) ?? []) {
+			await fn(event, ctxStub);
+		}
+	};
+	const flush = () => new Promise((r) => setTimeout(r, 20));
+	return {
+		emit,
+		flush,
+		appended,
+		notifications,
+		runBrief: (args: string) => commands.get("brief")!(args, ctxStub),
+		get llmCalls() { return llmCalls; },
+		get title() { return title; },
+	};
+}
+
+test("inferAttention honors runtime.decisionAttention unless actively running", () => {
+	const now = 1_000_000;
+	const facts = briefMod.extractSessionFacts(
+		[
+			{ type: "message", message: { role: "user", content: "hi", timestamp: now - 60_000 } },
+			{ type: "message", message: { role: "assistant", stopReason: "stop", timestamp: now - 30_000, content: [{ type: "text", text: "Done." }] } },
+		],
+		"/repo",
+	);
+	assert.equal(
+		briefMod.inferAttention(facts, undefined, { running: false, decisionAttention: "waiting_user" }, now).kind,
+		"waiting_user",
+	);
+	assert.equal(
+		briefMod.inferAttention(facts, undefined, { running: false, decisionAttention: "error" }, now).kind,
+		"error",
+	);
+	assert.equal(
+		briefMod.inferAttention(facts, undefined, { running: true, decisionAttention: "error" }, now).kind,
+		"working",
+	);
+});
+
+test("session-brief local decision skips LLM on same_topic_no_milestone, runs on drift, bypasses on manual /brief refresh, and fails open", async () => {
+	const priorBrief = {
+		topic: "Existing Topic",
+		goal: "Existing goal",
+		completed: ["Done 1"],
+		now: "Checking",
+		updatedAt: 1000,
+		turnCountAtUpdate: 1,
+		source: "llm",
+		modelLabel: "litellm/gemini-helium",
+	};
+
+	// 1. Skip LLM on same_topic_no_milestone (p >= 0.80) and apply confident attention immediately.
+	let decisionCalls = 0;
+	const skipH = createDecisionHarness({
+		priorBrief,
+		decisionQuery: async () => {
+			decisionCalls++;
+			return {
+				answers: {
+					attention: { type: "choice", choice: "waiting_user", probabilities: { waiting_user: 0.91 } },
+					change: { type: "choice", choice: "same_topic_no_milestone", probabilities: { same_topic_no_milestone: 0.88 } },
+				},
+			};
+		},
+	});
+	await skipH.emit("session_start");
+	await skipH.emit("agent_settled", { aborted: false });
+	await skipH.flush();
+	assert.equal(decisionCalls, 1);
+	assert.equal(skipH.llmCalls, 0);
+	assert.ok(skipH.title?.includes("[waiting]"));
+	assert.equal(skipH.appended.length, 1);
+	assert.equal((skipH.appended[0]!.data as { turnCountAtUpdate: number }).turnCountAtUpdate, 2);
+
+	// 2. Run LLM on new_milestone_or_drift and still apply confident attention.
+	const driftH = createDecisionHarness({
+		priorBrief,
+		decisionQuery: async () => ({
+			answers: {
+				attention: { type: "choice", choice: "awaiting_review", probabilities: { awaiting_review: 0.93 } },
+				change: { type: "choice", choice: "new_milestone_or_drift", probabilities: { new_milestone_or_drift: 0.95 } },
+			},
+		}),
+	});
+	await driftH.emit("session_start");
+	await driftH.emit("agent_settled", { aborted: false });
+	await driftH.flush();
+	assert.equal(driftH.llmCalls, 1);
+	assert.ok(driftH.appended.some((e) => (e.data as { topic: string }).topic === "Updated Brief"));
+
+	// 3. Manual /brief refresh ALWAYS bypasses local decision.
+	let manualDecisionCalls = 0;
+	const manualH = createDecisionHarness({
+		priorBrief,
+		decisionQuery: async () => {
+			manualDecisionCalls++;
+			return {
+				answers: {
+					change: { type: "choice", choice: "same_topic_no_milestone", probabilities: { same_topic_no_milestone: 0.99 } },
+				},
+			};
+		},
+	});
+	await manualH.emit("session_start");
+	await manualH.runBrief("refresh");
+	assert.equal(manualDecisionCalls, 0);
+	assert.equal(manualH.llmCalls, 1);
+
+	// 4. Fail-open when decisionQuery returns null.
+	const failH = createDecisionHarness({
+		priorBrief,
+		decisionQuery: async () => null,
+	});
+	await failH.emit("session_start");
+	await failH.emit("agent_settled", { aborted: false });
+	await failH.flush();
+	assert.equal(failH.llmCalls, 1);
+});

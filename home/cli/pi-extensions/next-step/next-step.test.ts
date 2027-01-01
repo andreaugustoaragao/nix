@@ -277,7 +277,10 @@ test("wrapEditorWithGhostText supports prefix-matching, Tab cycling, and non-des
 	assert.ok(wrapped.render(60)[1]!.includes("yes, apply it"));
 });
 
-function predictionHarness(env: Record<string, string | undefined> = {}) {
+function predictionHarness(
+	env: Record<string, string | undefined> = {},
+	deps?: { fetchImpl?: typeof fetch },
+) {
 	const handlers = new Map<string, (...args: any[]) => unknown>();
 	const appended: Array<{ type: string; data: unknown }> = [];
 	const streamCalls: Array<{ model: any; context: any; options: any }> = [];
@@ -306,7 +309,7 @@ function predictionHarness(env: Record<string, string | undefined> = {}) {
 		],
 	};
 
-	nextStepMod.default(fakePi as never, env);
+	nextStepMod.default(fakePi as never, env, deps);
 
 	let text = "";
 	const inner = {
@@ -813,4 +816,93 @@ test("resolveMaxContextTokens and latestContextTokens helpers", async () => {
 		]),
 		121_000,
 	);
+});
+
+test("local decision gate skips auto prediction on skip_error_or_closed, bypasses manual refresh, and fails open", async () => {
+	const env = { LOCAL_DECISION_URL: "http://decision.test/v1/systemone" };
+	let sentModel = "";
+	let gateCalls = 0;
+
+	// 1. Auto trigger skipped when d1-2b returns skip_error_or_closed with p >= 0.85.
+	const hSkip = predictionHarness(env, {
+		fetchImpl: async (_url, init) => {
+			gateCalls++;
+			const body = JSON.parse(String(init?.body)) as { model?: string };
+			sentModel = body.model ?? "";
+			return new Response(
+				JSON.stringify({
+					answers: {
+						next_step_gate: {
+							type: "choice",
+							choice: "skip_error_or_closed",
+							probabilities: { skip_error_or_closed: 0.91, suggest_helpful: 0.09 },
+						},
+					},
+				}),
+				{ status: 200 },
+			);
+		},
+	});
+	await hSkip.settle();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(gateCalls, 1);
+	assert.equal(sentModel, "d1-2b");
+	assert.equal(hSkip.streamCalls.length, 0);
+	assert.equal(hSkip.usageEntries.length, 0);
+	await hSkip.command("status");
+	assert.match(hSkip.notices.at(-1)!, /skipped by local decision \(skip_error_or_closed, 91%\)/);
+
+	// 2. Manual /suggest refresh always bypasses local decision gate.
+	gateCalls = 0;
+	await hSkip.command("refresh");
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(gateCalls, 0);
+	assert.equal(hSkip.streamCalls.length, 1);
+
+	// 3. suggest_helpful or low-confidence skip_error_or_closed proceeds to streamSimple.
+	const hHelpful = predictionHarness(env, {
+		fetchImpl: async () =>
+			new Response(
+				JSON.stringify({
+					answers: {
+						next_step_gate: {
+							type: "choice",
+							choice: "suggest_helpful",
+							probabilities: { suggest_helpful: 0.92 },
+						},
+					},
+				}),
+				{ status: 200 },
+			),
+	});
+	await hHelpful.settle();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(hHelpful.streamCalls.length, 1);
+
+	const hLow = predictionHarness(env, {
+		fetchImpl: async () =>
+			new Response(
+				JSON.stringify({
+					answers: {
+						next_step_gate: {
+							type: "choice",
+							choice: "skip_error_or_closed",
+							probabilities: { skip_error_or_closed: 0.7 },
+						},
+					},
+				}),
+				{ status: 200 },
+			),
+	});
+	await hLow.settle();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(hLow.streamCalls.length, 1);
+
+	// 4. Fail-open on network error / 503.
+	const hFail = predictionHarness(env, {
+		fetchImpl: async () => new Response("down", { status: 503 }),
+	});
+	await hFail.settle();
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(hFail.streamCalls.length, 1);
 });
