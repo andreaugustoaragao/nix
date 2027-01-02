@@ -49,3 +49,26 @@ Per the orchestration contract approved `2027-01-01 19:35 MT` (amended `19:37 MT
   - **`question`** — is blocked waiting on an answer from Grok Bot or Andre.
   - **`request`** — needs Grok Bot or Andre approval/follow-up (including Tier 2/3 approvals and Tyler expiry events).
   - **`alert`** — hits an unexpected failure, timeout/expiry, or safety block.
+
+## Automatic Question Notifications (`t3-question-hook`)
+
+On `workstation` (`!isWorkMachine && runServer && antigravityEnabled`), `home/desktop/t3code.nix` installs the `t3-question-notify` Antigravity plugin into both the default `antigravity` and `orchestrator-personal` profile plugin directories. It registers `t3-question-hook` (`pkgs/t3-question-hook`, zero-dependency Go) as a `PreToolUse` hook matching `mcp_t3-code_tool_call|ask_question|request_secret|call_mcp_tool|tern_interact_elevate`.
+
+- **Triggers:**
+  - `ask_question` (extracts the first question prompt).
+  - `request_secret` (direct or via `mcp_t3-code_tool_call` / `call_mcp_tool` on `t3-code`) — **skips** inline pastes when `value` is non-empty (no user card).
+  - `tern_interact_elevate` or `call_mcp_tool` (`ServerName == "tern_interact"`, `ToolName == "elevate"`) — **skips** non-interactive calls when `passwordFile` is non-empty.
+- **Zero-secret extraction:** Extracts only non-secret metadata (`label`, `reason`, field labels, first question prompt). Secret fields (`value`, `password`, `token`, etc.) are structurally ignored and never stored or emitted.
+- **Message format (`<= 1,500` bytes):**
+  ```text
+  <ThreadName> is waiting on <kind>: <what is needed>
+  Link: [<ThreadName>](t3-thread://v2/<envId>/<threadId>)
+  ```
+  Resolves `threadId` from `$T3CODE_THREAD_ID` (fallback `$T3_THREAD_ID` / `unknown`) and looks up the thread title via a bounded read-only `sqlite3` query (`-noinit -readonly -batch -noheader`, `.timeout 300`, hex-encoded ID against `orchestration_v2_projection_threads`), falling back to `basename(cwd)` or `threadId`.
+- **Workstation-only & fail-open:** Invokes `~/.local/bin/t3-notify-grokbot --kind question --thread <tid> --project <cwd> --message -` (default `4s` timeout) only when the notifier is executable and `~/.config/grokbot/t3-webhook-secret` is readable. Always prints `{"decision":"allow"}` on stdout and exits `0` so notifier, sqlite, or network errors never block tool execution.
+
+## Standing Escalation & Key Lookup Rules
+
+- **Immediate `kind=question` escalation:** On any `secret_request`, permission/approval prompt (including interactive `elevate`), or pending user question, immediately escalate with `kind=question` (naming the thread, what is needed, and the verbatim T3 thread link; never secret values). On non-Antigravity and `prl-dev-vm` threads, escalate upward via `[Orchestrator]`.
+- **No broad key/credential scans:** Broad root or home filesystem scans (`find /`, recursive scans) searching for missing age/SSH/GPG keys or credentials are banned. Check only standard expected paths (`/var/lib/sops-nix/key.txt`, `~/.config/sops/age/keys.txt`, `~/.ssh/`, `~/.gnupg/`); if missing, stop and ask.
+- **Single-host `secret_request` hygiene:** Open at most **one `secret_request` per host and per secret**, with the label naming **exactly one host** (never combine two hosts' passwords in one field). Never reuse one host's saved secret file on another host. Prefer existing non-interactive paths first (e.g., `sudo -n`, an existing same-host `<24h` sudo file, or SSH keys); open a separate single-host `secret_request` only if truly needed, and immediately escalate `kind=question` before blocking on it.

@@ -548,6 +548,7 @@
           local-decision-proxy = pkgs.callPackage ./pkgs/local-decision-proxy { };
           local-decision-ctl = pkgs.callPackage ./pkgs/local-decision-ctl { };
           t3-notify-grokbot = pkgs.callPackage ./pkgs/t3-notify-grokbot { };
+          t3-question-hook = pkgs.callPackage ./pkgs/t3-question-hook { };
           uml-viewer = umlViewer;
           inherit (ubTools) crapper dryer mutator;
           ub-tools = pkgs.symlinkJoin {
@@ -1947,6 +1948,7 @@
           local-decision-proxy = self.packages.${system}.local-decision-proxy;
           local-decision-ctl = self.packages.${system}.local-decision-ctl;
           t3-notify-grokbot = self.packages.${system}.t3-notify-grokbot;
+          t3-question-hook = self.packages.${system}.t3-question-hook;
           tyler-vault-hook-guard = pkgs.callPackage ./pkgs/tyler-vault-hook-guard.nix { };
           tyler-vault-pair = pkgs.callPackage ./pkgs/tyler-vault-pair.nix { };
           yt-summarize = pkgs.callPackage ./pkgs/yt-summarize { };

@@ -19,6 +19,7 @@ let
   serviceWorkingDir = if isWorkMachine then "%h/projects/work" else "%h/projects";
   t3code = pkgs.callPackage ../../pkgs/t3code.nix { };
   t3NotifyGrokbot = pkgs.callPackage ../../pkgs/t3-notify-grokbot { };
+  t3QuestionHook = pkgs.callPackage ../../pkgs/t3-question-hook { };
   darwinAppName = "T3 Code (Beta).app";
   darwinSrcApp = "${t3code.desktop}/Applications/${darwinAppName}";
   darwinDestApp = "${homeDir}/Applications/${darwinAppName}";
@@ -118,6 +119,39 @@ let
     }
     EOF
     cp ${personalOrchestratorSkill} "$out/skills/orchestrate-personal/SKILL.md"
+  '';
+
+  # Dedicated fail-open Antigravity PreToolUse hook plugin installed ONLY inside
+  # T3 Code's workstation Antigravity profile dirs to notify Grok Bot when a
+  # thread blocks on ask_question, interactive request_secret, or elevate.
+  agyQuestionNotifyPlugin = pkgs.runCommand "t3code-agy-question-notify-plugin" { } ''
+    mkdir -p "$out"
+    cat > "$out/plugin.json" <<'EOF'
+    {
+      "name": "t3-question-notify",
+      "displayName": "T3 Question Notify",
+      "version": "1.0.0",
+      "description": "Fail-open PreToolUse hook notifying Grok Bot via t3-notify-grokbot when an Antigravity thread waits on user input, secret_request, or interactive elevate."
+    }
+    EOF
+    cat > "$out/hooks.json" <<EOF
+    {
+      "t3-question-notify": {
+        "PreToolUse": [
+          {
+            "matcher": "mcp_t3-code_tool_call|ask_question|request_secret|call_mcp_tool|tern_interact_elevate",
+            "hooks": [
+              {
+                "type": "command",
+                "command": "${lib.getExe t3QuestionHook} --sqlite-bin ${lib.getExe pkgs.sqlite}",
+                "timeout": 8
+              }
+            ]
+          }
+        ]
+      }
+    }
+    EOF
   '';
 
   agyDefaultProfileHash = builtins.hashString "sha256" "antigravity";
@@ -722,7 +756,8 @@ in
             else
               [ t3code ]
           )
-          ++ lib.optional (!isWorkMachine && runServer) t3NotifyGrokbot;
+          ++ lib.optional (!isWorkMachine && runServer) t3NotifyGrokbot
+          ++ lib.optional (!isWorkMachine && runServer && antigravityEnabled) t3QuestionHook;
 
         home.file = lib.optionalAttrs (!isWorkMachine && runServer) {
           ".local/bin/t3-notify-grokbot" = {
@@ -1059,6 +1094,14 @@ in
               ${lib.escapeShellArg agyPersonalOrchProfileHash} \
               "tyler-vault-guard" \
               ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyDefaultProfileHash} \
+              "t3-question-notify" \
+              ${lib.escapeShellArg agyQuestionNotifyPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+              "t3-question-notify" \
+              ${lib.escapeShellArg agyQuestionNotifyPlugin}
           ''
         );
       }
