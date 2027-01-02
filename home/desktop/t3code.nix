@@ -375,6 +375,7 @@ let
     defaultAppearance = "system";
     defaultSidebarRowLayout = managedSidebarRowLayout;
     threadGroupsEnabled = true;
+    backgroundCompactionEnabled = true;
     addProjectBaseDirectory = projectsBaseDir;
     inherit providerInstances;
   };
@@ -408,9 +409,14 @@ let
     hostRequestNotificationsEnabled = true;
     sidebarWorkingShelfEnabled = true;
     sidebarRowLayout = managedSidebarRowLayout;
-    boringSidebarEnabled = true;
-    boringSidebarMultilineRows = true;
+    boringSidebarEnabled = false;
+    boringSidebarMultilineRows = false;
     sidebarThreadGroupTint = true;
+    proactivePanelsEnabled = true;
+    sharedPanelWidth = true;
+    broadcastMode = true;
+    inAppNotificationsEnabled = false;
+    persistComposerContextStrip = false;
     labsWarningAccepted = true;
     fontFamilySans = appearance.fonts.sans;
     fontFamilyCode = appearance.fonts.mono;

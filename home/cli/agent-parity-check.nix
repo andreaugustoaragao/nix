@@ -408,9 +408,16 @@ assert lib.assertMsg
     && workstationHome.my.t3code.themeId == "gruvbox-custom"
     && workstationHome.my.t3code.settings.defaultTheme == "gruvbox-custom"
     && workstationHome.my.t3code.settings.threadGroupsEnabled == true
-    && workstationHome.my.t3code.clientSettings.boringSidebarEnabled == true
-    && workstationHome.my.t3code.clientSettings.boringSidebarMultilineRows == true
+    && workstationHome.my.t3code.settings.backgroundCompactionEnabled == true
+    && workstationHome.my.t3code.clientSettings.boringSidebarEnabled == false
+    && workstationHome.my.t3code.clientSettings.boringSidebarMultilineRows == false
     && workstationHome.my.t3code.clientSettings.sidebarThreadGroupTint == true
+    && workstationHome.my.t3code.clientSettings.sidebarWorkingShelfEnabled == true
+    && workstationHome.my.t3code.clientSettings.proactivePanelsEnabled == true
+    && workstationHome.my.t3code.clientSettings.sharedPanelWidth == true
+    && workstationHome.my.t3code.clientSettings.broadcastMode == true
+    && workstationHome.my.t3code.clientSettings.inAppNotificationsEnabled == false
+    && workstationHome.my.t3code.clientSettings.persistComposerContextStrip == false
     && workstationHome.my.t3code.clientSettings.labsWarningAccepted == true
     && lib.hasInfix "themes/gruvbox-system.json" (
       builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
