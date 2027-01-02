@@ -10,6 +10,40 @@
   },
   ...
 }:
+let
+  # Declarative LACT v7 config for the R9700 Track A tuning (Default profile).
+  # Written via pkgs.writeText instead of services.lact.settings because
+  # pkgs.formats.yaml quotes integer map keys ('0', '45'), which lact-0.10.1's
+  # serde_yaml rejects.
+  lactConfigFile = pkgs.writeText "lact-config.yaml" ''
+    version: 7
+    daemon:
+      log_level: info
+      admin_group: wheel
+      disable_clocks_cleanup: false
+    apply_settings_timer: 5
+    gpus:
+      1002:7551-1458:242F-0000:03:00.0:
+        fan_control_enabled: true
+        fan_control_settings:
+          mode: curve
+          static_speed: 0.5
+          temperature_key: junction
+          interval_ms: 500
+          curve:
+            45: 0.3
+            60: 0.42
+            75: 0.55
+            88: 0.68
+            98: 0.85
+        power_cap: 210.0
+        gpu_clock_offsets:
+          0: -300
+        voltage_offset: -40
+    current_profile: null
+    auto_switch_profiles: false
+  '';
+in
 {
   # AMD GPU kernel and boot configuration
   boot = {
@@ -52,33 +86,20 @@
     ];
   };
 
-  # ROCm HIP library symbolic link and R9700 sustained power cap (220W within [210W, 330W]).
-  # Cuts decode junction spikes while keeping local VLM throughput high and fans quiet.
+  # ROCm HIP library symbolic link and lactd reload trigger for the declarative
+  # R9700 Track A tuning (210W / -40 mV / -300 MHz + PMFW fan curve in
+  # /etc/lact/config.yaml; replaces the former 220W r9700-power-cap oneshot).
   systemd = {
     tmpfiles.rules = [
       "L+ /opt/rocm/hip - - - - ${pkgs.rocmPackages.clr}"
     ];
-    services.r9700-power-cap = {
-      description = "Set Radeon AI PRO R9700 (0000:03:00.0) power cap to 220W";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "multi-user.target" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = pkgs.writeShellScript "r9700-power-cap" ''
-          set -eu
-          for f in /sys/bus/pci/devices/0000:03:00.0/hwmon/hwmon*/power1_cap; do
-            if [ -w "$f" ]; then
-              echo 220000000 > "$f"
-            fi
-          done
-        '';
-      };
-    };
+    services.lactd.restartTriggers = [ lactConfigFile ];
   };
 
   # Environment variables for RDNA4 / ROCm optimization
   environment = {
+    etc."lact/config.yaml".source = lactConfigFile;
+
     variables = {
       # ROCm support
       ROC_ENABLE_PRE_VEGA = "1";
