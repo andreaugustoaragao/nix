@@ -111,6 +111,11 @@ in
       readOnly = true;
       description = "Managed OMP skills.customDirectories list used by cross-harness parity checks.";
     };
+    ompConfig = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      description = "Managed OMP config mapping used by cross-harness parity checks.";
+    };
     agyLocalDecisionPlugin = lib.mkOption {
       type = lib.types.package;
       readOnly = true;

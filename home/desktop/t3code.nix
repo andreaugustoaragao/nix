@@ -6,6 +6,7 @@
   appearance,
   isDarwinHost ? false,
   isWorkMachine ? false,
+  osConfig ? { },
   ...
 }:
 let
@@ -152,74 +153,130 @@ let
     }
   );
 
-  providerInstances = {
-    pi = {
-      driver = "pi";
-      enabled = true;
-      config = {
-        launchArgs = "--skill ${t3OrchestratorSkillsDir}";
-      };
-    };
-    codex = {
-      driver = "codex";
-      enabled = true;
-    };
-  }
-  // lib.optionalAttrs hasLocalLlm {
-    # Dedicated local-only Pi instance isolated via `--agent-dir` so its model
-    # registry contains ONLY `llama-cpp/local-default` (no `litellm/*`, no
-    # cloud `auth.json`, and no `orchestrator` extension registering `pi/orchestrator`).
-    pi-local = {
-      driver = "pi";
-      displayName = "Pi (Local)";
-      enabled = true;
-      config = {
-        launchArgs = "--agent-dir ${piLocalAgentDir} --model llama-cpp/local-default --models llama-cpp/local-default --skill ${t3OrchestratorSkillsDir}";
-      };
-    };
-  }
-  // lib.optionalAttrs ompEnabled {
-    omp = {
-      driver = "pi";
-      displayName = "OMP";
-      enabled = true;
-      config = {
-        binaryPath = "${homeDir}/.local/bin/omp";
-        launchArgs = "--skill ${t3OrchestratorSkillsDir}";
-      };
-    };
-    orchestrator-work = {
-      driver = "pi";
-      displayName = "Work Orchestrator";
-      accentColor = appearance.dark.blue;
-      enabled = true;
-      config = {
-        binaryPath = "${homeDir}/.local/bin/omp";
-        launchArgs = "--append-system-prompt ${workOrchestratorPrompt} --skill ${t3OrchestratorSkillsDir}";
-      };
-    };
-  }
-  // lib.optionalAttrs grokEnabled {
-    cursor = {
-      driver = "cursor";
-      displayName = "Grok Build";
-      enabled = true;
-      config = {
-        binaryPath = "${homeDir}/.local/bin/grok";
-      };
-    };
-  }
-  // lib.optionalAttrs antigravityEnabled {
-    antigravity = {
-      driver = "antigravity";
-      enabled = true;
-    };
-    orchestrator-personal = {
-      driver = "antigravity";
-      displayName = "Personal Orchestrator";
-      accentColor = appearance.dark.green;
-      enabled = true;
-    };
+  providerCatalog = import ./t3code-providers.nix {
+    inherit
+      lib
+      isWorkMachine
+      hostName
+      homeDir
+      appearance
+      ompEnabled
+      grokEnabled
+      hasLocalLlm
+      antigravityEnabled
+      t3OrchestratorSkillsDir
+      workOrchestratorPrompt
+      piLocalAgentDir
+      ;
+  };
+  inherit (providerCatalog)
+    providerEntries
+    providerInstances
+    managedIds
+    providersMarkdown
+    ;
+  orderedProviderEntriesJson = pkgs.writeText "t3code-provider-entries.json" (
+    builtins.toJSON providerEntries
+  );
+  expectedProvidersJson = pkgs.writeText "t3code-expected-providers.json" (
+    builtins.toJSON providerInstances
+  );
+  t3codeStateDir = "${config.xdg.stateHome}/t3code";
+  expectedProvidersStateFile = "${t3codeStateDir}/expected-providers.json";
+  lastDriftHashFile = "${t3codeStateDir}/last-provider-drift.sha256";
+  t3codeProviderDriftCheck = pkgs.writeShellApplication {
+    name = "t3code-provider-drift-check";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      settings_file="${homeDir}/.t3/userdata/settings.json"
+      expected_file="${expectedProvidersStateFile}"
+      drift_hash_file="${lastDriftHashFile}"
+
+      if [ ! -f "$settings_file" ]; then
+        exit 0
+      fi
+      if [ ! -f "$expected_file" ]; then
+        expected_file="${expectedProvidersJson}"
+      fi
+
+      summary="$(
+        jq -rn \
+          --slurpfile exp "$expected_file" \
+          --slurpfile cur "$settings_file" '
+          ($exp[0] // {}) as $e
+          | ($cur[0].providerInstances // {}) as $c
+          | (["claudeAgent","opencode","githubCopilot","antigravity","fx","kiro","muse","codex","cursor","pi"]) as $builtins
+          | [
+              ($e | keys[] as $k |
+                if ($c | has($k) | not) then
+                  "missing:" + $k
+                else
+                  ($e[$k]) as $ev
+                  | ($c[$k] | del(.usageAccess)) as $cv
+                  | if $ev != $cv then
+                      ((($ev | keys) + ($cv | keys) | unique)
+                        | map(select($ev[.] != $cv[.]))
+                        | join(",")) as $fields
+                      | "changed:" + $k + "(" + $fields + ")"
+                    else
+                      empty
+                    end
+                end
+              ),
+              ($c | keys[] as $k |
+                if ($e | has($k) | not) and (($builtins | index($k)) == null) then
+                  "extra:" + $k
+                else
+                  empty
+                end
+              )
+            ]
+          | sort
+          | join("; ")
+        '
+      )"
+
+      if [ -z "$summary" ]; then
+        summary=""
+      fi
+      ${lib.optionalString (!isWorkMachine) ''
+        if [ -s "${homeDir}/.codex/auth.json" ]; then
+          if [ -n "$summary" ]; then
+            summary="$summary; unauthorized-codex-auth:~/.codex/auth.json"
+          else
+            summary="unauthorized-codex-auth:~/.codex/auth.json"
+          fi
+        fi
+      ''}
+
+      if [ -z "$summary" ]; then
+        rm -f "$drift_hash_file"
+        exit 0
+      fi
+
+      mkdir -p "${t3codeStateDir}"
+      current_hash="$(printf '%s' "$summary" | sha256sum | cut -d' ' -f1)"
+      if [ -f "$drift_hash_file" ] && [ "$(cat "$drift_hash_file")" = "$current_hash" ]; then
+        exit 0
+      fi
+      printf '%s\n' "$current_hash" > "$drift_hash_file.tmp.$$"
+      mv -f "$drift_hash_file.tmp.$$" "$drift_hash_file"
+
+      printf 't3code-provider-drift-check: host=%s drift=%s\n' "${hostName}" "$summary" >&2
+      ${lib.optionalString (!isWorkMachine) ''
+        alert_msg="T3 provider drift on ${hostName}: $summary"
+        if [ -x "${homeDir}/.local/bin/t3-notify-grokbot" ] && [ -r "${homeDir}/.config/grokbot/t3-webhook-secret" ]; then
+          "${homeDir}/.local/bin/t3-notify-grokbot" \
+            --kind alert \
+            --thread "01da322d-65e2-4388-9143-1d845bb9224b" \
+            --project "/home/aragao/projects/personal/nix" \
+            --message "$alert_msg" || true
+        fi
+      ''}
+    '';
   };
 
   systemThemeId = "${appearance.name}-system";
@@ -357,7 +414,7 @@ let
     enableAgentBrowserAccess = false;
     enablePreviewTunnel = false;
     requireConnectDeviceApproval = true;
-    defaultThreadEnvMode = "worktree";
+    defaultThreadEnvMode = "local";
     newWorktreesStartFromOrigin = true;
     fastWorktreeCheckout = true;
     keepAwakeWhileAgentsWork = true;
@@ -576,6 +633,11 @@ in
       readOnly = true;
       description = "T3-Code-scoped orchestrator slash skills loaded on this host.";
     };
+    providersMarkdown = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      description = "Generated per-host T3 Code providers table in Markdown.";
+    };
   };
 
   config = lib.mkMerge [
@@ -592,10 +654,22 @@ in
         desktopSettings = if enabled then managedDesktopSettings else { };
         serverPort = 3773;
         orchestratorSkills = if enabled then orchestratorSkills else [ ];
+        providersMarkdown = if enabled then providersMarkdown else "";
       };
     }
     (lib.mkIf enabled (
       {
+        assertions = [
+          {
+            assertion = isWorkMachine || !(providerInstances.codex.enabled or false);
+            message = "Non-work host ${hostName} must not enable Codex in T3 Code (corporate Codex is restricted to work hosts).";
+          }
+          {
+            assertion = isWorkMachine || !((osConfig.sops.secrets or { }) ? open_ai_key);
+            message = "Non-work host ${hostName} must not provision corporate open_ai_key sops secret.";
+          }
+        ];
+
         home.packages =
           (
             if isDarwin then
@@ -652,6 +726,13 @@ in
               install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp.$$"
               mv -f "$theme_target.tmp.$$" "$theme_target"
 
+              # Update expected provider snapshot BEFORE writing settings.json
+              # so the systemd .path drift unit never false-fires on activation.
+              mkdir -p ${lib.escapeShellArg t3codeStateDir}
+              install -m 0600 ${lib.escapeShellArg expectedProvidersJson} ${lib.escapeShellArg "${expectedProvidersStateFile}.tmp.$$"}
+              mv -f ${lib.escapeShellArg "${expectedProvidersStateFile}.tmp.$$"} ${lib.escapeShellArg expectedProvidersStateFile}
+              rm -f ${lib.escapeShellArg lastDriftHashFile}
+
               settings_target="$userdata_dir/settings.json"
               if [[ -f "$settings_target" ]]; then
                 existing_settings="$(cat "$settings_target")"
@@ -660,26 +741,35 @@ in
               fi
               printf '%s' "$existing_settings" \
                 | ${pkgs.jq}/bin/jq -s \
-                    --slurpfile managed ${lib.escapeShellArg managedSettingsJson} '
+                    --slurpfile managed ${lib.escapeShellArg managedSettingsJson} \
+                    --slurpfile entries ${lib.escapeShellArg orderedProviderEntriesJson} '
                     .[0] as $cur
                     | $managed[0] as $m
+                    | $entries[0] as $ordered
+                    | ($cur.providerInstances // {}) as $curP
                     | ($cur + ($m | del(.providerInstances)))
                     | .providerInstances = (
                         (
-                          ($cur.providerInstances // {})
-                          | del(
-                              .pi,
-                              .codex,
-                              .["pi-local"],
-                              .omp,
-                              .["orchestrator-work"],
-                              .cursor,
-                              .antigravity,
-                              .["orchestrator-personal"]
+                          reduce $ordered[] as $e ({};
+                            .[$e.id] = (
+                              $e.value
+                              + (if ($curP[$e.id].usageAccess? != null) then { usageAccess: $curP[$e.id].usageAccess } else {} end)
                             )
+                          )
                         )
-                        + $m.providerInstances
+                        + (
+                          $curP
+                          | del(${lib.concatMapStringsSep ", " (id: ".[${builtins.toJSON id}]") managedIds})
+                        )
                       )
+                    | if (.projectSettingsOverrides | type) == "object" then
+                        .projectSettingsOverrides |= (
+                          with_entries(
+                            .value |= (if (.defaultThreadEnvMode? == "local") then del(.defaultThreadEnvMode) else . end)
+                            | select((.value | length) > 0)
+                          )
+                        )
+                      else . end
                   ' \
                 > "$settings_target.tmp"
               mv "$settings_target.tmp" "$settings_target"
@@ -954,6 +1044,30 @@ in
             OOMPolicy = "continue";
             Restart = "always";
             RestartSec = 5;
+          };
+          Install = {
+            WantedBy = [ "default.target" ];
+          };
+        };
+        systemd.user.services.t3code-provider-drift = lib.mkIf runServer {
+          Unit = {
+            Description = "Check T3 Code providerInstances for drift against Nix catalog";
+          };
+          Service = {
+            Type = "oneshot";
+            ExecStart = lib.getExe t3codeProviderDriftCheck;
+            NoNewPrivileges = true;
+          };
+        };
+        systemd.user.paths.t3code-provider-drift = lib.mkIf runServer {
+          Unit = {
+            Description = "Watch T3 Code settings.json for provider drift";
+          };
+          Path = {
+            PathChanged = [
+              "%h/.t3/userdata/settings.json"
+            ]
+            ++ lib.optional (!isWorkMachine) "%h/.codex/auth.json";
           };
           Install = {
             WantedBy = [ "default.target" ];

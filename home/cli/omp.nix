@@ -3,12 +3,14 @@
   lib,
   pkgs,
   personalOnly ? false,
+  isWorkMachine ? false,
   hostName ? "",
   appearance,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
+  usePersonalOmpModels = !isWorkMachine && hostName == "workstation";
   hasLocalDecision = builtins.elem hostName [
     "workstation"
     "mac-work"
@@ -173,23 +175,44 @@ let
     };
 
   desiredConfig = {
-    modelRoles = {
-      default = "cursor/gemini-4-neon:high";
-      plan = "cursor/gemini-4-carbon:high";
-      vision = "cursor/gemini-4-neon:medium";
-      smol = "cursor/gemini-helium:medium";
-      task = "cursor/composer-2.5-fast:auto,litellm/gemini-helium:auto";
-      commit = "cursor/composer-2.5-fast:low,litellm/gpt-6-luna:low";
-      widget = "cursor/composer-2.5:low,litellm/gpt-6-luna";
-      slow = "cursor/gpt-6.3-astra:xhigh";
-      advisor = "cursor/gemini-helium:medium";
-      judge = if hasLocalDecision then "local-decision/d1-2b" else "cursor/gpt-6.1-terra:low";
-      tiny = "cursor/gpt-6-luna:low";
-      web = "web/searxng";
-      pstack_code = "cursor/gpt-6.2-sol:high";
-      pstack_explore = "cursor/gemini-helium:high";
-      pstack_gemini = "cursor/gemini-4-neon:xhigh";
-    };
+    modelRoles =
+      if usePersonalOmpModels then
+        {
+          default = "google-ai-ultra/gemini-4-neon:high";
+          plan = "google-ai-ultra/gemini-4-carbon:high";
+          vision = "google-ai-ultra/gemini-4-neon:medium";
+          smol = "google-ai-ultra/gemini-helium:medium";
+          task = "google-ai-ultra/gemini-helium:auto";
+          commit = "google-ai-ultra/gemini-3.5-flash-lite:low";
+          widget = "google-ai-ultra/gemini-3.5-flash-lite:low";
+          slow = "google-ai-ultra/gemini-4-carbon:xhigh";
+          advisor = "google-ai-ultra/gemini-helium:medium";
+          judge =
+            if hasLocalDecision then "local-decision/d1-2b" else "google-ai-ultra/gemini-3.5-flash-lite:low";
+          tiny = "google-ai-ultra/gemini-3.5-flash-lite:low";
+          web = "web/searxng";
+          pstack_code = "google-ai-ultra/gemini-4-neon:high";
+          pstack_explore = "google-ai-ultra/gemini-helium:high";
+          pstack_gemini = "google-ai-ultra/gemini-4-neon:xhigh";
+        }
+      else
+        {
+          default = "litellm/gemini-4-neon:high";
+          plan = "litellm/gemini-4-carbon:high";
+          vision = "litellm/gemini-4-neon:medium";
+          smol = "litellm/gemini-helium:medium";
+          task = "litellm/gemini-helium:auto";
+          commit = "litellm/gpt-6-luna:low";
+          widget = "litellm/gpt-6-luna:low";
+          slow = "litellm/gpt-6.3-astra:xhigh";
+          advisor = "litellm/gemini-helium:medium";
+          judge = if hasLocalDecision then "local-decision/d1-2b" else "litellm/gpt-6.1-terra:low";
+          tiny = "litellm/gpt-6-luna:low";
+          web = "web/searxng";
+          pstack_code = "litellm/gpt-6.2-sol:high";
+          pstack_explore = "litellm/gemini-helium:high";
+          pstack_gemini = "litellm/gemini-4-neon:xhigh";
+        };
     cycleOrder = [
       "smol"
       "default"
@@ -289,65 +312,119 @@ let
     task.perCallModel = "on";
     task.autoParallel = if hasLocalDecision then "suggest" else "off";
     task.isolation.enabled = true;
-    task.agentModelOverrides = {
-      sonic = "cursor/composer-2.5-fast:medium,litellm/gemini-helium:medium";
-      reviewer = "cursor/gpt-6.3-astra:high,litellm/gpt-6.3-astra:high,litellm/gemini-4-carbon:high";
-    };
-    retry.fallbackChains = {
-      default = [
-        "litellm/gemini-4-neon:high"
-        "litellm/gpt-6.2-sol:high"
-        "litellm/gemini-helium:high"
-      ];
-      plan = [
-        "litellm/gemini-4-carbon:high"
-        "litellm/gpt-6.3-astra:xhigh"
-        "litellm/gemini-4-neon:xhigh"
-      ];
-      slow = [
-        "litellm/gpt-6.3-astra:xhigh"
-        "litellm/gemini-4-neon:xhigh"
-        "litellm/gemini-4-carbon:high"
-      ];
-      advisor = [
-        "litellm/gemini-helium:medium"
-        "litellm/gpt-6.2-sol:medium"
-        "litellm/gpt-6.1-terra:low"
-      ];
-      "litellm/gpt-6.3-astra:high" = [
-        "litellm/gemini-4-carbon:high"
-        "litellm/gpt-6.2-sol:high"
-        "cursor/grok-4.7-fast:medium"
-      ];
-      task = [
-        "litellm/gpt-6.2-sol:auto"
-        "litellm/gemini-helium:auto"
-      ];
-      smol = [
-        "litellm/gemini-helium:medium"
-        "cursor/composer-2.5-fast:medium"
-      ];
-      vision = [
-        "litellm/gemini-4-neon:medium"
-        "litellm/gpt-6.1-terra:medium"
-      ];
-      judge = lib.optional hasLocalDecision "cursor/gpt-6.1-terra:low" ++ [
-        "litellm/gpt-6.1-terra:low"
-        "cursor/grok-4.7-fast:low"
-        "litellm/gpt-6-luna:low"
-      ];
-      tiny = [
-        "litellm/gpt-6-luna:low"
-        "litellm/gemini-helium:low"
-        "local/lfm2.5-230m"
-      ];
-      web = [
-        "web/exa"
-        "web/perplexity"
-        "web/parallel"
-        "web/duckduckgo"
-      ];
-    };
+    task.agentModelOverrides =
+      if usePersonalOmpModels then
+        {
+          sonic = "google-ai-ultra/gemini-helium:medium";
+          reviewer = "google-ai-ultra/gemini-4-carbon:high,google-ai-ultra/gemini-4-neon:high";
+        }
+      else
+        {
+          sonic = "litellm/gemini-helium:medium";
+          reviewer = "litellm/gpt-6.3-astra:high,litellm/gemini-4-carbon:high";
+        };
+    retry.fallbackChains =
+      if usePersonalOmpModels then
+        {
+          default = [
+            "google-ai-ultra/gemini-4-neon:high"
+            "google-ai-ultra/gemini-4-carbon:high"
+            "google-ai-ultra/gemini-helium:high"
+          ];
+          plan = [
+            "google-ai-ultra/gemini-4-carbon:high"
+            "google-ai-ultra/gemini-4-neon:xhigh"
+          ];
+          slow = [
+            "google-ai-ultra/gemini-4-carbon:xhigh"
+            "google-ai-ultra/gemini-4-neon:xhigh"
+          ];
+          advisor = [
+            "google-ai-ultra/gemini-helium:medium"
+            "google-ai-ultra/gemini-3.5-flash-lite:low"
+          ];
+          task = [
+            "google-ai-ultra/gemini-helium:auto"
+            "google-ai-ultra/gemini-3.5-flash-lite:auto"
+          ];
+          smol = [
+            "google-ai-ultra/gemini-helium:medium"
+            "google-ai-ultra/gemini-3.5-flash-lite:medium"
+          ];
+          vision = [
+            "google-ai-ultra/gemini-4-neon:medium"
+            "google-ai-ultra/gemini-helium:medium"
+          ];
+          judge = [
+            "google-ai-ultra/gemini-3.5-flash-lite:low"
+            "google-ai-ultra/gemini-helium:low"
+          ];
+          tiny = [
+            "google-ai-ultra/gemini-3.5-flash-lite:low"
+            "google-ai-ultra/gemini-helium:low"
+            "local/lfm2.5-230m"
+          ];
+          web = [
+            "web/exa"
+            "web/perplexity"
+            "web/parallel"
+            "web/duckduckgo"
+          ];
+        }
+      else
+        {
+          default = [
+            "litellm/gemini-4-neon:high"
+            "litellm/gpt-6.2-sol:high"
+            "litellm/gemini-helium:high"
+          ];
+          plan = [
+            "litellm/gemini-4-carbon:high"
+            "litellm/gpt-6.3-astra:xhigh"
+            "litellm/gemini-4-neon:xhigh"
+          ];
+          slow = [
+            "litellm/gpt-6.3-astra:xhigh"
+            "litellm/gemini-4-neon:xhigh"
+            "litellm/gemini-4-carbon:high"
+          ];
+          advisor = [
+            "litellm/gemini-helium:medium"
+            "litellm/gpt-6.2-sol:medium"
+            "litellm/gpt-6.1-terra:low"
+          ];
+          "litellm/gpt-6.3-astra:high" = [
+            "litellm/gemini-4-carbon:high"
+            "litellm/gpt-6.2-sol:high"
+          ];
+          task = [
+            "litellm/gpt-6.2-sol:auto"
+            "litellm/gemini-helium:auto"
+          ];
+          smol = [
+            "litellm/gemini-helium:medium"
+            "litellm/gpt-6-luna:low"
+          ];
+          vision = [
+            "litellm/gemini-4-neon:medium"
+            "litellm/gpt-6.1-terra:medium"
+          ];
+          judge = [
+            "litellm/gpt-6.1-terra:low"
+            "litellm/gpt-6-luna:low"
+          ];
+          tiny = [
+            "litellm/gpt-6-luna:low"
+            "litellm/gemini-helium:low"
+            "local/lfm2.5-230m"
+          ];
+          web = [
+            "web/exa"
+            "web/perplexity"
+            "web/parallel"
+            "web/duckduckgo"
+          ];
+        };
   }
   // lib.optionalAttrs appearance.isGruvbox {
     theme = {
@@ -420,6 +497,7 @@ in
   my.agentHarness.ompMcp = if enabled then desiredMcp else { };
   my.agentHarness.ompSkillCustomDirs =
     if enabled then desiredConfig.skills.customDirectories else [ ];
+  my.agentHarness.ompConfig = if enabled then desiredConfig else { };
 
   home.packages = lib.optionals enabled (
     [

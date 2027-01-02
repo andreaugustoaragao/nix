@@ -10,6 +10,12 @@ import sys
 import tempfile
 
 LOCAL_SCOPE = "llama-cpp/local-default"
+RETIRED_PROVIDERS = ("llama-cpp-muse",)
+RETIRED_THINKING_KEYS = (
+    "litellm/gpt-6.1-sol",
+    "litellm/orchestrator",
+    "llama-cpp-muse/muse-glimmer-1.5-30b-local",
+)
 LEGACY_LOCAL_SCOPE_TOKENS = {
     LOCAL_SCOPE,
     "llama-cpp/*-local",
@@ -127,6 +133,9 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
                 settings.pop("modelThinkingLevels", None)
 
     next_provider_hashes = {}
+    for name in RETIRED_PROVIDERS:
+        if name not in desired["providers"]:
+            providers.pop(name, None)
     for name, value in desired["providers"].items():
         providers[name] = copy.deepcopy(value)
         next_provider_hashes[name] = canonical_hash(value)
@@ -167,6 +176,9 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
         settings["defaultProvider"], settings["defaultModel"] = next_default.split("/", 1)
     thinking = settings.get("modelThinkingLevels")
     if isinstance(thinking, dict):
+        for key in RETIRED_THINKING_KEYS:
+            if key not in desired["modelThinkingLevels"]:
+                thinking.pop(key, None)
         for key, value in previous.get("modelThinkingLevels", {}).items():
             provider = key.split("/", 1)[0]
             if (provider in desired["providers"] and key not in desired["modelThinkingLevels"]

@@ -292,5 +292,33 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(stderr, '')
 
 
+    def test_13_prunes_retired_muse_provider_and_thinking_keys(self):
+        self.f.seed(
+            {
+                'litellm': CLOUD_PROVIDER,
+                'llama-cpp': LOCAL_PROVIDER,
+                'llama-cpp-muse': {'baseUrl': 'http://127.0.0.1:8081/v1'},
+                'custom': {'api': 'custom'},
+            },
+            {
+                'enabledModels': ['pi/orchestrator', LOCAL, 'litellm/*'],
+                'modelThinkingLevels': {
+                    'litellm/gpt-6.1-sol': 'high',
+                    'litellm/orchestrator': 'medium',
+                    'llama-cpp-muse/muse-glimmer-1.5-30b-local': 'low',
+                    'litellm/gemini-4-neon': 'medium',
+                    'custom/keep': 'high',
+                },
+            },
+        )
+        models, settings, _, _ = self.f.run(desired(local=True, cloud=True))
+        self.assertNotIn('llama-cpp-muse', models['providers'])
+        self.assertIn('custom', models['providers'])
+        self.assertEqual(settings['modelThinkingLevels'], {
+            'litellm/gemini-4-neon': 'medium',
+            'custom/keep': 'high',
+        })
+
+
 if __name__ == '__main__':
     unittest.main()

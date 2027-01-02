@@ -4,6 +4,7 @@
   lib,
   owner,
   isServer,
+  isWorkMachine ? false,
   wirelessInterface ? null,
   hostName,
   ...
@@ -175,18 +176,19 @@
         mode = "0400";
       };
     }
+    // lib.optionalAttrs isWorkMachine {
+      # Corporate OpenAI API credentials for Codex (restricted strictly to work hosts).
+      "open_ai_key" = {
+        owner = owner.name;
+        group = "users";
+        mode = "0400";
+      };
+    }
     // lib.optionalAttrs (!isServer) {
       # Corporate LiteLLM gateway bearer token — exported as
       # LITELLM_API_KEY by home/cli/fish.nix and consumed by codex
       # (configured in home/cli/codex.nix).
       "litellm_api_key" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      # Optional direct OpenAI API credentials for Codex.
-      "open_ai_key" = {
         owner = owner.name;
         group = "users";
         mode = "0400";
@@ -393,6 +395,13 @@
   # Declarative /etc/shadow for tala so sops-managed password rotations in
   # secrets/tala.yaml are applied to existing accounts on switch (NixOS
   # skips updating /etc/shadow for existing users when mutableUsers = true).
+  assertions = [
+    {
+      assertion = isWorkMachine || !(config.sops.secrets ? open_ai_key);
+      message = "Non-work host ${hostName} must not provision open_ai_key.";
+    }
+  ];
+
   users.mutableUsers = lib.mkIf (hostName == "tala") false;
 
   users.users.${owner.name}.hashedPasswordFile = config.sops.secrets.user_password.path;

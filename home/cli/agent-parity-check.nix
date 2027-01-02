@@ -116,7 +116,7 @@ let
     let
       template = codexTemplate home;
     in
-    template
+    builtins.removeAttrs template [ "model" ]
     // {
       model_providers = builtins.removeAttrs template.model_providers [
         "openai-sops"
@@ -161,7 +161,21 @@ let
     builtins.removeAttrs home.my.t3code.settings.providerInstances [
       "antigravity"
       "orchestrator-personal"
+      "orchestrator-work"
+      "pi"
+      "codex"
+      "omp"
+      "pi-local"
     ];
+  hasNoCursorModel =
+    cfg:
+    !(lib.hasInfix "cursor/" (
+      builtins.toJSON {
+        inherit (cfg) modelRoles;
+        agentModelOverrides = cfg.task.agentModelOverrides or { };
+        fallbackChains = cfg.retry.fallbackChains or { };
+      }
+    ));
   t3ServiceContract =
     home:
     let
@@ -223,6 +237,17 @@ assert lib.assertMsg (
 assert lib.assertMsg (lib.all (
   home: (codexTemplate home).model_provider == "openai"
 ) homes) "Every host must default to the native OpenAI Codex provider.";
+assert lib.assertMsg
+  (
+    (codexTemplate vmHome).model == "gpt-6.2-sol"
+    && (codexTemplate workstationHome).model == "gpt-6.2-sol"
+    && (codexTemplate darwinHome).model == "gpt-6.2-sol"
+    && !((codexTemplate workstationHome).model_providers ? openai-sops)
+    && ((codexTemplate vmHome).model_providers ? openai-sops)
+    && (codexTemplate vmHome).model_provider == "openai"
+    && (codexTemplate darwinHome).model_provider == "openai"
+  )
+  "All desktop hosts use Codex model gpt-6.2-sol; only work hosts retain openai-sops and corporate OpenAI direct.";
 assert lib.assertMsg (
   ((codexTemplate workerHome).model_providers.chatgpt-retry or null) == {
     name = "ChatGPT";
@@ -407,6 +432,9 @@ assert lib.assertMsg
     && sameT3 (home: home.my.t3code.theme)
     && workstationHome.my.t3code.themeId == "gruvbox-custom"
     && workstationHome.my.t3code.settings.defaultTheme == "gruvbox-custom"
+    && workstationHome.my.t3code.settings.defaultThreadEnvMode == "local"
+    && vmHome.my.t3code.settings.defaultThreadEnvMode == "local"
+    && darwinHome.my.t3code.settings.defaultThreadEnvMode == "local"
     && workstationHome.my.t3code.settings.threadGroupsEnabled == true
     && workstationHome.my.t3code.settings.backgroundCompactionEnabled == true
     && workstationHome.my.t3code.clientSettings.boringSidebarEnabled == false
@@ -481,10 +509,69 @@ assert lib.assertMsg
     && normalize (t3SharedProviders vmHome) == normalize (t3SharedProviders workstationHome)
     && (workstationHome.my.t3code.settings.providerInstances ? antigravity)
     && (workstationHome.my.t3code.settings.providerInstances ? orchestrator-personal)
+    &&
+      workstationHome.my.t3code.settings.providerInstances.orchestrator-personal.displayName
+      == "Personal Orchestrator (Antigravity)"
+    &&
+      workstationHome.my.t3code.settings.providerInstances.antigravity.displayName
+      == "Antigravity (Google AI)"
+    && workstationHome.my.t3code.settings.providerInstances.omp.displayName == "OMP (Google AI Ultra)"
+    &&
+      workstationHome.my.t3code.settings.providerInstances.pi-local.displayName == "Pi (Local · Muse 30B)"
+    && !(workstationHome.my.t3code.settings.providerInstances ? orchestrator-work)
+    && workstationHome.my.t3code.settings.providerInstances.pi.enabled == false
+    && workstationHome.my.t3code.settings.providerInstances.codex.enabled == false
+    && workstationHome.my.t3code.settings.providerInstances.codex.displayName == "Codex (Disabled)"
+    && workstationHome.my.t3code.settings.providerInstances.cursor.enabled == true
+    && workstationHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
     && !(vmHome.my.t3code.settings.providerInstances ? antigravity)
     && !(vmHome.my.t3code.settings.providerInstances ? orchestrator-personal)
+    && (vmHome.my.t3code.settings.providerInstances ? orchestrator-work)
+    &&
+      vmHome.my.t3code.settings.providerInstances.orchestrator-work.displayName
+      == "Work Orchestrator (OMP · LiteLLM)"
+    && vmHome.my.t3code.settings.providerInstances.omp.displayName == "OMP (LiteLLM)"
+    && vmHome.my.t3code.settings.providerInstances.pi.displayName == "Pi (LiteLLM)"
+    && vmHome.my.t3code.settings.providerInstances.codex.displayName == "Codex (Corporate OpenAI)"
+    && vmHome.my.t3code.settings.providerInstances.pi-local.displayName == "Pi (Local · Qwen 35B)"
+    && vmHome.my.t3code.settings.providerInstances.pi.enabled == true
+    && vmHome.my.t3code.settings.providerInstances.codex.enabled == true
+    && vmHome.my.t3code.settings.providerInstances.cursor.enabled == true
+    && vmHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
     && !(darwinHome.my.t3code.settings.providerInstances ? antigravity)
     && !(darwinHome.my.t3code.settings.providerInstances ? orchestrator-personal)
+    && (darwinHome.my.t3code.settings.providerInstances ? orchestrator-work)
+    && darwinHome.my.t3code.settings.providerInstances.omp.displayName == "OMP (LiteLLM)"
+    && darwinHome.my.t3code.settings.providerInstances.codex.displayName == "Codex (Corporate OpenAI)"
+    && darwinHome.my.t3code.settings.providerInstances.pi.enabled == true
+    && darwinHome.my.t3code.settings.providerInstances.codex.enabled == true
+    && !(darwinHome.my.t3code.settings.providerInstances ? cursor)
+    && darwinHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
+    && (workstationHome.systemd.user.paths or { } ? t3code-provider-drift)
+    && (workstationHome.systemd.user.services or { } ? t3code-provider-drift)
+    &&
+      workstationHome.systemd.user.paths.t3code-provider-drift.Path.PathChanged == [
+        "%h/.t3/userdata/settings.json"
+        "%h/.codex/auth.json"
+      ]
+    && (vmHome.systemd.user.paths or { } ? t3code-provider-drift)
+    && (vmHome.systemd.user.services or { } ? t3code-provider-drift)
+    &&
+      vmHome.systemd.user.paths.t3code-provider-drift.Path.PathChanged == [
+        "%h/.t3/userdata/settings.json"
+      ]
+    && !(darwinHome.systemd.user.paths or { } ? t3code-provider-drift)
+    &&
+      builtins.readFile ../../docs/t3code/workstation-PROVIDERS.md
+      == workstationHome.my.t3code.providersMarkdown
+    && builtins.readFile ../../docs/t3code/prl-dev-vm-PROVIDERS.md == vmHome.my.t3code.providersMarkdown
+    &&
+      workstationHome.my.agentHarness.ompConfig.modelRoles.default == "google-ai-ultra/gemini-4-neon:high"
+    && vmHome.my.agentHarness.ompConfig.modelRoles.default == "litellm/gemini-4-neon:high"
+    && darwinHome.my.agentHarness.ompConfig.modelRoles.default == "litellm/gemini-4-neon:high"
+    && hasNoCursorModel workstationHome.my.agentHarness.ompConfig
+    && hasNoCursorModel vmHome.my.agentHarness.ompConfig
+    && hasNoCursorModel darwinHome.my.agentHarness.ompConfig
     && vmHome.my.t3code.runServer
     && workstationHome.my.t3code.runServer
     && !darwinHome.my.t3code.runServer

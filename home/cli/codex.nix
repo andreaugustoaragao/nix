@@ -12,6 +12,11 @@
 }:
 
 let
+  # Use current flagship coding model (`gpt-6.2-sol`) directly via `openai`.
+  # On work machines (prl-dev-vm, mac-work), `~/.codex/auth.json` holds the
+  # corporate OpenAI account (`avaya.com` / `ent26`, NOT LiteLLM). On
+  # workstation, Codex is disabled in T3 and must stay logged out.
+  defaultModel = "gpt-6.2-sol";
   agents = pkgs.callPackage ../../pkgs/agent-binaries { };
   trustedNixPath = "${config.home.homeDirectory}/projects/personal/nix";
   trustedPersonalFulcrumPath = "${config.home.homeDirectory}/projects/personal/fulcrum";
@@ -54,7 +59,7 @@ let
   # deliberately distinctive so the activation sed below can't match
   # legitimate config text by accident.
   configTomlTemplate = ''
-    model = "gpt-6.1-sol"
+    model = "${defaultModel}"
     model_provider = "openai"
     check_for_update_on_startup = false
     model_reasoning_effort = "high"

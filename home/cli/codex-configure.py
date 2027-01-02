@@ -7,7 +7,8 @@ from pathlib import Path
 import tomlkit
 
 
-RETIRED_MCP_SERVERS = ("dev_browser",)
+RETIRED_MCP_SERVERS = ("dev_browser", "caveman")
+RETIRED_MODEL_PROVIDERS = ("caveman", "chatgpt-retry", "openai-sops")
 
 
 def overlay(current, desired):
@@ -30,6 +31,16 @@ def configure(existing, desired):
                 isinstance(desired_servers, MutableMapping) and name in desired_servers
             ):
                 del servers[name]
+    providers = current.get("model_providers")
+    desired_providers = desired_doc.get("model_providers")
+    if isinstance(providers, MutableMapping):
+        for name in RETIRED_MODEL_PROVIDERS:
+            if name in providers and not (
+                isinstance(desired_providers, MutableMapping) and name in desired_providers
+            ):
+                del providers[name]
+        if not providers:
+            del current["model_providers"]
     desired.write_text(tomlkit.dumps(current))
 
 

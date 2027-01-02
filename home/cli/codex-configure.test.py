@@ -87,6 +87,36 @@ command = "/home/user/.local/bin/tyler-browser-mcp"
             self.assertEqual(parsed["mcp_servers"]["user_added"]["command"], "user-mcp")
             self.assertEqual(parsed["mcp_servers"]["tyler"]["command"], "/home/user/.local/bin/tyler-browser-mcp")
 
+    def test_prunes_retired_caveman_and_unmanaged_model_providers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            existing = Path(directory) / "config.toml"
+            desired = Path(directory) / "new.toml"
+            existing.write_text('''[mcp_servers.caveman]
+command = "caveman"
+[mcp_servers.user_added]
+command = "user-mcp"
+[model_providers.caveman]
+name = "Caveman"
+[model_providers.chatgpt-retry]
+name = "ChatGPT"
+[model_providers.openai-sops]
+name = "OpenAI (SOPS)"
+[model_providers.custom_user]
+name = "Custom"
+''')
+            desired.write_text('''[model_providers.litellm]
+name = "LiteLLM"
+''')
+            configure.configure(existing, desired)
+            parsed = tomlkit.parse(desired.read_text())
+            self.assertNotIn("caveman", parsed["mcp_servers"])
+            self.assertEqual(parsed["mcp_servers"]["user_added"]["command"], "user-mcp")
+            self.assertNotIn("caveman", parsed["model_providers"])
+            self.assertNotIn("chatgpt-retry", parsed["model_providers"])
+            self.assertNotIn("openai-sops", parsed["model_providers"])
+            self.assertEqual(parsed["model_providers"]["custom_user"]["name"], "Custom")
+            self.assertEqual(parsed["model_providers"]["litellm"]["name"], "LiteLLM")
+
 
 if __name__ == "__main__":
     unittest.main()

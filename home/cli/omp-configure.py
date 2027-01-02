@@ -14,6 +14,7 @@ MCP_SCHEMA_URL = (
     "https://raw.githubusercontent.com/can1357/oh-my-pi/main/"
     "packages/coding-agent/src/config/mcp-schema.json"
 )
+RETIRED_PROVIDERS = ("llama-cpp-muse",)
 SENTINEL = object()
 
 
@@ -213,6 +214,10 @@ def reconcile_models(
         cur_entry = providers.get(name, SENTINEL)
         if cur_entry is SENTINEL or prev_entry is SENTINEL or desired_entry != prev_entry:
             providers[name] = copy.deepcopy(desired_entry)
+
+    for name in RETIRED_PROVIDERS:
+        if name not in desired_providers:
+            providers.pop(name, None)
 
     for name, prev_entry in prev_providers.items():
         if name not in desired_providers and name in providers:

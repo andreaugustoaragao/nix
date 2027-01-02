@@ -424,6 +424,27 @@ class OmpConfigureTest(unittest.TestCase):
         cfg4, _ = MOD.reconcile_config(desired_omitted, roundtripped2, rec2)
         self.assertNotIn("rules", cfg4["toolInterceptor"])
 
+    def test_models_sync_prunes_retired_muse_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            receipt = root / "state/omp/models-managed-state.json"
+            pi_models.parent.mkdir(parents=True)
+            omp_models.parent.mkdir(parents=True)
+            pi_models.write_text(json.dumps({"providers": {"llama-cpp": {"apiKey": "local"}}}))
+            omp_models.write_text(yaml.safe_dump({
+                "providers": {
+                    "llama-cpp-muse": {"baseUrl": "http://127.0.0.1:8081/v1"},
+                    "custom-omp": {"baseUrl": "http://127.0.0.1:9000/v1"},
+                }
+            }, sort_keys=False))
+            MOD.sync_models(pi_models, omp_models, receipt)
+            doc = yaml.safe_load(omp_models.read_text())
+            self.assertNotIn("llama-cpp-muse", doc["providers"])
+            self.assertIn("custom-omp", doc["providers"])
+            self.assertIn("llama-cpp", doc["providers"])
+
 
 if __name__ == "__main__":
     unittest.main()
