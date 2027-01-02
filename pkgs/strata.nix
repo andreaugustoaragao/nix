@@ -18,6 +18,8 @@
 }:
 
 let
+  # Held at v0.2.46 (0.1.98): v0.2.49 (0.1.101) drops strata-q4-lite and its
+  # Linux strata binary segfaults (exit 139) on --version/--features in installCheckPhase.
   releaseTag = "v0.2.46";
   controlVersion = "0.1.98";
   engineVersion = "0.1.98";

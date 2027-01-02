@@ -32,6 +32,8 @@ let
 
   # Strata v0.2.46 pieces for macOS Metal:
   # Control 0.1.98 and the Metal q4-lite engine 0.1.98.
+  # Held at v0.2.46 (0.1.98): v0.2.49 (0.1.101) drops strata-q4-lite and its
+  # Linux strata binary segfaults (exit 139) on --version/--features in installCheckPhase.
   # Both archives are flat and the binaries are Mach-O, so they are
   # copied into place and not strip/fixup'd. The engine is started by
   # absolute path from the profile; only Control's `strata` is on PATH.
