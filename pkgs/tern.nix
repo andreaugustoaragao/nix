@@ -26,23 +26,23 @@
 }:
 
 let
-  version = "1.0.7";
-  buildId = "20261229-042324-e66a2e0";
+  version = "1.0.8";
+  buildId = "20261231-034035-17a8e81";
   sources = {
     x86_64-linux = {
       target = "linux-x86_64";
       ext = "tar.gz";
-      hash = "sha256-t4XbpxiqNQzHwlJhJN1SSoNcj2c1NjuCK/2yW9+jvTI=";
+      hash = "sha256-Vce5h/6IUZBqWdirbR0cimftcWKtSJkk11W2PCggNvM=";
     };
     aarch64-linux = {
       target = "linux-arm64";
       ext = "tar.gz";
-      hash = "sha256-hsw8Rh2Ju+bs6CP+fPaO4SqSBOAYZwJxdE/vA8u+0vE=";
+      hash = "sha256-S+mM4T734QCYkBh4B2gm8VPcm3QIpnsrQsSxiurk+w8=";
     };
     aarch64-darwin = {
       target = "macos-arm64";
       ext = "zip";
-      hash = "sha256-nD3PeN/vEZZrqRGl2kl6DQjQnP2Rx+5zHzub2MHlufk=";
+      hash = "sha256-z7OmpS5RyW2p+r+BZanDhoa82xNZsnwEYduWHDCWp0o=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};

@@ -22,7 +22,7 @@
   version,
 }:
 let
-  rev = "e66a2e03e3953996fdecf3edcadeae647b37aa78";
+  rev = "17a8e817a18b5f6e85438fd484e678fdceae648a";
   toolchain = rust-bin.nightly."2026-12-13".minimal;
   rustPlatform = makeRustPlatform {
     cargo = toolchain;
@@ -45,7 +45,7 @@ rustPlatform.buildRustPackage {
   inherit version;
   src = fetchzip {
     url = "https://github.com/stencil-hq/tern/archive/${rev}.tar.gz";
-    hash = "sha256-bOnss7Fe5kQeCx1NxWgHU40lQLiMsilbMRs5GoPbPmA=";
+    hash = "sha256-OORQew0T6ShfNk3nxJi2aMr1TldrplsepAPE1PEjGVw=";
   };
   patches = [ ./patches/tern-virgl.patch ];
   cargoDeps = importCargoLock {
