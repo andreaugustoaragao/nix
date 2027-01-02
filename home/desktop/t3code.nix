@@ -251,6 +251,44 @@ let
           fi
         fi
       ''}
+      ${lib.optionalString grokEnabled ''
+        if [ -x "${homeDir}/.local/bin/grok" ]; then
+          grok_status="$(timeout 5 "${homeDir}/.local/bin/grok" status 2>/dev/null || true)"
+          grok_domain=""
+          while IFS= read -r grok_line; do
+            case "$grok_line" in
+              *"Logged in as "*@*)
+                grok_after_at="''${grok_line##*@}"
+                grok_after_at="''${grok_after_at%%[[:space:]]*}"
+                grok_domain="$(printf '%s' "$grok_after_at" | tr -d '\r' | tr '[:upper:]' '[:lower:]')"
+                break
+                ;;
+            esac
+          done <<< "$grok_status"
+          ${
+            if isWorkMachine then
+              ''
+                if [ -n "$grok_domain" ] && [ "$grok_domain" != "avaya.com" ]; then
+                  if [ -n "$summary" ]; then
+                    summary="$summary; grok-account-mismatch:non-corporate-domain($grok_domain)"
+                  else
+                    summary="grok-account-mismatch:non-corporate-domain($grok_domain)"
+                  fi
+                fi
+              ''
+            else
+              ''
+                if [ "$grok_domain" = "avaya.com" ]; then
+                  if [ -n "$summary" ]; then
+                    summary="$summary; grok-account-mismatch:corporate-domain-on-${hostName}"
+                  else
+                    summary="grok-account-mismatch:corporate-domain-on-${hostName}"
+                  fi
+                fi
+              ''
+          }
+        fi
+      ''}
 
       if [ -z "$summary" ]; then
         rm -f "$drift_hash_file"
@@ -1067,7 +1105,8 @@ in
             PathChanged = [
               "%h/.t3/userdata/settings.json"
             ]
-            ++ lib.optional (!isWorkMachine) "%h/.codex/auth.json";
+            ++ lib.optional (!isWorkMachine) "%h/.codex/auth.json"
+            ++ lib.optional grokEnabled "%h/.grok/auth.json";
           };
           Install = {
             WantedBy = [ "default.target" ];

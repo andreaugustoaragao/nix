@@ -70,8 +70,8 @@ let
       group = "harness";
       driver = "cursor";
       enabled = true;
-      displayName = "Grok Build";
-      backend = "Grok Build / Cursor (not signed in; kept per Decision 3)";
+      displayName = "Grok Build (Personal)";
+      backend = "Grok Build (personal account only; host-local ~/.grok)";
       command = "~/.local/bin/grok";
       configDir = "~/.grok";
       envVars = [ "CURSOR_API_KEY" ];
@@ -193,8 +193,8 @@ let
       group = "harness";
       driver = "cursor";
       enabled = true;
-      displayName = "Grok Build";
-      backend = "Grok Build / Cursor (not signed in; kept per Decision 3)";
+      displayName = "Grok Build (Corporate)";
+      backend = "Grok Build (corporate account only; host-local ~/.grok)";
       command = "~/.local/bin/grok";
       configDir = "~/.grok";
       envVars = [ "CURSOR_API_KEY" ];
@@ -279,6 +279,8 @@ let
     else
       "- `claudeAgent` is enabled per Decision 3 (`claude` is not installed on `PATH`); corporate Codex is strictly forbidden on `workstation` (restricted to `prl-dev-vm`).";
 
+  grokNote = "- `Grok Build` (`cursor`) uses host-local state only (`~/.grok`; no cross-host credential sharing): `prl-dev-vm` is restricted to the corporate account (`avaya.com`) only, and `workstation` is restricted to a personal account only (never sign in with a corporate account on `workstation`).";
+
   providersMarkdown = lib.concatStringsSep "\n" (
     [
       "# T3 Code Providers — `${hostName}`"
@@ -295,6 +297,7 @@ let
       ""
       "- JSON keys in `~/.t3/userdata/settings.json` follow the order above (orchestrator, harnesses, local). In T3 Code `0.1.18`, the Settings UI groups rows by built-in driver order while keeping key order within each driver."
       claudeNote
+      grokNote
       ""
     ]
   );

@@ -166,6 +166,7 @@ let
       "codex"
       "omp"
       "pi-local"
+      "cursor"
     ];
   hasNoCursorModel =
     cfg:
@@ -523,6 +524,8 @@ assert lib.assertMsg
     && workstationHome.my.t3code.settings.providerInstances.codex.enabled == false
     && workstationHome.my.t3code.settings.providerInstances.codex.displayName == "Codex (Disabled)"
     && workstationHome.my.t3code.settings.providerInstances.cursor.enabled == true
+    &&
+      workstationHome.my.t3code.settings.providerInstances.cursor.displayName == "Grok Build (Personal)"
     && workstationHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
     && !(vmHome.my.t3code.settings.providerInstances ? antigravity)
     && !(vmHome.my.t3code.settings.providerInstances ? orchestrator-personal)
@@ -537,6 +540,7 @@ assert lib.assertMsg
     && vmHome.my.t3code.settings.providerInstances.pi.enabled == true
     && vmHome.my.t3code.settings.providerInstances.codex.enabled == true
     && vmHome.my.t3code.settings.providerInstances.cursor.enabled == true
+    && vmHome.my.t3code.settings.providerInstances.cursor.displayName == "Grok Build (Corporate)"
     && vmHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
     && !(darwinHome.my.t3code.settings.providerInstances ? antigravity)
     && !(darwinHome.my.t3code.settings.providerInstances ? orchestrator-personal)
@@ -553,12 +557,14 @@ assert lib.assertMsg
       workstationHome.systemd.user.paths.t3code-provider-drift.Path.PathChanged == [
         "%h/.t3/userdata/settings.json"
         "%h/.codex/auth.json"
+        "%h/.grok/auth.json"
       ]
     && (vmHome.systemd.user.paths or { } ? t3code-provider-drift)
     && (vmHome.systemd.user.services or { } ? t3code-provider-drift)
     &&
       vmHome.systemd.user.paths.t3code-provider-drift.Path.PathChanged == [
         "%h/.t3/userdata/settings.json"
+        "%h/.grok/auth.json"
       ]
     && !(darwinHome.systemd.user.paths or { } ? t3code-provider-drift)
     &&
