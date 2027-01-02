@@ -433,7 +433,13 @@ in
         }
       ) cfg.preview.downloads.sites;
       tylerConfig = {
-        theme = "gruvbox-dark";
+        theme = "system";
+
+        web_theme = {
+          enabled = true;
+          mode = "harmonize";
+          follow_chrome = true;
+        };
 
         chrome = {
           layout = "hairline";
@@ -502,6 +508,9 @@ in
           vault = {
             server_url = "";
             email = "";
+          };
+          web_theme = {
+            enabled = false;
           };
           agent = {
             mcp_enabled = true;
