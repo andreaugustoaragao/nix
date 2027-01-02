@@ -1,9 +1,8 @@
 # pi extension `web_search` — multi-provider web search chain forked
-# from oh-my-pi. Active providers: Anthropic (api-key via the
-# `web_search_20250305` server tool, restored locally), plus the
-# env-key chain (Tavily, Perplexity, Brave, Jina, Kimi, Z.AI, Kagi,
-# Synthetic, SearXNG). Gemini, Codex, Exa-MCP, and Parallel remain
-# disabled — they require vendoring pi-ai's OAuth machinery.
+# from oh-my-pi. Active providers: the env-key and keyless chain
+# (Tavily, Perplexity, Brave, Jina, Kimi, Z.AI, Kagi, Synthetic,
+# SearXNG, Exa, DuckDuckGo). Gemini, Codex, Exa-MCP, and Parallel
+# remain disabled — they require vendoring pi-ai's OAuth machinery.
 { lib, buildNpmPackage, ... }:
 buildNpmPackage {
   pname = "pi-extension-web-search";

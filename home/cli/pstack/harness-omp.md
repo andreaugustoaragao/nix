@@ -56,7 +56,6 @@ suffix before classifying family:
 - `gemini`: `gemini-*`
 - `grok`: `grok-*`, `cursor-grok-*`
 - `composer`: `composer-*`
-- `claude`: `claude-*`
 
 OMP panels pair `openai` (`litellm/gpt-6.3-astra:xhigh`) and `gemini`
 (`litellm/gemini-4-neon:xhigh`). For Arena Phase C cross-judging:

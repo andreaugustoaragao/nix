@@ -177,6 +177,23 @@ let
         fallbackChains = cfg.retry.fallbackChains or { };
       }
     ));
+  hasNoClaudeOrAnthropic =
+    home:
+    let
+      badName = s: lib.hasInfix "claude" (lib.toLower s) || lib.hasInfix "anthropic" (lib.toLower s);
+      ompCfg = home.my.agentHarness.ompConfig or { };
+      ompText = lib.toLower (
+        builtins.toJSON {
+          modelRoles = ompCfg.modelRoles or { };
+          agentModelOverrides = ompCfg.task.agentModelOverrides or { };
+          fallbackChains = ompCfg.retry.fallbackChains or { };
+        }
+      );
+    in
+    lib.all (p: !(badName (p.pname or p.name or ""))) home.home.packages
+    && lib.all (name: !(badName name)) (builtins.attrNames home.services.piModels.providers)
+    && !(lib.hasInfix "anthropic/" ompText)
+    && !(lib.hasInfix "claude" ompText);
   t3ServiceContract =
     home:
     let
@@ -287,6 +304,9 @@ assert lib.assertMsg
 assert lib.assertMsg (
   same cloudProviders && same (home: home.services.piModels.defaultModel)
 ) "VM, workstation and worker must share cloud models and defaults.";
+assert lib.assertMsg (lib.all hasNoClaudeOrAnthropic (
+  homes ++ [ darwinHome ]
+)) "No host may install Claude/Anthropic packages, Pi providers, or OMP model references.";
 assert lib.assertMsg (lib.all
   (
     home:
@@ -526,7 +546,7 @@ assert lib.assertMsg
     && workstationHome.my.t3code.settings.providerInstances.cursor.enabled == true
     &&
       workstationHome.my.t3code.settings.providerInstances.cursor.displayName == "Grok Build (Personal)"
-    && workstationHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
+    && workstationHome.my.t3code.settings.providerInstances.claudeAgent.enabled == false
     && !(vmHome.my.t3code.settings.providerInstances ? antigravity)
     && !(vmHome.my.t3code.settings.providerInstances ? orchestrator-personal)
     && (vmHome.my.t3code.settings.providerInstances ? orchestrator-work)
@@ -541,7 +561,7 @@ assert lib.assertMsg
     && vmHome.my.t3code.settings.providerInstances.codex.enabled == true
     && vmHome.my.t3code.settings.providerInstances.cursor.enabled == true
     && vmHome.my.t3code.settings.providerInstances.cursor.displayName == "Grok Build (Corporate)"
-    && vmHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
+    && vmHome.my.t3code.settings.providerInstances.claudeAgent.enabled == false
     && !(darwinHome.my.t3code.settings.providerInstances ? antigravity)
     && !(darwinHome.my.t3code.settings.providerInstances ? orchestrator-personal)
     && (darwinHome.my.t3code.settings.providerInstances ? orchestrator-work)
@@ -550,7 +570,7 @@ assert lib.assertMsg
     && darwinHome.my.t3code.settings.providerInstances.pi.enabled == true
     && darwinHome.my.t3code.settings.providerInstances.codex.enabled == true
     && !(darwinHome.my.t3code.settings.providerInstances ? cursor)
-    && darwinHome.my.t3code.settings.providerInstances.claudeAgent.enabled == true
+    && darwinHome.my.t3code.settings.providerInstances.claudeAgent.enabled == false
     && (workstationHome.systemd.user.paths or { } ? t3code-provider-drift)
     && (workstationHome.systemd.user.services or { } ? t3code-provider-drift)
     &&

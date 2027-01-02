@@ -2,8 +2,7 @@
 
 Apply this guide whenever any pstack skill runs in Cursor or `cursor-agent`. It
 is the authoritative source for model selection and family classification in
-Cursor, replacing upstream `claude-*` defaults (Claude models are not
-entitled in this Cursor account).
+Cursor, replacing upstream defaults.
 
 ## Subagents
 
@@ -45,7 +44,6 @@ Classify model families by prefix:
 - `grok`: `grok-*`, `cursor-grok-*`
 - `composer`: `composer-*`
 - `openai`: `gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`
-- `claude`: `claude-*`
 
 Cursor panels pair `gemini` (`gemini-4-neon-high`) and `grok`
 (`grok-4.7-xhigh`). For Arena Phase C cross-judging:

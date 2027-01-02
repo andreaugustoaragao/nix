@@ -1,6 +1,6 @@
 /**
  * Stubs for the pi-ai OAuth / model surfaces used by the heavy web-search
- * providers (Anthropic, Gemini, Codex). Vendoring pi-ai is significant
+ * providers (Gemini, Codex). Vendoring pi-ai is significant
  * effort because it pulls in the full OAuth client + model registry; for
  * now we return shapes that cause the providers' `isAvailable()` checks
  * to return false, and the omp provider chain skips them.

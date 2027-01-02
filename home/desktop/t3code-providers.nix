@@ -81,17 +81,6 @@ let
     }
     ++ [
       {
-        id = "claudeAgent";
-        group = "harness";
-        driver = "claudeAgent";
-        enabled = true;
-        displayName = "Claude";
-        backend = "Claude Agent CLI (claude not on PATH; kept enabled per Decision 3)";
-        command = "claude";
-        configDir = "~/.claude";
-        envVars = [ ];
-      }
-      {
         id = "pi";
         group = "harness";
         driver = "pi";
@@ -202,19 +191,6 @@ let
         binaryPath = "${homeDir}/.local/bin/grok";
       };
     }
-    ++ [
-      {
-        id = "claudeAgent";
-        group = "harness";
-        driver = "claudeAgent";
-        enabled = true;
-        displayName = "Claude";
-        backend = "Claude Agent CLI (claude not on PATH; kept enabled per Decision 3)";
-        command = "claude";
-        configDir = "~/.claude";
-        envVars = [ ];
-      }
-    ]
     ++ lib.optional hasLocalLlm {
       id = "pi-local";
       group = "local";
@@ -245,7 +221,20 @@ let
     };
   };
 
-  providerEntries = map toEntry specs;
+  # Explicitly force T3 Code's built-in claudeAgent driver off in settings.json
+  # and keep it under t3code-provider-drift monitoring without listing Claude in
+  # the Nix-rendered provider table.
+  disabledBuiltinEntries = [
+    {
+      id = "claudeAgent";
+      value = {
+        driver = "claudeAgent";
+        enabled = false;
+      };
+    }
+  ];
+
+  providerEntries = (map toEntry specs) ++ disabledBuiltinEntries;
   providerInstances = builtins.listToAttrs (
     map (e: {
       name = e.id;
@@ -273,11 +262,11 @@ let
     }` | ${s.backend} | `${s.command}` | `${s.configDir}` | ${formatEnvVars s.envVars} |"
   ) specs;
 
-  claudeNote =
+  policyNote =
     if isWorkMachine then
-      "- `claudeAgent` is enabled per Decision 3 (`claude` is not installed on `PATH`); corporate Codex uses `~/.codex/auth.json` (`avaya.com` / `ent26`) directly."
+      "- Claude/Anthropic is banned across all hosts (built-in `claudeAgent` is forced `enabled = false` in `settings.json` and drift-monitored); corporate Codex uses `~/.codex/auth.json` (`avaya.com` / `ent26`) directly."
     else
-      "- `claudeAgent` is enabled per Decision 3 (`claude` is not installed on `PATH`); corporate Codex is strictly forbidden on `workstation` (restricted to `prl-dev-vm`).";
+      "- Claude/Anthropic is banned across all hosts (built-in `claudeAgent` is forced `enabled = false` in `settings.json` and drift-monitored); corporate Codex is strictly forbidden on `workstation` (restricted to `prl-dev-vm`).";
 
   grokNote = "- `Grok Build` (`cursor`) uses host-local state only (`~/.grok`; no cross-host credential sharing): `prl-dev-vm` is restricted to the corporate account (`avaya.com`) only, and `workstation` is restricted to a personal account only (never sign in with a corporate account on `workstation`).";
 
@@ -296,7 +285,7 @@ let
       "## Notes"
       ""
       "- JSON keys in `~/.t3/userdata/settings.json` follow the order above (orchestrator, harnesses, local). In T3 Code `0.1.18`, the Settings UI groups rows by built-in driver order while keeping key order within each driver."
-      claudeNote
+      policyNote
       grokNote
       ""
     ]

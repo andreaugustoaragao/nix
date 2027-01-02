@@ -9,9 +9,7 @@ let
   identity = "/home/.worker-identity";
   encrypted = ../../secrets/workers + "/workstation-worker.yaml";
   ready = builtins.pathExists encrypted;
-  credentialNames = builtins.filter (name: name != "anthropic_api_key") (
-    builtins.fromJSON (builtins.readFile ../../secrets/workers/credential-names.json)
-  );
+  credentialNames = builtins.fromJSON (builtins.readFile ../../secrets/workers/credential-names.json);
   sshPaths = {
     ssh_key_github_personal = "/home/${owner.name}/.ssh/id_rsa_personal";
     ssh_key_github_work = "/home/${owner.name}/.ssh/id_rsa_work";
@@ -166,6 +164,13 @@ in
     {
       assertion = !ready || config.sops.useSystemdActivation;
       message = "Worker credentials require systemd activation after the persistent identity is ready.";
+    }
+    {
+      assertion =
+        !(lib.any (
+          name: lib.hasInfix "anthropic" (lib.toLower name) || lib.hasInfix "claude" (lib.toLower name)
+        ) (credentialNames ++ (builtins.attrNames config.sops.secrets)));
+      message = "Worker must not reference any Anthropic or Claude credentials.";
     }
   ];
   services.gnome.gnome-keyring.enable = true;

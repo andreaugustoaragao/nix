@@ -108,12 +108,6 @@ def retire(home, config_home, state_home):
             or is_retired_pi_rs_hook(command)
         ),
     )
-    retire_hooks(
-        home / ".claude/settings.json",
-        is_retired_pi_rs_hook,
-        prune_empty_events=True,
-    )
-    (state_home / "agent-json/claude.json").unlink(missing_ok=True)
 
     legacy_plugins = {"./herdr-opencode", "./herdr-tui-session.js"}
     for name in ("cli.json", "cli.jsonc", "tui.json", "tui.jsonc"):

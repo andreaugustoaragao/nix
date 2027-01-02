@@ -15,7 +15,6 @@
  *   Synthetic    SYNTHETIC_API_KEY
  *   DuckDuckGo   keyless HTML + Lite fallback
  *   Perplexity   PERPLEXITY_API_KEY (or PERPLEXITY_COOKIES)
- *   Anthropic    ANTHROPIC_API_KEY (web_search_20250305 server tool)
  *   Kimi         KIMI_API_KEY
  *   Z.AI / GLM   ZAI_API_KEY
  */
@@ -243,7 +242,7 @@ export default function (pi: ExtensionAPI) {
                 "web_search: no providers configured. Set one of " +
                 "SEARXNG_ENDPOINT / BRAVE_API_KEY / TAVILY_API_KEY / " +
                 "KAGI_API_KEY / EXA_API_KEY / JINA_API_KEY / " +
-                "PERPLEXITY_API_KEY / ANTHROPIC_API_KEY / KIMI_API_KEY / " +
+                "PERPLEXITY_API_KEY / KIMI_API_KEY / " +
                 "ZAI_API_KEY / SYNTHETIC_API_KEY.",
             },
           ],

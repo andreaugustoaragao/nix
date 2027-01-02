@@ -24,7 +24,7 @@ class RegistrationTests(unittest.TestCase):
         self.state = self.root / "state"
         self.state.mkdir(mode=0o700)
         self.target = self.root / "config.json"
-        self.client = {"kind": "claude", "target": str(self.target), "desired": self.entry("v1")}
+        self.client = {"kind": "cursor", "target": str(self.target), "desired": self.entry("v1")}
 
     @staticmethod
     def entry(version):
@@ -125,7 +125,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(configure.entry(doc, "pi", "tyler_vault_work"), work_client[0]["desired"])
 
     def test_all_mutable_native_formats_preserve_other_configuration(self):
-        for kind in ("codex", "claude", "cursor", "pi"):
+        for kind in ("codex", "cursor", "pi"):
             with self.subTest(kind=kind):
                 self.client["kind"] = kind
                 if kind == "codex":
@@ -434,7 +434,7 @@ class RegistrationTests(unittest.TestCase):
         cases = [
             ("codex", '[profiles.personal]\nPRIVATE_KEY_SENTINEL="a"\nPRIVATE_KEY_SENTINEL="b"\n'),
             ("codex", 'PRIVATE_KEY_SENTINEL=' + '[' * 1100 + '0' + ']' * 1100),
-            ("claude", '{"PRIVATE_KEY_SENTINEL":' + '[' * 10000 + '0' + ']' * 10000 + '}'),
+            ("cursor", '{"PRIVATE_KEY_SENTINEL":' + '[' * 10000 + '0' + ']' * 10000 + '}'),
             ("opencode", '{"PRIVATE_KEY_SENTINEL":' + '[' * 1100 + '0' + ']' * 1100 + '}'),
         ]
         for kind, content in cases:

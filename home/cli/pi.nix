@@ -178,10 +178,10 @@ let
   webFetchOmpExtension = pkgs.callPackage ./pi-extensions/web-fetch { inherit piRs; };
 
   # Directory-style pi extension that forks oh-my-pi's multi-provider
-  # web_search chain. Active providers: Anthropic (api-key, restored
-  # locally) + Tavily, Perplexity, Brave, Jina, Kimi, Z.AI, Kagi,
-  # Synthetic, SearXNG. Gemini, Codex, Exa-MCP, and Parallel remain
-  # disabled — they need pi-ai OAuth vendoring.
+  # web_search chain. Active providers: Tavily, Perplexity, Brave,
+  # Jina, Kimi, Z.AI, Kagi, Synthetic, SearXNG, Exa, DuckDuckGo.
+  # Gemini, Codex, Exa-MCP, and Parallel remain disabled — they need
+  # pi-ai OAuth vendoring.
   webSearchOmpExtension = pkgs.callPackage ./pi-extensions/web-search { };
 
   # NOTE: The legacy single-file `web_search` (ddgr-backed) and

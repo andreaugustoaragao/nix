@@ -19,7 +19,6 @@ const loaderUrl = pathToFileURL(
 const { loadExtensions } = await import(loaderUrl);
 
 const SEARCH_ENV_KEYS = [
-	"ANTHROPIC_API_KEY",
 	"TAVILY_API_KEY",
 	"PERPLEXITY_API_KEY",
 	"PERPLEXITY_COOKIES",
@@ -85,7 +84,7 @@ test("web_search registers with keyless DuckDuckGo fallback, deduplicates concur
 	});
 
 	// 2. Concurrent web_search calls through jiti must not race on provider loading,
-	// must follow structured-first order (Exa -> DuckDuckGo -> Anthropic),
+	// must follow structured-first order (Exa -> DuckDuckGo),
 	// fall back from failing Exa MCP (429) to DDG HTML -> Lite, and trip 429 circuit breaker.
 	const sampleDdgHtml = `
 		<div class="result results_links">
@@ -139,7 +138,6 @@ test("web_search registers with keyless DuckDuckGo fallback, deduplicates concur
 	try {
 		await withCleanSearchEnv(
 			{
-				ANTHROPIC_API_KEY: "sk-test-fixture",
 				PI_WEB_SEARCH_CACHE: "0",
 				PI_WEB_SEARCH_DDG_MIN_SPACING_MS: "0",
 			},

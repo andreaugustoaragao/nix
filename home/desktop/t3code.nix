@@ -64,7 +64,7 @@ let
 
   personalOrchestratorSkill = makeOrchestratorSkill {
     name = "orchestrate-personal";
-    description = "Activate T3 Code Personal Orchestrator mode (Antigravity Neon/Helium/Carbon/Opus, plus Pi Local llama-cpp/local-default and OMP google-ai-ultra/gemini-4-neon).";
+    description = "Activate T3 Code Personal Orchestrator mode (Antigravity Neon/Helium/Carbon, plus Pi Local llama-cpp/local-default and OMP google-ai-ultra/gemini-4-neon).";
     promptFile = personalOrchestratorPrompt;
   };
 
@@ -698,6 +698,10 @@ in
     (lib.mkIf enabled (
       {
         assertions = [
+          {
+            assertion = !(providerInstances.claudeAgent.enabled or false);
+            message = "Host ${hostName} must not enable claudeAgent in T3 Code (Claude/Anthropic are removed across all hosts).";
+          }
           {
             assertion = isWorkMachine || !(providerInstances.codex.enabled or false);
             message = "Non-work host ${hostName} must not enable Codex in T3 Code (corporate Codex is restricted to work hosts).";

@@ -162,7 +162,6 @@ in
       ];
 
       ignores = [
-        "**/.claude/settings.local.json"
         "**/.codegraph/"
       ];
     };

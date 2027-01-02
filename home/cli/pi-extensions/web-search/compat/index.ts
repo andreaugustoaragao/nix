@@ -6,8 +6,8 @@
  *   - $env (environment proxy)
  *   - fetchWithRetry (retry-on-5xx fetch wrapper)
  *
- * Surface stubbed unavailable for OAuth-bound providers (Anthropic via
- * pi-ai OAuth, Gemini via Google Antigravity / GCloud, Codex CLI auth):
+ * Surface stubbed unavailable for OAuth-bound providers (Gemini via
+ * Google Antigravity / GCloud, Codex CLI auth):
  * stubs return shapes that make `isAvailable()` return false, so the
  * provider chain skips them and the env-key ones run.
  *

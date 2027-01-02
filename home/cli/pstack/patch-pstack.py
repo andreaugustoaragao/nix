@@ -8,7 +8,7 @@ Cursor-only vendor/family parsing with authoritative routing to:
   - docs/harness/omp.md         (Gemini + OpenAI)
   - docs/harness/cursor.md      (Gemini + Grok)
   - docs/harness/codex.md       (OpenAI only, explicit family-diversity boundary)
-  - docs/harness/antigravity.md (T3 Code Personal Pool: Gemini + Claude; standalone agy: Gemini only)
+  - docs/harness/antigravity.md (T3 Code Personal Pool: Gemini + Local; standalone agy: Gemini only)
 """
 
 import argparse
@@ -22,7 +22,7 @@ HARNESS_BANNER = (
     "> - **OMP:** [docs/harness/omp.md](../../docs/harness/omp.md) (Gemini + OpenAI)\n"
     "> - **Cursor:** [docs/harness/cursor.md](../../docs/harness/cursor.md) (Gemini + Grok)\n"
     "> - **Codex:** [docs/harness/codex.md](../../docs/harness/codex.md) (OpenAI only)\n"
-    "> - **Antigravity:** [docs/harness/antigravity.md](../../docs/harness/antigravity.md) (T3 Code Personal Pool: Gemini + Claude; standalone agy: Gemini only)\n"
+    "> - **Antigravity:** [docs/harness/antigravity.md](../../docs/harness/antigravity.md) (T3 Code Personal Pool: Gemini + Local; standalone agy: Gemini only)\n"
 )
 
 CONTRACT_KEYS = (
@@ -141,7 +141,7 @@ def patch_arena(root: Path) -> None:
     replace_regex(
         path,
         r"^3\. Pick the runners from the `arena runners` line.*$",
-        "3. Pick the runners from the `arena runners` role in the active harness adapter (`docs/harness/{omp,cursor,codex,antigravity}.md`). An `auto` or `inherit-parent` entry runs on the parent model (omit `model`) only when the parent belongs to that harness's allowed families. Classify model families after stripping any `provider/` prefix and `:effort` suffix: `openai` (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`), `gemini` (`gemini-*`, `pro`, `flash`, `flash_lite`), `grok` (`grok-*`, `cursor-grok-*`), `composer` (`composer-*`), and `claude` (`claude-*`). If the harness rejects a configured entry, fall back to the closest valid slug of the same family per the active harness adapter and say so, or drop the seat when none exists. If dropped seats leave fewer than two runners, add runners on a remaining runner's model (or omit `model` only when the parent belongs to that harness's allowed families; otherwise stop and report the shortfall). Note explicitly when a harness's runners share one family (e.g. Codex OpenAI Astra + Sol = model diversity, or standalone `agy` `pro` = same-model contexts — neither provides cross-family diversity). Spawn more for multiple design directions, and repeat one model when the work is generation-bound, not judgment-sensitive. Pick reasoning effort per the Subagents section of **poteto-mode**.",
+        "3. Pick the runners from the `arena runners` role in the active harness adapter (`docs/harness/{omp,cursor,codex,antigravity}.md`). An `auto` or `inherit-parent` entry runs on the parent model (omit `model`) only when the parent belongs to that harness's allowed families. Classify model families after stripping any `provider/` prefix and `:effort` suffix: `openai` (`gpt-*`, `o1-*`, `o3-*`, `o4-*`, `codex-*`), `gemini` (`gemini-*`, `pro`, `flash`, `flash_lite`), `grok` (`grok-*`, `cursor-grok-*`), and `composer` (`composer-*`). If the harness rejects a configured entry, fall back to the closest valid slug of the same family per the active harness adapter and say so, or drop the seat when none exists. If dropped seats leave fewer than two runners, add runners on a remaining runner's model (or omit `model` only when the parent belongs to that harness's allowed families; otherwise stop and report the shortfall). Note explicitly when a harness's runners share one family (e.g. Codex OpenAI Astra + Sol = model diversity, or standalone `agy` `pro` = same-model contexts — neither provides cross-family diversity). Spawn more for multiple design directions, and repeat one model when the work is generation-bound, not judgment-sensitive. Pick reasoning effort per the Subagents section of **poteto-mode**.",
     )
     replace_regex(
         path,
@@ -178,7 +178,7 @@ def patch_poteto_help(root: Path) -> None:
     replace_exact(
         path,
         "Other tools can read the skills, because they use the Agent Skills format. But most workflow skills, including `/poteto-mode`, `/how`, and `/teach`, spawn Cursor subagents, some with per-role models, and Custom Modes and `/loop` are Cursor features, so those parts may not work there.",
-        "This Nix installation ships authoritative harness adapters in `docs/harness/omp.md` (Gemini + OpenAI), `docs/harness/cursor.md` (Gemini + Grok), `docs/harness/codex.md` (OpenAI only), and `docs/harness/antigravity.md` (T3 Code Personal Pool: Gemini + Claude; standalone agy: Gemini only).",
+        "This Nix installation ships authoritative harness adapters in `docs/harness/omp.md` (Gemini + OpenAI), `docs/harness/cursor.md` (Gemini + Grok), `docs/harness/codex.md` (OpenAI only), and `docs/harness/antigravity.md` (T3 Code Personal Pool: Gemini + Local; standalone agy: Gemini only).",
     )
 
 

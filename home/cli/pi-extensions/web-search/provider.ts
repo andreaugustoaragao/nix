@@ -43,7 +43,6 @@ const PROVIDER_ENV_VARS = [
 	"SYNTHETIC_KEY",
 	"PERPLEXITY_API_KEY",
 	"PERPLEXITY_COOKIES",
-	"ANTHROPIC_API_KEY",
 	"KIMI_API_KEY",
 	"MOONSHOT_API_KEY",
 	"ZAI_API_KEY",
@@ -60,18 +59,12 @@ export function hasConfiguredSearchProvider(env: NodeJS.ProcessEnv = process.env
 
 /** Lazy factories. Each `load()` dynamic-imports its provider module on first call.
  *
- * Subset shipped in this fork: Anthropic (api-key auth, restored locally,
- * does NOT need pi-ai OAuth) plus the env-key providers. Gemini, Codex,
+ * Subset shipped in this fork: env-key and keyless providers. Gemini, Codex,
  * Exa-MCP, and Parallel were dropped because they pull in too much
  * pi-ai OAuth machinery to vendor cleanly. Restore those once the
  * pi-ai surface is vendored.
  */
 export const PROVIDER_META: Partial<Record<SearchProviderId, ProviderMeta>> = {
-	anthropic: {
-		id: "anthropic",
-		label: "Anthropic",
-		load: async () => instantiateProvider(await import("./providers/anthropic"), "AnthropicProvider"),
-	},
 	brave: {
 		id: "brave",
 		label: "Brave",
@@ -175,7 +168,6 @@ export const SEARCH_PROVIDER_ORDER: SearchProviderId[] = [
 	"synthetic",
 	"duckduckgo",
 	"perplexity",
-	"anthropic",
 	"kimi",
 	"zai",
 ];

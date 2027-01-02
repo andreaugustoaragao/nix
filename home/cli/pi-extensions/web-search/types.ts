@@ -11,7 +11,6 @@ export type SearchProviderId =
 	| "jina"
 	| "kimi"
 	| "zai"
-	| "anthropic"
 	| "perplexity"
 	| "gemini"
 	| "codex"
@@ -29,7 +28,6 @@ export function isSearchProviderId(value: string): value is SearchProviderId {
 		"jina",
 		"kimi",
 		"zai",
-		"anthropic",
 		"perplexity",
 		"gemini",
 		"codex",
@@ -58,7 +56,7 @@ export interface SearchSource {
 	author?: string;
 }
 
-/** Citation with text reference (anthropic, perplexity) */
+/** Citation with text reference (perplexity) */
 export interface SearchCitation {
 	url: string;
 	title: string;
@@ -69,8 +67,6 @@ export interface SearchCitation {
 export interface SearchUsage {
 	inputTokens?: number;
 	outputTokens?: number;
-	/** Anthropic: number of web search requests made */
-	searchRequests?: number;
 	/** Perplexity: combined token count */
 	totalTokens?: number;
 }
@@ -78,13 +74,13 @@ export interface SearchUsage {
 /** Unified response across providers */
 export interface SearchResponse {
 	provider: SearchProviderId | "none";
-	/** Synthesized answer text (anthropic, perplexity) */
+	/** Synthesized answer text (perplexity) */
 	answer?: string;
 	/** Search result sources */
 	sources: SearchSource[];
 	/** Text citations with context */
 	citations?: SearchCitation[];
-	/** Intermediate search queries (anthropic) */
+	/** Intermediate search queries (provider-dependent) */
 	searchQueries?: string[];
 	/** Follow-up question suggestions (provider-dependent) */
 	relatedQuestions?: string[];
@@ -108,50 +104,6 @@ export class SearchProviderError extends Error {
 		super(message);
 		this.name = "SearchProviderError";
 	}
-}
-
-/** Anthropic API response types */
-export interface AnthropicSearchResult {
-	type: "web_search_result";
-	title: string;
-	url: string;
-	encrypted_content: string;
-	page_age: string | null;
-}
-
-export interface AnthropicCitation {
-	type: "web_search_result_location";
-	url: string;
-	title: string;
-	cited_text: string;
-	encrypted_index: string;
-}
-
-export interface AnthropicContentBlock {
-	type: string;
-	/** Text content (for type="text") */
-	text?: string;
-	/** Citations in text block */
-	citations?: AnthropicCitation[];
-	/** Tool name (for type="server_tool_use") */
-	name?: string;
-	/** Tool input (for type="server_tool_use") */
-	input?: { query: string };
-	/** Search results (for type="web_search_tool_result") */
-	content?: AnthropicSearchResult[];
-}
-
-export interface AnthropicApiResponse {
-	id: string;
-	model: string;
-	content: AnthropicContentBlock[];
-	usage: {
-		input_tokens: number;
-		output_tokens: number;
-		cache_read_input_tokens?: number;
-		cache_creation_input_tokens?: number;
-		server_tool_use?: { web_search_requests: number };
-	};
 }
 
 /** Perplexity API types */

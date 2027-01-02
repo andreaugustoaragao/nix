@@ -15,36 +15,36 @@ import (
 )
 
 var (
-	pemKeyRe         = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
-	impureNixRe      = regexp.MustCompile(`(<nixpkgs>|\bbuiltins\.getEnv\b|\bbuiltins\.currentSystem\b)`)
-	unstableImportRe = regexp.MustCompile(`\bimport\s+inputs\.nixpkgs-unstable\b`)
-	topLevelWithRe   = regexp.MustCompile(`^with\s+(pkgs|lib)\s*;`)
-	mdLinkRe         = regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)`)
-	pythonShebangRe  = regexp.MustCompile(`^#!.*\bpython[0-9.]*\b`)
-	inlinePythonRe         = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
-	xdphCustomPickerLineRe   = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
-	xdphStablePickerPathRe   = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
-	writeShellScriptBinRe      = regexp.MustCompile(`\bwriteShellScriptBin\b`)
-	inlineUserscriptHeaderRe   = regexp.MustCompile(`//\s*==UserScript==`)
-	directPiSingleTsExtRe      = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
-	sudoNixosRebuildRe         = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
-	deprecatedHyprctlKeywordRe = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
-	hyprctlDispatchRe          = regexp.MustCompile(`\bhyprctl\s+dispatch\s+(\S+)`)
-	mpvVoWlshmRe               = regexp.MustCompile(`--vo(?:=|\s+)wlshm\b`)
-	userManagedOomPressureRe   = regexp.MustCompile(`\bManagedOOMMemoryPressure(?:Limit)?\b`)
-	crossChannelUnwrappedRe    = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
-	buildGoModuleCallRe        = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
-	goModuleSrcPathRe          = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
-	goModuleSubPackagesRe      = regexp.MustCompile(`\bsubPackages\s*=`)
-	placeholderHashRe               = regexp.MustCompile(`sha256-(?:A{43}|0{43})=|\b0{52}\b|\blib\.fake(?:Hash|Sha256)\b`)
-	deprecatedPkgsSystemRe          = regexp.MustCompile(`\bpkgs\.system\b`)
-	hardcodedWorkstationDisplayRe   = regexp.MustCompile(`"DP-[345]"|\bvideo=DP-[345]\b|--output\s+DP-[345]\b`)
-	displaysDefaultBlockRe          = regexp.MustCompile(`\bdisplays\s*\?\s*\{`)
-	displayOptionExampleRe          = regexp.MustCompile(`^\s*example\s*=`)
-	displaysFallbackElseRe          = regexp.MustCompile(`\bdisplays\.dp[123]\b.*\belse\s+"DP-[345]"`)
-	homePkgsClangRe                 = regexp.MustCompile(`(?:^|[\s(\[])pkgs\.clang(?:[\s)\]]|$)`)
-	homePackagesWithPkgsRe          = regexp.MustCompile(`\b(?:home\.)?packages\s*=\s*with\s+pkgs\s*;\s*\[`)
-	bareClangItemRe                 = regexp.MustCompile(`(?:^|[\s(\[])clang(?:[\s)\]]|$)`)
+	pemKeyRe                      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	impureNixRe                   = regexp.MustCompile(`(<nixpkgs>|\bbuiltins\.getEnv\b|\bbuiltins\.currentSystem\b)`)
+	unstableImportRe              = regexp.MustCompile(`\bimport\s+inputs\.nixpkgs-unstable\b`)
+	topLevelWithRe                = regexp.MustCompile(`^with\s+(pkgs|lib)\s*;`)
+	mdLinkRe                      = regexp.MustCompile(`\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)`)
+	pythonShebangRe               = regexp.MustCompile(`^#!.*\bpython[0-9.]*\b`)
+	inlinePythonRe                = regexp.MustCompile(`(?:\bpython3?(?:\.[0-9]+)?\b|getExe'?\s+[^\n]*python[^\n]*)\s[^\n]*<<`)
+	xdphCustomPickerLineRe        = regexp.MustCompile(`^\s*custom_picker_binary\s*=\s*(.+?)\s*;?\s*$`)
+	xdphStablePickerPathRe        = regexp.MustCompile(`^(/etc/profiles/per-user/[^/\s]+/bin/[^/\s]+|/run/current-system/sw/bin/[^/\s]+)$`)
+	writeShellScriptBinRe         = regexp.MustCompile(`\bwriteShellScriptBin\b`)
+	inlineUserscriptHeaderRe      = regexp.MustCompile(`//\s*==UserScript==`)
+	directPiSingleTsExtRe         = regexp.MustCompile(`home\.file\."\.pi/agent/extensions/[^"/]+\.ts"`)
+	sudoNixosRebuildRe            = regexp.MustCompile(`\bsudo\s+nixos-rebuild\b`)
+	deprecatedHyprctlKeywordRe    = regexp.MustCompile(`\bhyprctl\s+keyword\b`)
+	hyprctlDispatchRe             = regexp.MustCompile(`\bhyprctl\s+dispatch\s+(\S+)`)
+	mpvVoWlshmRe                  = regexp.MustCompile(`--vo(?:=|\s+)wlshm\b`)
+	userManagedOomPressureRe      = regexp.MustCompile(`\bManagedOOMMemoryPressure(?:Limit)?\b`)
+	crossChannelUnwrappedRe       = regexp.MustCompile(`programs\.[A-Za-z0-9_-]+\.package\s*=\s*unstable-pkgs\.[A-Za-z0-9_-]+-unwrapped\b`)
+	buildGoModuleCallRe           = regexp.MustCompile(`\bbuildGoModule\s*(?:\(\s*finalAttrs:\s*)?\{`)
+	goModuleSrcPathRe             = regexp.MustCompile(`\b(?:src|path)\s*=\s*(\.\.?/[A-Za-z0-9_./-]+)\s*;`)
+	goModuleSubPackagesRe         = regexp.MustCompile(`\bsubPackages\s*=`)
+	placeholderHashRe             = regexp.MustCompile(`sha256-(?:A{43}|0{43})=|\b0{52}\b|\blib\.fake(?:Hash|Sha256)\b`)
+	deprecatedPkgsSystemRe        = regexp.MustCompile(`\bpkgs\.system\b`)
+	hardcodedWorkstationDisplayRe = regexp.MustCompile(`"DP-[345]"|\bvideo=DP-[345]\b|--output\s+DP-[345]\b`)
+	displaysDefaultBlockRe        = regexp.MustCompile(`\bdisplays\s*\?\s*\{`)
+	displayOptionExampleRe        = regexp.MustCompile(`^\s*example\s*=`)
+	displaysFallbackElseRe        = regexp.MustCompile(`\bdisplays\.dp[123]\b.*\belse\s+"DP-[345]"`)
+	homePkgsClangRe               = regexp.MustCompile(`(?:^|[\s(\[])pkgs\.clang(?:[\s)\]]|$)`)
+	homePackagesWithPkgsRe        = regexp.MustCompile(`\b(?:home\.)?packages\s*=\s*with\s+pkgs\s*;\s*\[`)
+	bareClangItemRe               = regexp.MustCompile(`(?:^|[\s(\[])clang(?:[\s)\]]|$)`)
 
 	skipDirs = map[string]bool{
 		".git":         true,
@@ -933,6 +933,7 @@ func checkNoNewWriteShellScriptBin(root string) []string {
 	}
 	return errs
 }
+
 var (
 	nextCmdAssignRe = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+nextCommand\s*\(\s*\)`)
 	herdrBuiltins   = map[string]bool{
@@ -1280,15 +1281,16 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkTylerBrowserAgentParity(root)...)
 	errs = append(errs, checkPiToolCallNoBlockingAsync(root)...)
 	errs = append(errs, checkNoHardcodedWorkstationDisplay(root)...)
+	errs = append(errs, checkNoClaudeAnthropic(root)...)
 	return errs
 }
 
 var (
-	hygieneRuleIDEmitRe   = regexp.MustCompile(`: \[([a-z][a-z0-9-]+)\] `)
-	backtickRuleIDRe      = regexp.MustCompile("`\\[([a-z][a-z0-9-]+)\\]`")
-	checksAttrRefInDocRe  = regexp.MustCompile(`checks\.(?:<system>|x86_64-linux|aarch64-linux|aarch64-darwin)\.([a-z0-9-]+)`)
-	instructionNegateRe   = regexp.MustCompile(`(?i)\b(never|do not|don't|avoid|forbid|forbidden|instead of|no|no-|not|deprecated|rather than|blocks|rejects|without|zero|drop|replace|warning|rule|ban|bans|banned|disallow|disallowed|prohibit|prohibited|retire|retired|unless)\b`)
-	forbiddenDocPatterns  = []struct {
+	hygieneRuleIDEmitRe  = regexp.MustCompile(`: \[([a-z][a-z0-9-]+)\] `)
+	backtickRuleIDRe     = regexp.MustCompile("`\\[([a-z][a-z0-9-]+)\\]`")
+	checksAttrRefInDocRe = regexp.MustCompile(`checks\.(?:<system>|x86_64-linux|aarch64-linux|aarch64-darwin)\.([a-z0-9-]+)`)
+	instructionNegateRe  = regexp.MustCompile(`(?i)\b(never|do not|don't|avoid|forbid|forbidden|instead of|no|no-|not|deprecated|rather than|blocks|rejects|without|zero|drop|replace|warning|rule|ban|bans|banned|disallow|disallowed|prohibit|prohibited|retire|retired|unless)\b`)
+	forbiddenDocPatterns = []struct {
 		re          *regexp.Regexp
 		replacement string
 	}{
@@ -1301,6 +1303,134 @@ var (
 		{regexp.MustCompile(`\bpi\s+-p\b`), "built-in `subagent` tool"},
 	}
 )
+
+func checkNoClaudeAnthropic(root string) []string {
+	var errs []string
+
+	// 1. Disallow Anthropic web-search provider file and active provider tokens.
+	anthropicSearchProvider := filepath.Join(root, "home", "cli", "pi-extensions", "web-search", "providers", "anthropic.ts")
+	if _, err := os.Stat(anthropicSearchProvider); err == nil {
+		errs = append(errs, "home/cli/pi-extensions/web-search/providers/anthropic.ts: [no-claude-anthropic] Remove Anthropic web-search provider.")
+	}
+	for _, rel := range []string{
+		"home/cli/pi-extensions/web-search/provider.ts",
+		"home/cli/pi-extensions/web-search/types.ts",
+		"home/cli/pi-extensions/web-search/index.ts",
+	} {
+		if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+			text := string(data)
+			if strings.Contains(text, "ANTHROPIC_API_KEY") || strings.Contains(text, `"anthropic"`) {
+				errs = append(errs, fmt.Sprintf("%s: [no-claude-anthropic] Remove Anthropic provider/key reference.", rel))
+			}
+		}
+	}
+
+	// 2. Disallow Claude/Anthropic keys in worker credential allowlist.
+	credPath := filepath.Join(root, "secrets", "workers", "credential-names.json")
+	if data, err := os.ReadFile(credPath); err == nil {
+		var names []string
+		if err := json.Unmarshal(data, &names); err == nil {
+			for _, name := range names {
+				lower := strings.ToLower(name)
+				if strings.Contains(lower, "anthropic") || strings.Contains(lower, "claude") {
+					errs = append(errs, fmt.Sprintf("secrets/workers/credential-names.json: [no-claude-anthropic] Remove forbidden credential name %q.", name))
+				}
+			}
+		}
+	}
+
+	// 3. Disallow Claude/Anthropic packages or api-key secret refs in .nix files.
+	bannedNixRe := regexp.MustCompile(`(?i)\b(claude-code|claude-desktop|claude_code|anthropic_api_key)\b`)
+	ignoreNix := map[string]bool{
+		"system/sops.nix":                  true,
+		"system/build-worker/identity.nix": true,
+		"home/cli/agent-parity-check.nix":  true,
+	}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == ".scratch" || name == ".worktrees" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".nix") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if ignoreNix[rel] {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if m := bannedNixRe.FindString(line); m != "" {
+				errs = append(errs, fmt.Sprintf("%s:%d: [no-claude-anthropic] Forbidden Claude/Anthropic Nix reference %q.", rel, i+1, m))
+			}
+		}
+		return nil
+	})
+
+	// 4. Disallow Claude model slugs in orchestrator & pstack harness docs.
+	bannedModelRe := regexp.MustCompile(`(?i)\bclaude-(opus|sonnet|haiku|fable)-`)
+	for _, pat := range []string{
+		"home/desktop/t3code/*.md",
+		"home/cli/pstack/harness-*.md",
+	} {
+		matches, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(pat)))
+		for _, p := range matches {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			for i, line := range strings.Split(string(data), "\n") {
+				if m := bannedModelRe.FindString(line); m != "" {
+					errs = append(errs, fmt.Sprintf("%s:%d: [no-claude-anthropic] Forbidden Claude model slug %q.", rel, i+1, m))
+				}
+			}
+		}
+	}
+
+	// 5. Ensure claudeAgent is never enabled in home/desktop/t3code-providers.nix.
+	providersPath := filepath.Join(root, "home", "desktop", "t3code-providers.nix")
+	if data, err := os.ReadFile(providersPath); err == nil {
+		lines := strings.Split(string(data), "\n")
+		inClaude := false
+		for i, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if strings.Contains(trimmed, `id = "claudeAgent"`) {
+				inClaude = true
+				continue
+			}
+			if inClaude {
+				if strings.Contains(trimmed, "id = ") || trimmed == "];" {
+					inClaude = false
+					continue
+				}
+				if strings.Contains(trimmed, "enabled = true") {
+					errs = append(errs, fmt.Sprintf("home/desktop/t3code-providers.nix:%d: [no-claude-anthropic] claudeAgent must stay disabled (enabled = false).", i+1))
+					inClaude = false
+				}
+			}
+		}
+	}
+
+	return errs
+}
 
 func checkTylerBrowserAgentParity(root string) []string {
 	var errs []string
@@ -1771,12 +1901,12 @@ func checkPlaceholderHashPinJSON(root string) []string {
 }
 
 var (
-	linuxOptAttrsRe     = regexp.MustCompile(`nixpkgs\.lib\.optionalAttrs\s*\(([^)]*(?:hasSuffix\s+"-linux"|x86_64-linux|aarch64-linux|isLinux)[^)]*)\)\s*\{`)
-	linuxOptListRe      = regexp.MustCompile(`nixpkgs\.lib\.optionals\s*\(([^)]*(?:hasSuffix\s+"-linux"|x86_64-linux|aarch64-linux|isLinux)[^)]*)\)\s*\[`)
-	topLevelAttrRe      = regexp.MustCompile(`(?m)^([ \t]+)([A-Za-z0-9_-]+)\s*=`)
-	selfPkgRefRe        = regexp.MustCompile(`self\.packages\.\$\{system\}\.([A-Za-z0-9_-]+)`)
-	selfCheckRefRe      = regexp.MustCompile(`self\.checks\.\$\{system\}\.([A-Za-z0-9_-]+)`)
-	topFlakeSectionRe   = regexp.MustCompile(`(?m)^      (packages|checks)\s*=\s*forEachAppSystem\s*\(`)
+	linuxOptAttrsRe   = regexp.MustCompile(`nixpkgs\.lib\.optionalAttrs\s*\(([^)]*(?:hasSuffix\s+"-linux"|x86_64-linux|aarch64-linux|isLinux)[^)]*)\)\s*\{`)
+	linuxOptListRe    = regexp.MustCompile(`nixpkgs\.lib\.optionals\s*\(([^)]*(?:hasSuffix\s+"-linux"|x86_64-linux|aarch64-linux|isLinux)[^)]*)\)\s*\[`)
+	topLevelAttrRe    = regexp.MustCompile(`(?m)^([ \t]+)([A-Za-z0-9_-]+)\s*=`)
+	selfPkgRefRe      = regexp.MustCompile(`self\.packages\.\$\{system\}\.([A-Za-z0-9_-]+)`)
+	selfCheckRefRe    = regexp.MustCompile(`self\.checks\.\$\{system\}\.([A-Za-z0-9_-]+)`)
+	topFlakeSectionRe = regexp.MustCompile(`(?m)^      (packages|checks)\s*=\s*forEachAppSystem\s*\(`)
 )
 
 func extractTopLevelAttrNames(block string) []string {
@@ -2099,7 +2229,7 @@ func checkWiredTestAllowHeader(rel, full string) (allowed bool, errMsg string) {
 			rel, attrs["expires"],
 		)
 	}
-	if time.Now().UTC().Truncate(24*time.Hour).After(exp) {
+	if time.Now().UTC().Truncate(24 * time.Hour).After(exp) {
 		return false, fmt.Sprintf(
 			`%s: [wired-test-files] Exception expired on %s; wire the test into flake.nix checks or remove it.`,
 			rel, attrs["expires"],
@@ -2340,12 +2470,12 @@ func checkOmpExtensionRegistry(root string) []string {
 }
 
 var (
-	piToolCallHookRe        = regexp.MustCompile(`(?m)\.\s*on\s*\(\s*["']tool_call["']\s*,\s*(async\b)?`)
-	tsAsyncFuncDeclRe       = regexp.MustCompile(`\basync\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
-	tsAsyncVarDeclRe        = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*async\b`)
-	tsAllowAsyncToolCallRe  = regexp.MustCompile(`//\s*nix-hygiene:\s*allow-async-tool-call:\s*\S`)
-	tsManualPromiseWaitRe   = regexp.MustCompile(`\bnew\s+Promise\b|\bPromise\.withResolvers\b`)
-	tsSyncPromiseChainRe    = regexp.MustCompile(`\.\s*then\s*\(|\bnew\s+Promise\b|\bPromise\s*\.\s*(?:all|race|any|allSettled|resolve|reject|withResolvers)\b`)
+	piToolCallHookRe       = regexp.MustCompile(`(?m)\.\s*on\s*\(\s*["']tool_call["']\s*,\s*(async\b)?`)
+	tsAsyncFuncDeclRe      = regexp.MustCompile(`\basync\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(`)
+	tsAsyncVarDeclRe       = regexp.MustCompile(`\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*async\b`)
+	tsAllowAsyncToolCallRe = regexp.MustCompile(`//\s*nix-hygiene:\s*allow-async-tool-call:\s*\S`)
+	tsManualPromiseWaitRe  = regexp.MustCompile(`\bnew\s+Promise\b|\bPromise\.withResolvers\b`)
+	tsSyncPromiseChainRe   = regexp.MustCompile(`\.\s*then\s*\(|\bnew\s+Promise\b|\bPromise\s*\.\s*(?:all|race|any|allSettled|resolve|reject|withResolvers)\b`)
 )
 
 func stripTSComments(src string) string {

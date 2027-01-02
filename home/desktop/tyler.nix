@@ -17,7 +17,6 @@ let
     options = {
       kind = lib.mkOption {
         type = lib.types.enum [
-          "anthropic"
           "openai"
           "gemini"
           "openai_compat"

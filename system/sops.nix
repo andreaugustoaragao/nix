@@ -400,6 +400,13 @@
       assertion = isWorkMachine || !(config.sops.secrets ? open_ai_key);
       message = "Non-work host ${hostName} must not provision open_ai_key.";
     }
+    {
+      assertion =
+        !(lib.any (
+          name: lib.hasInfix "anthropic" (lib.toLower name) || lib.hasInfix "claude" (lib.toLower name)
+        ) (builtins.attrNames config.sops.secrets));
+      message = "Host ${hostName} must not provision any Anthropic or Claude sops secret.";
+    }
   ];
 
   users.mutableUsers = lib.mkIf (hostName == "tala") false;

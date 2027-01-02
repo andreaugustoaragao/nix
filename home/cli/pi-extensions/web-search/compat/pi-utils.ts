@@ -64,7 +64,7 @@ export async function fetchWithRetry(
 /**
  * Per-user agent db path. omp uses this for caching session metadata; the
  * env-key providers only call it when they need to cache OAuth tokens
- * (Anthropic, Gemini), which our stubs disable. We still return a path
+ * (Gemini), which our stubs disable. We still return a path
  * so the providers don't crash importing this.
  */
 export function getAgentDbPath(): string {

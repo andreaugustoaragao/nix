@@ -24,13 +24,13 @@
     "gemini-pro-orchestrator-neon",
     "gemini-4-carbon",
     "gemini-helium",
-    "claude-opus-5-5",
     "llama-cpp/local-default",
     "google-ai-ultra/gemini-4-neon",
     "flash_lite"
   ],
   "antigravityForbiddenTokens": [
-    "claude-opus-5-5-",
+    "claude-",
+    "claude-opus-5-5",
     "claude-fable-5-2",
     "pstack-models.mdc",
     "grok-4",

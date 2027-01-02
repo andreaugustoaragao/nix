@@ -20,7 +20,7 @@ SPEC.loader.exec_module(enroll)
 class EnrollmentTest(unittest.TestCase):
     def test_model_only_bundle_cannot_silently_omit_git_credentials(self):
         bundle = {name: "ENC[AES256_GCM,fixture]" for name in (
-            "litellm_api_key", "litellm_base_url", "open_ai_key", "anthropic_api_key"
+            "litellm_api_key", "litellm_base_url", "open_ai_key"
         )}
         bundle["sops"] = {"age": [{"recipient": "worker"}]}
         with self.assertRaisesRegex(ValueError, "selected development secrets"):

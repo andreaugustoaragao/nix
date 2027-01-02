@@ -31,7 +31,7 @@ Detect the active regime by checking whether `delegate_task`
 (`mcp_t3-code_delegate_task`) and `orchestrator_capabilities` are available in
 the session's tools.
 
-### Regime 1: Inside T3 Code (`delegate_task` — Personal Pool, Gemini + Claude)
+### Regime 1: Inside T3 Code (`delegate_task` — Personal Pool, Gemini + Local)
 
 Call `orchestrator_capabilities` once per thread before the first
 `delegate_task` to confirm live availability and model options.
@@ -46,9 +46,6 @@ Allowed Personal Pool:
     independent / security-boundary review)
   - `gemini-helium` (mechanical edits, docs/scripts, read-only checks,
     test/verification runs — **NEVER writes security-boundary code**)
-  - `claude-opus-5-5` (fallback when Carbon is unavailable/quota-limited, when
-    explicitly requested, or for true cross-family Gemini ↔ Claude Arena
-    judging)
 - **`providerInstanceId: "pi-local"`:**
   - `llama-cpp/local-default` (optional offline/low-cost local worker for
     boilerplate or lightweight sub-tasks)
@@ -59,8 +56,7 @@ Allowed Personal Pool:
 Strict personal boundary: **never** route to `litellm/*`, `cursor`, `codex`,
 `orchestrator-personal`, `orchestrator-work`, or `pi` default
 (`pi/orchestrator`). Always target worker instances (`antigravity`,
-`pi-local`, `omp`), never orchestrator instances. Pass bare `claude-opus-5-5`
-(never append Cursor-style effort or speed suffixes).
+`pi-local`, `omp`), never orchestrator instances.
 
 | Pstack role | T3 Code `delegate_task` target(s) |
 | --- | --- |
@@ -68,12 +64,12 @@ Strict personal boundary: **never** route to `litellm/*`, `cursor`, `codex`,
 | `bug-fix` | `antigravity` / `gemini-pro-orchestrator-neon` |
 | `perf-issue` | `antigravity` / `gemini-4-carbon` |
 | `hillclimb` | `antigravity` / `gemini-4-carbon` |
-| `judgment and prose` | `antigravity` / `gemini-4-carbon` *(fallback: `claude-opus-5-5`)* |
+| `judgment and prose` | `antigravity` / `gemini-4-carbon` |
 | `how` | `antigravity` / `gemini-4-carbon` (`role: "research"`) |
-| `arena runners` | `antigravity` / `gemini-pro-orchestrator-neon`, `antigravity` / `claude-opus-5-5` |
-| `arena cross-judge pool` | `antigravity` / `claude-opus-5-5`, `antigravity` / `gemini-4-carbon` |
+| `arena runners` | `antigravity` / `gemini-pro-orchestrator-neon`, `antigravity` / `gemini-4-carbon` |
+| `arena cross-judge pool` | *(none — Gemini + local pool; Claude/Anthropic removed)* |
 | `swarm workers` | `antigravity` / `gemini-helium` (or `pi-local` / `llama-cpp/local-default` for offline boilerplate; never security-boundary code) |
-| `interrogate reviewers` | `antigravity` / `gemini-4-carbon` *(preferred; fallback: `claude-opus-5-5`)* |
+| `interrogate reviewers` | `antigravity` / `gemini-4-carbon` |
 
 ### Regime 2: Standalone `agy` (`invoke_subagent` — Gemini-only)
 
@@ -114,15 +110,12 @@ Standalone `agy` 1.6.2 exposes only those 4 Gemini-family enum values on
 Classify model families after stripping any `provider/` prefix:
 
 - `gemini`: `gemini-*`, `pro`, `flash`, `flash_lite` (and `inherit` when parent is Gemini)
-- `claude`: `claude-*`
 - `local`: `llama-cpp/*`
 
 Inside T3 Code (Personal Pool), allowed families are **`gemini`** and
-**`claude`** (plus optional local `llama-cpp/local-default`). For Arena Phase C
-cross-judging inside T3 Code:
-
-- A `gemini` parent selects `antigravity` / `claude-opus-5-5`.
-- A `claude` parent selects `antigravity` / `gemini-4-carbon`.
+**`local`** (`llama-cpp/local-default`). Because no non-Gemini cloud frontier
+judge is configured in this pool, skip Arena Phase C cross-family judging
+rather than treating another Gemini model as cross-family.
 
 In standalone `agy`, the allowed family is **`gemini`** only; skip Phase C
 cross-family judging as described above.
