@@ -13,21 +13,13 @@
 
 stdenv.mkDerivation {
   pname = "voxcpm2-rocm";
-  version = "0-unstable-2026-12-29";
+  version = "0-unstable-2027-01-01";
 
   src = fetchurl {
-    url = "https://codeload.github.com/tc-mb/llama.cpp-omni/tar.gz/0f7114f0cbe46ae487f6befe2ccd38afaff20ff2";
-    name = "llama-cpp-omni-0f7114f0.tar.gz";
-    hash = "sha256-/CaNJbDQLikE2hxcVwmkFWhTs+e7vxiy/63xbEsMxCU=";
+    url = "https://codeload.github.com/tc-mb/llama.cpp-omni/tar.gz/2bdc182e2d1525e64791101ddbd61e7c84d14b11";
+    name = "llama-cpp-omni-2bdc182e.tar.gz";
+    hash = "sha256-fpDP9bdI0Oi+vrGrzOUMcxO2BiNoKhLZzWK1RD6oYcc=";
   };
-
-  postPatch = ''
-    substituteInPlace src/llama-quant.cpp \
-      --replace-fail 'static const char * requires[] = { "moe.expert_major_packed_v1" };' \
-                     'static const char * les_requires[] = { "moe.expert_major_packed_v1" };' \
-      --replace-fail 'gguf_set_arr_str(ctx_outs[0].get(), "les.moe.requires", requires, 1);' \
-                     'gguf_set_arr_str(ctx_outs[0].get(), "les.moe.requires", les_requires, 1);'
-  '';
 
   nativeBuildInputs = [
     cmake

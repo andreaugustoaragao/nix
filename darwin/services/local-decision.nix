@@ -8,15 +8,15 @@
 }:
 
 let
-  # Official ggml-org/llama.cpp b13710 macOS arm64 prebuilt.
+  # Official ggml-org/llama.cpp b13895 macOS arm64 prebuilt.
   # Kept out of environment.systemPackages to avoid colliding with
-  # local-llm.nix's llama-cpp-metal (b13171) on bin/llama-server and dylibs.
+  # local-llm.nix's llama-cpp-metal on bin/llama-server and dylibs.
   llamaCppMetal = pkgs.stdenvNoCC.mkDerivation {
     pname = "llama-cpp-metal";
-    version = "b13710";
+    version = "b13895";
     src = pkgs.fetchurl {
-      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-macos-arm64.tar.gz";
-      hash = "sha256-tyMOEr9jDBfGoVKu13xcn54uFUIDATwOVNXBvn/rtV0=";
+      url = "https://github.com/ggml-org/llama.cpp/releases/download/b13895/llama-b13895-bin-macos-arm64.tar.gz";
+      hash = "sha256-ZPvbRtOGj8d4Ls0vHk4X1gAnc6+hpskAt9f++RDJD8E=";
     };
     dontConfigure = true;
     dontBuild = true;

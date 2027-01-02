@@ -16,7 +16,7 @@
 }:
 
 let
-  # Pinned to ggml/src/ggml-vulkan/cmake/shaderc/sources.json in llama.cpp b13710.
+  # Pinned to ggml/src/ggml-vulkan/cmake/shaderc/sources.json in llama.cpp b13895.
   shadercArchives = {
     shaderc = fetchurl {
       url = "https://codeload.github.com/google/shaderc/tar.gz/b64fd42c4a2a9d501c47aca5d3571f7673a5e9cc";
@@ -49,12 +49,12 @@ let
 in
 stdenv.mkDerivation {
   pname = "llama-cpp-vulkan";
-  version = "b13710";
+  version = "b13895";
 
   src = fetchurl {
-    url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13710";
-    name = "llama-b13710.tar.gz";
-    hash = "sha256-4tmSFK6MWMtf9fEDJaV4fUuzFLx6Kf+g6ronivg4OI4=";
+    url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13895";
+    name = "llama-b13895.tar.gz";
+    hash = "sha256-NM4890R+CRpBx7YjHDh0EYhC/3baPY9P0JwxuLjgeMY=";
   };
 
   nativeBuildInputs = [

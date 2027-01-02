@@ -47,15 +47,15 @@ let
     else
       "http://${remoteLlm}/v1";
 
-  # ===== Workstation-only: llama-cpp-rocm b13810 (R9700 gfx1201) + Muse Glimmer 1.5 =====
+  # ===== Workstation-only: llama-cpp-rocm b13895 (R9700 gfx1201) + Muse Glimmer 1.5 =====
 
   llamaCpp = pkgs.stdenv.mkDerivation {
     pname = "llama-cpp-rocm";
-    version = "b13810";
+    version = "b13895";
     src = pkgs.fetchurl {
-      url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13810";
-      name = "llama-b13810.tar.gz";
-      hash = "sha256-5OjDOr16jCTXtiTm9oOe2j8BF3x4f7vzG+lzAWuOJvY=";
+      url = "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13895";
+      name = "llama-b13895.tar.gz";
+      hash = "sha256-NM4890R+CRpBx7YjHDh0EYhC/3baPY9P0JwxuLjgeMY=";
     };
     patches = [ ../../pkgs/llama-rdna4-opt.patch ];
     nativeBuildInputs = [
