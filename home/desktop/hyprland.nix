@@ -719,7 +719,10 @@ in
           focus_on_activate = false;
           key_press_enables_dpms = true;
           mouse_move_enables_dpms = true;
-          vrr = 2; # Enable VRR only for fullscreen apps (avoids desktop flicker on 4K@120Hz)
+          # Disable VRR globally: per-monitor vrr=0 in Hyprland 0.57.2 does not override
+          # misc.vrr=2, DP-3 is not VRR-capable anyway, and DP-4/DP-5 (Dell S2725Q* behind
+          # the TESmart KVM at 4K@120Hz+DSC) drop sync when VRR_ENABLED flips on fullscreen.
+          vrr = 0;
         };
 
         # Prevent automatic fullscreen HDR InfoFrame/modeset switches that can
