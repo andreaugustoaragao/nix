@@ -114,6 +114,11 @@ pkgs.runCommand "check-fulcrum-packaged-runtime" { } ''
     exit 1
   fi
   grep -F -- 'run start' ${builtins.head source.Service.ExecStart}
+  wsExecStart=${builtins.head workstationV2.Service.ExecStart}
+  if grep -qiE 'litellm|OPENAI_API_KEY|OPENAI_BASE_URL' "$wsExecStart"; then
+    echo 'Workstation fulcrum-start still references LiteLLM or OpenAI secret env vars' >&2
+    exit 1
+  fi
   ${lib.optionalString (workIntakePkg != null) ''
     # Verify the promotion-canary transcript fixture passes the pinned work-intake recordings canary.
     canary_dir="$TMPDIR/work-intake-canary"

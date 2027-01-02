@@ -4,12 +4,14 @@
   pkgs,
   personalOnly ? false,
   isWorkMachine ? false,
+  isBuildWorker ? false,
   hostName ? "",
   appearance,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
+  allowLiteLLM = isWorkMachine || isBuildWorker;
   usePersonalOmpModels = !isWorkMachine && hostName == "workstation";
   hasLocalDecision = builtins.elem hostName [
     "workstation"
@@ -499,6 +501,17 @@ in
     if enabled then desiredConfig.skills.customDirectories else [ ];
   my.agentHarness.ompConfig = if enabled then desiredConfig else { };
 
+  assertions = lib.optionals (enabled && !allowLiteLLM) [
+    {
+      assertion =
+        let
+          cfgJson = lib.toLower (builtins.toJSON desiredConfig);
+        in
+        !(lib.hasInfix "litellm/" cfgJson) && !(lib.hasInfix "webai" cfgJson);
+      message = "Non-work host ${hostName} must not configure LiteLLM or WebAI models in OMP.";
+    }
+  ];
+
   home.packages = lib.optionals enabled (
     [
       omp
@@ -541,38 +554,51 @@ in
   );
 
   home.activation = lib.mkIf enabled {
-    ompModels = lib.hm.dag.entryAfter [ "piModels" ] ''
-      models_dir="${config.home.homeDirectory}/.omp/agent"
-      if [[ ! -e "$models_dir/models.yaml" && ! -L "$models_dir/models.yaml" ]]; then
-        run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
-          --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-models.sha256"} \
-          --store ${./omp-configure.py} \
-          --store ${extraProvidersFile} \
-          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
-          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
-          --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
-          -- ${lib.getExe python} ${./omp-configure.py} \
-          --pi-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
-          --omp-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
-          --models-receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
-          --extra-providers-file ${extraProvidersFile}
-      fi
-    '';
+    ompModels =
+      lib.hm.dag.entryBetween ([ "configureT3Code" ] ++ lib.optional isLinux "reloadSystemd")
+        [ "piModels" ]
+        ''
+          models_dir="${config.home.homeDirectory}/.omp/agent"
+          if [[ ! -e "$models_dir/models.yaml" && ! -L "$models_dir/models.yaml" ]]; then
+            run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+              --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-models.sha256"} \
+              --store ${./omp-configure.py} \
+              --store ${extraProvidersFile} \
+              --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
+              --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
+              --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
+              -- ${lib.getExe python} ${./omp-configure.py} \
+              --pi-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
+              --omp-models-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/models.yml"} \
+              --models-receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/models-managed-state.json"} \
+              --extra-providers-file ${extraProvidersFile} \
+              ${lib.optionalString (!allowLiteLLM) "--forbid-provider litellm"}
+          ${lib.optionalString (!allowLiteLLM) ''
+            elif [[ -f "$models_dir/models.yaml" ]]; then
+              run ${lib.getExe python} ${./omp-configure.py} \
+                --purge-models-file "$models_dir/models.yaml" \
+                --forbid-provider litellm
+          ''}
+          fi
+        '';
 
-    ompConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
-        --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-config.sha256"} \
-        --store ${desiredConfigFile} \
-        --store ${desiredMcpFile} \
-        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/config.yml"} \
-        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/mcp.json"} \
-        --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/managed-state.json"} \
-        -- ${lib.getExe python} ${./omp-configure.py} \
-        --desired-config ${desiredConfigFile} \
-        --desired-mcp ${desiredMcpFile} \
-        --config-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/config.yml"} \
-        --mcp-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/mcp.json"} \
-        --receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/managed-state.json"}
-    '';
+    ompConfig =
+      lib.hm.dag.entryBetween ([ "configureT3Code" ] ++ lib.optional isLinux "reloadSystemd")
+        [ "writeBoundary" ]
+        ''
+          run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+            --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/omp-config.sha256"} \
+            --store ${desiredConfigFile} \
+            --store ${desiredMcpFile} \
+            --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/config.yml"} \
+            --file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/mcp.json"} \
+            --file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/managed-state.json"} \
+            -- ${lib.getExe python} ${./omp-configure.py} \
+            --desired-config ${desiredConfigFile} \
+            --desired-mcp ${desiredMcpFile} \
+            --config-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/config.yml"} \
+            --mcp-file ${lib.escapeShellArg "${config.home.homeDirectory}/.omp/agent/mcp.json"} \
+            --receipt-file ${lib.escapeShellArg "${config.xdg.stateHome}/omp/managed-state.json"}
+        '';
   };
 }

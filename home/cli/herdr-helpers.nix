@@ -2,6 +2,8 @@
   config,
   lib,
   pkgs,
+  isWorkMachine ? false,
+  isBuildWorker ? false,
   ...
 }:
 
@@ -114,12 +116,22 @@ in
   };
 
   xdg.configFile = lib.optionalAttrs ompEnabled {
-    "herdr-core/templates/dev-review.md".text = ''
-      ---
-      description: Independent read-only code review with OMP (gpt-6.3-astra, xhigh effort, LSP enabled).
-      command: omp --model litellm/gpt-6.3-astra --thinking xhigh --tools read,grep,glob,ast_grep,lsp --no-extensions
-      ---
-      ${builtins.readFile ./herdr-helpers/reviewer.md}
-    '';
+    "herdr-core/templates/dev-review.md".text =
+      if isWorkMachine || isBuildWorker then
+        ''
+          ---
+          description: Independent read-only code review with OMP (gpt-6.3-astra, xhigh effort, LSP enabled).
+          command: omp --model litellm/gpt-6.3-astra --thinking xhigh --tools read,grep,glob,ast_grep,lsp --no-extensions
+          ---
+          ${builtins.readFile ./herdr-helpers/reviewer.md}
+        ''
+      else
+        ''
+          ---
+          description: Independent read-only code review with OMP (gemini-4-carbon, high effort, LSP enabled).
+          command: omp --model google-ai-ultra/gemini-4-carbon --thinking high --tools read,grep,glob,ast_grep,lsp --no-extensions
+          ---
+          ${builtins.readFile ./herdr-helpers/reviewer.md}
+        '';
   };
 }

@@ -70,9 +70,11 @@ def matches_exact_known_legacy(name, provider, known, runtime_url):
     return canonical_hash({**provider, "baseUrl": "@@LITELLM_BASE_URL@@"}) in known.get(name, [])
 
 
-def reconcile(desired, existing_models, existing_settings, receipt, known, runtime_url=None):
+def reconcile(desired, existing_models, existing_settings, receipt, known, runtime_url=None, forbid_providers=()):
+    forbidden = {name for name in forbid_providers if name}
     if (not desired["providers"] and desired["defaultModel"] is None
             and not desired["enabledModels"] and not desired["modelThinkingLevels"]
+            and not forbidden
             and receipt is None and existing_models is None and existing_settings is None):
         return None
     models = copy.deepcopy(existing_models) if existing_models is not None else {"providers": {}}
@@ -86,9 +88,17 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
         local_scope = ("unestablished" if any(t in previous.get("unestablishedScopes", []) for t in LEGACY_LOCAL_SCOPE_TOKENS) else
                        "proven_managed" if any(t in previous.get("managedScopes", []) for t in LEGACY_LOCAL_SCOPE_TOKENS) else "absent")
         uncertain_thinking = list(previous.get("unestablishedThinkingKeys", []))
+    if forbidden:
+        uncertain_thinking = [
+            key for key in uncertain_thinking
+            if key.split("/", 1)[0] not in forbidden
+            and not ("litellm" in forbidden and key in ("pi/orchestrator", "litellm/orchestrator"))
+        ]
     decisions, notices = {}, []
     for name in ("litellm", "llama-cpp"):
-        if name in desired["providers"]:
+        if name in forbidden:
+            decisions[name] = "forbid"
+        elif name in desired["providers"]:
             decisions[name] = "active_managed"
         elif receipt is not None:
             if name not in previous.get("providers", {}):
@@ -107,6 +117,37 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
             notices.append(f"piModels: preserving unestablished legacy provider '{name}' and its settings")
 
     had_enabled = settings.get("enabledModels") is not None
+    was_nonempty_enabled = isinstance(settings.get("enabledModels"), list) and len(settings["enabledModels"]) > 0
+    for name in forbidden:
+        providers.pop(name, None)
+        if settings.get("defaultProvider") == name:
+            settings.pop("defaultProvider", None)
+            settings.pop("defaultModel", None)
+        enabled = settings.get("enabledModels")
+        if isinstance(enabled, list):
+            settings["enabledModels"] = [x for x in enabled if not model_of(x).startswith(name + "/")]
+        thinking = settings.get("modelThinkingLevels")
+        if isinstance(thinking, dict):
+            for key in [k for k in thinking if k.startswith(name + "/")]:
+                del thinking[key]
+            if not thinking:
+                settings.pop("modelThinkingLevels", None)
+    if "litellm" in forbidden:
+        current_default = f"{settings.get('defaultProvider', '')}/{settings.get('defaultModel', '')}"
+        if current_default in ("pi/orchestrator", "litellm/orchestrator"):
+            settings.pop("defaultProvider", None)
+            settings.pop("defaultModel", None)
+        enabled = settings.get("enabledModels")
+        if isinstance(enabled, list):
+            settings["enabledModels"] = [
+                x for x in enabled if model_of(x) not in ("pi/orchestrator", "litellm/orchestrator")
+            ]
+        thinking = settings.get("modelThinkingLevels")
+        if isinstance(thinking, dict):
+            thinking.pop("pi/orchestrator", None)
+            thinking.pop("litellm/orchestrator", None)
+            if not thinking:
+                settings.pop("modelThinkingLevels", None)
     for name, decision in decisions.items():
         if decision != "retire_proven_managed":
             continue
@@ -162,7 +203,11 @@ def reconcile(desired, existing_models, existing_settings, receipt, known, runti
             x for x in settings["enabledModels"] if model_of(x) not in ("pi/orchestrator", "litellm/orchestrator")
         ]
         managed_scopes.append("pi/orchestrator")
-    if not had_enabled and desired["enabledModels"]:
+    elif "pi/orchestrator" in previous.get("managedScopes", []) and isinstance(settings.get("enabledModels"), list):
+        settings["enabledModels"] = [
+            x for x in settings["enabledModels"] if model_of(x) != "pi/orchestrator"
+        ]
+    if (not had_enabled or (was_nonempty_enabled and settings.get("enabledModels") == [])) and desired["enabledModels"]:
         settings["enabledModels"] = list(desired["enabledModels"])
         managed_scopes = [x for x in ("litellm/*", LOCAL_SCOPE) if x in desired["enabledModels"]]
     elif local_scope == "unestablished" and has_local_scope_string(settings.get("enabledModels")):
@@ -229,6 +274,7 @@ def main():
     for name in ("desired", "models-file", "settings-file", "receipt-file", "known-legacy"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--litellm-base-url-secret", type=Path)
+    parser.add_argument("--forbid-provider", action="append", default=[])
     args = parser.parse_args()
     runtime_url = None
     if args.litellm_base_url_secret is not None:
@@ -237,7 +283,7 @@ def main():
         except OSError:
             pass
     result = reconcile(load(args.desired), load(args.models_file), load(args.settings_file),
-                       load(args.receipt_file), load(args.known_legacy), runtime_url)
+                       load(args.receipt_file), load(args.known_legacy), runtime_url, args.forbid_provider)
     if result is None:
         return
     models, settings, receipt, notices = result

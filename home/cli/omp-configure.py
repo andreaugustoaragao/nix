@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import yaml
@@ -183,9 +184,10 @@ def translate_provider_for_omp(provider):
 
 
 def reconcile_models(
-    pi_models, existing_omp_models, prev_providers_receipt, extra_providers=None
+    pi_models, existing_omp_models, prev_providers_receipt, extra_providers=None, forbid_providers=()
 ):
     """Three-way merge Pi-managed and OMP-only providers into writable OMP models.yml."""
+    forbidden = {name for name in forbid_providers if name}
     raw_providers = (
         dict(pi_models["providers"])
         if isinstance(pi_models, dict) and isinstance(pi_models.get("providers"), dict)
@@ -198,7 +200,7 @@ def reconcile_models(
     desired_providers = {
         name: translate_provider_for_omp(spec)
         for name, spec in raw_providers.items()
-        if isinstance(spec, dict)
+        if isinstance(spec, dict) and name not in forbidden
     }
 
     result = copy.deepcopy(existing_omp_models) if isinstance(existing_omp_models, dict) else {}
@@ -219,6 +221,9 @@ def reconcile_models(
         if name not in desired_providers:
             providers.pop(name, None)
 
+    for name in forbidden:
+        providers.pop(name, None)
+
     for name, prev_entry in prev_providers.items():
         if name not in desired_providers and name in providers:
             if providers[name] == prev_entry:
@@ -237,8 +242,84 @@ def is_symlink_to(path, target):
         return False
 
 
+def purge_models_db(models_db_file, forbid_providers):
+    """Remove cached rows for forbidden providers from OMP's SQLite models.db."""
+    forbidden = [name.strip().lower() for name in forbid_providers if name and name.strip()]
+    if not forbidden or not models_db_file.exists():
+        return
+    tokens = list(forbidden)
+    if "litellm" in forbidden and "webai" not in tokens:
+        tokens.append("webai")
+    conn = sqlite3.connect(models_db_file, timeout=5.0)
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        deleted = 0
+        for table in (
+            "model_cache",
+            "model_cache_freshness",
+            "thinking_capability",
+            "endpoint_type_detection",
+        ):
+            if table not in tables:
+                continue
+            for tok in tokens:
+                cur = conn.execute(
+                    f"DELETE FROM {table} WHERE lower(provider_id) = ? OR lower(provider_id) LIKE ?",
+                    (tok, f"{tok}:%"),
+                )
+                deleted += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        if "composed_catalog" in tables:
+            should_clear = deleted > 0
+            if not should_clear:
+                for inputs_val, payload_val in conn.execute(
+                    "SELECT inputs, payload FROM composed_catalog"
+                ):
+                    hay = (inputs_val or "").lower()
+                    blob = (
+                        payload_val.decode("utf-8", errors="ignore").lower()
+                        if isinstance(payload_val, (bytes, bytearray))
+                        else str(payload_val or "").lower()
+                    )
+                    if any(tok in hay or tok in blob for tok in tokens):
+                        should_clear = True
+                        break
+            if should_clear:
+                conn.execute("DELETE FROM composed_catalog")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def purge_models_yaml(models_file, forbid_providers):
+    """Strip forbidden providers from an existing models.yaml/models.yml file and sibling models.db."""
+    forbidden = {name for name in forbid_providers if name}
+    if not forbidden:
+        return
+    if models_file.exists() and not models_file.is_symlink():
+        existing = load_yaml_mapping(models_file)
+        providers = existing.get("providers")
+        if isinstance(providers, dict):
+            changed = False
+            for name in list(providers):
+                if name in forbidden:
+                    providers.pop(name, None)
+                    changed = True
+            if changed:
+                if providers == {} and set(existing) <= {"providers"}:
+                    models_file.unlink(missing_ok=True)
+                else:
+                    rendered_yaml = yaml.safe_dump(
+                        existing, sort_keys=False, default_flow_style=False, allow_unicode=True
+                    )
+                    atomic_write_text(models_file, rendered_yaml)
+    purge_models_db(models_file.parent / "models.db", forbidden)
+
+
 def sync_models(
-    pi_models_file, omp_models_file, receipt_file, extra_providers_file=None
+    pi_models_file, omp_models_file, receipt_file, extra_providers_file=None, forbid_providers=()
 ):
     legacy_symlink = is_symlink_to(omp_models_file, pi_models_file)
     receipt = load_json_mapping(receipt_file)
@@ -248,11 +329,12 @@ def sync_models(
         if extra_providers_file is not None
         else {}
     )
+    forbidden = {name for name in forbid_providers if name}
 
     if not pi_models_file.exists():
         if legacy_symlink:
             omp_models_file.unlink(missing_ok=True)
-        if not extra_providers and not prev_providers:
+        if not extra_providers and not prev_providers and not forbidden:
             return
         pi_models = {}
     else:
@@ -260,7 +342,7 @@ def sync_models(
 
     existing_omp_models = {} if legacy_symlink else load_yaml_mapping(omp_models_file)
     next_models, next_providers_receipt = reconcile_models(
-        pi_models, existing_omp_models, prev_providers, extra_providers
+        pi_models, existing_omp_models, prev_providers, extra_providers, forbidden
     )
     next_receipt = {
         "version": 1,
@@ -277,6 +359,9 @@ def sync_models(
 
     if receipt_file.is_symlink() or next_receipt != receipt or not receipt_file.exists():
         atomic_write_text(receipt_file, json.dumps(next_receipt, indent=2) + "\n")
+
+    if forbidden:
+        purge_models_db(omp_models_file.parent / "models.db", forbidden)
 
 
 def load_yaml_mapping(path):
@@ -332,6 +417,8 @@ def main():
     parser.add_argument("--omp-models-file", type=Path)
     parser.add_argument("--models-receipt-file", type=Path)
     parser.add_argument("--extra-providers-file", type=Path)
+    parser.add_argument("--purge-models-file", type=Path)
+    parser.add_argument("--forbid-provider", action="append", default=[])
     args = parser.parse_args()
 
     config_args = (
@@ -348,9 +435,10 @@ def main():
     )
     has_config = any(a is not None for a in config_args)
     has_models = any(a is not None for a in models_args)
+    has_purge = args.purge_models_file is not None
 
-    if not has_config and not has_models:
-        parser.error("supply config/mcp arguments or models sync arguments")
+    if not has_config and not has_models and not has_purge:
+        parser.error("supply config/mcp, models sync, or --purge-models-file arguments")
     if has_config and not all(a is not None for a in config_args):
         parser.error(
             "--desired-config, --desired-mcp, --config-file, --mcp-file, and --receipt-file must be provided together"
@@ -399,7 +487,11 @@ def main():
             args.omp_models_file,
             args.models_receipt_file,
             args.extra_providers_file,
+            args.forbid_provider,
         )
+
+    if has_purge:
+        purge_models_yaml(args.purge_models_file, args.forbid_provider)
 
 if __name__ == "__main__":
     try:

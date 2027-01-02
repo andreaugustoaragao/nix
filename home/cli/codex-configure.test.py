@@ -117,6 +117,19 @@ name = "LiteLLM"
             self.assertEqual(parsed["model_providers"]["custom_user"]["name"], "Custom")
             self.assertEqual(parsed["model_providers"]["litellm"]["name"], "LiteLLM")
 
+    def test_prunes_litellm_when_absent_from_desired(self):
+        with tempfile.TemporaryDirectory() as directory:
+            existing = Path(directory) / "config.toml"
+            desired = Path(directory) / "new.toml"
+            existing.write_text('''[model_providers.litellm]
+name = "LiteLLM"
+base_url = "https://gateway.invalid"
+''')
+            desired.write_text('model = "gpt-6.2-sol"\nmodel_provider = "openai"\n')
+            configure.configure(existing, desired)
+            parsed = tomlkit.parse(desired.read_text())
+            self.assertNotIn("model_providers", parsed)
+
 
 if __name__ == "__main__":
     unittest.main()

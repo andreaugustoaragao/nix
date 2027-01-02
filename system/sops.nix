@@ -9,6 +9,22 @@
   hostName,
   ...
 }:
+let
+  workOnlySecretNames = [
+    "open_ai_key"
+    "litellm_api_key"
+    "litellm_base_url"
+    "gpg_key_work"
+    "gpg_passphrase_work"
+    "git_email_work"
+  ];
+  isWorkSecretName =
+    name:
+    builtins.elem name workOnlySecretNames
+    || lib.hasInfix "litellm" (lib.toLower name)
+    || lib.hasInfix "webai" (lib.toLower name);
+  usesWorkSopsFile = path: lib.hasSuffix "/secrets/work.yaml" (toString path);
+in
 
 {
   # Install sops package system-wide
@@ -112,12 +128,6 @@
         mode = "0400";
       };
 
-      "gpg_key_work" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
       # SSH key passphrases for automatic loading
       "ssh_passphrase_personal" = {
         owner = owner.name;
@@ -133,12 +143,6 @@
 
       # GPG key passphrases for automatic unlocking
       "gpg_passphrase_personal" = {
-        owner = owner.name;
-        group = "users";
-        mode = "0400";
-      };
-
-      "gpg_passphrase_work" = {
         owner = owner.name;
         group = "users";
         mode = "0400";
@@ -177,18 +181,19 @@
       };
     }
     // lib.optionalAttrs isWorkMachine {
-      # Corporate OpenAI API credentials for Codex (restricted strictly to work hosts).
+      # Corporate credentials restricted strictly to work hosts via secrets/work.yaml
+      # (encrypted only to *admin_key, *mac_work_key, and *prl_dev_vm_key).
       "open_ai_key" = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         group = "users";
         mode = "0400";
       };
-    }
-    // lib.optionalAttrs (!isServer) {
+
       # Corporate LiteLLM gateway bearer token — exported as
-      # LITELLM_API_KEY by home/cli/fish.nix and consumed by codex
-      # (configured in home/cli/codex.nix).
+      # LITELLM_API_KEY by home/cli/fish.nix / zsh.nix and consumed by codex.
       "litellm_api_key" = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         group = "users";
         mode = "0400";
@@ -199,6 +204,7 @@
       # the public Nix sources. Rendered into ~/.codex/config.toml at
       # home-manager activation time by home/cli/codex.nix.
       "litellm_base_url" = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         group = "users";
         mode = "0400";
@@ -210,6 +216,21 @@
       #   - home/cli/gpg.nix       (key import + passphrase preset)
       # Stored as the raw email string with no trailing newline.
       "git_email_work" = {
+        sopsFile = ../secrets/work.yaml;
+        owner = owner.name;
+        group = "users";
+        mode = "0400";
+      };
+
+      "gpg_key_work" = {
+        sopsFile = ../secrets/work.yaml;
+        owner = owner.name;
+        group = "users";
+        mode = "0400";
+      };
+
+      "gpg_passphrase_work" = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         group = "users";
         mode = "0400";
@@ -397,8 +418,25 @@
   # skips updating /etc/shadow for existing users when mutableUsers = true).
   assertions = [
     {
-      assertion = isWorkMachine || !(config.sops.secrets ? open_ai_key);
-      message = "Non-work host ${hostName} must not provision open_ai_key.";
+      assertion = isWorkMachine || !(lib.any isWorkSecretName (builtins.attrNames config.sops.secrets));
+      message = "Non-work host ${hostName} must not provision corporate LiteLLM/WebAI/OpenAI/work-GPG sops secrets.";
+    }
+    {
+      assertion =
+        isWorkMachine
+        || (
+          !(usesWorkSopsFile config.sops.defaultSopsFile)
+          && !(lib.any (s: usesWorkSopsFile s.sopsFile) (builtins.attrValues config.sops.secrets))
+        );
+      message = "Non-work host ${hostName} must not reference secrets/work.yaml.";
+    }
+    {
+      assertion =
+        !isWorkMachine
+        || lib.all (
+          name: !(config.sops.secrets ? ${name}) || usesWorkSopsFile config.sops.secrets.${name}.sopsFile
+        ) workOnlySecretNames;
+      message = "Work host ${hostName} must source corporate secrets exclusively from secrets/work.yaml.";
     }
     {
       assertion =

@@ -40,10 +40,7 @@ let
   hasLocalLlm = config.services.piModels.providers ? llama-cpp;
   localDecisionUrl = config.home.sessionVariables.LOCAL_DECISION_URL or null;
   antigravityEnabled = !isWorkMachine && hostName == "workstation";
-  orchestratorSkills = [
-    "orchestrate-work"
-  ]
-  ++ lib.optional (!isWorkMachine) "orchestrate-personal";
+  orchestratorSkills = if isWorkMachine then [ "orchestrate-work" ] else [ "orchestrate-personal" ];
 
   personalOrchestratorPrompt = ./t3code/orchestrator-personal.md;
   workOrchestratorPrompt = ./t3code/orchestrator-work.md;
@@ -77,16 +74,18 @@ let
 
   # T3-Code-only skill directory loaded exclusively via T3 Code provider
   # launchArgs (never installed into ~/.pi, ~/.omp, ~/.gemini, or ~/.agents).
-  # Work machines expose only `orchestrate-work`; personal+work hosts expose both.
+  # Work machines expose only `orchestrate-work`; personal hosts expose only `orchestrate-personal`.
   t3OrchestratorSkillsDir = pkgs.runCommand "t3code-orchestrator-skills" { } (
-    ''
-      mkdir -p "$out/orchestrate-work"
-      cp ${workOrchestratorSkill} "$out/orchestrate-work/SKILL.md"
-    ''
-    + lib.optionalString (!isWorkMachine) ''
-      mkdir -p "$out/orchestrate-personal"
-      cp ${personalOrchestratorSkill} "$out/orchestrate-personal/SKILL.md"
-    ''
+    if isWorkMachine then
+      ''
+        mkdir -p "$out/orchestrate-work"
+        cp ${workOrchestratorSkill} "$out/orchestrate-work/SKILL.md"
+      ''
+    else
+      ''
+        mkdir -p "$out/orchestrate-personal"
+        cp ${personalOrchestratorSkill} "$out/orchestrate-personal/SKILL.md"
+      ''
   );
 
   # Dedicated always-on Antigravity plugin installed ONLY inside T3 Code's
@@ -222,6 +221,7 @@ let
     name = "t3code-provider-drift-check";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.gnugrep
       pkgs.jq
     ];
     text = ''
@@ -261,29 +261,71 @@ let
                 end
               ),
               ($c | keys[] as $k |
-                if ($e | has($k) | not) and (($builtins | index($k)) == null) then
-                  "extra:" + $k
+                if ($e | has($k) | not) then
+                  if (($builtins | index($k)) == null) then
+                    "extra:" + $k
+                  elif (($c[$k].enabled // false) == true) then
+                    "unauthorized-builtin:" + $k
+                  else
+                    empty
+                  end
                 else
                   empty
                 end
               )
+              ${lib.optionalString (!isWorkMachine) ''
+                ,
+                ($c | keys[] as $k |
+                  if (($k + " " + ($c[$k] | tostring)) | test("litellm|webai"; "i")) then
+                    "forbidden-litellm-provider:" + $k
+                  else
+                    empty
+                  end
+                )
+              ''}
             ]
+          | unique
           | sort
           | join("; ")
         '
       )"
+
+      append_drift() {
+        local item="$1"
+        if [ -n "$summary" ]; then
+          summary="$summary; $item"
+        else
+          summary="$item"
+        fi
+      }
 
       if [ -z "$summary" ]; then
         summary=""
       fi
       ${lib.optionalString (!isWorkMachine) ''
         if [ -s "${homeDir}/.codex/auth.json" ]; then
-          if [ -n "$summary" ]; then
-            summary="$summary; unauthorized-codex-auth:~/.codex/auth.json"
-          else
-            summary="unauthorized-codex-auth:~/.codex/auth.json"
-          fi
+          append_drift "unauthorized-codex-auth:~/.codex/auth.json"
         fi
+        if [ -e "${homeDir}/.local/bin/codex-webai" ]; then
+          append_drift "unauthorized-codex-webai:~/.local/bin/codex-webai"
+        fi
+        for work_secret in litellm_api_key litellm_base_url open_ai_key gpg_key_work gpg_passphrase_work git_email_work; do
+          if [ -e "/run/secrets/$work_secret" ]; then
+            append_drift "unauthorized-work-secret:$work_secret"
+          fi
+        done
+        for cfg_rel in \
+          ".pi/agent/models.json" \
+          ".pi/agent/settings.json" \
+          ".omp/agent/models.yml" \
+          ".omp/agent/models.yaml" \
+          ".omp/agent/config.yml" \
+          ".omp/agent/config.yaml" \
+          ".codex/config.toml"; do
+          if [ -f "${homeDir}/$cfg_rel" ] && grep -qiE 'litellm|webai' "${homeDir}/$cfg_rel"; then
+            append_drift "unauthorized-litellm-config:$cfg_rel"
+          fi
+        done
       ''}
       ${lib.optionalString grokEnabled ''
         if [ -x "${homeDir}/.local/bin/grok" ]; then
@@ -303,21 +345,13 @@ let
             if isWorkMachine then
               ''
                 if [ -n "$grok_domain" ] && [ "$grok_domain" != "avaya.com" ]; then
-                  if [ -n "$summary" ]; then
-                    summary="$summary; grok-account-mismatch:non-corporate-domain($grok_domain)"
-                  else
-                    summary="grok-account-mismatch:non-corporate-domain($grok_domain)"
-                  fi
+                  append_drift "grok-account-mismatch:non-corporate-domain($grok_domain)"
                 fi
               ''
             else
               ''
                 if [ "$grok_domain" = "avaya.com" ]; then
-                  if [ -n "$summary" ]; then
-                    summary="$summary; grok-account-mismatch:corporate-domain-on-${hostName}"
-                  else
-                    summary="grok-account-mismatch:corporate-domain-on-${hostName}"
-                  fi
+                  append_drift "grok-account-mismatch:corporate-domain-on-${hostName}"
                 fi
               ''
           }
@@ -741,8 +775,32 @@ in
             message = "Non-work host ${hostName} must not enable Codex in T3 Code (corporate Codex is restricted to work hosts).";
           }
           {
-            assertion = isWorkMachine || !((osConfig.sops.secrets or { }) ? open_ai_key);
-            message = "Non-work host ${hostName} must not provision corporate open_ai_key sops secret.";
+            assertion = isWorkMachine || !(providerInstances ? pi);
+            message = "Non-work host ${hostName} must not include the corporate pi (Pi (LiteLLM)) provider in T3 Code.";
+          }
+          {
+            assertion =
+              isWorkMachine
+              || (
+                let
+                  providersJson = lib.toLower (builtins.toJSON providerInstances);
+                in
+                !(lib.hasInfix "litellm" providersJson) && !(lib.hasInfix "webai" providersJson)
+              );
+            message = "Non-work host ${hostName} must not reference LiteLLM or WebAI in T3 Code providerInstances.";
+          }
+          {
+            assertion =
+              isWorkMachine
+              || !(lib.any (name: (osConfig.sops.secrets or { }) ? ${name}) [
+                "open_ai_key"
+                "litellm_api_key"
+                "litellm_base_url"
+                "gpg_key_work"
+                "gpg_passphrase_work"
+                "git_email_work"
+              ]);
+            message = "Non-work host ${hostName} must not provision corporate sops secrets (open_ai_key, litellm_*, gpg_*_work, git_email_work).";
           }
         ];
 
@@ -789,321 +847,336 @@ in
 
         # Merge Nix-managed T3 Code settings into ~/.t3/userdata/*.json while
         # preserving runtime UI state (favorites, onboarding, window bounds).
-        home.activation.configureT3Code = lib.hm.dag.entryAfter [ "writeBoundary" ] (
-          ''
-            userdata_dir="${homeDir}/.t3/userdata"
-            mkdir -p "$userdata_dir" "$userdata_dir/themes" ${lib.escapeShellArg projectsBaseDir}
+        # Run after agent config/model reconcilers and before reloadSystemd so
+        # t3code-provider-drift.path never fires on stale pre-switch files.
+        home.activation.configureT3Code =
+          lib.hm.dag.entryBetween (lib.optional (!isDarwin) "reloadSystemd")
+            (
+              [
+                "writeBoundary"
+                "codexConfig"
+                "piModels"
+              ]
+              ++ lib.optionals ompEnabled [
+                "ompConfig"
+                "ompModels"
+              ]
+            )
+            (
+              ''
+                userdata_dir="${homeDir}/.t3/userdata"
+                mkdir -p "$userdata_dir" "$userdata_dir/themes" ${lib.escapeShellArg projectsBaseDir}
 
-              # T3 Code's theme loader ignores symlinks, so install the Nix-derived
-              # theme as a regular read-only file replaced on every switch.
-              theme_target="$userdata_dir/themes/${systemThemeId}.json"
-              if [[ -L "$theme_target" ]]; then
-                rm -f "$theme_target"
-              fi
-              install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp.$$"
-              mv -f "$theme_target.tmp.$$" "$theme_target"
+                  # T3 Code's theme loader ignores symlinks, so install the Nix-derived
+                  # theme as a regular read-only file replaced on every switch.
+                  theme_target="$userdata_dir/themes/${systemThemeId}.json"
+                  if [[ -L "$theme_target" ]]; then
+                    rm -f "$theme_target"
+                  fi
+                  install -m 0444 ${lib.escapeShellArg managedThemeJson} "$theme_target.tmp.$$"
+                  mv -f "$theme_target.tmp.$$" "$theme_target"
 
-              # Update expected provider snapshot BEFORE writing settings.json
-              # so the systemd .path drift unit never false-fires on activation.
-              mkdir -p ${lib.escapeShellArg t3codeStateDir}
-              install -m 0600 ${lib.escapeShellArg expectedProvidersJson} ${lib.escapeShellArg "${expectedProvidersStateFile}.tmp.$$"}
-              mv -f ${lib.escapeShellArg "${expectedProvidersStateFile}.tmp.$$"} ${lib.escapeShellArg expectedProvidersStateFile}
-              rm -f ${lib.escapeShellArg lastDriftHashFile}
+                  # Update expected provider snapshot BEFORE writing settings.json
+                  # so the systemd .path drift unit never false-fires on activation.
+                  mkdir -p ${lib.escapeShellArg t3codeStateDir}
+                  install -m 0600 ${lib.escapeShellArg expectedProvidersJson} ${lib.escapeShellArg "${expectedProvidersStateFile}.tmp.$$"}
+                  mv -f ${lib.escapeShellArg "${expectedProvidersStateFile}.tmp.$$"} ${lib.escapeShellArg expectedProvidersStateFile}
+                  rm -f ${lib.escapeShellArg lastDriftHashFile}
 
-              settings_target="$userdata_dir/settings.json"
-              if [[ -f "$settings_target" ]]; then
-                existing_settings="$(cat "$settings_target")"
-              else
-                existing_settings='{}'
-              fi
-              printf '%s' "$existing_settings" \
-                | ${pkgs.jq}/bin/jq -s \
-                    --slurpfile managed ${lib.escapeShellArg managedSettingsJson} \
-                    --slurpfile entries ${lib.escapeShellArg orderedProviderEntriesJson} '
-                    .[0] as $cur
-                    | $managed[0] as $m
-                    | $entries[0] as $ordered
-                    | ($cur.providerInstances // {}) as $curP
-                    | ($cur + ($m | del(.providerInstances)))
-                    | .providerInstances = (
-                        (
-                          reduce $ordered[] as $e ({};
-                            .[$e.id] = (
-                              $e.value
-                              + (if ($curP[$e.id].usageAccess? != null) then { usageAccess: $curP[$e.id].usageAccess } else {} end)
+                  settings_target="$userdata_dir/settings.json"
+                  if [[ -f "$settings_target" ]]; then
+                    existing_settings="$(cat "$settings_target")"
+                  else
+                    existing_settings='{}'
+                  fi
+                  printf '%s' "$existing_settings" \
+                    | ${pkgs.jq}/bin/jq -s \
+                        --slurpfile managed ${lib.escapeShellArg managedSettingsJson} \
+                        --slurpfile entries ${lib.escapeShellArg orderedProviderEntriesJson} '
+                        .[0] as $cur
+                        | $managed[0] as $m
+                        | $entries[0] as $ordered
+                        | ($cur.providerInstances // {}) as $curP
+                        | ($cur + ($m | del(.providerInstances)))
+                        | .providerInstances = (
+                            (
+                              reduce $ordered[] as $e ({};
+                                .[$e.id] = (
+                                  $e.value
+                                  + (if ($curP[$e.id].usageAccess? != null) then { usageAccess: $curP[$e.id].usageAccess } else {} end)
+                                )
+                              )
+                            )
+                            + (
+                              $curP
+                              | del(${lib.concatMapStringsSep ", " (id: ".[${builtins.toJSON id}]") managedIds})
                             )
                           )
-                        )
-                        + (
-                          $curP
-                          | del(${lib.concatMapStringsSep ", " (id: ".[${builtins.toJSON id}]") managedIds})
-                        )
-                      )
-                    | if (.projectSettingsOverrides | type) == "object" then
-                        .projectSettingsOverrides |= (
-                          with_entries(
-                            .value |= (if (.defaultThreadEnvMode? == "local") then del(.defaultThreadEnvMode) else . end)
-                            | select((.value | length) > 0)
-                          )
-                        )
-                      else . end
-                  ' \
-                > "$settings_target.tmp"
-              mv "$settings_target.tmp" "$settings_target"
-              chmod 0600 "$settings_target"
+                        | if (.projectSettingsOverrides | type) == "object" then
+                            .projectSettingsOverrides |= (
+                              with_entries(
+                                .value |= (if (.defaultThreadEnvMode? == "local") then del(.defaultThreadEnvMode) else . end)
+                                | select((.value | length) > 0)
+                              )
+                            )
+                          else . end
+                      ' \
+                    > "$settings_target.tmp"
+                  mv "$settings_target.tmp" "$settings_target"
+                  chmod 0600 "$settings_target"
 
-              client_target="$userdata_dir/client-settings.json"
-              if [[ -f "$client_target" ]]; then
-                existing_client="$(cat "$client_target")"
-              else
-                existing_client='{}'
-              fi
-              printf '%s' "$existing_client" \
-                | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedClientSettingsJson} '
-                    .[0] + $managed[0]
-                  ' \
-                > "$client_target.tmp"
-              mv "$client_target.tmp" "$client_target"
-              chmod 0600 "$client_target"
-
-              desktop_target="$userdata_dir/desktop-settings.json"
-              if [[ -f "$desktop_target" ]]; then
-                existing_desktop="$(cat "$desktop_target")"
-              else
-                existing_desktop='{}'
-              fi
-              printf '%s' "$existing_desktop" \
-                | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedDesktopSettingsJson} '
-                    .[0] + $managed[0]
-                  ' \
-                > "$desktop_target.tmp"
-              mv "$desktop_target.tmp" "$desktop_target"
-              chmod 0600 "$desktop_target"
-          ''
-          + lib.optionalString appearance.isGruvbox ''
-            custom_theme_target="$userdata_dir/themes/gruvbox-custom.json"
-            if [[ -L "$custom_theme_target" ]]; then
-              rm -f "$custom_theme_target"
-            fi
-            install -m 0444 ${lib.escapeShellArg gruvboxCustomThemeJson} "$custom_theme_target.tmp.$$"
-            mv -f "$custom_theme_target.tmp.$$" "$custom_theme_target"
-          ''
-          + lib.optionalString (!isWorkMachine) ''
-            pods_dir="$userdata_dir/icons/pods"
-            mkdir -p "$pods_dir"
-            ${lib.concatMapStringsSep "\n" (name: ''
-              pod_target="$pods_dir/${name}.svg"
-              if [[ -L "$pod_target" ]]; then
-                rm -f "$pod_target"
-              fi
-              install -m 0644 ${lib.escapeShellArg "${podIconsDir}/${name}.svg"} "$pod_target.tmp.$$"
-              mv -f "$pod_target.tmp.$$" "$pod_target"
-            '') podIconNames}
-
-            projects_dir="$userdata_dir/icons/projects"
-            mkdir -p "$projects_dir"
-            ${lib.concatMapStringsSep "\n" (name: ''
-              project_target="$projects_dir/${name}.svg"
-              if [[ -L "$project_target" ]]; then
-                rm -f "$project_target"
-              fi
-              install -m 0644 ${lib.escapeShellArg "${projectIconsDir}/${name}.svg"} "$project_target.tmp.$$"
-              mv -f "$project_target.tmp.$$" "$project_target"
-            '') projectIconNames}
-          ''
-          + lib.optionalString runServer (
-            if hasLocalLlm then
-              ''
-                # Materialize isolated agent dir for `pi-local` containing ONLY the
-                # local `llama-cpp` provider (no cloud `models.json`, `auth.json`,
-                # `mcp.json`, or `orchestrator` extension).
-                pi_local_agent=${lib.escapeShellArg piLocalAgentDir}
-                pi_shared_agent="${homeDir}/.pi/agent"
-                mkdir -p "$pi_local_agent" "$pi_local_agent/sessions"
-                chmod 0700 "$pi_local_agent" "$pi_local_agent/sessions"
-
-                install -m 0600 ${lib.escapeShellArg piLocalModelsJson} "$pi_local_agent/models.json.tmp.$$"
-                mv -f "$pi_local_agent/models.json.tmp.$$" "$pi_local_agent/models.json"
-                install -m 0600 ${lib.escapeShellArg piLocalSettingsJson} "$pi_local_agent/settings.json.tmp.$$"
-                mv -f "$pi_local_agent/settings.json.tmp.$$" "$pi_local_agent/settings.json"
-
-                # Never expose cloud auth, work MCP servers, or cached cloud models to pi-local.
-                rm -f "$pi_local_agent/auth.json" "$pi_local_agent/mcp.json" "$pi_local_agent/mcp-auth.json" "$pi_local_agent/models-store.json"
-
-                for shared_entry in AGENTS.md agents docs node_modules skills themes webcache; do
-                  dst="$pi_local_agent/$shared_entry"
-                  if [[ -e "$pi_shared_agent/$shared_entry" ]]; then
-                    if [[ -d "$dst" && ! -L "$dst" ]]; then
-                      chmod -R u+w "$dst" 2>/dev/null || true
-                      rm -rf "$dst"
-                    fi
-                    ln -sfnT "$pi_shared_agent/$shared_entry" "$dst"
-                  elif [[ -L "$dst" ]]; then
-                    rm -f "$dst"
+                  client_target="$userdata_dir/client-settings.json"
+                  if [[ -f "$client_target" ]]; then
+                    existing_client="$(cat "$client_target")"
+                  else
+                    existing_client='{}'
                   fi
-                done
+                  printf '%s' "$existing_client" \
+                    | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedClientSettingsJson} '
+                        .[0] + $managed[0]
+                      ' \
+                    > "$client_target.tmp"
+                  mv "$client_target.tmp" "$client_target"
+                  chmod 0600 "$client_target"
 
-                if [[ -d "$pi_shared_agent/extensions" ]]; then
+                  desktop_target="$userdata_dir/desktop-settings.json"
+                  if [[ -f "$desktop_target" ]]; then
+                    existing_desktop="$(cat "$desktop_target")"
+                  else
+                    existing_desktop='{}'
+                  fi
+                  printf '%s' "$existing_desktop" \
+                    | ${pkgs.jq}/bin/jq -s --slurpfile managed ${lib.escapeShellArg managedDesktopSettingsJson} '
+                        .[0] + $managed[0]
+                      ' \
+                    > "$desktop_target.tmp"
+                  mv "$desktop_target.tmp" "$desktop_target"
+                  chmod 0600 "$desktop_target"
+              ''
+              + lib.optionalString appearance.isGruvbox ''
+                custom_theme_target="$userdata_dir/themes/gruvbox-custom.json"
+                if [[ -L "$custom_theme_target" ]]; then
+                  rm -f "$custom_theme_target"
+                fi
+                install -m 0444 ${lib.escapeShellArg gruvboxCustomThemeJson} "$custom_theme_target.tmp.$$"
+                mv -f "$custom_theme_target.tmp.$$" "$custom_theme_target"
+              ''
+              + lib.optionalString (!isWorkMachine) ''
+                pods_dir="$userdata_dir/icons/pods"
+                mkdir -p "$pods_dir"
+                ${lib.concatMapStringsSep "\n" (name: ''
+                  pod_target="$pods_dir/${name}.svg"
+                  if [[ -L "$pod_target" ]]; then
+                    rm -f "$pod_target"
+                  fi
+                  install -m 0644 ${lib.escapeShellArg "${podIconsDir}/${name}.svg"} "$pod_target.tmp.$$"
+                  mv -f "$pod_target.tmp.$$" "$pod_target"
+                '') podIconNames}
+
+                projects_dir="$userdata_dir/icons/projects"
+                mkdir -p "$projects_dir"
+                ${lib.concatMapStringsSep "\n" (name: ''
+                  project_target="$projects_dir/${name}.svg"
+                  if [[ -L "$project_target" ]]; then
+                    rm -f "$project_target"
+                  fi
+                  install -m 0644 ${lib.escapeShellArg "${projectIconsDir}/${name}.svg"} "$project_target.tmp.$$"
+                  mv -f "$project_target.tmp.$$" "$project_target"
+                '') projectIconNames}
+              ''
+              + lib.optionalString runServer (
+                if hasLocalLlm then
+                  ''
+                    # Materialize isolated agent dir for `pi-local` containing ONLY the
+                    # local `llama-cpp` provider (no cloud `models.json`, `auth.json`,
+                    # `mcp.json`, or `orchestrator` extension).
+                    pi_local_agent=${lib.escapeShellArg piLocalAgentDir}
+                    pi_shared_agent="${homeDir}/.pi/agent"
+                    mkdir -p "$pi_local_agent" "$pi_local_agent/sessions"
+                    chmod 0700 "$pi_local_agent" "$pi_local_agent/sessions"
+
+                    install -m 0600 ${lib.escapeShellArg piLocalModelsJson} "$pi_local_agent/models.json.tmp.$$"
+                    mv -f "$pi_local_agent/models.json.tmp.$$" "$pi_local_agent/models.json"
+                    install -m 0600 ${lib.escapeShellArg piLocalSettingsJson} "$pi_local_agent/settings.json.tmp.$$"
+                    mv -f "$pi_local_agent/settings.json.tmp.$$" "$pi_local_agent/settings.json"
+
+                    # Never expose cloud auth, work MCP servers, or cached cloud models to pi-local.
+                    rm -f "$pi_local_agent/auth.json" "$pi_local_agent/mcp.json" "$pi_local_agent/mcp-auth.json" "$pi_local_agent/models-store.json"
+
+                    for shared_entry in AGENTS.md agents docs node_modules skills themes webcache; do
+                      dst="$pi_local_agent/$shared_entry"
+                      if [[ -e "$pi_shared_agent/$shared_entry" ]]; then
+                        if [[ -d "$dst" && ! -L "$dst" ]]; then
+                          chmod -R u+w "$dst" 2>/dev/null || true
+                          rm -rf "$dst"
+                        fi
+                        ln -sfnT "$pi_shared_agent/$shared_entry" "$dst"
+                      elif [[ -L "$dst" ]]; then
+                        rm -f "$dst"
+                      fi
+                    done
+
+                    if [[ -d "$pi_shared_agent/extensions" ]]; then
+                      (
+                        set -euo pipefail
+                        shopt -s nullglob
+                        ext_target="$pi_local_agent/extensions"
+                        ext_tmp="$pi_local_agent/.extensions.tmp.$$"
+                        ext_backup="$pi_local_agent/.extensions.bak.$$"
+                        cleanup_ext() {
+                          if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
+                            chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                          fi
+                          rm -rf "$ext_tmp"
+                          if [[ ( -e "$ext_backup" || -L "$ext_backup" ) && ! -e "$ext_target" && ! -L "$ext_target" ]]; then
+                            mv -T "$ext_backup" "$ext_target" || true
+                          fi
+                        }
+                        trap cleanup_ext EXIT
+
+                        for stale_ext in "$pi_local_agent/.extensions.tmp."* "$pi_local_agent/.extensions.bak."*; do
+                          if [[ -d "$stale_ext" && ! -L "$stale_ext" ]]; then
+                            chmod -R u+w "$stale_ext" 2>/dev/null || true
+                          fi
+                          rm -rf "$stale_ext"
+                        done
+                        if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
+                          chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                        fi
+                        if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
+                          chmod -R u+w "$ext_backup" 2>/dev/null || true
+                        fi
+                        rm -rf "$ext_tmp" "$ext_backup"
+                        mkdir -p "$ext_tmp"
+                        for ext_path in "$pi_shared_agent/extensions"/*; do
+                          ext_name="$(basename "$ext_path")"
+                          if [[ "$ext_name" == "orchestrator" ]]; then
+                            continue
+                          fi
+                          ln -sfnT "$ext_path" "$ext_tmp/$ext_name"
+                        done
+
+                        if [[ -e "$ext_target" || -L "$ext_target" ]]; then
+                          mv -T "$ext_target" "$ext_backup"
+                          if ! mv -T "$ext_tmp" "$ext_target"; then
+                            mv -T "$ext_backup" "$ext_target"
+                            exit 1
+                          fi
+                          if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
+                            chmod -R u+w "$ext_backup" 2>/dev/null || true
+                          fi
+                          rm -rf "$ext_backup"
+                        else
+                          mv -T "$ext_tmp" "$ext_target"
+                        fi
+                      )
+                    else
+                      if [[ -d "$pi_local_agent/extensions" && ! -L "$pi_local_agent/extensions" ]]; then
+                        chmod -R u+w "$pi_local_agent/extensions" 2>/dev/null || true
+                      fi
+                      rm -rf "$pi_local_agent/extensions"
+                    fi
+                  ''
+                else
+                  ''
+                    if [[ -d ${lib.escapeShellArg piLocalDir} && ! -L ${lib.escapeShellArg piLocalDir} ]]; then
+                      chmod -R u+w ${lib.escapeShellArg piLocalDir} 2>/dev/null || true
+                    fi
+                    rm -rf ${lib.escapeShellArg piLocalDir}
+                  ''
+              )
+              + lib.optionalString (runServer && antigravityEnabled) ''
+                install_t3_agy_plugin() {
+                  local profile_hash="$1"
+                  local plugin_name="$2"
+                  local plugin_src="$3"
+                  local plugins_dir="$userdata_dir/providers/antigravity/$profile_hash/config/plugins"
+                  local target_dir="$plugins_dir/$plugin_name"
+                  local tmp_dir="$plugins_dir/.$plugin_name.tmp.$$"
+                  local backup_dir="$plugins_dir/.$plugin_name.bak.$$"
+
+                  mkdir -p "$plugins_dir"
                   (
                     set -euo pipefail
                     shopt -s nullglob
-                    ext_target="$pi_local_agent/extensions"
-                    ext_tmp="$pi_local_agent/.extensions.tmp.$$"
-                    ext_backup="$pi_local_agent/.extensions.bak.$$"
-                    cleanup_ext() {
-                      if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
-                        chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                    cleanup_plugin() {
+                      if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
+                        chmod -R u+w "$tmp_dir" 2>/dev/null || true
                       fi
-                      rm -rf "$ext_tmp"
-                      if [[ ( -e "$ext_backup" || -L "$ext_backup" ) && ! -e "$ext_target" && ! -L "$ext_target" ]]; then
-                        mv -T "$ext_backup" "$ext_target" || true
+                      rm -rf "$tmp_dir"
+                      if [[ ( -e "$backup_dir" || -L "$backup_dir" ) && ! -e "$target_dir" && ! -L "$target_dir" ]]; then
+                        mv -T "$backup_dir" "$target_dir" || true
                       fi
                     }
-                    trap cleanup_ext EXIT
+                    trap cleanup_plugin EXIT
 
-                    for stale_ext in "$pi_local_agent/.extensions.tmp."* "$pi_local_agent/.extensions.bak."*; do
-                      if [[ -d "$stale_ext" && ! -L "$stale_ext" ]]; then
-                        chmod -R u+w "$stale_ext" 2>/dev/null || true
+                    for stale_dir in "$plugins_dir/.$plugin_name.tmp."* "$plugins_dir/.$plugin_name.bak."*; do
+                      if [[ -d "$stale_dir" && ! -L "$stale_dir" ]]; then
+                        chmod -R u+w "$stale_dir" 2>/dev/null || true
                       fi
-                      rm -rf "$stale_ext"
+                      rm -rf "$stale_dir"
                     done
-                    if [[ -d "$ext_tmp" && ! -L "$ext_tmp" ]]; then
-                      chmod -R u+w "$ext_tmp" 2>/dev/null || true
+                    if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
+                      chmod -R u+w "$tmp_dir" 2>/dev/null || true
                     fi
-                    if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
-                      chmod -R u+w "$ext_backup" 2>/dev/null || true
+                    if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
+                      chmod -R u+w "$backup_dir" 2>/dev/null || true
                     fi
-                    rm -rf "$ext_tmp" "$ext_backup"
-                    mkdir -p "$ext_tmp"
-                    for ext_path in "$pi_shared_agent/extensions"/*; do
-                      ext_name="$(basename "$ext_path")"
-                      if [[ "$ext_name" == "orchestrator" ]]; then
-                        continue
-                      fi
-                      ln -sfnT "$ext_path" "$ext_tmp/$ext_name"
-                    done
+                    rm -rf "$tmp_dir" "$backup_dir"
 
-                    if [[ -e "$ext_target" || -L "$ext_target" ]]; then
-                      mv -T "$ext_target" "$ext_backup"
-                      if ! mv -T "$ext_tmp" "$ext_target"; then
-                        mv -T "$ext_backup" "$ext_target"
+                    cp -rL "$plugin_src" "$tmp_dir"
+                    chmod -R u+w "$tmp_dir"
+
+                    if [[ -e "$target_dir" || -L "$target_dir" ]]; then
+                      mv -T "$target_dir" "$backup_dir"
+                      if ! mv -T "$tmp_dir" "$target_dir"; then
+                        mv -T "$backup_dir" "$target_dir"
                         exit 1
                       fi
-                      if [[ -d "$ext_backup" && ! -L "$ext_backup" ]]; then
-                        chmod -R u+w "$ext_backup" 2>/dev/null || true
+                      if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
+                        chmod -R u+w "$backup_dir" 2>/dev/null || true
                       fi
-                      rm -rf "$ext_backup"
+                      rm -rf "$backup_dir"
                     else
-                      mv -T "$ext_tmp" "$ext_target"
+                      mv -T "$tmp_dir" "$target_dir"
                     fi
                   )
-                else
-                  if [[ -d "$pi_local_agent/extensions" && ! -L "$pi_local_agent/extensions" ]]; then
-                    chmod -R u+w "$pi_local_agent/extensions" 2>/dev/null || true
-                  fi
-                  rm -rf "$pi_local_agent/extensions"
-                fi
-              ''
-            else
-              ''
-                if [[ -d ${lib.escapeShellArg piLocalDir} && ! -L ${lib.escapeShellArg piLocalDir} ]]; then
-                  chmod -R u+w ${lib.escapeShellArg piLocalDir} 2>/dev/null || true
-                fi
-                rm -rf ${lib.escapeShellArg piLocalDir}
-              ''
-          )
-          + lib.optionalString (runServer && antigravityEnabled) ''
-            install_t3_agy_plugin() {
-              local profile_hash="$1"
-              local plugin_name="$2"
-              local plugin_src="$3"
-              local plugins_dir="$userdata_dir/providers/antigravity/$profile_hash/config/plugins"
-              local target_dir="$plugins_dir/$plugin_name"
-              local tmp_dir="$plugins_dir/.$plugin_name.tmp.$$"
-              local backup_dir="$plugins_dir/.$plugin_name.bak.$$"
-
-              mkdir -p "$plugins_dir"
-              (
-                set -euo pipefail
-                shopt -s nullglob
-                cleanup_plugin() {
-                  if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
-                    chmod -R u+w "$tmp_dir" 2>/dev/null || true
-                  fi
-                  rm -rf "$tmp_dir"
-                  if [[ ( -e "$backup_dir" || -L "$backup_dir" ) && ! -e "$target_dir" && ! -L "$target_dir" ]]; then
-                    mv -T "$backup_dir" "$target_dir" || true
-                  fi
                 }
-                trap cleanup_plugin EXIT
 
-                for stale_dir in "$plugins_dir/.$plugin_name.tmp."* "$plugins_dir/.$plugin_name.bak."*; do
-                  if [[ -d "$stale_dir" && ! -L "$stale_dir" ]]; then
-                    chmod -R u+w "$stale_dir" 2>/dev/null || true
-                  fi
-                  rm -rf "$stale_dir"
-                done
-                if [[ -d "$tmp_dir" && ! -L "$tmp_dir" ]]; then
-                  chmod -R u+w "$tmp_dir" 2>/dev/null || true
-                fi
-                if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
-                  chmod -R u+w "$backup_dir" 2>/dev/null || true
-                fi
-                rm -rf "$tmp_dir" "$backup_dir"
-
-                cp -rL "$plugin_src" "$tmp_dir"
-                chmod -R u+w "$tmp_dir"
-
-                if [[ -e "$target_dir" || -L "$target_dir" ]]; then
-                  mv -T "$target_dir" "$backup_dir"
-                  if ! mv -T "$tmp_dir" "$target_dir"; then
-                    mv -T "$backup_dir" "$target_dir"
-                    exit 1
-                  fi
-                  if [[ -d "$backup_dir" && ! -L "$backup_dir" ]]; then
-                    chmod -R u+w "$backup_dir" 2>/dev/null || true
-                  fi
-                  rm -rf "$backup_dir"
-                else
-                  mv -T "$tmp_dir" "$target_dir"
-                fi
-              )
-            }
-
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyDefaultProfileHash} \
-              "t3-orchestrator-skills" \
-              ${lib.escapeShellArg agyOrchestratorSkillsPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
-              "t3-personal-orchestrator" \
-              ${lib.escapeShellArg agyPersonalOrchestratorPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyDefaultProfileHash} \
-              "local-decision" \
-              ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
-              "local-decision" \
-              ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionOrchPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyDefaultProfileHash} \
-              "tyler-vault-guard" \
-              ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
-              "tyler-vault-guard" \
-              ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyDefaultProfileHash} \
-              "t3-question-notify" \
-              ${lib.escapeShellArg agyQuestionNotifyPlugin}
-            install_t3_agy_plugin \
-              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
-              "t3-question-notify" \
-              ${lib.escapeShellArg agyQuestionNotifyPlugin}
-          ''
-        );
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyDefaultProfileHash} \
+                  "t3-orchestrator-skills" \
+                  ${lib.escapeShellArg agyOrchestratorSkillsPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+                  "t3-personal-orchestrator" \
+                  ${lib.escapeShellArg agyPersonalOrchestratorPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyDefaultProfileHash} \
+                  "local-decision" \
+                  ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+                  "local-decision" \
+                  ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionOrchPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyDefaultProfileHash} \
+                  "tyler-vault-guard" \
+                  ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+                  "tyler-vault-guard" \
+                  ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyDefaultProfileHash} \
+                  "t3-question-notify" \
+                  ${lib.escapeShellArg agyQuestionNotifyPlugin}
+                install_t3_agy_plugin \
+                  ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+                  "t3-question-notify" \
+                  ${lib.escapeShellArg agyQuestionNotifyPlugin}
+              ''
+            );
       }
       // lib.optionalAttrs (!isDarwin) {
         systemd.user.services.t3code = lib.mkIf runServer {
@@ -1152,7 +1225,16 @@ in
             PathChanged = [
               "%h/.t3/userdata/settings.json"
             ]
-            ++ lib.optional (!isWorkMachine) "%h/.codex/auth.json"
+            ++ lib.optionals (!isWorkMachine) [
+              "%h/.codex/auth.json"
+              "%h/.codex/config.toml"
+              "%h/.pi/agent/models.json"
+              "%h/.pi/agent/settings.json"
+              "%h/.omp/agent/models.yml"
+              "%h/.omp/agent/models.yaml"
+              "%h/.omp/agent/config.yml"
+              "%h/.omp/agent/config.yaml"
+            ]
             ++ lib.optional grokEnabled "%h/.grok/auth.json";
           };
           Install = {

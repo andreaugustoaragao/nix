@@ -13,6 +13,9 @@
 let
   sourceRoot = "${config.home.homeDirectory}/projects/work/fulcrum";
   vaultV2 = config.my.vaultV2 or { enable = false; };
+  hasLiteLLM =
+    (osConfig.sops.secrets or { }) ? litellm_api_key
+    && (osConfig.sops.secrets or { }) ? litellm_base_url;
   rootlessChroma = hostName == "workstation" && !vaultV2.enable;
   vaultV2Fulcrum = vaultV2.fulcrumRelease or null;
   packagedRelease = if vaultV2.enable && vaultV2Fulcrum != null then vaultV2Fulcrum else null;
@@ -347,31 +350,33 @@ in
       # by the wrapper, so the sops key wins.
       ExecStart = pkgs.writeShellScript "fulcrum-start" ''
         set -eu
-        api_key_secret=${osConfig.sops.secrets.litellm_api_key.path}
-        base_url_secret=${osConfig.sops.secrets.litellm_base_url.path}
-        if [ ! -r "$api_key_secret" ]; then
-          echo "Fatal: $api_key_secret not readable" >&2
-          exit 1
-        fi
-        if [ ! -r "$base_url_secret" ]; then
-          echo "Fatal: $base_url_secret not readable" >&2
-          exit 1
-        fi
-        api_key=$(cat "$api_key_secret")
-        base_url=$(cat "$base_url_secret")
-        if [ -z "$api_key" ] || [ "$api_key" = "placeholder" ]; then
-          echo "Fatal: LiteLLM API key is empty or placeholder-valued" >&2
-          exit 1
-        fi
-        if [ -z "$base_url" ] || [ "$base_url" = "placeholder" ]; then
-          echo "Fatal: LiteLLM base URL is empty or placeholder-valued" >&2
-          exit 1
-        fi
-        export LITELLM_API_KEY="$api_key"
-        export LITELLM_BASE_URL="$base_url"
-        export OPENAI_API_KEY="$api_key"
-        export OPENAI_BASE_URL="$base_url"
-        unset api_key base_url
+        ${lib.optionalString hasLiteLLM ''
+          api_key_secret=${osConfig.sops.secrets.litellm_api_key.path}
+          base_url_secret=${osConfig.sops.secrets.litellm_base_url.path}
+          if [ ! -r "$api_key_secret" ]; then
+            echo "Fatal: $api_key_secret not readable" >&2
+            exit 1
+          fi
+          if [ ! -r "$base_url_secret" ]; then
+            echo "Fatal: $base_url_secret not readable" >&2
+            exit 1
+          fi
+          api_key=$(cat "$api_key_secret")
+          base_url=$(cat "$base_url_secret")
+          if [ -z "$api_key" ] || [ "$api_key" = "placeholder" ]; then
+            echo "Fatal: LiteLLM API key is empty or placeholder-valued" >&2
+            exit 1
+          fi
+          if [ -z "$base_url" ] || [ "$base_url" = "placeholder" ]; then
+            echo "Fatal: LiteLLM base URL is empty or placeholder-valued" >&2
+            exit 1
+          fi
+          export LITELLM_API_KEY="$api_key"
+          export LITELLM_BASE_URL="$base_url"
+          export OPENAI_API_KEY="$api_key"
+          export OPENAI_BASE_URL="$base_url"
+          unset api_key base_url
+        ''}
         export FULCRUM_LOCAL_LLM_BASE_URL=${
           lib.escapeShellArg (
             if hostName == "workstation" then "http://127.0.0.1:8080/v1" else "http://10.211.55.2:8080/v1"

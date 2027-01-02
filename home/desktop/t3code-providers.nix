@@ -81,17 +81,6 @@ let
     }
     ++ [
       {
-        id = "pi";
-        group = "harness";
-        driver = "pi";
-        enabled = false;
-        displayName = "Pi (LiteLLM)";
-        backend = "Corporate LiteLLM (disabled on workstation per Decision 1)";
-        command = "~/.local/bin/pi";
-        configDir = "~/.pi/agent";
-        envVars = [ ];
-      }
-      {
         id = "codex";
         group = "harness";
         driver = "codex";
@@ -266,7 +255,7 @@ let
     if isWorkMachine then
       "- Claude/Anthropic is banned across all hosts (built-in `claudeAgent` is forced `enabled = false` in `settings.json` and drift-monitored); corporate Codex uses `~/.codex/auth.json` (`avaya.com` / `ent26`) directly."
     else
-      "- Claude/Anthropic is banned across all hosts (built-in `claudeAgent` is forced `enabled = false` in `settings.json` and drift-monitored); corporate Codex is strictly forbidden on `workstation` (restricted to `prl-dev-vm`).";
+      "- Claude/Anthropic is banned across all hosts (built-in `claudeAgent` is forced `enabled = false` in `settings.json` and drift-monitored); corporate LiteLLM/WebAI (`pi`) and corporate Codex are purged/forbidden on `workstation` (restricted to `prl-dev-vm` and `mac-work`, drift-monitored).";
 
   grokNote = "- `Grok Build` (`cursor`) uses host-local state only (`~/.grok`; no cross-host credential sharing): `prl-dev-vm` is restricted to the corporate account (`avaya.com`) only, and `workstation` is restricted to a personal account only (never sign in with a corporate account on `workstation`).";
 

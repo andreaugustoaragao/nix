@@ -3,6 +3,7 @@
   lib,
   owner,
   hostName,
+  isWorkMachine ? false,
   ...
 }:
 
@@ -320,7 +321,9 @@ in
     Path = {
       PathChanged = [
         "/run/secrets/gpg_passphrase_personal"
-        "/run/secrets/gpg_passphrase_work"
+      ]
+      ++ lib.optional isWorkMachine "/run/secrets/gpg_passphrase_work"
+      ++ [
         "%h/.gnupg/gpg-agent.conf"
       ];
       Unit = "gpg-preset-keys.service";

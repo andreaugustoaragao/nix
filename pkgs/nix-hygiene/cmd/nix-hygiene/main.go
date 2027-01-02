@@ -1282,6 +1282,7 @@ func runAllChecks(root string) []string {
 	errs = append(errs, checkPiToolCallNoBlockingAsync(root)...)
 	errs = append(errs, checkNoHardcodedWorkstationDisplay(root)...)
 	errs = append(errs, checkNoClaudeAnthropic(root)...)
+	errs = append(errs, checkWorkSecretsIsolation(root)...)
 	return errs
 }
 
@@ -1425,6 +1426,223 @@ func checkNoClaudeAnthropic(root string) []string {
 					errs = append(errs, fmt.Sprintf("home/desktop/t3code-providers.nix:%d: [no-claude-anthropic] claudeAgent must stay disabled (enabled = false).", i+1))
 					inClaude = false
 				}
+			}
+		}
+	}
+
+	return errs
+}
+
+func checkWorkSecretsIsolation(root string) []string {
+	var errs []string
+	workKeys := []string{
+		"litellm_api_key",
+		"litellm_base_url",
+		"open_ai_key",
+		"gpg_key_work",
+		"gpg_passphrase_work",
+		"git_email_work",
+	}
+
+	// Optional ground-truth workstation pubkey from keys/workstation.age.pub.
+	keyFilePub := ""
+	if b, err := os.ReadFile(filepath.Join(root, "keys", "workstation.age.pub")); err == nil {
+		keyFilePub = strings.TrimSpace(string(b))
+	}
+
+	// 1. Verify .sops.yaml first-match creation_rule for secrets/work.yaml omits *workstation_key.
+	wsPubkey := ""
+	hasSopsConfig := false
+	sopsConfigPath := filepath.Join(root, ".sops.yaml")
+	if data, err := os.ReadFile(sopsConfigPath); err == nil {
+		hasSopsConfig = true
+		var doc yaml.Node
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			errs = append(errs, fmt.Sprintf(".sops.yaml: [work-secrets-isolation] invalid YAML (%v).", err))
+		} else if len(doc.Content) > 0 && doc.Content[0].Kind == yaml.MappingNode {
+			rootMap := doc.Content[0]
+			var rulesNode *yaml.Node
+			for i := 0; i+1 < len(rootMap.Content); i += 2 {
+				key := rootMap.Content[i].Value
+				val := rootMap.Content[i+1]
+				if key == "keys" && val.Kind == yaml.SequenceNode {
+					for _, item := range val.Content {
+						if item.Anchor == "workstation_key" && item.Kind == yaml.ScalarNode {
+							wsPubkey = strings.TrimSpace(item.Value)
+						}
+					}
+				} else if key == "creation_rules" && val.Kind == yaml.SequenceNode {
+					rulesNode = val
+				}
+			}
+			if wsPubkey == "" {
+				if keyFilePub != "" {
+					wsPubkey = keyFilePub
+				}
+				errs = append(errs, ".sops.yaml: [work-secrets-isolation] Missing `&workstation_key` anchor in `.sops.yaml` keys.")
+			} else if keyFilePub != "" && keyFilePub != wsPubkey {
+				errs = append(errs, ".sops.yaml: [work-secrets-isolation] `&workstation_key` does not match `keys/workstation.age.pub`.")
+			}
+
+			// Simulate SOPS sequential first-match rule evaluation for "secrets/work.yaml".
+			matchedWorkRule := false
+			if rulesNode != nil {
+				for _, rule := range rulesNode.Content {
+					if rule.Kind != yaml.MappingNode {
+						continue
+					}
+					pathRegex := ""
+					var keyGroups *yaml.Node
+					for i := 0; i+1 < len(rule.Content); i += 2 {
+						k := rule.Content[i].Value
+						v := rule.Content[i+1]
+						if k == "path_regex" {
+							pathRegex = strings.TrimSpace(v.Value)
+						} else if k == "key_groups" {
+							keyGroups = v
+						}
+					}
+					re, err := regexp.Compile(pathRegex)
+					if err != nil {
+						errs = append(errs, fmt.Sprintf(".sops.yaml: [work-secrets-isolation] Invalid creation_rule path_regex %q (%v).", pathRegex, err))
+						continue
+					}
+					if !re.MatchString("secrets/work.yaml") {
+						continue
+					}
+					matchedWorkRule = true
+					if pathRegex != `(^|/)secrets/work\.yaml$` && pathRegex != `^secrets/work\.yaml$` && pathRegex != `secrets/work\.yaml$` {
+						errs = append(errs, fmt.Sprintf(".sops.yaml: [work-secrets-isolation] First creation_rule matching `secrets/work.yaml` is broader rule %q; place dedicated `secrets/work.yaml` rule above it.", pathRegex))
+					}
+					if keyGroups != nil {
+						var walk func(n *yaml.Node)
+						walk = func(n *yaml.Node) {
+							if n == nil {
+								return
+							}
+							if n.Kind == yaml.AliasNode && n.Value == "workstation_key" {
+								errs = append(errs, ".sops.yaml: [work-secrets-isolation] secrets/work.yaml creation_rule must omit *workstation_key.")
+							}
+							if n.Kind == yaml.ScalarNode && wsPubkey != "" && strings.TrimSpace(n.Value) == wsPubkey {
+								errs = append(errs, ".sops.yaml: [work-secrets-isolation] secrets/work.yaml creation_rule must omit workstation age pubkey.")
+							}
+							for _, child := range n.Content {
+								walk(child)
+							}
+						}
+						walk(keyGroups)
+					}
+					break
+				}
+			}
+			if !matchedWorkRule {
+				errs = append(errs, ".sops.yaml: [work-secrets-isolation] Missing creation_rule matching `secrets/work.yaml`.")
+			}
+		}
+	}
+	if wsPubkey == "" {
+		wsPubkey = keyFilePub
+	}
+
+	// 2. Verify secrets/work.yaml exists (when .sops.yaml exists), omits workstation recipient, and holds all 6 corporate keys.
+	workYamlPath := filepath.Join(root, "secrets", "work.yaml")
+	if data, err := os.ReadFile(workYamlPath); err == nil {
+		var doc struct {
+			Sops struct {
+				Age []struct {
+					Recipient string `yaml:"recipient"`
+				} `yaml:"age"`
+			} `yaml:"sops"`
+		}
+		var raw map[string]any
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			errs = append(errs, fmt.Sprintf("secrets/work.yaml: [work-secrets-isolation] invalid YAML (%v).", err))
+		} else {
+			if wsPubkey != "" {
+				for _, entry := range doc.Sops.Age {
+					if strings.TrimSpace(entry.Recipient) == wsPubkey {
+						errs = append(errs, "secrets/work.yaml: [work-secrets-isolation] workstation age pubkey must not be a recipient of secrets/work.yaml.")
+					}
+				}
+			}
+			if err := yaml.Unmarshal(data, &raw); err == nil {
+				for _, req := range workKeys {
+					if _, ok := raw[req]; !ok {
+						errs = append(errs, fmt.Sprintf("secrets/work.yaml: [work-secrets-isolation] Missing required corporate key %q.", req))
+					}
+				}
+			}
+		}
+	} else if hasSopsConfig {
+		errs = append(errs, fmt.Sprintf("secrets/work.yaml: [work-secrets-isolation] Missing or unreadable work SOPS bundle (%v).", err))
+	}
+
+	// 3. Verify secrets/secrets.yaml exists (when .sops.yaml exists) and no workstation-readable secrets/**/*.yaml carries any moved corporate key.
+	sharedYamlPath := filepath.Join(root, "secrets", "secrets.yaml")
+	if _, err := os.Stat(sharedYamlPath); err != nil && hasSopsConfig {
+		errs = append(errs, fmt.Sprintf("secrets/secrets.yaml: [work-secrets-isolation] Missing or unreadable shared SOPS bundle (%v).", err))
+	}
+	secretsDir := filepath.Join(root, "secrets")
+	if info, err := os.Stat(secretsDir); err == nil && info.IsDir() {
+		_ = filepath.WalkDir(secretsDir, func(full string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(d.Name()) != ".yaml" {
+				return nil
+			}
+			rel, relErr := filepath.Rel(root, full)
+			if relErr != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(rel)
+			if rel == "secrets/work.yaml" {
+				return nil
+			}
+			data, readErr := os.ReadFile(full)
+			if readErr != nil {
+				return nil
+			}
+			var doc struct {
+				Sops struct {
+					Age []struct {
+						Recipient string `yaml:"recipient"`
+					} `yaml:"age"`
+				} `yaml:"sops"`
+			}
+			_ = yaml.Unmarshal(data, &doc)
+			readableByWs := rel == "secrets/secrets.yaml"
+			if wsPubkey != "" {
+				for _, entry := range doc.Sops.Age {
+					if strings.TrimSpace(entry.Recipient) == wsPubkey {
+						readableByWs = true
+						break
+					}
+				}
+			}
+			if !readableByWs {
+				return nil
+			}
+			var raw map[string]any
+			if err := yaml.Unmarshal(data, &raw); err == nil {
+				for _, moved := range workKeys {
+					if _, ok := raw[moved]; ok {
+						errs = append(errs, fmt.Sprintf("%s: [work-secrets-isolation] Corporate key %q must live in secrets/work.yaml, not workstation-readable %s.", rel, moved, rel))
+					}
+				}
+			}
+			return nil
+		})
+	}
+
+	// 4. Verify docs/t3code/workstation-PROVIDERS.md table has no pi/LiteLLM/WebAI rows.
+	wsProvidersDoc := filepath.Join(root, "docs", "t3code", "workstation-PROVIDERS.md")
+	if data, err := os.ReadFile(wsProvidersDoc); err == nil {
+		for i, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "| ---") || strings.HasPrefix(trimmed, "| Order |") {
+				continue
+			}
+			lower := strings.ToLower(trimmed)
+			if strings.Contains(lower, "`pi`") || strings.Contains(lower, "litellm") || strings.Contains(lower, "webai") {
+				errs = append(errs, fmt.Sprintf("docs/t3code/workstation-PROVIDERS.md:%d: [work-secrets-isolation] workstation provider table must not list pi, LiteLLM, or WebAI.", i+1))
 			}
 		}
 	}

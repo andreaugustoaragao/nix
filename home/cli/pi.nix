@@ -3,6 +3,8 @@
   lib,
   pkgs,
   personalOnly,
+  isWorkMachine ? false,
+  isBuildWorker ? false,
   isServer ? false,
   isCloudAgent ? false,
   isDarwinHost ? false,
@@ -18,7 +20,7 @@ let
   # x86_64-linux, aarch64-linux, and aarch64-darwin.
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
-  enableLiteLLM = !personalOnly && (!isServer || isCloudAgent);
+  enableLiteLLM = (isWorkMachine || isBuildWorker) && !personalOnly && (!isServer || isCloudAgent);
   piRs = pkgs.callPackage ./pi-rs { };
   piOutlineTsp = pkgs.callPackage ../../pkgs/pi-outline-tsp/package.nix { };
   piUsageAudit = pkgs.callPackage ../../pkgs/pi-usage-audit { };
@@ -860,7 +862,13 @@ let
       ]
       ++ lib.optionals (config.services.piModels.providers ? llama-cpp) [ "llama-cpp/local-default" ];
 
-    services.piModels.defaultModel = lib.mkIf enableLiteLLM "pi/orchestrator";
+    services.piModels.defaultModel =
+      if enableLiteLLM then
+        "pi/orchestrator"
+      else if config.services.piModels.providers ? llama-cpp then
+        "llama-cpp/local-default"
+      else
+        null;
 
     services.piModels.modelThinkingLevels = lib.mkIf enableLiteLLM {
       "pi/orchestrator" = "medium";

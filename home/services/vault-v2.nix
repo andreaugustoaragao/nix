@@ -16,6 +16,9 @@
 }:
 let
   cfg = config.my.vaultV2;
+  hasLiteLLM =
+    (osConfig.sops.secrets or { }) ? litellm_api_key
+    && (osConfig.sops.secrets or { }) ? litellm_base_url;
   vaultSocket = "${cfg.runtimeDir}/shared-vault-v2/api.sock";
   schedulerSocket = "${cfg.runtimeDir}/ai-task-scheduler/api.sock";
   activeReleaseDir = "${config.xdg.stateHome}/fulcrum-v2/active-release";
@@ -290,7 +293,7 @@ let
     export FULCRUM_V2_STATE_DIR="$app_state"
     export FULCRUM_SCHEDULER_TOKEN="$(cat "$key_file")"
     export FULCRUM_WORK_INTAKE_REPORT_TOKEN="$(cat "$report_key_file")"
-    ${lib.optionalString (cfg.workIntakePackage != null) ''
+    ${lib.optionalString (cfg.workIntakePackage != null && hasLiteLLM) ''
       api_key_secret=${osConfig.sops.secrets.litellm_api_key.path}
       base_url_secret=${osConfig.sops.secrets.litellm_base_url.path}
       if [ ! -r "$api_key_secret" ]; then
@@ -314,6 +317,8 @@ let
       export FULCRUM_SYNTHESIS_API_KEY="$api_key"
       export FULCRUM_SYNTHESIS_BASE_URL="$base_url"
       unset api_key base_url
+    ''}
+    ${lib.optionalString (cfg.workIntakePackage != null) ''
       repo_root=${lib.escapeShellArg "${config.home.homeDirectory}/projects/work/fulcrum"}
       if [ -d "$repo_root" ]; then
         export WORK_INTAKE_REPO_ROOT="$repo_root"

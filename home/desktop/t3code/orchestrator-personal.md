@@ -10,9 +10,9 @@ Only delegate to these T3 Code provider instances and models (never route person
   - `gemini-pro-orchestrator-neon` (Orchestrator (Neon)) — default Neon worker for lead planning, architecture, **security-boundary implementation** (vault, approvals, secrets, sudo, auth, crypto), complex debugging, and synthesis (fallback to raw `gemini-4-neon` only when single-model Neon is explicitly requested)
   - `gemini-helium` (Gemini Helium) — mechanical edits, docs/scripts, read-only browser checks, and test runs (**NEVER writes security-boundary code**)
   - `gemini-4-carbon` (Gemini Carbon) — preferred model for deep reasoning, complex refactors, and independent code/design & security-boundary review
-- **Pi Local (`providerInstanceId: "pi-local"`) — optional local worker (preferred over `pi`):**
+- **Pi Local (`providerInstanceId: "pi-local"`) — optional local worker:**
   - `llama-cpp/local-default` — local model isolated via a dedicated `--agent-dir` (`llama-cpp`-only `models.json`, no cloud auth/`litellm/*` or `orchestrator` extension) and pinned with `--model llama-cpp/local-default` for private/offline, boilerplate, or low-cost sub-tasks when helpful or requested
-  - **Never delegate to `providerInstanceId: "pi"` with `model: "default"`** on mixed hosts (`workstation`/`prl-dev-vm`): plain `pi`'s default (`pi/orchestrator`) routes through the work LiteLLM proxy (`litellm/gemini-4-neon`). If `pi-local` is unavailable, pass explicit `model: "llama-cpp/local-default"` on `pi`.
+  - Corporate `pi` (`Pi (LiteLLM)`) is purged from `workstation` (restricted to `prl-dev-vm` and `mac-work`); never route personal tasks to `litellm/*` or `pi/orchestrator`.
 - **OMP (`providerInstanceId: "omp"`) — optional personal worker:**
   - `google-ai-ultra/gemini-4-neon` — when OMP's native code tools (`lsp`, `ast_grep`, `ast_edit`, `web_search`) help with a sub-task
 

@@ -58,6 +58,7 @@
         mode = "0400";
       };
       gpg_key_work = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         mode = "0400";
       };
@@ -75,6 +76,7 @@
         mode = "0400";
       };
       gpg_passphrase_work = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         mode = "0400";
       };
@@ -83,10 +85,12 @@
       # (and excluded from mac-work's sops recipients via
       # secrets/bitwarden.yaml): macOS uses Bitwarden Desktop only.
       litellm_api_key = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         mode = "0400";
       };
       open_ai_key = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         mode = "0400";
       };
@@ -95,10 +99,12 @@
       # public Nix sources. Rendered into ~/.codex/config.toml and
       # ~/.config/git/work.gitconfig by home-manager activation.
       litellm_base_url = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         mode = "0400";
       };
       git_email_work = {
+        sopsFile = ../secrets/work.yaml;
         owner = owner.name;
         mode = "0400";
       };

@@ -41,6 +41,12 @@ assert lib.assertMsg (rejects "wifi_env_workstation backed by secrets/netadmin.y
     networking.wireless.secretsFile = lib.mkForce "/run/secrets/wifi_env";
   }
 )) "Pointing workstation faragao_mgmt back at shared wifi_env must stay rejected.";
+assert lib.assertMsg (rejects "secrets/work.yaml" (_: {
+  sops.secrets.litellm_api_key = { };
+})) "Provisioning corporate litellm_api_key on workstation must stay rejected.";
+assert lib.assertMsg (rejects "secrets/work.yaml" (_: {
+  sops.secrets.unexpected_work_secret.sopsFile = ../secrets/work.yaml;
+})) "Referencing secrets/work.yaml on workstation must stay rejected.";
 pkgs.runCommand "check-workstation-security" { } ''
   touch "$out"
 ''

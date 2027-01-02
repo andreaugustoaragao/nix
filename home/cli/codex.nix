@@ -2,6 +2,7 @@
   config,
   lib,
   hostName,
+  isWorkMachine ? false,
   isBuildWorker ? false,
   osConfig,
   pkgs,
@@ -17,6 +18,7 @@ let
   # corporate OpenAI account (`avaya.com` / `ent26`, NOT LiteLLM). On
   # workstation, Codex is disabled in T3 and must stay logged out.
   defaultModel = "gpt-6.2-sol";
+  enableLiteLLM = (isWorkMachine || isBuildWorker) && !personalOnly;
   agents = pkgs.callPackage ../../pkgs/agent-binaries { };
   trustedNixPath = "${config.home.homeDirectory}/projects/personal/nix";
   trustedPersonalFulcrumPath = "${config.home.homeDirectory}/projects/personal/fulcrum";
@@ -134,7 +136,7 @@ let
       stream_max_retries = 100
     ''}
 
-    ${lib.optionalString (!personalOnly) ''
+    ${lib.optionalString enableLiteLLM ''
       [model_providers.litellm]
       name = "LiteLLM"
       base_url = "@@LITELLM_BASE_URL@@"
@@ -202,6 +204,17 @@ in
 {
   my.agentHarness.codexTemplate = configTomlTemplate;
 
+  assertions = lib.optionals (!enableLiteLLM) [
+    {
+      assertion =
+        let
+          lower = lib.toLower configTomlTemplate;
+        in
+        !(lib.hasInfix "litellm" lower) && !(lib.hasInfix "webai" lower);
+      message = "Non-work host ${hostName} must not include LiteLLM or WebAI configuration in Codex.";
+    }
+  ];
+
   # Codex shells out to `bwrap` for filesystem sandboxing on Linux;
   # without it in PATH it falls back to a bundled copy and prints a
   # warning at every invocation. On macOS codex uses Seatbelt/sandbox-exec
@@ -253,7 +266,7 @@ in
   # The managed launcher preserves terminal context around the pinned binary.
   home.file.".local/bin/codex".source = codexLauncher;
 
-  home.file.".local/bin/codex-webai" = lib.mkIf (!personalOnly) {
+  home.file.".local/bin/codex-webai" = lib.mkIf enableLiteLLM {
     source = pkgs.writeShellScript "codex-webai" ''
       exec "${config.home.homeDirectory}/.local/bin/codex" -c 'model="gpt-6.2-sol"' -c 'model_provider="litellm"' "$@"
     '';
@@ -273,7 +286,7 @@ in
         codex_config_tmp="$(mktemp "$target.XXXXXX")"
 
         base_url=""
-        ${lib.optionalString (!personalOnly) ''
+        ${lib.optionalString enableLiteLLM ''
           if [[ -f "${baseUrlSecretPath}" ]]; then
             candidate="$(cat "${baseUrlSecretPath}")"
             # The placeholder check mirrors the pattern used by
@@ -343,18 +356,20 @@ in
         chmod 0600 "$target"
       '';
       extraFiles =
-        lib.optional (!personalOnly) baseUrlSecretPath
+        lib.optional enableLiteLLM baseUrlSecretPath
         ++ lib.optionals (hostName == "prl-dev-vm") [
           "${config.xdg.dataHome}/tracker-capture/codex.toml"
           "${config.xdg.dataHome}/tracker-capture/connection.json"
         ];
     in
-    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
-        --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/codex-config.sha256"} \
-        --store ${configTomlTemplateFile} \
-        ${lib.concatMapStringsSep " " (path: "--file ${lib.escapeShellArg path}") extraFiles} \
-        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.codex/config.toml"} \
-        -- ${applyCodex}
-    '';
+    lib.hm.dag.entryBetween ([ "configureT3Code" ] ++ lib.optional isLinux "reloadSystemd")
+      [ "writeBoundary" ]
+      ''
+        run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+          --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/codex-config.sha256"} \
+          --store ${configTomlTemplateFile} \
+          ${lib.concatMapStringsSep " " (path: "--file ${lib.escapeShellArg path}") extraFiles} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.codex/config.toml"} \
+          -- ${applyCodex}
+      '';
 }

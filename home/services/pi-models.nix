@@ -2,11 +2,15 @@
   config,
   lib,
   pkgs,
+  hostName ? "",
+  isWorkMachine ? false,
+  isBuildWorker ? false,
   ...
 }:
 
 let
   cfg = config.services.piModels;
+  allowLiteLLM = isWorkMachine || isBuildWorker;
 
   # Render providers to JSON in the Nix store with placeholders left
   # in place. Substitution into the user-readable file happens at
@@ -39,43 +43,47 @@ let
     '') cfg.baseUrlSubstitutions
   );
   knownLegacy = pkgs.writeText "pi-models-known-legacy.json" (
-    builtins.toJSON {
-      llama-cpp =
-        map
-          (
-            profile:
-            builtins.hashString "sha256" (
-              builtins.toJSON
-                (import ./local-llm.nix {
-                  inherit config lib pkgs;
-                  inherit (profile) isWorkstation isDarwinHost;
-                }).services.piModels.providers.llama-cpp
+    builtins.toJSON (
+      {
+        llama-cpp =
+          map
+            (
+              profile:
+              builtins.hashString "sha256" (
+                builtins.toJSON
+                  (import ./local-llm.nix {
+                    inherit config lib pkgs;
+                    inherit (profile) isWorkstation isDarwinHost;
+                  }).services.piModels.providers.llama-cpp
+              )
             )
-          )
-          [
-            {
-              isWorkstation = true;
-              isDarwinHost = false;
-            }
-            {
-              isWorkstation = false;
-              isDarwinHost = false;
-            }
-            {
-              isWorkstation = false;
-              isDarwinHost = true;
-            }
-          ];
-      litellm = [
-        "d28ad4cc92b9ea14d5514c2d320b966ab34fb0559bb0f771eb5f93b176492d03"
-        "4d71af80e4b319763a3754e0cb6b490b8c07f9461d7bf6c77b572552ec0f8b80"
-        "192a3f810f5d9a74b8313a7827b0d9a357bb9ac9ce0a9d6c028283df9eafee57"
-        "e4ff78e5c790ae77cee3dca7be3032094d86497b2c36023fbb4770e1129ead6"
-        (builtins.hashString "sha256" (
-          builtins.toJSON (import ./litellm.nix { }).services.piModels.providers.litellm
-        ))
-      ];
-    }
+            [
+              {
+                isWorkstation = true;
+                isDarwinHost = false;
+              }
+              {
+                isWorkstation = false;
+                isDarwinHost = false;
+              }
+              {
+                isWorkstation = false;
+                isDarwinHost = true;
+              }
+            ];
+      }
+      // lib.optionalAttrs allowLiteLLM {
+        litellm = [
+          "d28ad4cc92b9ea14d5514c2d320b966ab34fb0559bb0f771eb5f93b176492d03"
+          "4d71af80e4b319763a3754e0cb6b490b8c07f9461d7bf6c77b572552ec0f8b80"
+          "192a3f810f5d9a74b8313a7827b0d9a357bb9ac9ce0a9d6c028283df9eafee57"
+          "e4ff78e5c790ae77cee3dca7be3032094d86497b2c36023fbb4770e1129ead6"
+          (builtins.hashString "sha256" (
+            builtins.toJSON (import ./litellm.nix { }).services.piModels.providers.litellm
+          ))
+        ];
+      }
+    )
   );
 in
 {
@@ -155,6 +163,18 @@ in
   # symlink at ~/.pi/agent/models.json (from the old direct-write in
   # local-llm.nix) is already gone by the time we materialize the new
   # regular file.
+  config.assertions = lib.optionals (!allowLiteLLM) [
+    {
+      assertion =
+        !(cfg.providers ? litellm)
+        && !(lib.any (s: lib.hasPrefix "litellm/" s) cfg.enabledModels)
+        && (cfg.defaultModel == null || !(lib.hasPrefix "litellm/" cfg.defaultModel))
+        && !(lib.any (lib.hasPrefix "litellm/") (builtins.attrNames cfg.modelThinkingLevels))
+        && !(cfg.baseUrlSubstitutions ? "@@LITELLM_BASE_URL@@");
+      message = "Non-work host ${hostName} must not configure LiteLLM provider, models, scopes, thinking levels, or base URL substitution in Pi.";
+    }
+  ];
+
   config.home.activation.piModels =
     let
       applyPiModels = pkgs.writeShellScript "pi-models-apply" ''
@@ -173,25 +193,35 @@ in
           --settings-file "$target_settings" \
           --receipt-file "${config.xdg.stateHome}/pi-models/managed-state.json" \
           --known-legacy ${knownLegacy} \
-          --litellm-base-url-secret /run/secrets/litellm_base_url
+          ${lib.optionalString allowLiteLLM "--litellm-base-url-secret /run/secrets/litellm_base_url"} \
+          ${lib.optionalString (!allowLiteLLM) "--forbid-provider litellm"}
         rm -f "$desired_tmp"
         trap - EXIT
       '';
       secretFiles = lib.unique (
-        [ "/run/secrets/litellm_base_url" ] ++ lib.attrValues cfg.baseUrlSubstitutions
+        lib.optional allowLiteLLM "/run/secrets/litellm_base_url" ++ lib.attrValues cfg.baseUrlSubstitutions
       );
       secretFlags = lib.concatMapStringsSep " " (p: "--file ${lib.escapeShellArg p}") secretFiles;
     in
-    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
-        --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/pi-models.sha256"} \
-        --store ${./pi-models-configure.py} \
-        --store ${modelsTemplate} \
-        --store ${knownLegacy} \
-        ${secretFlags} \
-        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
-        --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/settings.json"} \
-        --file ${lib.escapeShellArg "${config.xdg.stateHome}/pi-models/managed-state.json"} \
-        -- ${applyPiModels}
-    '';
+    lib.hm.dag.entryBetween
+      (
+        [
+          "ompModels"
+          "configureT3Code"
+        ]
+        ++ lib.optional pkgs.stdenv.hostPlatform.isLinux "reloadSystemd"
+      )
+      [ "writeBoundary" ]
+      ''
+        run ${lib.getExe (pkgs.callPackage ../../pkgs/hm-activation-stamp.nix { })} \
+          --stamp ${lib.escapeShellArg "${config.xdg.stateHome}/hm-stamps/pi-models.sha256"} \
+          --store ${./pi-models-configure.py} \
+          --store ${modelsTemplate} \
+          --store ${knownLegacy} \
+          ${secretFlags} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/models.json"} \
+          --file ${lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent/settings.json"} \
+          --file ${lib.escapeShellArg "${config.xdg.stateHome}/pi-models/managed-state.json"} \
+          -- ${applyPiModels}
+      '';
 }

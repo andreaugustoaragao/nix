@@ -1157,3 +1157,59 @@ func TestCheckNoClaudeAnthropic(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckWorkSecretsIsolation(t *testing.T) {
+	const (
+		adminKey = "age1admin00000000000000000000000000000000000000000000000000000"
+		wsKey    = "age1ws00000000000000000000000000000000000000000000000000000000"
+		vmKey    = "age1vm00000000000000000000000000000000000000000000000000000000"
+	)
+
+	okRoot := t.TempDir()
+	writeFixture(t, okRoot, "keys/workstation.age.pub", wsKey+"\n")
+	writeFixture(t, okRoot, ".sops.yaml", "keys:\n  - &admin_key "+adminKey+"\n  - &workstation_key "+wsKey+"\n  - &prl_dev_vm_key "+vmKey+"\ncreation_rules:\n  - path_regex: (^|/)secrets/work\\.yaml$\n    key_groups:\n      - age:\n          - *admin_key\n          - *prl_dev_vm_key\n  - path_regex: secrets/.*\\.yaml$\n    key_groups:\n      - age:\n          - *admin_key\n          - *workstation_key\n")
+	writeFixture(t, okRoot, "secrets/work.yaml", "litellm_api_key: ENC[AES256_GCM,x]\nlitellm_base_url: ENC[AES256_GCM,x]\nopen_ai_key: ENC[AES256_GCM,x]\ngpg_key_work: ENC[AES256_GCM,x]\ngpg_passphrase_work: ENC[AES256_GCM,x]\ngit_email_work: ENC[AES256_GCM,x]\nsops:\n  age:\n    - recipient: "+adminKey+"\n    - recipient: "+vmKey+"\n")
+	writeFixture(t, okRoot, "secrets/secrets.yaml", "user_password: ENC[AES256_GCM,x]\nsops:\n  age:\n    - recipient: "+wsKey+"\n")
+	writeFixture(t, okRoot, "docs/t3code/workstation-PROVIDERS.md", "| Order | Group | ID | Display Name |\n| --- | --- | --- | --- |\n| 1 | `local` | `pi-local` | Pi (Local · Muse 30B) |\n")
+	if errs := checkWorkSecretsIsolation(okRoot); len(errs) != 0 {
+		t.Fatalf("expected clean tree to pass, got: %v", errs)
+	}
+
+	badRoot := t.TempDir()
+	writeFixture(t, badRoot, ".sops.yaml", "keys:\n  - &admin_key "+adminKey+"\n  - &workstation_key "+wsKey+"\ncreation_rules:\n  - path_regex: (^|/)secrets/work\\.yaml$\n    key_groups:\n      - age:\n          - *admin_key\n          - *workstation_key\n          - "+wsKey+"\n")
+	writeFixture(t, badRoot, "secrets/work.yaml", "litellm_base_url: ENC[AES256_GCM,x]\nsops:\n  age:\n    - recipient: "+wsKey+"\n")
+	writeFixture(t, badRoot, "secrets/secrets.yaml", "litellm_api_key: ENC[AES256_GCM,x]\ngit_email_work: ENC[AES256_GCM,x]\n")
+	writeFixture(t, badRoot, "secrets/netadmin.yaml", "open_ai_key: ENC[AES256_GCM,x]\nsops:\n  age:\n    - recipient: "+wsKey+"\n")
+	writeFixture(t, badRoot, "docs/t3code/workstation-PROVIDERS.md", "| Order | Group | ID | Display Name |\n| --- | --- | --- | --- |\n| 5 | `harness` | `pi` | Pi (LiteLLM) |\n")
+	errs := strings.Join(checkWorkSecretsIsolation(badRoot), "\n")
+	for _, want := range []string{
+		"must omit *workstation_key",
+		"must omit workstation age pubkey",
+		"workstation age pubkey must not be a recipient",
+		`Missing required corporate key "litellm_api_key"`,
+		`Missing required corporate key "open_ai_key"`,
+		`Missing required corporate key "gpg_key_work"`,
+		`Corporate key "litellm_api_key" must live in secrets/work.yaml`,
+		`Corporate key "git_email_work" must live in secrets/work.yaml`,
+		`secrets/netadmin.yaml: [work-secrets-isolation] Corporate key "open_ai_key"`,
+		"docs/t3code/workstation-PROVIDERS.md:3: [work-secrets-isolation]",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Fatalf("expected %q in errors, got:\n%s", want, errs)
+		}
+	}
+
+	shadowedRoot := t.TempDir()
+	writeFixture(t, shadowedRoot, ".sops.yaml", "keys:\n  - &admin_key "+adminKey+"\n  - &workstation_key "+wsKey+"\ncreation_rules:\n  - path_regex: secrets/.*\\.yaml$\n    key_groups:\n      - age:\n          - *admin_key\n          - *workstation_key\n  - path_regex: (^|/)secrets/work\\.yaml$\n    key_groups:\n      - age:\n          - *admin_key\n")
+	shadowedErrs := strings.Join(checkWorkSecretsIsolation(shadowedRoot), "\n")
+	for _, want := range []string{
+		"First creation_rule matching `secrets/work.yaml` is broader rule",
+		"must omit *workstation_key",
+		"Missing or unreadable work SOPS bundle",
+		"Missing or unreadable shared SOPS bundle",
+	} {
+		if !strings.Contains(shadowedErrs, want) {
+			t.Fatalf("expected %q in shadowed errors, got:\n%s", want, shadowedErrs)
+		}
+	}
+}

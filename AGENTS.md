@@ -62,6 +62,7 @@ When corrected, fix the mistake and add its rule here. If a rule already exists 
 | Rule table stays accurate and skills/docs do not recommend forbidden patterns | `nix-hygiene` `[rule-table-consistency]`, `[instruction-conflicts]`; `rule-conflict-check` skill |
 | Tyler browser/vault rules bundled into `agy` plugin & cross-agent `SKILL.md` parity | `nix-hygiene` `[tyler-browser-agent-parity]` + `checks.<system>.agent-desktop-parity` |
 | No Claude or Anthropic packages, providers, credentials, or model slugs | `nix-hygiene` `[no-claude-anthropic]` + `checks.<system>.agent-desktop-parity` |
+| Corporate LiteLLM/WebAI & work SOPS secrets (`secrets/work.yaml`) excluded from `workstation` | `nix-hygiene` `[work-secrets-isolation]` + `checks.<system>.agent-desktop-parity` + `checks.<system>.workstation-security` |
 | Stage new flake files immediately before checks/rebuilds | `repo-check` preflight (`git ls-files --others`) |
 | Pre-push cross-host flake check & clean commit verification | `.githooks/pre-push` (`git-pre-push-guard`) + `.githooks/pre-commit` (`checks.<system>.fast` + TLA+ area checks) |
 | Package scope (`home/` vs `system/`), `.override` before overlay, consult `docs/*.md` runbooks | `judgment` |

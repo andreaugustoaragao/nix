@@ -2,6 +2,7 @@
   lib,
   hostName,
   personalOnly,
+  isWorkMachine ? false,
   useFulcrumV2 ? false,
   isDarwinHost ? false,
   isServer ? false,
@@ -29,7 +30,7 @@
     # Corporate LiteLLM / WebAI gateway provider (`litellm-models.json`).
     # Degrades gracefully if /run/secrets/litellm_* is missing.
   ]
-  ++ lib.optionals (!personalOnly && !isServer) [ ./litellm.nix ]
+  ++ lib.optionals (isWorkMachine && !personalOnly && !isServer) [ ./litellm.nix ]
   ++ lib.optionals (!isDarwinHost && !isServer) [
     ./darkman.nix
     ./vault-v2.nix

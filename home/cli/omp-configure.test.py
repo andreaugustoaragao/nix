@@ -445,6 +445,102 @@ class OmpConfigureTest(unittest.TestCase):
             self.assertIn("custom-omp", doc["providers"])
             self.assertIn("llama-cpp", doc["providers"])
 
+    def test_models_sync_forbid_provider_strips_even_user_edited_litellm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            receipt = root / "state/omp/models-managed-state.json"
+            pi_models.parent.mkdir(parents=True)
+            omp_models.parent.mkdir(parents=True)
+            pi_models.write_text(json.dumps({
+                "providers": {
+                    "litellm": {"baseUrl": "https://leak.invalid"},
+                    "llama-cpp": {"apiKey": "local"},
+                }
+            }))
+            omp_models.write_text(yaml.safe_dump({
+                "providers": {
+                    "litellm": {"baseUrl": "https://user-edited.invalid"},
+                    "custom-omp": {"baseUrl": "http://127.0.0.1:9000/v1"},
+                }
+            }, sort_keys=False))
+            MOD.sync_models(pi_models, omp_models, receipt, forbid_providers=("litellm",))
+            doc = yaml.safe_load(omp_models.read_text())
+            self.assertNotIn("litellm", doc["providers"])
+            self.assertIn("custom-omp", doc["providers"])
+            self.assertIn("llama-cpp", doc["providers"])
+            rec = json.loads(receipt.read_text())
+            self.assertNotIn("litellm", rec["providers"])
+
+    def test_models_sync_forbid_provider_runs_without_pi_models_and_purges_sqlite_cache(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pi_models = root / "pi/agent/models.json"
+            omp_models = root / "omp/agent/models.yml"
+            omp_yaml = root / "omp/agent/models.yaml"
+            models_db = root / "omp/agent/models.db"
+            receipt = root / "state/omp/models-managed-state.json"
+            omp_models.parent.mkdir(parents=True)
+            omp_models.write_text(yaml.safe_dump({
+                "providers": {
+                    "litellm": {"baseUrl": "https://gateway.invalid"},
+                    "custom-omp": {"baseUrl": "http://127.0.0.1:9000/v1"},
+                }
+            }, sort_keys=False))
+            omp_yaml.write_text(yaml.safe_dump({
+                "providers": {
+                    "litellm": {"baseUrl": "https://override.invalid"},
+                    "keep-me": {"baseUrl": "http://127.0.0.1:9001/v1"},
+                }
+            }, sort_keys=False))
+
+            conn = sqlite3.connect(models_db)
+            conn.executescript("""
+                CREATE TABLE model_cache (provider_id TEXT PRIMARY KEY, models TEXT NOT NULL);
+                CREATE TABLE model_cache_freshness (provider_id TEXT PRIMARY KEY);
+                CREATE TABLE thinking_capability (provider_id TEXT PRIMARY KEY);
+                CREATE TABLE endpoint_type_detection (provider_id TEXT PRIMARY KEY);
+                CREATE TABLE composed_catalog (slot INTEGER PRIMARY KEY, inputs TEXT, payload BLOB);
+                INSERT INTO model_cache VALUES ('litellm:abc', '{"baseUrl":"https://gateway.invalid"}');
+                INSERT INTO model_cache VALUES ('google-ai-ultra:def', '{}');
+                INSERT INTO model_cache_freshness VALUES ('litellm:abc');
+                INSERT INTO model_cache_freshness VALUES ('google-ai-ultra:def');
+                INSERT INTO thinking_capability VALUES ('litellm');
+                INSERT INTO endpoint_type_detection VALUES ('litellm:abc');
+                INSERT INTO composed_catalog VALUES (1, 'litellm', X'6c6974656c6c6d');
+            """)
+            conn.commit()
+            conn.close()
+
+            # Even with missing pi_models and empty receipt/extras, forbid_providers still strips litellm and SQLite rows
+            MOD.sync_models(pi_models, omp_models, receipt, forbid_providers=("litellm",))
+            doc = yaml.safe_load(omp_models.read_text())
+            self.assertNotIn("litellm", doc["providers"])
+            self.assertIn("custom-omp", doc["providers"])
+
+            conn = sqlite3.connect(models_db)
+            self.assertEqual(
+                [r[0] for r in conn.execute("SELECT provider_id FROM model_cache")],
+                ["google-ai-ultra:def"],
+            )
+            self.assertEqual(
+                [r[0] for r in conn.execute("SELECT provider_id FROM model_cache_freshness")],
+                ["google-ai-ultra:def"],
+            )
+            self.assertEqual(conn.execute("SELECT count(*) FROM thinking_capability").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT count(*) FROM endpoint_type_detection").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT count(*) FROM composed_catalog").fetchone()[0], 0)
+            conn.close()
+
+            # purge_models_yaml strips forbidden providers from models.yaml override too
+            MOD.purge_models_yaml(omp_yaml, ("litellm",))
+            yaml_doc = yaml.safe_load(omp_yaml.read_text())
+            self.assertNotIn("litellm", yaml_doc["providers"])
+            self.assertIn("keep-me", yaml_doc["providers"])
+
 
 if __name__ == "__main__":
     unittest.main()

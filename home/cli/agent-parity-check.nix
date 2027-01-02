@@ -79,6 +79,12 @@ let
       lib.filter builtins.isString (builtins.split "/nix/store/[a-z0-9]{32}-" (builtins.toJSON value))
     );
   same = project: lib.all (home: normalize (project home) == normalize (project vmHome)) homes;
+  workHomes = [
+    vmHome
+    workerHome
+  ];
+  sameWork =
+    project: lib.all (home: normalize (project home) == normalize (project vmHome)) workHomes;
   managedFiles =
     home:
     lib.mapAttrs (_: file: { inherit (file) source text executable; }) (
@@ -89,6 +95,7 @@ let
           ".cursor/skills/vault-companion"
           ".agents/skills/avaya-infinity-video"
           ".cursor/skills/avaya-infinity-video"
+          ".pi/agent/extensions/orchestrator"
         ])
         && lib.any (prefix: lib.hasPrefix prefix path) [
           ".agents/skills/"
@@ -118,9 +125,10 @@ let
     in
     builtins.removeAttrs template [ "model" ]
     // {
-      model_providers = builtins.removeAttrs template.model_providers [
+      model_providers = builtins.removeAttrs (template.model_providers or { }) [
         "openai-sops"
         "chatgpt-retry"
+        "litellm"
       ];
       mcp_servers = builtins.removeAttrs template.mcp_servers [ "shared_vault" ];
     };
@@ -177,6 +185,58 @@ let
         fallbackChains = cfg.retry.fallbackChains or { };
       }
     ));
+  hasNoWorkstationLiteLLMOrWebAI =
+    let
+      wsOmp = workstationHome.my.agentHarness.ompConfig or { };
+      wsOmpText = lib.toLower (builtins.toJSON wsOmp);
+      wsT3Providers = lib.toLower (builtins.toJSON workstationHome.my.t3code.settings.providerInstances);
+      wsCodexText = lib.toLower workstationHome.my.agentHarness.codexTemplate;
+      wsFish = lib.toLower (
+        lib.concatStringsSep "\n" [
+          (workstationHome.programs.fish.shellInit or "")
+          (workstationHome.programs.fish.loginShellInit or "")
+          (workstationHome.programs.fish.interactiveShellInit or "")
+        ]
+      );
+      wsZsh = lib.toLower (
+        lib.concatStringsSep "\n" [
+          (workstationHome.programs.zsh.envExtra or "")
+          (workstationHome.programs.zsh.profileExtra or "")
+          (workstationHome.programs.zsh.initContent or "")
+        ]
+      );
+      wsBash = lib.toLower (
+        lib.concatStringsSep "\n" [
+          (workstationHome.programs.bash.initExtra or "")
+          (workstationHome.programs.bash.bashrcExtra or "")
+        ]
+      );
+      wsSessionVars = lib.toLower (builtins.toJSON (workstationHome.home.sessionVariables or { }));
+      wsReviewTpl = lib.toLower (
+        workstationHome.xdg.configFile."herdr-core/templates/dev-review.md".text or ""
+      );
+      noTok = s: !(lib.hasInfix "litellm" s) && !(lib.hasInfix "webai" s);
+    in
+    !(workstationHome.services.piModels.providers ? litellm)
+    && !(workstationHome.services.piModels.baseUrlSubstitutions ? "@@LITELLM_BASE_URL@@")
+    && workstationHome.services.piModels.defaultModel == "llama-cpp/local-default"
+    && workstationHome.services.piModels.enabledModels == [ "llama-cpp/local-default" ]
+    && !(lib.any (lib.hasPrefix "litellm/") (
+      builtins.attrNames workstationHome.services.piModels.modelThinkingLevels
+    ))
+    && !(workstationHome.home.file ? ".pi/agent/extensions/orchestrator")
+    && !(workstationHome.systemd.user.services or { } ? pi-orchestrator-scorecard)
+    && !(workstationHome.systemd.user.timers or { } ? pi-orchestrator-scorecard)
+    && !(workstationHome.home.file ? ".local/bin/codex-webai")
+    && !(workstationHome.my.t3code.settings.providerInstances ? pi)
+    && noTok wsOmpText
+    && noTok wsT3Providers
+    && noTok wsCodexText
+    && noTok wsFish
+    && noTok wsZsh
+    && noTok wsBash
+    && noTok wsSessionVars
+    && noTok wsReviewTpl;
   hasNoClaudeOrAnthropic =
     home:
     let
@@ -260,7 +320,7 @@ assert lib.assertMsg
     (codexTemplate vmHome).model == "gpt-6.2-sol"
     && (codexTemplate workstationHome).model == "gpt-6.2-sol"
     && (codexTemplate darwinHome).model == "gpt-6.2-sol"
-    && !((codexTemplate workstationHome).model_providers ? openai-sops)
+    && !((codexTemplate workstationHome).model_providers or { } ? openai-sops)
     && ((codexTemplate vmHome).model_providers ? openai-sops)
     && (codexTemplate vmHome).model_provider == "openai"
     && (codexTemplate darwinHome).model_provider == "openai"
@@ -274,11 +334,21 @@ assert lib.assertMsg (
     request_max_retries = 100;
     stream_max_retries = 100;
   }
-  && lib.all (home: !((codexTemplate home).model_providers ? chatgpt-retry)) [
+  && lib.all (home: !((codexTemplate home).model_providers or { } ? chatgpt-retry)) [
     vmHome
     workstationHome
   ]
 ) "Only the worker retains the exact legacy Codex provider for migrated session resumes.";
+assert lib.assertMsg
+  (
+    !((codexTemplate workstationHome).model_providers or { } ? litellm)
+    && !(workstationHome.home.file ? ".local/bin/codex-webai")
+    && (codexTemplate vmHome).model_providers ? litellm
+    && (codexTemplate darwinHome).model_providers ? litellm
+    && vmHome.home.file ? ".local/bin/codex-webai"
+    && darwinHome.home.file ? ".local/bin/codex-webai"
+  )
+  "Only work hosts (and worker) retain Codex litellm provider and codex-webai; workstation must omit both.";
 assert lib.assertMsg (same codex)
   "VM, workstation and worker must share Codex defaults, MCP and hooks.";
 assert lib.assertMsg (lib.all (
@@ -302,8 +372,16 @@ assert lib.assertMsg
   )
   "pi-rs hooks and instructions must stay scoped strictly to Pi (omitted from Codex, Cursor, Grok Build, and OMP).";
 assert lib.assertMsg (
-  same cloudProviders && same (home: home.services.piModels.defaultModel)
-) "VM, workstation and worker must share cloud models and defaults.";
+  sameWork cloudProviders && sameWork (home: home.services.piModels.defaultModel)
+) "VM and worker must share cloud models and defaults.";
+assert lib.assertMsg (
+  !(workstationHome.home.file ? ".pi/agent/extensions/orchestrator")
+  && vmHome.home.file ? ".pi/agent/extensions/orchestrator"
+  && workerHome.home.file ? ".pi/agent/extensions/orchestrator"
+  && darwinHome.home.file ? ".pi/agent/extensions/orchestrator"
+) "Only work hosts (and worker) install the LiteLLM-backed Pi orchestrator extension.";
+assert lib.assertMsg hasNoWorkstationLiteLLMOrWebAI
+  "workstation must have zero LiteLLM or WebAI configuration across Pi, OMP, Codex, T3 Code, shells, and Herdr templates.";
 assert lib.assertMsg (lib.all hasNoClaudeOrAnthropic (
   homes ++ [ darwinHome ]
 )) "No host may install Claude/Anthropic packages, Pi providers, or OMP model references.";
@@ -318,18 +396,21 @@ assert lib.assertMsg (lib.all
   )
   (homes ++ [ darwinHome ])
 ) "Pi model scopes and defaults must not reference retired anthropic/* entries.";
-assert lib.assertMsg (lib.all (
-  home:
-  home.services.piModels.defaultModel == "pi/orchestrator"
-  && home.services.piModels.modelThinkingLevels."pi/orchestrator" == "medium"
-  && home.services.piModels.modelThinkingLevels."litellm/gemini-4-neon" == "medium"
-  &&
-    lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"
-      home.home.file.".pi/agent/extensions/lsp.ts".source
-  &&
-    home.home.file.".pi/agent/extensions/lib/lifecycle.ts".source
-    == "${home.my.agentHarness.piManagedExtensions}/lib/lifecycle.ts"
-) homes) "Full Pi uses the medium-thinking WebAI default and one co-located lifecycle bundle.";
+assert lib.assertMsg (lib.all
+  (
+    home:
+    home.services.piModels.defaultModel == "pi/orchestrator"
+    && home.services.piModels.modelThinkingLevels."pi/orchestrator" == "medium"
+    && home.services.piModels.modelThinkingLevels."litellm/gemini-4-neon" == "medium"
+    &&
+      lib.hasPrefix "${home.my.agentHarness.piManagedExtensions}/"
+        home.home.file.".pi/agent/extensions/lsp.ts".source
+    &&
+      home.home.file.".pi/agent/extensions/lib/lifecycle.ts".source
+      == "${home.my.agentHarness.piManagedExtensions}/lib/lifecycle.ts"
+  )
+  workHomes
+) "Full work Pi uses the medium-thinking WebAI default and one co-located lifecycle bundle.";
 assert lib.assertMsg (
   normalize vmHome.xdg.configFile."herdr-app/layouts/main-flat.json".source
   == normalize workstationHome.xdg.configFile."herdr-app/layouts/main-flat.json".source
@@ -531,11 +612,7 @@ assert lib.assertMsg
     && workstationHome.my.t3code.settings.addProjectBaseDirectory == "/home/aragao/projects"
     && vmHome.my.t3code.orchestratorSkills == [ "orchestrate-work" ]
     && darwinHome.my.t3code.orchestratorSkills == [ "orchestrate-work" ]
-    &&
-      workstationHome.my.t3code.orchestratorSkills == [
-        "orchestrate-work"
-        "orchestrate-personal"
-      ]
+    && workstationHome.my.t3code.orchestratorSkills == [ "orchestrate-personal" ]
     && normalize (t3SharedProviders vmHome) == normalize (t3SharedProviders workstationHome)
     && (workstationHome.my.t3code.settings.providerInstances ? antigravity)
     && (workstationHome.my.t3code.settings.providerInstances ? orchestrator-personal)
@@ -549,7 +626,7 @@ assert lib.assertMsg
     &&
       workstationHome.my.t3code.settings.providerInstances.pi-local.displayName == "Pi (Local · Muse 30B)"
     && !(workstationHome.my.t3code.settings.providerInstances ? orchestrator-work)
-    && workstationHome.my.t3code.settings.providerInstances.pi.enabled == false
+    && !(workstationHome.my.t3code.settings.providerInstances ? pi)
     && workstationHome.my.t3code.settings.providerInstances.codex.enabled == false
     && workstationHome.my.t3code.settings.providerInstances.codex.displayName == "Codex (Disabled)"
     && workstationHome.my.t3code.settings.providerInstances.cursor.enabled == true
@@ -586,6 +663,13 @@ assert lib.assertMsg
       workstationHome.systemd.user.paths.t3code-provider-drift.Path.PathChanged == [
         "%h/.t3/userdata/settings.json"
         "%h/.codex/auth.json"
+        "%h/.codex/config.toml"
+        "%h/.pi/agent/models.json"
+        "%h/.pi/agent/settings.json"
+        "%h/.omp/agent/models.yml"
+        "%h/.omp/agent/models.yaml"
+        "%h/.omp/agent/config.yml"
+        "%h/.omp/agent/config.yaml"
         "%h/.grok/auth.json"
       ]
     && (vmHome.systemd.user.paths or { } ? t3code-provider-drift)
@@ -638,5 +722,13 @@ pkgs.runCommand "check-agent-harness-parity" { } ''
     ${lib.concatMapStringsSep " \\\n    " lib.escapeShellArg nativeSkillEntries}
   ${antigravityParity.checkScript}
   test -s ${lib.escapeShellArg (toString nativeSkillHome.my.t3code.customThemeFile)}
+  for script in \
+    ${builtins.head workstationHome.systemd.user.services.fulcrum.Service.ExecStart} \
+    ${builtins.head workstationHome.systemd.user.services.ai-task-scheduler.Service.ExecStart}; do
+    if grep -qiE 'litellm|LITELLM_' "$script"; then
+      echo "workstation service script still references LiteLLM: $script" >&2
+      exit 1
+    fi
+  done
   touch "$out"
 ''

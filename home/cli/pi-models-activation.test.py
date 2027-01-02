@@ -61,11 +61,12 @@ class Fixture:
         if settings is not None:
             self.settings.write_text(json.dumps(settings, indent=3))
 
-    def run(self, config):
+    def run(self, config, extra_args=()):
         self.desired.write_text(json.dumps(config))
         result = subprocess.run([sys.executable, str(HELPER), '--desired', str(self.desired),
                                  '--models-file', str(self.models), '--settings-file', str(self.settings),
-                                 '--receipt-file', str(self.receipt), '--known-legacy', str(self.known)],
+                                 '--receipt-file', str(self.receipt), '--known-legacy', str(self.known),
+                                 *extra_args],
                                 capture_output=True, text=True)
         if result.returncode:
             raise AssertionError(result.stderr)
@@ -318,6 +319,57 @@ class Reconciliation(unittest.TestCase):
             'litellm/gemini-4-neon': 'medium',
             'custom/keep': 'high',
         })
+
+    def test_14_forbid_provider_purges_litellm_and_orchestrator(self):
+        modified = copy.deepcopy(CLOUD_PROVIDER)
+        modified['baseUrl'] = 'https://user-edited.invalid'
+        self.f.seed(
+            {
+                'litellm': modified,
+                'llama-cpp': LOCAL_PROVIDER,
+                'custom': {'api': 'custom'},
+            },
+            {
+                'defaultProvider': 'pi',
+                'defaultModel': 'orchestrator',
+                'enabledModels': ['pi/orchestrator', LOCAL, 'litellm/*', 'litellm/gpt-6.2-sol', 'custom/model'],
+                'modelThinkingLevels': {
+                    'litellm/gpt-6.2-sol': 'high',
+                    'litellm/gemini-4-neon': 'medium',
+                    'pi/orchestrator': 'medium',
+                    'llama-cpp/local-default': 'xhigh',
+                    'custom/keep': 'high',
+                },
+                'theme': 'user',
+            },
+        )
+        cfg = desired(local=True)
+        cfg['defaultModel'] = LOCAL
+        cfg['modelThinkingLevels'] = {LOCAL: 'xhigh'}
+        models, settings, receipt, stderr = self.f.run(cfg, extra_args=('--forbid-provider', 'litellm'))
+        self.assertEqual(models, {'providers': {'llama-cpp': LOCAL_PROVIDER, 'custom': {'api': 'custom'}}})
+        self.assertEqual(settings['defaultProvider'], 'llama-cpp')
+        self.assertEqual(settings['defaultModel'], 'local-default')
+        self.assertEqual(settings['enabledModels'], [LOCAL, 'custom/model'])
+        self.assertEqual(settings['modelThinkingLevels'], {
+            'llama-cpp/local-default': 'xhigh',
+            'custom/keep': 'high',
+        })
+        self.assertEqual(settings['theme'], 'user')
+        self.assertEqual(receipt['unestablishedThinkingKeys'], ['llama-cpp/local-default', 'custom/keep'])
+        self.assertIn('recording unestablished scope', stderr)
+        self.assertNotIn('litellm', stderr)
+
+        # If existing enabledModels held only forbidden scopes, re-seed desired enabledModels
+        with tempfile.TemporaryDirectory(prefix='t029-models-fixture-') as tmp:
+            f2 = Fixture(Path(tmp))
+            f2.seed(
+                {'litellm': modified, 'llama-cpp': LOCAL_PROVIDER},
+                {'defaultProvider': 'pi', 'defaultModel': 'orchestrator', 'enabledModels': ['pi/orchestrator', 'litellm/*']},
+            )
+            _, settings2, receipt2, _ = f2.run(cfg, extra_args=('--forbid-provider', 'litellm'))
+            self.assertEqual(settings2['enabledModels'], [LOCAL])
+            self.assertIn(LOCAL, receipt2['managedScopes'])
 
 
 if __name__ == '__main__':

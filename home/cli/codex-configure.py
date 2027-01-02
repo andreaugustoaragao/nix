@@ -8,7 +8,7 @@ import tomlkit
 
 
 RETIRED_MCP_SERVERS = ("dev_browser", "caveman")
-RETIRED_MODEL_PROVIDERS = ("caveman", "chatgpt-retry", "openai-sops")
+RETIRED_MODEL_PROVIDERS = ("caveman", "chatgpt-retry", "openai-sops", "litellm")
 
 
 def overlay(current, desired):

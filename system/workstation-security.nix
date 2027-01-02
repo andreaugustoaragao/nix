@@ -70,6 +70,25 @@ in
     }
     {
       assertion =
+        !(lib.hasSuffix "/secrets/work.yaml" (toString config.sops.defaultSopsFile))
+        && !(lib.any (
+          name:
+          builtins.elem name [
+            "litellm_api_key"
+            "litellm_base_url"
+            "open_ai_key"
+            "gpg_key_work"
+            "gpg_passphrase_work"
+            "git_email_work"
+          ]
+          || lib.hasInfix "litellm" (lib.toLower name)
+          || lib.hasInfix "webai" (lib.toLower name)
+          || lib.hasSuffix "/secrets/work.yaml" (toString config.sops.secrets.${name}.sopsFile)
+        ) (builtins.attrNames config.sops.secrets));
+      message = "Workstation must not provision corporate LiteLLM/WebAI/OpenAI/work-GPG secrets or reference secrets/work.yaml.";
+    }
+    {
+      assertion =
         !isEncrypted
         || (
           config.boot.initrd.systemd.tpm2.enable
