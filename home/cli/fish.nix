@@ -4,7 +4,6 @@
   hostName,
   personalOnly,
   isWorkMachine ? false,
-  isBuildWorker ? false,
   appearance,
   ...
 }:
@@ -187,7 +186,7 @@ in
           "/etc/profiles/per-user/aragao/bin/brave"
       }
 
-      ${lib.optionalString ((isWorkMachine || isBuildWorker) && !personalOnly) ''
+      ${lib.optionalString (isWorkMachine && !personalOnly) ''
         # Codex talks to the corporate LiteLLM gateway via env_key; load
         # the decrypted token from sops if it has been deployed on this
         # host. Guarded on `set -q` so only the first shell in a session

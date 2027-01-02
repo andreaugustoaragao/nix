@@ -41,11 +41,6 @@ creation_rules:
           - *admin_key
           - *prl_dev_vm_key
           - *gcp_aragao_agent_wk_key
-  - path_regex: secrets/workers/workstation-worker\.yaml$
-    key_groups:
-      - age:
-          - *admin_key
-          - age1ysf49s0znpqf9z0qn43pkkp4ztvy7rqqu7mlf550mv96czcqvdxscqp0fu
   - path_regex: secrets/bitwarden\.yaml$
     key_groups:
       - age:

@@ -3,7 +3,6 @@
   lib,
   pkgs,
   isWorkMachine ? false,
-  isBuildWorker ? false,
   ...
 }:
 
@@ -117,7 +116,7 @@ in
 
   xdg.configFile = lib.optionalAttrs ompEnabled {
     "herdr-core/templates/dev-review.md".text =
-      if isWorkMachine || isBuildWorker then
+      if isWorkMachine then
         ''
           ---
           description: Independent read-only code review with OMP (gpt-6.3-astra, xhigh effort, LSP enabled).

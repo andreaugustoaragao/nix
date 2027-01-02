@@ -126,7 +126,6 @@ in
   home.packages =
     with pkgs;
     [
-      (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).desktop
       pavucontrol
       unstable-pkgs.telegram-desktop
       (

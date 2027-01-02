@@ -5,11 +5,11 @@ The shared coding-agent stack, skill distribution, parity contracts, automated b
 ## Agent Stack
 
 **Agent Harness**:
-The coding-agent runtimes, pinned binaries, model routing, hooks, and managed instructions shared across `prl-dev-vm`, `workstation`, and `workstation-worker`. The workstation and dev VM run Grok Build for `grok`, `agent`, and `cursor-agent`. The worker uses the Cursor CLI.
+The coding-agent runtimes, pinned binaries, model routing, hooks, and managed instructions shared across `prl-dev-vm` and `workstation`. Both desktop hosts run Grok Build for `grok`, `agent`, and `cursor-agent`.
 _Avoid_: AI tools, CLI agents
 
 **Parity Contract**:
-The flake evaluation check (`agent-desktop-parity`) verifies shared skills, instructions, model defaults, settings, and versions for the shared runtimes. It also verifies Grok Build parity across the two desktops and the worker's Cursor CLI.
+The flake evaluation check (`agent-desktop-parity`) verifies shared skills, instructions, model defaults, settings, and versions for the shared runtimes, plus Grok Build parity across `prl-dev-vm` and `workstation`.
 _Avoid_: sync check, config match
 
 **Portable Skill**:

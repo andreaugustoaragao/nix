@@ -16,7 +16,7 @@ All migration commands pin drives by immutable `/dev/disk/by-id/` serial paths s
 
 | Role | Drive | `/dev/disk/by-id/` Path | Layout |
 | --- | --- | --- | --- |
-| Primary OS + Hibernation | Crucial T700 4 TB (PCIe 5.0 x4) | `/dev/disk/by-id/nvme-CT4000T700SSD3_2431E8BD0F05` | 2 GiB ESP (`/boot`) + LUKS2 (`cryptroot`) → LVM `vg0` (`200 GiB` `lv_swap` + `~3.44 TiB` `lv_root` Btrfs: `@`, `@home`, `@nix`, `@log`, `@vm-kubernetes`, `@vm-worker`, `@snapshots`) |
+| Primary OS + Hibernation | Crucial T700 4 TB (PCIe 5.0 x4) | `/dev/disk/by-id/nvme-CT4000T700SSD3_2431E8BD0F05` | 2 GiB ESP (`/boot`) + LUKS2 (`cryptroot`) → LVM `vg0` (`200 GiB` `lv_swap` + `~3.44 TiB` `lv_root` Btrfs: `@`, `@home`, `@nix`, `@log`, `@vm-kubernetes`, `@snapshots`) |
 | Mirror Member 1 | Samsung 970 EVO Plus 1 TB (PCIe 3.0 x4) | `/dev/disk/by-id/nvme-Samsung_SSD_970_EVO_Plus_1TB_S59ANJ0N315556Z` | LUKS2 (`cryptdata1`) → Btrfs RAID1 `/srv/mirror` |
 | Mirror Member 2 | Samsung 970 EVO 1 TB (PCIe 3.0 x4) | `/dev/disk/by-id/nvme-Samsung_SSD_970_EVO_1TB_S467NX0KA24526F` | LUKS2 (`cryptdata2`) → Btrfs RAID1 `/srv/mirror` |
 

@@ -5,7 +5,6 @@
   personalOnly,
   appearance,
   hostName,
-  isBuildWorker ? false,
   isCloudAgent ? false,
   # Provided via specialArgs in flake.nix; safe to use in `imports`.
   # Reading pkgs.stdenv.hostPlatform inside imports triggers infinite
@@ -50,28 +49,21 @@ in
     ./yt-summarize.nix
     ./docker.nix
     ./fzf.nix
+    ./k9s.nix
     # Cross-platform programs.ssh — defines the github-personal /
     # github-work host aliases that point at sops-decrypted identity
     # files. Loaded on Linux and macOS; agent/askpass wiring stays
     # platform-specific (see gpg.nix on Linux).
   ]
-  ++ lib.optionals (!isBuildWorker) [ ./k9s.nix ]
   ++ lib.optionals (hostName == "workstation") [ ./android.nix ]
   ++
     lib.optionals
-      (
-        hostName != "prl-dev-vm"
-        && hostName != "workstation"
-        && hostName != "mac-work"
-        && !isBuildWorker
-        && !isCloudAgent
-      )
+      (hostName != "prl-dev-vm" && hostName != "workstation" && hostName != "mac-work" && !isCloudAgent)
       [
         ./mise.nix
       ]
   ++ lib.optionals (!personalOnly) [ ./ssh-config.nix ]
-  ++ lib.optionals (!personalOnly && !isBuildWorker && !isCloudAgent) [ ./gcp-agent.nix ]
-  ++ lib.optionals isBuildWorker [ ./worker-git-credentials.nix ]
+  ++ lib.optionals (!personalOnly && !isCloudAgent) [ ./gcp-agent.nix ]
   ++ lib.optionals personalOnly [ ./personal-identity.nix ]
   ++ lib.optionals (!isDarwinHost) [
     # Google Workspace CLI wrappers backed by the Linux-only browser-task broker.
@@ -79,7 +71,7 @@ in
     ./email-send.nix
     ./gws.nix
   ]
-  ++ lib.optionals (!isDarwinHost && !isBuildWorker && !isCloudAgent) [
+  ++ lib.optionals (!isDarwinHost && !isCloudAgent) [
     # gpg/ssh-agent management here is built on systemd-user units +
     # Linux paths (pinentry-qt, gcr-ssh-agent masking). macOS uses
     # launchd + the system keychain; wire that separately if needed.
@@ -88,7 +80,7 @@ in
     # separately-imported module.
     ./desktop-entries.nix
   ]
-  ++ lib.optionals (!isDarwinHost && !personalOnly && !isBuildWorker && !isCloudAgent) [
+  ++ lib.optionals (!isDarwinHost && !personalOnly && !isCloudAgent) [
     ./gpg.nix
     ./ssh-add-keys.nix
     ./gpg-add-keys.nix
@@ -244,9 +236,8 @@ in
       # - All language servers, compilers, and dev tools
       # - cargo-*, gitui, jq, httpie moved to development.nix
       # - direnv moved to development.nix as a program
-    ]
-    ++ lib.optionals (!isBuildWorker) [
-      # Cloud / cluster packages (not used inside the isolated build worker)
+
+      # Cloud / cluster packages
       azure-cli
       databricks-cli
       (google-cloud-sdk.withExtraComponents [
@@ -265,7 +256,7 @@ in
       # containerd, syft) makes that a long, network-flaky Go build. Get
       # them per-project through a devShell + direnv instead.
 
-      # Desktop / interactive extras omitted from the worker VM image
+      # Desktop / interactive extras
       ddgr # DuckDuckGo search from the terminal
       speedtest-cli
       # fastfetch is provided by ./fastfetch.nix (random-logo wrapper on the
@@ -285,27 +276,20 @@ in
       # a nixpkgs Chromium closure onto Darwin).
       ghostscript
     ]
+    ++ lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation" && !isCloudAgent) [
+      screenfetch
+      awscli2
+      tectonic
+      broot
+      yazi
+      screen
+      # zellij 0.44.1 in nixos-25.11 channel needs rustc 1.92 but the
+      # channel ships 1.91.1; use unstable until the channel revert
+      # (NixOS/nixpkgs#512626) propagates.
+      unstable-pkgs.zellij
+    ]
     ++
-      lib.optionals
-        (hostName != "prl-dev-vm" && hostName != "workstation" && !isBuildWorker && !isCloudAgent)
-        [
-          screenfetch
-          awscli2
-          tectonic
-          broot
-          yazi
-          screen
-          # zellij 0.44.1 in nixos-25.11 channel needs rustc 1.92 but the
-          # channel ships 1.91.1; use unstable until the channel revert
-          # (NixOS/nixpkgs#512626) propagates.
-          unstable-pkgs.zellij
-        ]
-    ++
-      lib.optionals
-        (
-          isLinux
-          && (hostName != "prl-dev-vm" && hostName != "workstation" && !isBuildWorker && !isCloudAgent)
-        )
+      lib.optionals (isLinux && hostName != "prl-dev-vm" && hostName != "workstation" && !isCloudAgent)
         [
           # Terminal Winamp — only in unstable for now.
           # Linux-only: cliamp's IPC test binds a unix socket under
@@ -342,8 +326,6 @@ in
         # ssh binary gets blocked by macOS Local Network Privacy (EHOSTUNREACH)
         # when connecting to local VM/LAN IPs.
         openssh
-      ]
-      ++ lib.optionals (!isBuildWorker) [
         wireshark-cli
         sl
         mesa-demos # glxinfo for OpenGL debugging
@@ -355,7 +337,7 @@ in
       ]
     );
 
-  xdg.configFile."cliamp/config.toml" = lib.mkIf (isLinux && !isBuildWorker && !isCloudAgent) {
+  xdg.configFile."cliamp/config.toml" = lib.mkIf (isLinux && !isCloudAgent) {
     text = ''
       eq_preset = "Custom"
 

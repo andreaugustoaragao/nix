@@ -6,7 +6,7 @@
 
 # Hardened aarch64-linux remote Nix builder client on mac-work -> prl-dev-vm.
 #
-# Mirrors system/workstation-build-client.nix:
+# Dedicated hardened remote builder client:
 #   - Dedicated daemon-owned SSH key (`/etc/nix/prl-builder-ssh`, 0400 root)
 #     and Nix store signing key (`/etc/nix/prl-builder-cache.sec`, 0400 root),
 #     separate from the interactive user's `~/.ssh/id_ed25519_peers`.
@@ -14,7 +14,7 @@
 #     `prl-dev-vm`'s untrusted `nix-ssh` endpoint with strict host-key pinning
 #     (`secrets/ssh_host_keys/prl-dev-vm.pub`).
 #   - Trusts `prl-dev-vm`'s existing store signing key
-#     (`secrets/workers/clients/cache-prl-dev-vm.pub`).
+#     (`secrets/prl-builder/prl-dev-vm-cache.pub`).
 #
 # First activation generates `/etc/nix/prl-builder-{ssh,cache}.pub` if absent.
 # Distributed builds activate automatically once those two public keys are
@@ -22,7 +22,7 @@
 
 let
   hostKey = ../secrets/ssh_host_keys/prl-dev-vm.pub;
-  serverCachePub = ../secrets/workers/clients/cache-prl-dev-vm.pub;
+  serverCachePub = ../secrets/prl-builder/prl-dev-vm-cache.pub;
   clientSshPub = ../secrets/prl-builder/mac-work-ssh.pub;
   clientCachePub = ../secrets/prl-builder/mac-work-cache.pub;
 

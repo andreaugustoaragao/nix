@@ -1326,26 +1326,11 @@ func checkNoClaudeAnthropic(root string) []string {
 		}
 	}
 
-	// 2. Disallow Claude/Anthropic keys in worker credential allowlist.
-	credPath := filepath.Join(root, "secrets", "workers", "credential-names.json")
-	if data, err := os.ReadFile(credPath); err == nil {
-		var names []string
-		if err := json.Unmarshal(data, &names); err == nil {
-			for _, name := range names {
-				lower := strings.ToLower(name)
-				if strings.Contains(lower, "anthropic") || strings.Contains(lower, "claude") {
-					errs = append(errs, fmt.Sprintf("secrets/workers/credential-names.json: [no-claude-anthropic] Remove forbidden credential name %q.", name))
-				}
-			}
-		}
-	}
-
-	// 3. Disallow Claude/Anthropic packages or api-key secret refs in .nix files.
+	// 2. Disallow Claude/Anthropic packages or api-key secret refs in .nix files.
 	bannedNixRe := regexp.MustCompile(`(?i)\b(claude-code|claude-desktop|claude_code|anthropic_api_key)\b`)
 	ignoreNix := map[string]bool{
-		"system/sops.nix":                  true,
-		"system/build-worker/identity.nix": true,
-		"home/cli/agent-parity-check.nix":  true,
+		"system/sops.nix":                 true,
+		"home/cli/agent-parity-check.nix": true,
 	}
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1381,7 +1366,7 @@ func checkNoClaudeAnthropic(root string) []string {
 		return nil
 	})
 
-	// 4. Disallow Claude model slugs in orchestrator & pstack harness docs.
+	// 3. Disallow Claude model slugs in orchestrator & pstack harness docs.
 	bannedModelRe := regexp.MustCompile(`(?i)\bclaude-(opus|sonnet|haiku|fable)-`)
 	for _, pat := range []string{
 		"home/desktop/t3code/*.md",

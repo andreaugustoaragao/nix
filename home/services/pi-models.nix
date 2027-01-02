@@ -4,13 +4,12 @@
   pkgs,
   hostName ? "",
   isWorkMachine ? false,
-  isBuildWorker ? false,
   ...
 }:
 
 let
   cfg = config.services.piModels;
-  allowLiteLLM = isWorkMachine || isBuildWorker;
+  allowLiteLLM = isWorkMachine;
 
   # Render providers to JSON in the Nix store with placeholders left
   # in place. Substitution into the user-readable file happens at

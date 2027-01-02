@@ -16,6 +16,5 @@ home/scripts/bw-query.nix:1
 home/scripts/fulcrum-logs.nix:1
 home/services/local-llm.nix:4
 home/services/vault-v2.nix:1
-pkgs/workstation-build-client-identity.nix:2
 pkgs/workstation-k3s-retire.nix:2
 system/display-manager.nix:2

@@ -2,7 +2,6 @@
   lib,
   pkgs,
   isServer ? false,
-  isBuildWorker ? false,
   ...
 }:
 
@@ -21,7 +20,7 @@ let
     extraInstall = ''ln -s ${lib.getExe mixAudio} "$out/scripts/mix-audio"'';
   };
 
-  installRuntime = !isBuildWorker && !isServer;
+  installRuntime = !isServer;
 
   chromiumExecutable =
     if pkgs.stdenv.hostPlatform.isLinux then
@@ -80,7 +79,7 @@ in
   };
 
   # Explicit-only across OMP, Codex, Pi (.agents/skills) and Cursor (.cursor/skills).
-  # Gated with `installRuntime` so build-worker and server hosts do not advertise
+  # Gated with `installRuntime` so server hosts do not advertise
   # a skill whose FFmpeg/Chromium runtime wrappers are intentionally omitted.
   home.file = lib.optionalAttrs installRuntime (
     explicitSkill.files "avaya-infinity-video" avayaInfinityVideoSkill { }

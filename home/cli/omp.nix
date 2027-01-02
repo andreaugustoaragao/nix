@@ -4,14 +4,13 @@
   pkgs,
   personalOnly ? false,
   isWorkMachine ? false,
-  isBuildWorker ? false,
   hostName ? "",
   appearance,
   ...
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) isLinux;
-  allowLiteLLM = isWorkMachine || isBuildWorker;
+  allowLiteLLM = isWorkMachine;
   usePersonalOmpModels = !isWorkMachine && hostName == "workstation";
   hasLocalDecision = builtins.elem hostName [
     "workstation"

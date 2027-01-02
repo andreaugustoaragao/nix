@@ -2,7 +2,6 @@
   pkgs,
   vmHome,
   workstationHome,
-  workerHome,
   darwinHome,
 }:
 let
@@ -90,7 +89,6 @@ let
       && lib.all (home: home.my.agentHarness.workOnlySkills == workOnlySkills) [
         workstationHome
         vmHome
-        workerHome
         darwinHome
       ]
     ) "All hosts must expose the same non-empty my.agentHarness.workOnlySkills list.";
@@ -107,10 +105,6 @@ let
       !(vmHome.home.file ? ".gemini/config/skills.json")
       && (vmHome.my.agentHarness.agySkillsConfig or null) == null
     ) "prl-dev-vm must omit .gemini/config/skills.json and set agySkillsConfig to null.";
-    assert lib.assertMsg (
-      !(workerHome.home.file ? ".gemini/config/skills.json")
-      && (workerHome.my.agentHarness.agySkillsConfig or null) == null
-    ) "workstation-worker must omit .gemini/config/skills.json and set agySkillsConfig to null.";
     true;
 
   checkScript = ''

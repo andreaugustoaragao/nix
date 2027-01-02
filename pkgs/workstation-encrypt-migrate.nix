@@ -308,7 +308,7 @@ pkgs.writeShellApplication {
       echo "  1. SECURE-ERASE Crucial T700 4TB ($T700_DEV)"
       echo "  2. Create 2 GiB FAT32 ESP + LUKS2 cryptroot (prompts for uppercase YES + Slot 0 recovery passphrase!)"
       echo "  3. Create LVM vg0: 200 GiB lv_swap (hibernation) + ~3.44 TiB lv_root (Btrfs)"
-      echo "  4. Create subvolumes (@, @home, @nix, @log, @vm-kubernetes, @vm-worker, @snapshots)"
+      echo "  4. Create subvolumes (@, @home, @nix, @log, @vm-kubernetes, @snapshots)"
       echo "  5. Restore all data from verified staging drive ($stage_part)"
       echo "  6. Update $repo/hardware/workstation/disk-layout.nix (stage = encrypted-bootstrap)"
       confirm_phrase "Confirm SECURE-ERASING T700 ($T700_DEV) and building encrypted root?" "ENCRYPT-T700"
@@ -371,10 +371,10 @@ pkgs.writeShellApplication {
       udevadm settle
 
       mount -o subvolid=5,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_btrfs"
-      for sv in @ @home @log @vm-kubernetes @vm-worker @snapshots; do
+      for sv in @ @home @log @vm-kubernetes @snapshots; do
         btrfs subvolume create "$mnt_btrfs/$sv"
       done
-      chattr +C "$mnt_btrfs/@vm-kubernetes" "$mnt_btrfs/@vm-worker"
+      chattr +C "$mnt_btrfs/@vm-kubernetes"
 
       echo "Restoring @nix via btrfs send|receive..."
       btrfs send "$mnt_stage/snapshots/@nix-ro" | btrfs receive "$mnt_btrfs"
@@ -390,7 +390,6 @@ pkgs.writeShellApplication {
         --exclude='/boot/*' \
         --exclude='/var/log/*' \
         --exclude='/var/lib/workstation-kubernetes/*' \
-        --exclude='/var/lib/workstation-worker/*' \
         --exclude='/tmp/*' \
         --exclude='/var/tmp/*' \
         "$mnt_stage/snapshots/@-ro/" "$mnt_btrfs/@/"
@@ -405,11 +404,6 @@ pkgs.writeShellApplication {
           "$mnt_stage/snapshots/@-ro/var/lib/workstation-kubernetes/" \
           "$mnt_btrfs/@vm-kubernetes/"
       fi
-      if [ -d "$mnt_stage/snapshots/@-ro/var/lib/workstation-worker" ]; then
-        rsync -aHAXS --numeric-ids \
-          "$mnt_stage/snapshots/@-ro/var/lib/workstation-worker/" \
-          "$mnt_btrfs/@vm-worker/"
-      fi
 
       sync
       umount "$mnt_btrfs"
@@ -417,12 +411,11 @@ pkgs.writeShellApplication {
 
       echo "Mounting new encrypted target tree at $mnt_target..."
       mount -o subvol=@,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_target"
-      mkdir -p "$mnt_target"/{home,nix,boot,var/log,var/lib/workstation-kubernetes,var/lib/workstation-worker}
+      mkdir -p "$mnt_target"/{home,nix,boot,var/log,var/lib/workstation-kubernetes}
       mount -o subvol=@home,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_target/home"
       mount -o subvol=@nix,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_target/nix"
       mount -o subvol=@log,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_target/var/log"
       mount -o subvol=@vm-kubernetes,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_target/var/lib/workstation-kubernetes"
-      mount -o subvol=@vm-worker,compress=zstd:1,noatime,discard=async /dev/vg0/root "$mnt_target/var/lib/workstation-worker"
       mount -o fmask=0077,dmask=0077 "$esp_part" "$mnt_target/boot"
 
       local boot_uuid cryptroot_uuid root_fs_uuid swap_uuid

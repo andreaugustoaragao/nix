@@ -293,12 +293,6 @@ in
           options = [ "subvol=@vm-kubernetes" ] ++ btrfsOpts;
         };
 
-        "/var/lib/workstation-worker" = {
-          device = "/dev/disk/by-uuid/${cfg.uuids.rootFs}";
-          fsType = "btrfs";
-          options = [ "subvol=@vm-worker" ] ++ btrfsOpts;
-        };
-
         "/boot" = {
           device = "/dev/disk/by-uuid/${cfg.uuids.boot}";
           fsType = "vfat";
@@ -313,7 +307,6 @@ in
       # disks avoid CoW fragmentation without disabling zstd compression FS-wide.
       systemd.tmpfiles.rules = [
         "h /var/lib/workstation-kubernetes - - - - +C"
-        "h /var/lib/workstation-worker - - - - +C"
       ];
 
       swapDevices = [

@@ -4,7 +4,6 @@
   hostName,
   personalOnly,
   isWorkMachine ? false,
-  isBuildWorker ? false,
   ...
 }:
 
@@ -164,7 +163,7 @@ in
       # Clear them during init so command execution does not echo aliases/functions.
       unsetopt xtrace verbose 2>/dev/null || true
 
-      ${lib.optionalString ((isWorkMachine || isBuildWorker) && !personalOnly) ''
+      ${lib.optionalString (isWorkMachine && !personalOnly) ''
         # Match fish.nix: expose LiteLLM credentials from sops for interactive
         # zsh sessions too.
         if [[ -z "''${LITELLM_API_KEY:-}" && -r /run/secrets/litellm_api_key ]]; then

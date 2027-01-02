@@ -2,7 +2,6 @@
   pkgs,
   vmHome,
   workstationHome,
-  workerHome,
   darwinHome,
 }:
 let
@@ -13,14 +12,12 @@ let
       pkgs
       vmHome
       workstationHome
-      workerHome
       darwinHome
       ;
   };
   homes = [
     vmHome
     workstationHome
-    workerHome
   ];
   skills = builtins.attrNames (
     lib.filterAttrs (_: kind: kind == "directory") (builtins.readDir ./portable-skills)
@@ -79,12 +76,6 @@ let
       lib.filter builtins.isString (builtins.split "/nix/store/[a-z0-9]{32}-" (builtins.toJSON value))
     );
   same = project: lib.all (home: normalize (project home) == normalize (project vmHome)) homes;
-  workHomes = [
-    vmHome
-    workerHome
-  ];
-  sameWork =
-    project: lib.all (home: normalize (project home) == normalize (project vmHome)) workHomes;
   managedFiles =
     home:
     lib.mapAttrs (_: file: { inherit (file) source text executable; }) (
@@ -115,7 +106,6 @@ let
         ]
       ) home.home.file
     );
-  cloudProviders = home: builtins.removeAttrs home.services.piModels.providers [ "llama-cpp" ];
   codexTemplate =
     home: builtins.fromTOML (builtins.unsafeDiscardStringContext home.my.agentHarness.codexTemplate);
   codex =
@@ -286,9 +276,9 @@ let
     ];
 in
 assert lib.assertMsg (lib.all hasPortableSkills homes)
-  "Every development host and worker must mirror the same portable skill sources into both discovery roots.";
+  "Every development host must mirror the same portable skill sources into both discovery roots.";
 assert lib.assertMsg (same managedFiles)
-  "VM, workstation and worker must have identical managed skills, instructions and Pi extensions.";
+  "VM and workstation must have identical managed skills, instructions and Pi extensions.";
 assert lib.assertMsg
   (lib.all (
     home:
@@ -304,14 +294,12 @@ assert lib.assertMsg
   ) homes)
   "vault-companion must be installed under both .agents/skills and .cursor/skills iff my.vaultV2.enable.";
 assert lib.assertMsg (same versions)
-  "VM, workstation and worker must pin identical shared agent and Herdr core versions.";
+  "VM and workstation must pin identical shared agent and Herdr core versions.";
 assert lib.assertMsg (
   lib.all hasGrok desktopHomes
   && (grok vmHome).version == (grok workstationHome).version
   && (grokDesktop vmHome).version == (grokDesktop workstationHome).version
-  && findPackage workerHome "cursor-agent" != null
-  && grok workerHome == null
-) "Both desktop hosts use the same Grok Build release, and the worker uses Cursor CLI.";
+) "Both desktop hosts use the same Grok Build release.";
 assert lib.assertMsg (lib.all (
   home: (codexTemplate home).model_provider == "openai"
 ) homes) "Every host must default to the native OpenAI Codex provider.";
@@ -326,31 +314,22 @@ assert lib.assertMsg
     && (codexTemplate darwinHome).model_provider == "openai"
   )
   "All desktop hosts use Codex model gpt-6.2-sol; only work hosts retain openai-sops and corporate OpenAI direct.";
-assert lib.assertMsg (
-  ((codexTemplate workerHome).model_providers.chatgpt-retry or null) == {
-    name = "ChatGPT";
-    base_url = "https://chatgpt.com/backend-api/codex";
-    requires_openai_auth = true;
-    request_max_retries = 100;
-    stream_max_retries = 100;
-  }
-  && lib.all (home: !((codexTemplate home).model_providers or { } ? chatgpt-retry)) [
+assert lib.assertMsg (lib.all (home: !((codexTemplate home).model_providers or { } ? chatgpt-retry))
+  [
     vmHome
     workstationHome
+    darwinHome
   ]
-) "Only the worker retains the exact legacy Codex provider for migrated session resumes.";
-assert lib.assertMsg
-  (
-    !((codexTemplate workstationHome).model_providers or { } ? litellm)
-    && !(workstationHome.home.file ? ".local/bin/codex-webai")
-    && (codexTemplate vmHome).model_providers ? litellm
-    && (codexTemplate darwinHome).model_providers ? litellm
-    && vmHome.home.file ? ".local/bin/codex-webai"
-    && darwinHome.home.file ? ".local/bin/codex-webai"
-  )
-  "Only work hosts (and worker) retain Codex litellm provider and codex-webai; workstation must omit both.";
-assert lib.assertMsg (same codex)
-  "VM, workstation and worker must share Codex defaults, MCP and hooks.";
+) "No host may retain the legacy chatgpt-retry Codex provider.";
+assert lib.assertMsg (
+  !((codexTemplate workstationHome).model_providers or { } ? litellm)
+  && !(workstationHome.home.file ? ".local/bin/codex-webai")
+  && (codexTemplate vmHome).model_providers ? litellm
+  && (codexTemplate darwinHome).model_providers ? litellm
+  && vmHome.home.file ? ".local/bin/codex-webai"
+  && darwinHome.home.file ? ".local/bin/codex-webai"
+) "Only work hosts retain Codex litellm provider and codex-webai; workstation must omit both.";
+assert lib.assertMsg (same codex) "VM and workstation must share Codex defaults, MCP and hooks.";
 assert lib.assertMsg (lib.all (
   home:
   hasMcpNixosOnce home
@@ -372,14 +351,13 @@ assert lib.assertMsg
   )
   "pi-rs hooks and instructions must stay scoped strictly to Pi (omitted from Codex, Cursor, Grok Build, and OMP).";
 assert lib.assertMsg (
-  sameWork cloudProviders && sameWork (home: home.services.piModels.defaultModel)
-) "VM and worker must share cloud models and defaults.";
+  vmHome.services.piModels.providers ? litellm
+) "VM must configure the LiteLLM Pi provider.";
 assert lib.assertMsg (
   !(workstationHome.home.file ? ".pi/agent/extensions/orchestrator")
   && vmHome.home.file ? ".pi/agent/extensions/orchestrator"
-  && workerHome.home.file ? ".pi/agent/extensions/orchestrator"
   && darwinHome.home.file ? ".pi/agent/extensions/orchestrator"
-) "Only work hosts (and worker) install the LiteLLM-backed Pi orchestrator extension.";
+) "Only work hosts install the LiteLLM-backed Pi orchestrator extension.";
 assert lib.assertMsg hasNoWorkstationLiteLLMOrWebAI
   "workstation must have zero LiteLLM or WebAI configuration across Pi, OMP, Codex, T3 Code, shells, and Herdr templates.";
 assert lib.assertMsg (lib.all hasNoClaudeOrAnthropic (
@@ -409,7 +387,7 @@ assert lib.assertMsg (lib.all
       home.home.file.".pi/agent/extensions/lib/lifecycle.ts".source
       == "${home.my.agentHarness.piManagedExtensions}/lib/lifecycle.ts"
   )
-  workHomes
+  [ vmHome ]
 ) "Full work Pi uses the medium-thinking WebAI default and one co-located lifecycle bundle.";
 assert lib.assertMsg (
   normalize vmHome.xdg.configFile."herdr-app/layouts/main-flat.json".source
@@ -425,14 +403,14 @@ assert lib.assertMsg (lib.all (
   && piTaskPkg != null
   && (home.home.file.".local/bin/pi".source or null) == "${piPkg}/bin/pi"
   && (home.home.file.".local/bin/pi-task".source or null) == lib.getExe piTaskPkg
-) homes) "VM, workstation and worker must expose full pi and wrapped pi-task.";
+) homes) "VM and workstation must expose full pi and wrapped pi-task.";
 assert lib.assertMsg (lib.all (
   home:
   let
     ompPkg = lib.findFirst (p: (p.pname or p.name or "") == "omp") null home.home.packages;
   in
   ompPkg != null && (home.home.file.".local/bin/omp".source or null) == lib.getExe ompPkg
-) homes) "VM, workstation and worker must install and expose omp.";
+) homes) "VM and workstation must install and expose omp.";
 assert lib.assertMsg
   (lib.all (
     home:
@@ -456,26 +434,20 @@ assert lib.assertMsg
     && builtins.hasAttr ".cursor/skills/pocock-tdd" home.home.file
     && builtins.hasAttr ".cursor/skills/pocock-teach" home.home.file
   ) homes)
-  "VM, workstation and worker must install Pocock, pstack, Rex, graphify, unslop-ui, inference-optimisation, and modern-web-guidance skills.";
-assert lib.assertMsg
-  (
-    lib.all (
-      home:
-      builtins.hasAttr ".agents/skills/avaya-infinity-video" home.home.file
-      && builtins.hasAttr ".cursor/skills/avaya-infinity-video" home.home.file
-      &&
-        lib.all (cmd: lib.findFirst (p: (p.pname or p.name or "") == cmd) null home.home.packages != null)
-          [
-            "avaya-infinity-video-mix-audio"
-            "avaya-infinity-video-preflight"
-            "avaya-infinity-video-render"
-            "avaya-infinity-video-render-fast"
-          ]
-    ) desktopHomes
-    && !(builtins.hasAttr ".agents/skills/avaya-infinity-video" workerHome.home.file)
-    && !(builtins.hasAttr ".cursor/skills/avaya-infinity-video" workerHome.home.file)
-  )
-  "Desktop hosts must install avaya-infinity-video with all runtime wrappers; worker omits both skill and runtime.";
+  "VM and workstation must install Pocock, pstack, Rex, graphify, unslop-ui, inference-optimisation, and modern-web-guidance skills.";
+assert lib.assertMsg (lib.all (
+  home:
+  builtins.hasAttr ".agents/skills/avaya-infinity-video" home.home.file
+  && builtins.hasAttr ".cursor/skills/avaya-infinity-video" home.home.file
+  &&
+    lib.all (cmd: lib.findFirst (p: (p.pname or p.name or "") == cmd) null home.home.packages != null)
+      [
+        "avaya-infinity-video-mix-audio"
+        "avaya-infinity-video-preflight"
+        "avaya-infinity-video-render"
+        "avaya-infinity-video-render-fast"
+      ]
+) desktopHomes) "Desktop hosts must install avaya-infinity-video with all runtime wrappers.";
 assert lib.assertMsg
   (
     !(darwinCodex.mcp_servers ? tyler)
@@ -520,8 +492,6 @@ assert lib.assertMsg
 assert lib.assertMsg
   (
     lib.all (home: home.my.t3code.enable) t3Homes
-    && !(workerHome.my.t3code.enable or false)
-    && findPackage workerHome "t3code" == null
     && lib.all (home: findPackage home "t3code" != null) desktopHomes
     && findPackage darwinHome "t3code-cli" != null
     && (

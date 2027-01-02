@@ -168,7 +168,6 @@
         # 15+ modules were paying that cost independently.
         unstable-pkgs = unstablePkgsBySystem.${host.platform};
         isWorkstation = host.profile == "workstation";
-        isBuildWorker = host.profile == "worker";
         isCloudAgent = host.profile == "gcp-agent";
         # Branding follows ownership, independently of the hardware profile.
         isWorkMachine = host.isWorkMachine or false;
@@ -178,7 +177,6 @@
         isVm = builtins.elem host.profile [
           "vm"
           "kubernetes"
-          "worker"
           "gcp-agent"
         ];
         isServer = builtins.elem host.profile [
@@ -342,23 +340,6 @@
               ]
             else if host.profile == "kubernetes" then
               [ ./system/kubernetes ]
-            else if host.profile == "worker" then
-              [
-                ./system/build-worker
-                inputsSet.sops-nix.nixosModules.sops
-                { nixpkgs.overlays = [ inputsSet.rust-overlay.overlays.default ]; }
-                inputsSet.home-manager.nixosModules.home-manager
-                {
-                  home-manager = {
-                    useUserPackages = true;
-                    useGlobalPkgs = true;
-                    extraSpecialArgs = (setSpecialArgs host) // {
-                      inputs = inputsSet;
-                    };
-                    users.${metadata.user.name} = import ./home/worker.nix;
-                  };
-                }
-              ]
             else if host.profile == "gcp-agent" then
               [
                 inputsSet.disko.nixosModules.disko
@@ -499,8 +480,6 @@
         in
         {
           inherit (agents) codex pi cursor-agent;
-          workstation-job = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).client;
-          workstation-worker-enroll = (pkgs.callPackage ./pkgs/workstation-jobs.nix { }).enroll;
           browser-task = pkgs.callPackage ./pkgs/browser-task.nix {
             browser-task-unwrapped = inputs.browser-task.packages.${system}.browser-task;
           };
@@ -568,8 +547,6 @@
         // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
           wayland-screensaver = pkgs.callPackage ./pkgs/wayland-screensaver.nix { };
           vaultctl = inputs.nixpkgs-unstable.legacyPackages.${system}.callPackage ./pkgs/vaultctl.nix { };
-          workstation-build-client-identity =
-            (pkgs.callPackage ./pkgs/workstation-build-client-identity.nix { }).client;
           noctalia = pkgs.callPackage ./pkgs/noctalia.nix {
             inherit (inputs.nixpkgs-unstable.legacyPackages.${system}) noctalia;
           };
@@ -651,7 +628,6 @@
             PI_EXTENSION_NODE_MODULES = "${(pkgs.callPackage ./pkgs/agent-binaries { }).pi}/lib/node_modules";
             PI_HUD_FONT_DIR = "${pkgs.nerd-fonts.fira-code}/share/fonts/truetype/NerdFonts/FiraCode";
           };
-          rust-worker = pkgs.callPackage ./pkgs/rust-worker-shell.nix { };
         }
       );
 
@@ -1007,7 +983,7 @@
           agents = pkgs.callPackage ./pkgs/agent-binaries { };
           extensionHome =
             if system == "x86_64-linux" then
-              self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao
+              self.nixosConfigurations.workstation.config.home-manager.users.aragao
             else if system == "aarch64-linux" then
               self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao
             else
@@ -1864,7 +1840,6 @@
           repo-check = self.packages.${system}.repo-check;
           worktree-clean = self.packages.${system}.worktree-clean;
           agent-host-context = pkgs.callPackage ./pkgs/agent-host-context.nix { };
-          qemu-powerdown = pkgs.callPackage ./pkgs/qemu-powerdown.nix { };
           auto-namer =
             pkgs.runCommand "check-auto-namer"
               {
@@ -2108,7 +2083,6 @@
             inherit pkgs;
             vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
             workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
-            workerHome = self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao;
             darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
           };
           antigravity-skills-parity =
@@ -2116,29 +2090,17 @@
               inherit pkgs;
               vmHome = self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao;
               workstationHome = self.nixosConfigurations.workstation.config.home-manager.users.aragao;
-              workerHome = self.nixosConfigurations.workstation-worker.config.home-manager.users.aragao;
               darwinHome = self.darwinConfigurations.mac-work.config.home-manager.users.aragao;
             }).check;
-          workstation-jobs =
-            pkgs.runCommand "check-workstation-jobs"
+          workstation-k3s-retire =
+            pkgs.runCommand "check-workstation-k3s-retire"
               {
-                nativeBuildInputs = [
-                  (pkgs.python3.withPackages (ps: [ ps.pyyaml ]))
-                  pkgs.git
-                  pkgs.sops
-                  pkgs.age
-                ];
+                nativeBuildInputs = [ pkgs.python3 ];
               }
               ''
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/workstation-job.test.py
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/workstation-k3s-retire.test.py
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/scripts/workstation-worker-enroll.test.py
                 touch "$out"
               '';
-          worker-credentials = import ./system/build-worker/check.nix {
-            inherit pkgs;
-            worker = self.nixosConfigurations.workstation-worker;
-          };
           workstation-kubernetes-vm = import ./system/kubernetes/check.nix {
             inherit pkgs;
             hostConfig = self.nixosConfigurations.workstation-k8s-vm.config;

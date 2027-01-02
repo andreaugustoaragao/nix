@@ -1110,7 +1110,6 @@ func TestCheckNoHardcodedWorkstationDisplay(t *testing.T) {
 func TestCheckNoClaudeAnthropic(t *testing.T) {
 	okRoot := t.TempDir()
 	writeFixture(t, okRoot, "home/cli/pi-extensions/web-search/provider.ts", `export const PROVIDER_META = { brave: { id: "brave" } };`+"\n")
-	writeFixture(t, okRoot, "secrets/workers/credential-names.json", `["litellm_api_key","open_ai_key"]`+"\n")
 	writeFixture(t, okRoot, "home/desktop/t3code-providers.nix", `{
   disabledBuiltinEntries = [
     {
@@ -1131,7 +1130,6 @@ func TestCheckNoClaudeAnthropic(t *testing.T) {
 	badRoot := t.TempDir()
 	writeFixture(t, badRoot, "home/cli/pi-extensions/web-search/providers/anthropic.ts", "export class AnthropicProvider {}\n")
 	writeFixture(t, badRoot, "home/cli/pi-extensions/web-search/provider.ts", `const k = "ANTHROPIC_API_KEY";`+"\n")
-	writeFixture(t, badRoot, "secrets/workers/credential-names.json", `["anthropic_api_key"]`+"\n")
 	writeFixture(t, badRoot, "home/cli/foo.nix", `{ pkgs }: { home.packages = [ pkgs.claude-code ]; }`+"\n")
 	writeFixture(t, badRoot, "home/desktop/t3code/orchestrator-personal.md", "Fallback: claude-opus-5-5.\n")
 	writeFixture(t, badRoot, "home/desktop/t3code-providers.nix", `{
@@ -1147,7 +1145,6 @@ func TestCheckNoClaudeAnthropic(t *testing.T) {
 	for _, want := range []string{
 		"home/cli/pi-extensions/web-search/providers/anthropic.ts: [no-claude-anthropic]",
 		"home/cli/pi-extensions/web-search/provider.ts: [no-claude-anthropic]",
-		"secrets/workers/credential-names.json: [no-claude-anthropic]",
 		"home/cli/foo.nix:1: [no-claude-anthropic]",
 		"home/desktop/t3code/orchestrator-personal.md:1: [no-claude-anthropic]",
 		"home/desktop/t3code-providers.nix:5: [no-claude-anthropic]",

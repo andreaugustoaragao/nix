@@ -9,7 +9,7 @@ A named machine entry in `machines.toml` built into a NixOS or nix-darwin system
 _Avoid_: box, node (except for Kubernetes), machine
 
 **Profile**:
-The coarse operational role assigned to a Host (`workstation`, `vm`, `server`, `maui`, `darwin`, `worker`, `kubernetes`, `gcp-agent`).
+The coarse operational role assigned to a Host (`workstation`, `vm`, `server`, `maui`, `darwin`, `kubernetes`, `gcp-agent`).
 _Avoid_: role, flavor, preset
 
 **Work Machine**:
@@ -19,10 +19,6 @@ _Avoid_: corporate host, work profile
 **Development VM**:
 The **Work Machine** named `prl-dev-vm` that Andre uses for development in Parallels.
 _Avoid_: devvm, dev VM (in host lists)
-
-**Build Worker**:
-The isolated KVM guest (`workstation-worker`) hosted on `workstation` that runs unprivileged Nix remote builds and agent compilation jobs without host filesystem shares or desktop credentials.
-_Avoid_: builder VM, agent VM, workstation guest
 
 **Kubernetes Guest**:
 A dedicated NixOS KVM/Parallels VM (`workstation-k8s-vm`, `prl-k8s-vm`) running an isolated K3s cluster with its own disks and network, separate from any desktop host.
@@ -53,5 +49,5 @@ A host- or domain-scoped SOPS-encrypted YAML file (`secrets/secrets.yaml`, `secr
 _Avoid_: vault file, env file
 
 **Client Signing Key**:
-A root-held per-host Nix store signing key whose public key is pinned on the Build Worker so imported build inputs are verified without trusting the SSH builder account.
+A root-held per-host Nix store signing key used by `mac-work` and `prl-dev-vm` (`secrets/prl-builder/`) so imported build inputs and returned outputs are verified without trusting the SSH builder account.
 _Avoid_: builder key, SSH key

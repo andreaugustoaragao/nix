@@ -918,7 +918,7 @@ export function startDemoBatch(
 			r2.usage.turns = 2;
 			r2.usage.input = 5100;
 			r2.usage.output = 740;
-			r2.finalText = "Parity check passes across `workstation`, `prl-dev-vm`, `workstation-worker`, and `mac-work`.";
+			r2.finalText = "Parity check passes across `workstation`, `prl-dev-vm`, and `mac-work`.";
 			r2.currentAction = "Completed";
 			r2.cancel = undefined;
 		}

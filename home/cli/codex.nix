@@ -3,7 +3,6 @@
   lib,
   hostName,
   isWorkMachine ? false,
-  isBuildWorker ? false,
   osConfig,
   pkgs,
   unstable-pkgs,
@@ -18,7 +17,7 @@ let
   # corporate OpenAI account (`avaya.com` / `ent26`, NOT LiteLLM). On
   # workstation, Codex is disabled in T3 and must stay logged out.
   defaultModel = "gpt-6.2-sol";
-  enableLiteLLM = (isWorkMachine || isBuildWorker) && !personalOnly;
+  enableLiteLLM = isWorkMachine && !personalOnly;
   agents = pkgs.callPackage ../../pkgs/agent-binaries { };
   trustedNixPath = "${config.home.homeDirectory}/projects/personal/nix";
   trustedPersonalFulcrumPath = "${config.home.homeDirectory}/projects/personal/fulcrum";
@@ -124,17 +123,6 @@ let
     enabled_tools = ["search_openai_docs", "fetch_openai_doc"]
     startup_timeout_sec = 10
     tool_timeout_sec = 30
-
-    ${lib.optionalString isBuildWorker ''
-      # Existing migrated sessions explicitly select this provider on resume.
-      # New sessions keep the native OpenAI default above.
-      [model_providers.chatgpt-retry]
-      name = "ChatGPT"
-      base_url = "https://chatgpt.com/backend-api/codex"
-      requires_openai_auth = true
-      request_max_retries = 100
-      stream_max_retries = 100
-    ''}
 
     ${lib.optionalString enableLiteLLM ''
       [model_providers.litellm]

@@ -139,7 +139,7 @@ impl Network {
     }
 
     async fn report(&self, j: &Job) -> Result<String> {
-        let host = pattern!(r"(?i)\b(maui|tala|workstation-worker|workstation)\b")
+        let host = pattern!(r"(?i)\b(maui|tala|workstation)\b")
             .find(&j.question)
             .map(|m| m.as_str().to_ascii_lowercase())
             .unwrap_or_default();

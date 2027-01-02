@@ -43,7 +43,6 @@ home/cli/pi-task.test.py
 home/cli/pstack/patch-pstack.py
 home/cli/shared-vault-configure.py
 home/cli/shared-vault-configure.test.py
-home/cli/worker-git-credentials.py
 home/desktop/gruvbox-trial.py
 home/desktop/gruvbox-trial.test.py
 home/desktop/herdr-configure.py
@@ -71,13 +70,8 @@ scripts/peers-kubeconfig.py
 scripts/peers-kubeconfig.test.py
 scripts/test-watch-rebuild.py
 scripts/update-desktop-release.py
-scripts/worker-git-credentials.test.py
-scripts/workstation-job.py
-scripts/workstation-job.test.py
 scripts/workstation-k3s-retire.py
 scripts/workstation-k3s-retire.test.py
-scripts/workstation-worker-enroll.py
-scripts/workstation-worker-enroll.test.py
 system/display-manager.test.py
 system/niri-session.test.py
 # Grandfathered inline Python heredocs (count-ratcheted per file; never add new ones).

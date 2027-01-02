@@ -1,5 +1,7 @@
 # Workstation agent and build server
 
+> **Status: Decommissioned (2027-01-02)** — `workstation-worker`, its host VM unit, client job/enroll tools, and worker secrets have been removed from the repository. This document is retained for historical context only. The `mac-work` → `prl-dev-vm` remote Linux builder remains active under `secrets/prl-builder/`, `system/prl-linux-builder.nix`, and `darwin/linux-builder.nix`.
+
 The workstation hosts an isolated KVM worker for agent jobs and compilation.
 The desktop, Kubernetes guest, and worker have separate kernels and state.
 Shared Vault deployment on the workstation remains deferred.

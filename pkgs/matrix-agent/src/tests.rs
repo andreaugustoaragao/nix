@@ -572,7 +572,7 @@ async fn changes_select_host_packages_bypass_model_and_report_is_historical() ->
     a.admit(
         Event {
             root: "$c".into(),
-            ..event("p", "packages", "workstation-worker")
+            ..event("p", "packages", "workstation")
         },
         NOW + 1,
     )?;
@@ -586,7 +586,7 @@ async fn changes_select_host_packages_bypass_model_and_report_is_historical() ->
             .unwrap()
             .contains("running again")
     );
-    assert_eq!(calls[3]["host"], "workstation-worker");
+    assert_eq!(calls[3]["host"], "workstation");
     assert_eq!(calls[3]["root"], "$c");
     assert_eq!(calls[4]["answer"], "diff");
     Ok(())

@@ -5,27 +5,13 @@
   unstable-pkgs,
   hostName,
   isServer ? false,
-  isBuildWorker ? false,
   isCloudAgent ? false,
   ...
 }:
 
 let
   rustToolchain =
-    if isBuildWorker then
-      let
-        tc = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain;
-      in
-      pkgs.rust-bin.stable.${tc.channel}.minimal.override {
-        extensions = lib.unique (
-          [
-            "rustfmt"
-            "clippy"
-          ]
-          ++ (tc.components or [ ])
-        );
-      }
-    else if hostName == "workstation" then
+    if hostName == "workstation" then
       let
         tc = (builtins.fromTOML (builtins.readFile ../../rust-toolchain.toml)).toolchain;
       in
@@ -104,16 +90,12 @@ in
 
         # Python Development
         (python3.withPackages (
-          ps:
-          with ps;
-          [
+          ps: with ps; [
             pylint # Python linter
             black # Python code formatter
             isort # Python import sorter
             flake8 # Python style checker
             pyyaml # YAML parsing for Python tools and skill validation
-          ]
-          ++ lib.optionals (!isBuildWorker) [
             python-pptx # PowerPoint file creation/manipulation
           ]
         ))
@@ -202,12 +184,9 @@ in
         tesseract # OCR engine
 
         # AI/ML Development
-        (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).client
-        (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).enroll
         (pkgs.callPackage ../../pkgs/worktree-clean.nix { })
-      ]
-      ++ lib.optionals (!isBuildWorker) [
-        # Heavy Java / diagramming / media / cloud-mount tools omitted from worker VM image
+
+        # Heavy Java / diagramming / media / cloud-mount tools
         jdt-language-server # Java LSP
         openjdk21 # Java runtime
         maven # Java build tool
@@ -221,14 +200,7 @@ in
         graphviz # Graph layout engine (required by PlantUML)
       ]
       ++
-        lib.optionals
-          (
-            hostName != "prl-dev-vm"
-            && hostName != "workstation"
-            && !isBuildWorker
-            && !isCloudAgent
-            && !isServer
-          )
+        lib.optionals (hostName != "prl-dev-vm" && hostName != "workstation" && !isCloudAgent && !isServer)
           [
             pkgs.lazydocker
             (pkgs.callPackage ../../pkgs/uml-viewer.nix { })
@@ -269,13 +241,7 @@ in
         lib.optionals
           (
             pkgs.stdenv.hostPlatform.isLinux
-            && (
-              hostName != "prl-dev-vm"
-              && hostName != "workstation"
-              && !isBuildWorker
-              && !isCloudAgent
-              && !isServer
-            )
+            && (hostName != "prl-dev-vm" && hostName != "workstation" && !isCloudAgent && !isServer)
           )
           (
             with pkgs;
@@ -311,13 +277,7 @@ in
     }
     //
       lib.optionalAttrs
-        (
-          hostName != "prl-dev-vm"
-          && hostName != "workstation"
-          && !isBuildWorker
-          && !isCloudAgent
-          && !isServer
-        )
+        (hostName != "prl-dev-vm" && hostName != "workstation" && !isCloudAgent && !isServer)
         {
           PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
         };

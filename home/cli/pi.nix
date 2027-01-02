@@ -4,7 +4,6 @@
   pkgs,
   personalOnly,
   isWorkMachine ? false,
-  isBuildWorker ? false,
   isServer ? false,
   isCloudAgent ? false,
   isDarwinHost ? false,
@@ -20,7 +19,7 @@ let
   # x86_64-linux, aarch64-linux, and aarch64-darwin.
   inherit (pkgs.stdenv.hostPlatform) isLinux;
   inherit (pkgs.callPackage ../../pkgs/agent-binaries { }) pi;
-  enableLiteLLM = (isWorkMachine || isBuildWorker) && !personalOnly && (!isServer || isCloudAgent);
+  enableLiteLLM = isWorkMachine && !personalOnly && (!isServer || isCloudAgent);
   piRs = pkgs.callPackage ./pi-rs { };
   piOutlineTsp = pkgs.callPackage ../../pkgs/pi-outline-tsp/package.nix { };
   piUsageAudit = pkgs.callPackage ../../pkgs/pi-usage-audit { };

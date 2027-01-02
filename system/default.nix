@@ -33,7 +33,7 @@
       };
     }
     ./workstation-kubernetes.nix
-    ./workstation-worker.nix
+    ./workstation-tuning.nix
     ./howdy.nix
     ./tyler-mobile-approve.nix
     ./sunshine.nix
@@ -60,7 +60,6 @@
         "prl-dev-vm"
       ])
       [
-        ./workstation-build-client.nix
         ./t3code-https.nix
       ]
   ++ lib.optionals (hostName == "prl-dev-vm") [ ./prl-linux-builder.nix ]
