@@ -4,9 +4,10 @@
 #
 # Goal: keep the Mac awake on AC so the development VM (Parallels)
 # — which hosts an agent reachable remotely over Telegram and
-# Matrix — stays responsive with the lid closed. Only idle system
-# sleep is disabled here. Displays and the session lock follow the
-# 08:00–18:00 schedule in darwin/caffeinate.nix.
+# Matrix — stays responsive with the lid closed. AC clamshell system
+# sleep is blocked 24/7 by `net.faragao.caffeinate-ac-system`, while
+# displays and the session lock follow the 08:00–18:00 schedule in
+# `net.faragao.caffeinate-ac` (`darwin/caffeinate.nix`).
 #
 # Battery behavior is intentionally left untouched. Stock macOS
 # defaults (sleep ~1 min, displaysleep ~2 min) keep the laptop from

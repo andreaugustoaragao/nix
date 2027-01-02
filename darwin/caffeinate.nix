@@ -1,35 +1,33 @@
 { pkgs, ... }:
 
-# Office-hours display policy for mac-work.
+# Power and display schedule for mac-work.
 #
-# 08:00–18:00 the desktop stays available: `caffeinate -d -s` holds
-# the displays on and blocks clamshell/system sleep while AC is
-# connected. macOS locks the session when the display sleeps, so
-# holding the panels on is what keeps the workday unlocked.
+# Split into two launchd daemons so the AC lid-closed clamshell sleep
+# override never drops at 18:00:
 #
-# Outside that window the assertion is dropped, the console session
-# is locked, and the displays are put to sleep. The check uses the
-# wall clock, so a sleep/wake in the middle of the day still ends at
-# 18:00 instead of running for a fixed ten hours from process start.
-# Idle system sleep on AC stays disabled in darwin/power.nix, so the
-# dev VM keeps running with the lid open and the panels dark.
-# Battery idle sleep is untouched.
+#   1. `net.faragao.caffeinate-ac-system` runs `/usr/bin/caffeinate -s` 24/7.
+#      Companion to `darwin/power.nix`: `pmset -c sleep 0` disables idle
+#      system sleep on AC, but Apple's hardware policy still forces
+#      clamshell sleep when the lid closes unless an external display +
+#      power + USB input device are all attached. `-s` holds
+#      `PreventSystemSleep` only on AC power (auto-releases on battery,
+#      leaving battery sleep untouched), keeping mac-work and the
+#      Parallels dev VM awake even lid-closed after 18:00. Uses Apple's
+#      built-in `/usr/bin/caffeinate` directly (no `/nix/store`
+#      dependency, active from cold boot even lid-closed).
 #
-# Companion to darwin/power.nix. `pmset -c sleep 0` disables idle
-# system sleep on AC, but Apple's hardware policy still forces
-# clamshell sleep when the lid closes unless an external display +
-# power + USB input device are all attached. In our setup the
-# MacBook may sit lid-closed on the desk with nothing but power
-# plugged in, while the dev VM keeps serving an agent over Telegram
-# / Matrix. `caffeinate -s` is the clamshell override, and it
-# auto-releases on battery.
+#   2. `net.faragao.caffeinate-ac` keeps the 08:00–18:00 display schedule:
+#      `/usr/bin/caffeinate -d` holds the displays on during office hours
+#      (macOS locks the session when the display sleeps, so keeping panels
+#      on keeps the workday unlocked). Outside that window it drops `-d`,
+#      locks the console session, and sleeps the displays without
+#      releasing `-s`. The check uses the wall clock, so a sleep/wake in
+#      the middle of the day still ends at 18:00 instead of running for a
+#      fixed ten hours from process start.
 #
-# Daemon (not user agent) because:
-#   - it must be active before anyone logs in (lid-closed cold boot
-#     into a remote SSH-only session must not sleep during the
-#     workday);
-#   - the assertion is system-scoped — running as root is fine and
-#     avoids tying liveness to a user session.
+# Both run as daemons (not user agents) so they are active before anyone
+# logs in (lid-closed cold boot into a remote SSH-only session) and avoid
+# tying system-scoped assertions to a user session.
 let
   startHour = 8;
   endHour = 18;
@@ -73,13 +71,13 @@ let
     }
 
     if in_office_hours; then
-      /usr/bin/caffeinate -d -s &
+      /usr/bin/caffeinate -d &
       caffeinate_pid=$!
 
       while in_office_hours; do
         /bin/sleep 15
         if in_office_hours && ! /bin/kill -0 "$caffeinate_pid" 2>/dev/null; then
-          /usr/bin/caffeinate -d -s &
+          /usr/bin/caffeinate -d &
           caffeinate_pid=$!
         fi
       done
@@ -92,6 +90,22 @@ let
   '';
 in
 {
+  launchd.daemons.caffeinate-ac-system = {
+    serviceConfig = {
+      Label = "net.faragao.caffeinate-ac-system";
+      ProgramArguments = [
+        "/usr/bin/caffeinate"
+        "-s"
+      ];
+      RunAtLoad = true;
+      KeepAlive = true;
+      ThrottleInterval = 10;
+
+      StandardOutPath = "/dev/null";
+      StandardErrorPath = "/dev/null";
+    };
+  };
+
   launchd.daemons.caffeinate-ac = {
     serviceConfig = {
       Label = "net.faragao.caffeinate-ac";
@@ -112,7 +126,7 @@ in
         }
       ];
 
-      # Boot or rebuild during the workday starts the assertion.
+      # Boot or rebuild during the workday starts the display assertion.
       # Outside the window the script locks and sleeps the displays.
       RunAtLoad = true;
 
