@@ -97,12 +97,31 @@ in
       group = "pua";
     };
     systemd.timers.pua-photo-captions = {
-      description = "Resume backup-only structured VLM photo caption indexing";
+      description = "Resume backup-only structured VLM photo caption indexing (00:00-07:30 America/Denver)";
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnBootSec = "4min";
-        OnUnitInactiveSec = "15s";
+        OnCalendar = [
+          "*-*-* 00..06:*:00 America/Denver"
+          "*-*-* 07:00..29:00 America/Denver"
+        ];
+        Persistent = false;
         AccuracySec = "5s";
+      };
+    };
+    systemd.timers.pua-photo-captions-stop = {
+      description = "Stop in-flight VLM photo caption indexing at 07:30 America/Denver";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*-*-* 07:30:00 America/Denver";
+        Persistent = false;
+        AccuracySec = "5s";
+      };
+    };
+    systemd.services.pua-photo-captions-stop = {
+      description = "Stop in-flight VLM photo caption indexing outside the overnight window";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.systemd}/bin/systemctl stop --no-block pua-photo-captions.service";
       };
     };
     systemd.services.pua-photo-captions = {
