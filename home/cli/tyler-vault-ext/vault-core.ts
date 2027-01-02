@@ -1152,7 +1152,7 @@ export async function runLoginWorkflow(
 	const saved = await runVaultCtlCall("save", payload, opts);
 	if (!saved.ok || typeof saved.data?.id !== "string" || !saved.data.id) return stop("error", "Save not confirmed. Check vault state before retrying.");
 	return target
-		? { ok: true, text: `Saved and allowed (${decision}). Poll the original request; sign-in is not yet verified.`, details: { status: "decided", profile, decision } }
+		? { ok: true, text: `Saved and allowed (${decision}). Check the original request status once; sign-in is not yet verified.`, details: { status: "decided", profile, decision } }
 		: { ok: true, text: `Saved OAuth sign-in in ${profile}. No permission granted.`, details: { status: "saved", profile } };
 }
 

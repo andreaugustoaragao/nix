@@ -70,8 +70,10 @@ input, relax a compatibility pin, or claim the update passed.
 Summarize the input changes, necessary compatibility edits, checks completed,
 and any remaining failure. Distinguish updated files from the running system.
 
-If activation was also requested, use the project-local
+If activation was also requested (or follows from work Andre started on `workstation` or `prl-dev-vm` under Tier 1), use the project-local
 [nix-apply skill](../nix-apply/SKILL.md) for interactive authentication and
-activation verification, without asking again for authorization already given.
-Otherwise leave the system running its current generation and mention
-`$nix-apply` as the way to apply the update.
+activation verification. For `mac-work`, `maui`, `tala`, and all other hosts,
+obtain explicit Tier 2 approval from Andre via `[Orchestrator]` → Grok Bot first
+(recording approval timestamp and host scope). Otherwise leave the system
+running its current generation and mention `$nix-apply` as the way to apply the
+update.

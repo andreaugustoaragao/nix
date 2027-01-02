@@ -1152,7 +1152,7 @@ export default function (pi: ExtensionAPI) {
 			"Interactive Tyler Agent Vault actions (never pass secrets or decisions). " +
 			"prepare_login: {origin, step} on explicit profile; on handoff_required use desktop_task handoff. " +
 			"submit_challenge: {tab_id, origin, prompt?} blind-fills OTP in masked overlay. " +
-			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then poll; decide_action: {request_id} for browser approval_required.",
+			"import supports defaults.kind:'ssh'; save_item supports defaults.kind:'ssh'|'sudo'; sudo_leases/sudo_revoke manage local sudo leases; update_login takes no defaults; decide_request: {request_id} then check original request once after decision (no polling; report expiry upward immediately); decide_action: {request_id} for browser approval_required.",
 		parameters: Type.Object({
 			action: StringEnum(VAULT_ACTIONS),
 			profile: Type.Optional(

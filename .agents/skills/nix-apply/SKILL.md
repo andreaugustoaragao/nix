@@ -1,15 +1,14 @@
 ---
 name: nix-apply
-description: Apply this Nix repository's configuration to the current NixOS or macOS (nix-darwin) desktop host using interactive authentication (in-session masked PAM modal via `elevate` on Linux Pi/OMP, or native SecurityAgent dialog via `darwin-nix-rebuild` on macOS). Use after requested Nix changes that require activation (standing authorization) or when explicitly asked to apply/rebuild/switch.
+description: Apply this Nix repository's configuration to the current NixOS or macOS (nix-darwin) desktop host using interactive authentication (in-session masked PAM modal via `elevate` on Linux Pi/OMP, or native SecurityAgent dialog via `darwin-nix-rebuild` on macOS). Tier 1 implicitly authorizes `workstation` and `prl-dev-vm` ONLY when following from work Andre started; `mac-work` (`darwin-nix-rebuild`) and all other hosts require explicit Tier 2 approval from Andre first.
 ---
 
 # Apply Nix with interactive authentication
 
-Requested Nix changes that require activation carry standing authorization per
-`docs/adr/0006-unprivileged-gui-nix-rebuild.md` and `AGENTS.md` — do not ask
-for the same approval again. Creating or reading this skill alone does not
-authorize a rebuild. This workflow targets the local desktop host (NixOS or
-macOS), not remote hosts.
+Approval boundary (approved `2027-01-01 19:35 MT`, amended `19:37 MT`):
+- **Tier 1 (implicitly authorized):** Rebuilds and activations of **`workstation` and `prl-dev-vm` ONLY** whenever they follow from work Andre started (no explicit rebuild request or asking first; still require unprivileged build + `tmp.mount` parity check; lock-only `nix-update` skips activation unless requested).
+- **Tier 2 (ask Andre first via `[Orchestrator]` → Grok Bot):** Rebuilds and switches of **all other hosts** (`mac-work` / `darwin-nix-rebuild`, `maui`, `tala`, etc.). Record Andre's approval timestamp and exact host scope.
+Creating or reading this skill alone does not authorize a rebuild. This workflow targets the local desktop host (NixOS or macOS), not remote hosts.
 
 Select the activation flow for the current OS and host harness:
 
@@ -83,7 +82,7 @@ the rebuild job.
    the user asked to commit. Verify `git merge-base --is-ancestor main HEAD`
    (and `origin/main` when present) before activating from a worktree; if behind
    `main`, rebase onto `main` first instead of rolling back live activations.
-2. Run `darwin-nix-rebuild status`. Check that `repository` identifies this
+2. Confirm explicit Tier 2 approval from Andre via `[Orchestrator]` → Grok Bot before starting a `mac-work` rebuild/switch (record approval timestamp). Run a single preflight `darwin-nix-rebuild status` check (do not poll). Check that `repository` identifies this
    checkout. A rebuild includes all tracked working-tree changes, not only this
    task's diff. If `busy` is true, monitor that job rather than starting
    another. A previous `done` status does not mean newer edits are applied.
@@ -107,14 +106,9 @@ problem instead of substituting terminal sudo or changing authentication policy.
 
 ## Monitor and authenticate
 
-Poll `darwin-nix-rebuild status` at sensible intervals and keep the user informed.
-`building` means an unprivileged build; `applying` means the helper has reached
-GUI authorization or activation. Read the returned `log` path with focused reads
-or `darwin-nix-rebuild log`.
+Use blocking wait (`darwin-nix-rebuild start --wait`, `darwin-nix-rebuild start --allow-clean --wait`, or `darwin-nix-rebuild wait`) instead of polling `darwin-nix-rebuild status` in a loop. `building` means an unprivileged build; `applying` means the helper has reached GUI authorization or activation. Read the returned `log` path with focused reads or `darwin-nix-rebuild log` only if needed after completion or failure.
 
-Tell the user when authentication is ready. Let them enter the password or use
-Touch ID in the system's GUI dialog. Never collect credentials in chat or tools,
-use `sudo -S`, or enable passwordless access.
+Emit an upward event via `[Orchestrator]` → Grok Bot (`question`/`request`) when authentication is ready, cancelled, or failed so Andre can enter the password or use Touch ID in the system's GUI dialog. Never collect credentials in chat or tools, use `sudo -S`, or enable passwordless access.
 
 `osascript ... with administrator privileges` opens the native SecurityAgent
 dialog (no terminal fallback). Cancelling returns `-128`, which the helper

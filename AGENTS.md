@@ -23,7 +23,7 @@ Multi-machine NixOS, nix-darwin, and Home Manager flake driven by `machines.toml
 
 ## Activation
 
-After requested Nix changes needing activation, run [`.agents/skills/nix-apply/SKILL.md`](.agents/skills/nix-apply/SKILL.md) automatically (standing authorization — do not re-ask) and verify `/run/current-system` and live services. Lock-only `nix-update` refreshes skip activation unless requested.
+After requested Nix changes needing activation (approved `2027-01-01 19:35 MT`, amended `19:37 MT`), run [`.agents/skills/nix-apply/SKILL.md`](.agents/skills/nix-apply/SKILL.md) automatically (Tier 1 implicit authorization) for **`workstation` and `prl-dev-vm` ONLY** whenever activation follows from work Andre started — still requiring an unprivileged build, `tmp.mount` parity check, and live `/run/current-system` + service verification. Lock-only `nix-update` refreshes skip activation unless requested. **All other hosts (`mac-work` / `darwin-nix-rebuild`, `maui`, `tala`, etc.)** require explicit Tier 2 approval from Andre via `[Orchestrator]` → Grok Bot first (record approval timestamp and exact host scope).
 
 ## Post-task retro
 

@@ -4,7 +4,7 @@ Allows any personal T3 Code thread on `workstation` to notify Grok Bot (Vegeta) 
 
 - **Binary:** `~/.local/bin/t3-notify-grokbot` (Nix package `pkgs/t3-notify-grokbot`, also installed declaratively by `home/desktop/t3code.nix` on `workstation`).
 - **Webhook URL:** `https://api2.cursor.sh/automations/webhook/f177f317-3631-5c51-ae7d-955094133f6f`
-- **Signing secret path:** `~/.config/grokbot/t3-webhook-secret` (mode `0600`, random 32-byte hex / 64 chars — never print or pass on argv).
+- **Signing secret path:** `~/.config/grokbot/t3-webhook-secret` strictly on **`workstation` only** (mode `0600`, random 32-byte hex / 64 chars — never print, pass on argv, or copy to `prl-dev-vm` or other machines; propose first if direct reporting is ever needed).
 - **Signature header:** `X-T3-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">` with `Content-Type: application/json`.
 - **JSON body:** `{"thread":"<T3 thread id>","project":"<path>","kind":"result|question|request|alert","message":"<text>"}`
 
@@ -41,8 +41,11 @@ t3-notify-grokbot --dry-run result "offline check"
 
 ## When T3 Agents Should Call It
 
-Call `t3-notify-grokbot` whenever a task requested by or coordinated with Grok Bot:
-- **`result`** — finishes with a summary/outcome.
-- **`question`** — is blocked waiting on an answer from Grok Bot or Andre.
-- **`request`** — needs Grok Bot to run a follow-up step.
-- **`alert`** — hits an unexpected failure or safety block.
+Per the orchestration contract approved `2027-01-01 19:35 MT` (amended `19:37 MT`):
+- Grok Bot (Vegeta) communicates with T3 Code **ONLY** through `[Orchestrator]` (`01da322d-65e2-4388-9143-1d845bb9224b`), never directly to project threads.
+- Every result, question, alert, and approval request meant for Andre flows `child/owner -> [Orchestrator] (T3 event / t3_thread_send over environment link from prl-dev-vm) -> Grok Bot (t3-notify-grokbot)`.
+- Only `[Orchestrator]` on `workstation` invokes `t3-notify-grokbot` (do not copy `~/.config/grokbot/t3-webhook-secret` to `prl-dev-vm` or other machines):
+  - **`result`** — finishes with a summary/outcome.
+  - **`question`** — is blocked waiting on an answer from Grok Bot or Andre.
+  - **`request`** — needs Grok Bot or Andre approval/follow-up (including Tier 2/3 approvals and Tyler expiry events).
+  - **`alert`** — hits an unexpected failure, timeout/expiry, or safety block.

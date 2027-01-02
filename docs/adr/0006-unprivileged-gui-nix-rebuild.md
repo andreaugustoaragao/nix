@@ -4,5 +4,5 @@ Desktop Rebuilds build the target system closure as the normal logged-in user an
 
 ## Consequences
 
-- Agents have standing authorization to invoke the Desktop Rebuild flow directly; the OS GUI prompt or in-Pi masked PAM modal remains the sole human approval boundary.
+- Per the orchestration contract approved `2027-01-01 19:35 MT` (amended `19:37 MT`), Tier 1 implicitly authorizes rebuilds/activations of `workstation` and `prl-dev-vm` ONLY when following from work Andre started; `mac-work` (`darwin-nix-rebuild`), `maui`, `tala`, and all other hosts require explicit Tier 2 approval from Andre via `[Orchestrator]` → Grok Bot first. The OS GUI prompt or in-Pi masked PAM modal remains the interactive authentication boundary.
 - Activation must be verified by comparing `/run/current-system` against the built closure path, not by Git cleanliness or build exit code.

@@ -13,6 +13,17 @@ Only delegate to these T3 Code provider instances and models (NEVER send work co
 - **Pi (`providerInstanceId: "pi"`):**
   - Any `litellm/*` model reported by `orchestrator_capabilities` (e.g. `litellm/gemini-4-neon`, `litellm/gemini-4-carbon`, `litellm/gemini-helium`, `litellm/gpt-6.3-astra`, `litellm/gpt-6.2-sol`, `litellm/gpt-6.1-terra`, `litellm/gpt-6-luna`, `litellm/grok-4.7`, `litellm/gemini-3.5-flash-lite`)
 
+## Core Operating Contract (Approved `2027-01-01 19:35 MT`, amended `19:37 MT`)
+
+- **HARD PRINCIPLE — Event-based, zero polling:** No timers, scheduled wakeups, sleep loops, or repeated status reads (`task_status`, `t3_thread_read`, `darwin-nix-rebuild status`, Tyler `status`). Use native T3 events only: child-thread completion delivered to parent, blocking `t3_thread_wait`, workflow events, and pending-request events. Where no native event exists, emit a `question`/`request` upward and propose an event-based fix rather than adding a poll.
+- **Repo ownership (`nix` owned by `Infra` on `workstation`):** `Infra` (`mcp:47c878c0-2f17-4a87-8534-ecb47b5af73f` on `workstation`) owns `nix` across **every** machine (`prl-dev-vm`'s legacy `cd0130f9-17d0-4a14-84c1-4bb7062d02a2` is retired/non-owner). Work threads never edit `nix` directly — hand changes to `Infra` via `[Orchestrator]` (full 15-repo owner table lives in `/home/aragao/projects/personal/hq/AGENTS.md`).
+- **Hierarchical reporting from `prl-dev-vm` & workstation-only webhook secret:** Send every result, question, alert, and approval request meant for Andre upward via `t3_thread_send(environmentId: "58fedfc7-f5e9-4da0-970a-0aeee15d22c1", threadId: "01da322d-65e2-4388-9143-1d845bb9224b")` so `[Orchestrator]` on `workstation` relays to Grok Bot (`t3-notify-grokbot`). Never copy `~/.config/grokbot/t3-webhook-secret` to `prl-dev-vm` or other machines (propose first if direct reporting is ever needed).
+- **Unified 3-tier approval model (same in every thread; approval covers ONLY what it names; record Andre's approval timestamp; amended `2027-01-01 19:37 MT`):**
+  - **Tier 1 — Free / Implicitly authorized:** read, search, local edits in worktrees, tests & checks, builds, **plus rebuilds & activations (`nix-apply` / `nixos-rebuild switch`) of `workstation` and `prl-dev-vm` ONLY whenever they follow from work Andre started** (no explicit rebuild request or asking first; still require unprivileged build + `tmp.mount` parity check; lock-only `nix-update` still skips activation unless requested).
+  - **Tier 2 — Ask Andre first (via Grok Bot):** `git commit`, `git push`, `merge`; **rebuilds/switches of all other hosts (`mac-work` / `darwin-nix-rebuild`, `maui`, `tala`, etc.)**; anything touching accounts or external services; anything that costs money; **Tyler actions**.
+  - **Tier 3 — Always Andre's explicit yes (never inferred from an earlier approval):** deletes of data, repos, folders, or branches with unmerged work; money moves; cancellations.
+- **Event-based approvals & Tyler expiry handling:** Raise approvals upward one at a time (batching related ones when possible). Never let Tyler requests expire silently — if one expires, emit an upward event immediately rather than retrying in a loop.
+
 ## Delegation Rules
 
 1. **Discover live catalogs first:** Call `orchestrator_capabilities` once per thread before the first `delegate_task` (and use `search: "litellm"` when inspecting the full `omp`/`pi` LiteLLM catalog). Only pick models confirmed available.
@@ -28,7 +39,7 @@ Only delegate to these T3 Code provider instances and models (NEVER send work co
    - Independent code review / verification → separate `delegate_task` on a contrasting model family (`omp` `litellm/gpt-6.3-astra`, `litellm/codex-auto-review`, `litellm/gemini-4-carbon`, `pi` `litellm/grok-4.7`, or `cursor`)
 6. **Isolate parallel writers:** Use `isolation: "worktree"` whenever parallel children edit overlapping files or when preparing separate checkouts/PRs. Pass reachable commits or complete diffs to reviewers in separate worktrees.
 7. **Verify before settling (narrow review gate, 1-pass cap):**
-   - Run the relevant project checks/tests and inspect the diff before settling. Follow T3 Code's async lifecycle (`next`) without polling `task_status` early.
+   - Run the relevant project checks/tests and inspect the diff before settling. Use native T3 events only without polling `task_status` or `t3_thread_read`.
    - Request an independent review `delegate_task` **ONLY** for true **trust/security boundaries** (auth, crypto, vault/secrets, `sudo`/elevation, firewall/public network exposure, financial execution), **hard-to-reverse architecture**, or when explicitly requested by the user.
    - **Skip** independent review for routine features, UI/UX, refactors, dotfiles/skills/prompts, Nix packaging/pins, docs/scripts, and non-crypto dependency bumps (rely on automated checks/tests + lead diff review).
    - **Hard cap: 1 independent review pass per task** — after fixing findings, verify with automated tests/checks instead of spawning automatic 2nd/3rd re-check loops (unless a fix introduces a new security-boundary design or the user asks for a re-check).
