@@ -142,6 +142,7 @@ lib.recursiveUpdate
         show_app_origin_indicator = false;
       };
       window_switcher = {
+        style = "carousel";
         mru = true;
       };
       screenshot = {

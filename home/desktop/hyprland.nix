@@ -278,6 +278,17 @@ let
           key = "N";
           dispatcher = exec "${noctalia} msg nightlight-toggle";
         })
+        (bind {
+          main = true;
+          key = "Tab";
+          dispatcher = exec "${noctalia} msg window-switcher hold";
+        })
+        (bind {
+          main = true;
+          mods = [ "SHIFT" ];
+          key = "Tab";
+          dispatcher = exec "${noctalia} msg window-switcher hold reverse";
+        })
       ]
     else
       [ ];
@@ -1251,13 +1262,14 @@ in
       ++ workspaceMoveBinds
       ++ [
         (bind {
-          main = true;
+          main = !useNoctalia;
+          mods = lib.optionals useNoctalia [ "ALT" ];
           key = "Tab";
           dispatcher = cycleWorkspace 1;
         })
         (bind {
-          main = true;
-          mods = [ "SHIFT" ];
+          main = !useNoctalia;
+          mods = (lib.optionals useNoctalia [ "ALT" ]) ++ [ "SHIFT" ];
           key = "Tab";
           dispatcher = cycleWorkspace (-1);
         })
