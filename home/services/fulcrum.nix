@@ -11,7 +11,6 @@
 }:
 
 let
-  vaultSyncRole = specialArgs.vaultSyncRole or "none";
   sourceRoot = "${config.home.homeDirectory}/projects/work/fulcrum";
   vaultV2 = config.my.vaultV2 or { enable = false; };
   rootlessChroma = hostName == "workstation" && !vaultV2.enable;
@@ -313,7 +312,7 @@ in
         "FULCRUM_TYLER_BIN=${tylerPkg}/bin/tyler"
         "FULCRUM_TYLER_MCP_BIN=${tylerPkg}/bin/tyler-mcp"
       ]
-      ++ lib.optionals (vaultSyncRole != "primary") [
+      ++ lib.optionals (hostName != "prl-dev-vm") [
         "FULCRUM_DISABLE_UNATTENDED_WORK_INTAKE=1"
       ]
       ++ lib.optionals (packagedRelease != null && (vaultV2.workIntakePackage or null) != null) [

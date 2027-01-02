@@ -5,7 +5,6 @@
   inputs,
   lib,
   pkgs,
-  vaultSyncRole ? "none",
   ...
 }:
 let
@@ -51,7 +50,7 @@ in
   my.vaultV2 = {
     enable = true;
     package = vaultV2;
-    enableUnattendedWorkIntake = vaultSyncRole == "primary";
+    enableUnattendedWorkIntake = hostName == "prl-dev-vm";
     workIntakePackage = workIntake;
     fulcrumRelease = fulcrumApp;
     embeddingCacheDir = lib.mkIf (hostName == "workstation") "${embeddingCache}";

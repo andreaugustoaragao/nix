@@ -58,7 +58,6 @@ home/desktop/niri-workspace.test.py
 home/desktop/noctalia-toolbar.test.py
 home/desktop/parallels-display-layout.py
 home/desktop/parallels-display-layout.test.py
-home/services/notes-sync-reconcile.test.py
 home/services/pi-models-configure.py
 home/services/voxtype-auto-stop.py
 home/services/voxtype-auto-stop.test.py

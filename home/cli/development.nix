@@ -205,7 +205,6 @@ in
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).client
         (pkgs.callPackage ../../pkgs/workstation-jobs.nix { }).enroll
         (pkgs.callPackage ../../pkgs/worktree-clean.nix { })
-        (pkgs.callPackage ../../pkgs/vault-checkpoint.nix { })
       ]
       ++ lib.optionals (!isBuildWorker) [
         # Heavy Java / diagramming / media / cloud-mount tools omitted from worker VM image
@@ -215,7 +214,7 @@ in
         gradle # Alternative Java build tool
         tilt # Local Kubernetes development tool
         rclone # Mount Google Drive (and other cloud storage) as local filesystem
-        restic # Encrypted deduplicated backups (used for local-only Vault Call Transcripts)
+        restic # Encrypted deduplicated backups (Vault Directory and Fulcrum durable state)
         ffmpeg # Audio/video conversion (needed for voice message transcription)
         whisper-cpp # Speech-to-text engine (Whisper.cpp - fast, local, ARM-native)
         plantuml-c4 # PlantUML with C4 model library (includes plantuml)

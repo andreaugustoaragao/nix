@@ -122,7 +122,7 @@ of the machine's backup procedure.
 
 Only after the private state and decryption keys are restored, activate the
 configuration. This command starts the production services and persistent
-timers, including the scheduler and notes sync:
+timers, including the scheduler and vault backup:
 
 ```sh
 nixos-rebuild --sudo switch --flake ~/projects/personal/nix#prl-dev-vm
@@ -136,7 +136,7 @@ systemctl --user is-active shared-vault-v2.service ai-task-scheduler.service ful
 shared-vault status --socket /run/user/1000/shared-vault-v2/api.sock
 vault-extract check-sandbox --json
 curl -fsSk https://127.0.0.1:3100/api/health
-systemctl --user list-timers notes-sync.timer
+systemctl --user list-timers vault-backup.timer vault-backup-check.timer
 ```
 
 Verify both JSON objects emitted by `vault-v2-client-config check` report

@@ -206,7 +206,6 @@
       # litellm_base_url. Consumed by:
       #   - home/cli/git.nix       (includeIf for projects/work/)
       #   - home/cli/gpg.nix       (key import + passphrase preset)
-      #   - home/services/notes-sync.nix (commit author)
       # Stored as the raw email string with no trailing newline.
       "git_email_work" = {
         owner = owner.name;

@@ -18,9 +18,8 @@
     ./cli
     ./fonts.nix
     # User services index is platform-aware: Linux pulls in
-    # systemd-user units (notes-sync, fulcrum, darkman, local-llm),
-    # Darwin pulls in the launchd-agent counterparts (currently just
-    # notes-sync). Per-file gating lives in services/default.nix.
+    # systemd-user units (vault-backup, fulcrum, darkman, local-llm).
+    # Per-file gating lives in services/default.nix.
     ./services
   ]
   ++ lib.optionals (!isServer) [ ./desktop/herdr-layouts.nix ]

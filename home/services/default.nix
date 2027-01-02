@@ -9,10 +9,9 @@
 }:
 
 # Platform-gated user services. The Linux entries below are all
-# systemd-user-flavored (notes-sync, fulcrum, darkman, local-llm) and
+# systemd-user-flavored (vault-backup, fulcrum, darkman, local-llm) and
 # would error at evaluation on Darwin where `systemd.user.services` is
-# undefined. The Darwin notes-sync is a structurally separate launchd
-# agent in notes-sync-darwin.nix.
+# undefined.
 #
 # fulcrum is additionally gated to non-server hosts: its systemd unit
 # unconditionally reads the LiteLLM API key and base URL secrets, which
@@ -35,12 +34,8 @@
     ./darkman.nix
     ./vault-v2.nix
   ]
-  ++ lib.optionals (!personalOnly && !isDarwinHost && !isServer) [
-    ./vault-checkpoint.nix
-    ./fulcrum.nix
-  ]
   ++ lib.optionals (!personalOnly && !isDarwinHost && !isServer && hostName == "prl-dev-vm") [
-    ./vault-confidential-backup.nix
+    ./vault-backup.nix
   ]
   ++ lib.optionals (hostName == "prl-dev-vm") [
     ./registry-forward.nix
@@ -50,10 +45,8 @@
     ./voxtype.nix
   ]
   ++ lib.optionals (!personalOnly && !isDarwinHost && !isServer && useFulcrumV2) [
+    ./fulcrum.nix
     ./fulcrum-v2.nix
-  ]
-  ++ lib.optionals (!personalOnly && isDarwinHost) [
-    ./vault-checkpoint-darwin.nix
   ]
   # local-llm.nix and local-decision.nix run in three modes: workstation
   # server (llama.cpp + systemd), mac-work local client (its LaunchAgent),

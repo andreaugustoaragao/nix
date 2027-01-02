@@ -26,8 +26,6 @@ desktopShell = "noctalia"
 colorScheme = "gruvbox"
 useFulcrumV2 = true
 useTyler = true
-vaultSyncRole = "secondary"
-vaultCheckpointActive = true
 displays = { dp1 = "DP-3", dp2 = "DP-5", dp3 = "DP-4" }
 
 [machines.prl-dev-vm]
@@ -43,8 +41,6 @@ desktopShell = "noctalia"
 colorScheme = "gruvbox"
 useFulcrumV2 = true
 useTyler = true
-vaultSyncRole = "primary"
-vaultCheckpointActive = true
 # Portrait logical dimensions match workstation's 27" 4K side displays (1440x2560).
 dp2Dimensions = { width = 1440, height = 2560 }
 
@@ -112,8 +108,6 @@ colorScheme = "gruvbox"
 bluetooth = false
 lockScreen = false
 autoLogin = false
-vaultSyncRole = "secondary"
-vaultCheckpointActive = true
 # Declarative Homebrew casks. nix-darwin runs `brew install/upgrade` to
 # match this list on every activation. Homebrew itself must be installed
 # manually once (see https://brew.sh) — nix-darwin does not bootstrap it.

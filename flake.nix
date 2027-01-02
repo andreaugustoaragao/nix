@@ -263,8 +263,6 @@
         # Linux where the darwin/homebrew.nix module isn't imported.
         homebrewCasks = host.homebrewCasks or [ ];
         homebrewBrews = host.homebrewBrews or [ ];
-        vaultSyncRole = host.vaultSyncRole or "none";
-        vaultCheckpointActive = host.vaultCheckpointActive or false;
         inherit inputs;
       };
 
@@ -537,7 +535,6 @@
           repo-check = pkgs.callPackage ./pkgs/repo-check { };
           pi-wt = pkgs.callPackage ./pkgs/pi-wt.nix { };
           worktree-clean = pkgs.callPackage ./pkgs/worktree-clean.nix { };
-          vault-checkpoint = pkgs.callPackage ./pkgs/vault-checkpoint.nix { };
           git-pre-push-guard = pkgs.callPackage ./pkgs/git-pre-push-guard.nix { };
           ship-tyler = pkgs.callPackage ./pkgs/ship-tyler.nix {
             git-pre-push-guard = self.packages.${system}.git-pre-push-guard;
@@ -1987,46 +1984,93 @@
                 PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/cli/shared-vault-configure.test.py
                 touch "$out"
               '';
-          vault-checkpoint = self.packages.${system}.vault-checkpoint;
-          vault-confidential-backup =
-            pkgs.runCommand "check-vault-confidential-backup"
+          vault-backup =
+            let
+              backupExec = builtins.head self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao.systemd.user.services.vault-backup.Service.ExecStart;
+              checkExec = builtins.head self.nixosConfigurations.prl-dev-vm.config.home-manager.users.aragao.systemd.user.services.vault-backup-check.Service.ExecStart;
+            in
+            pkgs.runCommand "check-vault-backup"
               {
                 nativeBuildInputs = [
                   pkgs.bash
                   pkgs.coreutils
                   pkgs.diffutils
                   pkgs.restic
+                  pkgs.shellcheck
+                  pkgs.sqlite
                 ];
               }
               ''
                 set -euo pipefail
+                test -x "${backupExec}"
+                test -x "${checkExec}"
+                shellcheck "${backupExec}" "${checkExec}"
                 export HOME="$TMPDIR/home"
-                mkdir -p "$HOME" "$TMPDIR/notes/inbox/calls/2026-12" "$TMPDIR/notes/attachments/transcripts/2026-12" "$TMPDIR/restore"
-                printf '%s\n' "call-canary-1" > "$TMPDIR/notes/inbox/calls/2026-12/call.md"
-                printf '%s\n' "transcript-canary-2" > "$TMPDIR/notes/attachments/transcripts/2026-12/call.md"
+                mkdir -p "$HOME" \
+                  "$TMPDIR/notes/inbox/calls/2027-01" \
+                  "$TMPDIR/notes/attachments/transcripts/2027-01" \
+                  "$TMPDIR/notes/projects/demo" \
+                  "$TMPDIR/notes/.git" \
+                  "$TMPDIR/notes/.audit" \
+                  "$TMPDIR/notes/.fulcrum" \
+                  "$TMPDIR/fulcrum/app/config/personas" \
+                  "$TMPDIR/fulcrum/app/attachments" \
+                  "$TMPDIR/stage/sqlite/app" \
+                  "$TMPDIR/restore"
+                printf '%s\n' "call-canary-1" > "$TMPDIR/notes/inbox/calls/2027-01/call.md"
+                printf '%s\n' "transcript-canary-2" > "$TMPDIR/notes/attachments/transcripts/2027-01/call.md"
+                printf '%s\n' "note-canary-3" > "$TMPDIR/notes/projects/demo/note.md"
+                printf '%s\n' "git-excluded" > "$TMPDIR/notes/.git/config"
+                printf '%s\n' "audit-excluded" > "$TMPDIR/notes/.audit/dump.json"
+                printf '%s\n' "fulcrum-excluded" > "$TMPDIR/notes/.fulcrum/legacy.json"
+                printf '%s\n' "top-db-excluded" > "$TMPDIR/notes/legacy.db"
+                printf '%s\n' "nested-db-excluded" > "$TMPDIR/notes/projects/demo/nested.db"
+                printf '%s\n' "tmp-excluded" > "$TMPDIR/notes/projects/demo/.fulcrum-write-123.tmp"
+                printf '%s\n' "config-canary-4" > "$TMPDIR/fulcrum/app/config/settings.json"
+                printf '%s\n' "persona-canary-5" > "$TMPDIR/fulcrum/app/config/personas/cos.md"
+                printf '%s\n' "att-canary-6" > "$TMPDIR/fulcrum/app/attachments/a.png"
+                sqlite3 "$TMPDIR/fulcrum/app/app.db" "PRAGMA journal_mode=WAL; CREATE TABLE t(v TEXT); INSERT INTO t VALUES('sqlite-canary-7');"
+                sqlite3 -bail -cmd ".timeout 10000" "$TMPDIR/fulcrum/app/app.db" ".backup '$TMPDIR/stage/sqlite/app/app.db'"
                 export RESTIC_REPOSITORY="$TMPDIR/restic-repo"
                 export RESTIC_PASSWORD="test-fixture-password-only"
                 restic init
-                (cd "$TMPDIR/notes" && restic backup --host prl-dev-vm --tag vault-confidential inbox/calls attachments/transcripts)
+                restic backup --host prl-dev-vm --tag vault-backup \
+                  --exclude "$TMPDIR/notes/.git" \
+                  --exclude "$TMPDIR/notes/.audit" \
+                  --exclude "$TMPDIR/notes/.fulcrum" \
+                  --exclude "$TMPDIR/notes/*.db" \
+                  --exclude "$TMPDIR/notes/*.db-wal" \
+                  --exclude "$TMPDIR/notes/*.db-shm" \
+                  --exclude "$TMPDIR/notes/**/*.db" \
+                  --exclude "$TMPDIR/notes/**/*.db-wal" \
+                  --exclude "$TMPDIR/notes/**/*.db-shm" \
+                  --exclude "$TMPDIR/notes/*.tmp" \
+                  --exclude "$TMPDIR/notes/**/*.tmp" \
+                  --exclude "$TMPDIR/notes/.fulcrum-write-*.tmp" \
+                  --exclude "$TMPDIR/notes/**/.fulcrum-write-*.tmp" \
+                  "$TMPDIR/notes" \
+                  "$TMPDIR/fulcrum/app/config" \
+                  "$TMPDIR/fulcrum/app/attachments" \
+                  "$TMPDIR/stage/sqlite"
                 restic check --read-data
                 restic restore latest --target "$TMPDIR/restore"
-                diff -ru "$TMPDIR/notes/inbox/calls" "$TMPDIR/restore/inbox/calls"
-                diff -ru "$TMPDIR/notes/attachments/transcripts" "$TMPDIR/restore/attachments/transcripts"
-                touch "$out"
-              '';
-          notes-sync =
-            pkgs.runCommand "check-notes-sync"
-              {
-                nativeBuildInputs = [
-                  pkgs.bash
-                  pkgs.git
-                  pkgs.python3
-                  pkgs.shellcheck
-                ];
-              }
-              ''
-                shellcheck -s bash ${self.outPath}/home/services/notes-sync-reconcile.sh
-                PYTHONDONTWRITEBYTECODE=1 python3 ${self.outPath}/home/services/notes-sync-reconcile.test.py
+                restored_notes="$TMPDIR/restore''${TMPDIR}/notes"
+                restored_config="$TMPDIR/restore''${TMPDIR}/fulcrum/app/config"
+                restored_att="$TMPDIR/restore''${TMPDIR}/fulcrum/app/attachments"
+                restored_db="$TMPDIR/restore''${TMPDIR}/stage/sqlite/app/app.db"
+                diff -u "$TMPDIR/notes/inbox/calls/2027-01/call.md" "$restored_notes/inbox/calls/2027-01/call.md"
+                diff -u "$TMPDIR/notes/attachments/transcripts/2027-01/call.md" "$restored_notes/attachments/transcripts/2027-01/call.md"
+                diff -u "$TMPDIR/notes/projects/demo/note.md" "$restored_notes/projects/demo/note.md"
+                test ! -e "$restored_notes/.git"
+                test ! -e "$restored_notes/.audit"
+                test ! -e "$restored_notes/.fulcrum"
+                test ! -e "$restored_notes/legacy.db"
+                test ! -e "$restored_notes/projects/demo/nested.db"
+                test ! -e "$restored_notes/projects/demo/.fulcrum-write-123.tmp"
+                diff -ru "$TMPDIR/fulcrum/app/config" "$restored_config"
+                diff -ru "$TMPDIR/fulcrum/app/attachments" "$restored_att"
+                test "$(sqlite3 "$restored_db" 'PRAGMA integrity_check;')" = "ok"
+                test "$(sqlite3 "$restored_db" 'SELECT v FROM t;')" = "sqlite-canary-7"
                 touch "$out"
               '';
           herdr-integrations =

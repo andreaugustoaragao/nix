@@ -147,8 +147,7 @@ in
     ./darwin-nix-rebuild.nix
     ./aerospace-window-switcher.nix
     # `notes` picker — mac-menu + osascript fallback + Ghostty/nvim.
-    # macOS counterpart to home/desktop/notes.nix's wofi flow. Pairs
-    # with the notes-sync launchd agent in home/services/notes-sync-darwin.nix.
+    # macOS counterpart to home/desktop/notes.nix's wofi flow.
     ./notes-darwin.nix
     # Rex client wiring: declares `prl-dev-vm` (`ssh://prl-dev-vm`) in
     # `~/.config/rex/init.lua` and defaults bare `rex` commands to the dev VM.
