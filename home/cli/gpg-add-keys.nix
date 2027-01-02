@@ -12,9 +12,10 @@
       ];
       text = ''
         # GPG key preloading script
-        # Uses gpg-preset-passphrase to cache passphrases indefinitely
-        # (until gpg-agent restarts). Requires allow-preset-passphrase in
-        # gpg-agent.conf.
+        # Uses gpg-preset-passphrase to seed the gpg-agent cache.
+        # In GnuPG 2.4, preset entries are capped by max-cache-ttl
+        # (1 year in home/cli/gpg.nix) and cleared on gpg-agent restart/reload.
+        # Requires allow-preset-passphrase in gpg-agent.conf.
 
         set -euo pipefail
 
@@ -54,8 +55,8 @@
         # Get keygrips for all secret subkeys of a given email
         get_keygrips() {
           local email="$1"
-          gpg --list-secret-keys --with-colons --with-keygrip "$email" 2>/dev/null \
-            | awk -F: '/^grp:/ {print $10}'
+          gpg --list-secret-keys --with-colons --with-keygrip -- "$email" 2>/dev/null \
+            | awk -F: '/^grp:/ && $10 != "" {print $10}'
         }
 
         # Preset passphrase for all keygrips of a key
@@ -64,7 +65,7 @@
           local key_name="$2"
           local passphrase_file="$3"
 
-          if ! gpg --list-secret-keys "$key_email" >/dev/null 2>&1; then
+          if ! gpg --list-secret-keys -- "$key_email" >/dev/null 2>&1; then
             echo "-- $key_name GPG key not found for $key_email"
             return 0
           fi
@@ -85,11 +86,11 @@
 
           local count=0
           while IFS= read -r grip; do
-            "$LIBEXEC/gpg-preset-passphrase" --preset --passphrase "$passphrase" "$grip"
+            printf '%s\n' "$passphrase" | "$LIBEXEC/gpg-preset-passphrase" --preset "$grip"
             count=$((count + 1))
           done <<< "$keygrips"
 
-          echo "ok $key_name GPG key preset ($count keygrips cached indefinitely)"
+          echo "ok $key_name GPG key preset ($count keygrips cached up to max-cache-ttl)"
         }
 
         # SOPS passphrase file paths
@@ -113,9 +114,9 @@
 
         # Show cache status
         echo ""
-        cached_count=$(gpg-connect-agent 'keyinfo --list' /bye 2>/dev/null | grep -c "KEYINFO" || echo "0")
+        cached_count=$(gpg-connect-agent 'keyinfo --list' /bye 2>/dev/null | awk '$1 == "S" && $2 == "KEYINFO" && $7 == "1" { n++ } END { print n + 0 }')
         echo "Keys in GPG agent cache: $cached_count"
-        echo "Done. Passphrases will persist until gpg-agent restarts."
+        echo "Done. Passphrases stay cached up to max-cache-ttl (1 year) or until gpg-agent restarts/reloads."
       '';
     })
   ];
