@@ -9,8 +9,8 @@
 let
   inherit (pkgs.stdenv.hostPlatform) isDarwin;
   parallels = hostName == "prl-dev-vm";
-  # Stable Tern falls back to software Vulkan on Parallels' OpenGL 4.0 GPU.
-  ternPkg = pkgs.callPackage ../../pkgs/tern.nix (lib.optionalAttrs parallels { rasterThreads = 2; });
+  # Parallels exposes OpenGL 4.0 without storage buffers. Keep Vulkan as fallback.
+  ternPkg = pkgs.callPackage ../../pkgs/tern.nix { virgl = parallels; };
   homeDir = config.home.homeDirectory;
   srcApp = "${ternPkg}/Applications/Tern.app";
   destApp = "${homeDir}/Applications/Tern.app";

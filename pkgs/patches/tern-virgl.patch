@@ -1,0 +1,2282 @@
+diff --git b/lib/gfx/src/gpu/gl/buffer_textures.rs b/lib/gfx/src/gpu/gl/buffer_textures.rs
+new file mode 100644
+index 0000000..a0d2786
+--- /dev/null
++++ b/lib/gfx/src/gpu/gl/buffer_textures.rs
+@@ -0,0 +1,217 @@
++//! Naga has no buffer-texture type. Use its reflected, single-member GLSL
++//! blocks as the boundary: keep the writer's actual type and variable names,
++//! and replace storage declarations and their indexed reads. The byte
++//! layout comes from the same WGSL module as the other graphics backends.
++
++use std::fmt::Write as _;
++
++use naga::{
++	AddressSpace, Handle, Module, Scalar, Type, TypeInner, VectorSize,
++	back::glsl::{BindingMap, ReflectionInfo},
++};
++
++use super::{STORAGE_SLOTS, STORAGE_UNIT, STORAGE_WIDTH};
++
++const HEADER: &str = "#version 400 core
++#extension GL_ARB_shading_language_420pack : require
++#extension GL_ARB_separate_shader_objects : require
++#extension GL_ARB_texture_query_levels : require
++#extension GL_ARB_shading_language_packing : require
++#extension GL_ARB_explicit_uniform_location : require
++";
++
++pub(super) fn lower(
++	source: &str,
++	module: &Module,
++	reflection: &ReflectionInfo,
++	bindings: &BindingMap,
++	texture_2d: bool,
++) -> Result<String, String> {
++	let mut out = String::with_capacity(source.len() + 1024);
++	out.push_str(HEADER);
++	let mut arrays = Vec::new();
++	for line in source.lines().skip(1) {
++		if line.starts_with("#extension GL_ARB_shader_storage_buffer_object ") {
++			continue;
++		}
++		if let Some((_, block)) = line.split_once(" readonly buffer ") {
++			let (block, body) = block.split_once(" { ").ok_or("expected a storage block")?;
++			let (ty, name) = body
++				.strip_suffix("[]; };")
++				.and_then(|s| s.split_once(' '))
++				.ok_or_else(|| format!("expected one runtime array in {block}"))?;
++			let (&handle, _) = reflection
++				.uniforms
++				.iter()
++				.find(|(_, n)| n.as_str() == block)
++				.ok_or_else(|| format!("unreflected storage block {block}"))?;
++			let global = &module.global_variables[handle];
++			let slot = global
++				.binding
++				.and_then(|binding| bindings.get(&binding).copied())
++				.filter(|&s| usize::from(s) < STORAGE_SLOTS)
++				.ok_or("missing buffer texture slot")?;
++			let TypeInner::Array { base, stride, .. } = module.types[global.ty].inner else {
++				return Err(format!("{block} is not a storage array"));
++			};
++			if !stride.is_multiple_of(16) {
++				return Err(format!("{block} has a non-texel stride"));
++			}
++			loader(&mut out, module, ty, base, stride / 16, slot, texture_2d)?;
++			arrays.push((name, slot));
++		} else {
++			reads(&mut out, line, &arrays)?;
++			out.push('\n');
++		}
++	}
++	let expected = reflection
++		.uniforms
++		.keys()
++		.filter(|&&h| matches!(module.global_variables[h].space, AddressSpace::Storage { .. }))
++		.count();
++	if arrays.len() != expected {
++		return Err("unsupported GLSL storage declaration".into());
++	}
++	if texture_2d {
++		remove_base_level_queries(&mut out);
++	}
++	Ok(out)
++}
++
++/// VirGL can lose an entire draw when a shader uses textureQueryLevels,
++/// even though it advertises the extension. Every sampled texture has mip
++/// zero. Elide only Naga's literal-zero guard; keep textureSize, the
++/// coordinate/layer checks, nonzero LODs and explicit queries intact.
++fn remove_base_level_queries(source: &mut String) {
++	const GUARD: &str = "(0 < textureQueryLevels(";
++	const END: &str = ") && ";
++	let mut from = 0;
++	while let Some(at) = source[from..].find(GUARD) {
++		let start = from + at;
++		from = start + GUARD.len();
++		let Some((name, _)) = source[from..].split_once(END) else {
++			break;
++		};
++		if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
++			let end = from + name.len() + END.len();
++			source.replace_range(start + 1..end, "");
++			from = start + 1;
++		}
++	}
++}
++
++/// Replace `array[expr]` with a call, preserving nested subscripts (including
++/// another storage read) and trailing member, vector and matrix accesses.
++fn reads(out: &mut String, mut text: &str, arrays: &[(&str, u8)]) -> Result<(), String> {
++	let mut depth = 0;
++	let mut calls = Vec::new();
++	while let Some(at) = text.find(['[', ']']) {
++		let (before, rest) = text.split_at(at);
++		text = &rest[1..];
++		if rest.starts_with('[') {
++			depth += 1;
++			if let Some(&(name, slot)) = arrays.iter().find(|(name, _)| before.ends_with(name)) {
++				out.push_str(&before[..before.len() - name.len()]);
++				write!(out, "stencilRead{slot}(uint(").unwrap();
++				calls.push(depth);
++			} else {
++				out.push_str(before);
++				out.push('[');
++			}
++		} else {
++			out.push_str(before);
++			if calls.last() == Some(&depth) {
++				calls.pop();
++				out.push_str("))");
++			} else {
++				out.push(']');
++			}
++			depth -= 1;
++		}
++	}
++	if !calls.is_empty() {
++		return Err("unterminated storage index".into());
++	}
++	out.push_str(text);
++	Ok(())
++}
++
++fn loader(
++	out: &mut String,
++	module: &Module,
++	ty: &str,
++	element: Handle<Type>,
++	stride: u32,
++	slot: u8,
++	texture_2d: bool,
++) -> Result<(), String> {
++	let unit = STORAGE_UNIT + slot;
++	let sampler = if texture_2d {
++		"usampler2D"
++	} else {
++		"usamplerBuffer"
++	};
++	writeln!(
++		out,
++		"layout(binding = {unit}) uniform {sampler} stencilStorage{slot};
++uniform uvec2 stencilRange{slot};
++{ty} stencilRead{slot}(uint i) {{
++    bool valid = i < stencilRange{slot}.y / {stride}u;
++    uint start = stencilRange{slot}.x + i * {stride}u;"
++	)
++	.unwrap();
++	for n in 0..stride {
++		let coord = if texture_2d {
++			format!("ivec2((start + {n}u) % {STORAGE_WIDTH}u, (start + {n}u) / {STORAGE_WIDTH}u), 0")
++		} else {
++			format!("int(start + {n}u)")
++		};
++		writeln!(
++			out,
++			"    uvec4 t{n} = valid ? texelFetch(stencilStorage{slot}, {coord}) : uvec4(0u);"
++		)
++		.unwrap();
++	}
++	out.push_str("    return ");
++	if let TypeInner::Struct { members, .. } = &module.types[element].inner {
++		write!(out, "{ty}(").unwrap();
++		for (index, member) in members.iter().enumerate() {
++			if index > 0 {
++				out.push_str(", ");
++			}
++			field(out, &module.types[member.ty].inner, member.offset)?;
++		}
++		out.push(')');
++	} else {
++		field(out, &module.types[element].inner, 0)?;
++	}
++	out.push_str(";\n}\n");
++	Ok(())
++}
++
++/// RGBA32UI preserves bitcast flags, sentinel values and floating-point data.
++fn field(out: &mut String, ty: &TypeInner, offset: u32) -> Result<(), String> {
++	let row = offset / 16;
++	match *ty {
++		TypeInner::Scalar(Scalar::U32) => write!(out, "t{row}[{}]", offset % 16 / 4).unwrap(),
++		TypeInner::Vector { size: VectorSize::Quad, scalar: Scalar::F32 } => {
++			write!(out, "uintBitsToFloat(t{row})").unwrap()
++		},
++		TypeInner::Matrix {
++			columns: VectorSize::Quad,
++			rows: VectorSize::Quad,
++			scalar: Scalar::F32,
++		} => {
++			out.push_str("mat4(");
++			for i in row..row + 4 {
++				if i != row {
++					out.push_str(", ");
++				}
++				write!(out, "uintBitsToFloat(t{i})").unwrap();
++			}
++			out.push(')');
++		},
++		_ => return Err(format!("unsupported buffer texture field {ty:?}")),
++	}
++	Ok(())
++}
+diff --git a/lib/gfx/src/gpu/gl/device.rs b/lib/gfx/src/gpu/gl/device.rs
+index 4a62abd..3441ada 100644
+--- a/lib/gfx/src/gpu/gl/device.rs
++++ b/lib/gfx/src/gpu/gl/device.rs
+@@ -45,7 +45,7 @@ pub struct GlDevice {
+ 	pub(super) display:     Arc<Display>,
+ 	/// The device's thread, joined as the device goes.
+ 	pub(super) thread:      Option<std::thread::JoinHandle<()>>,
+-	/// llvmpipe pays for linking even the shaders a frame never uses.
++	/// Avoid linking unused programs on llvmpipe and legacy VirGL.
+ 	pub(super) defer_links: bool,
+ }
+ 
+@@ -85,6 +85,19 @@ const fn class(kind: EntryKind) -> Class {
+ }
+ 
+ impl GlDevice {
++	fn buffer_handle(&self, size: u64, uses: BufferUses) -> Result<Arc<BufferInner>, Error> {
++		let tiled = self.shared.features.dialect.texture_2d && uses.contains(BufferUses::STORAGE);
++		if tiled && size > self.shared.features.texture_buffer_bytes.unwrap_or(0) {
++			return Err(Error::Gpu("storage exceeds OpenGL 2D texture capacity".to_owned()));
++		}
++		Ok(Arc::new(BufferInner {
++			tiled: tiled.then(Name::default),
++			name: Name::default(),
++			size,
++			tx: self.tx.clone(),
++		}))
++	}
++
+ 	fn build_pipeline(
+ 		&self,
+ 		desc: &PipelineDesc<'_, Gl>,
+@@ -279,15 +292,14 @@ impl Device<Gl> for GlDevice {
+ 	}
+ 
+ 	fn buffer(&self, desc: &BufferDesc<'_>, contents: Option<&[u8]>) -> Result<GlBuffer, Error> {
+-		let inner =
+-			Arc::new(BufferInner { name: Name::default(), size: desc.size, tx: self.tx.clone() });
++		let inner = self.buffer_handle(desc.size, desc.uses)?;
+ 		let fill = contents.map_or(Fill::Zeros, |bytes| Fill::Bytes(bytes.to_vec()));
+ 		self.send(Msg::Buffer(Arc::clone(&inner), fill, label(desc.label)))?;
+ 		Ok(GlBuffer(inner))
+ 	}
+ 
+-	fn stream(&self, label_: &str, size: u64, _: BufferUses) -> Result<GlStream, Error> {
+-		let buffer = Arc::new(BufferInner { name: Name::default(), size, tx: self.tx.clone() });
++	fn stream(&self, label_: &str, size: u64, uses: BufferUses) -> Result<GlStream, Error> {
++		let buffer = self.buffer_handle(size, uses)?;
+ 		self.send(Msg::Buffer(Arc::clone(&buffer), Fill::Stream, label(label_)))?;
+ 		Ok(GlStream { buffer, spares: Arc::default() })
+ 	}
+@@ -315,6 +327,14 @@ impl Device<Gl> for GlDevice {
+ 				GroupSlots { entries: entries.to_vec(), base }
+ 			})
+ 			.collect();
++		if self.shared.features.dialect.buffer_textures {
++			let counts = slots.base();
++			if counts[Class::Texture.index()] > translate::STORAGE_UNIT
++				|| usize::from(counts[Class::Storage.index()]) > translate::STORAGE_SLOTS
++			{
++				return Err(Error::Gpu("layout exceeds OpenGL buffer texture slots".to_owned()));
++			}
++		}
+ 		Ok(GlLayout(Arc::new(LayoutInner { groups, bindings: slots.into_map() })))
+ 	}
+ 
+@@ -333,7 +353,7 @@ impl Device<Gl> for GlDevice {
+ 	}
+ 
+ 	/// Translate and validate eagerly. On hardware, finish the native link
+-	/// started by prefetch; on llvmpipe hand the job to the first bind.
++	/// started by prefetch; on compact adapters hand the job to the first bind.
+ 	fn pipeline(&self, desc: &PipelineDesc<'_, Gl>) -> Result<GlPipeline, Error> {
+ 		self.build_pipeline(desc, self.defer_links)
+ 	}
+@@ -351,6 +371,17 @@ impl Device<Gl> for GlDevice {
+ 		let group = layout.0.groups.get(group as usize).ok_or_else(|| {
+ 			Error::Gpu(stencil_i18n::tr!("error.the_layout_has_no_group", group = group.to_string()))
+ 		})?;
++		if let Some(limit) = self.shared.features.texture_buffer_bytes {
++			for (entry, bind) in group.entries.iter().zip(binds) {
++				if let (EntryKind::Storage, Bind::Buffer { offset, size, .. }) = (entry.kind, bind)
++					&& offset + size > limit
++				{
++					return Err(Error::Gpu(
++						"storage range exceeds OpenGL buffer texture capacity".to_owned(),
++					));
++				}
++			}
++		}
+ 		let mut counts = [0u8; CLASSES];
+ 		let entries = group
+ 			.entries
+@@ -565,12 +596,16 @@ mod tests {
+ 			es:              true,
+ 			es32:            false,
+ 			glsl450:         false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 			draw_parameters: false,
+ 		};
+ 		let desktop_dp = Dialect {
+ 			es:              false,
+ 			es32:            false,
+ 			glsl450:         false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 			draw_parameters: true,
+ 		};
+ 
+diff --git a/lib/gfx/src/gpu/gl/egl.rs b/lib/gfx/src/gpu/gl/egl.rs
+index 02a5767..df8a0ca 100644
+--- a/lib/gfx/src/gpu/gl/egl.rs
++++ b/lib/gfx/src/gpu/gl/egl.rs
+@@ -90,38 +90,40 @@ enum Robustness {
+ 
+ /// An EGL display and how to make contexts and surfaces on it.
+ pub struct Display {
+-	lib:          Instance,
+-	handle:       egl::Display,
++	lib:           Instance,
++	handle:        egl::Display,
+ 	/// EGL's version.
+-	version:      (i32, i32),
++	version:       (i32, i32),
+ 	/// The display's extensions.
+-	extensions:   String,
++	extensions:    String,
+ 	/// The window system the display presents to.
+-	pub platform: Platform,
++	pub platform:  Platform,
+ 	/// The config of contexts (and of every surface without
+ 	/// `EGL_KHR_no_config_context`).
+-	config:       egl::Config,
++	config:        egl::Config,
+ 	/// Contexts take no config: each surface has its own.
+-	no_config:    bool,
++	no_config:     bool,
+ 	/// Contexts are made current without a surface.
+-	surfaceless:  bool,
++	surfaceless:   bool,
+ 	/// Desktop OpenGL rather than OpenGL ES.
+-	pub desktop:  bool,
+-	robustness:   Robustness,
++	pub desktop:   bool,
++	/// Desktop context minor version (`3` for 4.3, `0` for the 4.0 fallback).
++	context_minor: u8,
++	robustness:    Robustness,
+ 	/// Contexts report through `KHR_debug`.
+-	pub debug:    bool,
++	pub debug:     bool,
+ 	/// `EGL_EXT_buffer_age` or `EGL_KHR_partial_update` is advertised.
+-	buffer_age:   bool,
++	buffer_age:    bool,
+ 	/// `eglSwapBuffersWithDamage{KHR,EXT}`, when advertised and loaded.
+-	swap_damage:  Option<SwapBuffersWithDamage>,
++	swap_damage:   Option<SwapBuffersWithDamage>,
+ 	/// The chosen API's GL library, for the core entry points
+ 	/// `eglGetProcAddress` need not hand out (before EGL 1.5 without
+ 	/// `EGL_KHR_get_all_proc_addresses`).
+-	client:       Option<libloading::Library>,
++	client:        Option<libloading::Library>,
+ 	#[cfg(target_os = "linux")]
+-	wayland:      Option<Wayland>,
++	wayland:       Option<Wayland>,
+ 	#[cfg(target_os = "linux")]
+-	xcb:          Option<Xcb>,
++	xcb:           Option<Xcb>,
+ }
+ 
+ // SAFETY: EGL's entry points are thread-safe (EGL 1.4 §3.11), and the
+@@ -177,8 +179,8 @@ pub struct Current {
+ impl Display {
+ 	/// The display of `desc`'s window system with what the renderer needs:
+ 	/// desktop OpenGL 4.3 core where offered (unless `es`), else OpenGL ES
+-	/// 3.1; with a context made current on the calling thread to read what
+-	/// it runs on.
++	/// 3.1, else desktop OpenGL 4.0 core; with a context made current on the
++	/// calling thread to read what it runs on.
+ 	pub fn open(desc: InstanceDesc, es: bool) -> Result<(Arc<Self>, Current), String> {
+ 		// SAFETY: loading libEGL runs its initializers, which have no
+ 		// preconditions.
+@@ -223,6 +225,7 @@ impl Display {
+ 			no_config,
+ 			surfaceless,
+ 			desktop: false,
++			context_minor: 3,
+ 			robustness: Robustness::None,
+ 			debug,
+ 			buffer_age,
+@@ -255,16 +258,22 @@ impl Display {
+ 			.map_or_else(|_| String::new(), |apis| apis.to_string_lossy().into_owned());
+ 		let desktop_offered = !es && apis.split_whitespace().any(|api| api == "OpenGL");
+ 		let mut tried = Vec::new();
+-		for desktop in [true, false] {
+-			if desktop && !desktop_offered {
+-				continue;
+-			}
++		let mut candidates: Vec<(bool, u8)> = Vec::with_capacity(3);
++		if !es && desktop_offered {
++			candidates.push((true, 3));
++		}
++		candidates.push((false, 1));
++		if !es && desktop_offered {
++			candidates.push((true, 0));
++		}
++		for (desktop, minor) in candidates {
+ 			let Some(config) = self.config_for(desktop, windows) else {
+-				tried.push(format!("{}: no RGBA8 config", api_name(desktop)));
++				tried.push(format!("{}: no RGBA8 config", api_name(desktop, minor)));
+ 				continue;
+ 			};
+ 			self.config = config;
+ 			self.desktop = desktop;
++			self.context_minor = if desktop { minor } else { 1 };
+ 			for robustness in self.robustness_offered() {
+ 				self.robustness = robustness;
+ 				match self.create_context() {
+@@ -272,11 +281,11 @@ impl Display {
+ 						self.client = client_library(desktop);
+ 						return Ok(move |egl: Arc<Self>| Current::new(egl, context));
+ 					},
+-					Err(e) => tried.push(format!("{} {robustness:?}: {e}", api_name(desktop))),
++					Err(e) => tried.push(format!("{} {robustness:?}: {e}", api_name(desktop, minor))),
+ 				}
+ 			}
+ 		}
+-		Err(format!("no OpenGL 4.3 or OpenGL ES 3.1 context ({})", tried.join("; ")))
++		Err(format!("no OpenGL 4.3, OpenGL ES 3.1, or OpenGL 4.0 context ({})", tried.join("; ")))
+ 	}
+ 
+ 	/// The robustness attributes to try, best first.
+@@ -378,7 +387,7 @@ impl Display {
+ 				egl::CONTEXT_MAJOR_VERSION,
+ 				4,
+ 				egl::CONTEXT_MINOR_VERSION,
+-				3,
++				i32::from(self.context_minor),
+ 				PROFILE_MASK,
+ 				egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
+ 			]
+@@ -845,9 +854,13 @@ fn select_config<C: Copy>(
+ }
+ 
+ /// The name of an API in messages.
+-const fn api_name(desktop: bool) -> &'static str {
++const fn api_name(desktop: bool, minor: u8) -> &'static str {
+ 	if desktop {
+-		"OpenGL 4.3"
++		if minor >= 3 {
++			"OpenGL 4.3"
++		} else {
++			"OpenGL 4.0"
++		}
+ 	} else {
+ 		"OpenGL ES 3.1"
+ 	}
+diff --git a/lib/gfx/src/gpu/gl/info.rs b/lib/gfx/src/gpu/gl/info.rs
+index fe7863d..684bd56 100644
+--- a/lib/gfx/src/gpu/gl/info.rs
++++ b/lib/gfx/src/gpu/gl/info.rs
+@@ -45,16 +45,25 @@ impl Version {
+ 		self.major > major || (self.major == major && self.minor >= minor)
+ 	}
+ 
+-	/// Whether the renderer runs on it: desktop OpenGL 4.3 or OpenGL ES
+-	/// 3.1, the first versions with storage blocks.
++	/// Whether the renderer can run on it at all: desktop OpenGL 4.0 or
++	/// OpenGL ES 3.1. Contexts below desktop 4.3 still need
++	/// [`Self::buffer_textures`] extensions and capacity (see the adapter
++	/// probe).
+ 	#[must_use]
+ 	pub const fn runs_renderer(self) -> bool {
+ 		if self.es {
+ 			self.at_least(3, 1)
+ 		} else {
+-			self.at_least(4, 3)
++			self.at_least(4, 0)
+ 		}
+ 	}
++
++	/// Whether storage is emulated with buffer textures (`usamplerBuffer`
++	/// stand-ins for SSBOs): desktop OpenGL below 4.3.
++	#[must_use]
++	pub const fn buffer_textures(self) -> bool {
++		!self.es && !self.at_least(4, 3)
++	}
+ }
+ 
+ /// PCI vendor ids by the vendor (or Mesa driver) names their strings use,
+@@ -178,9 +187,18 @@ mod tests {
+ 		assert_eq!(Version::parse("OpenGL ES 3.2v1.r32p1"), v(true, 3, 2));
+ 		assert_eq!(Version::parse("garbage"), None);
+ 		assert!(Version::parse("4.3 Core").unwrap().runs_renderer());
+-		assert!(!Version::parse("4.1 Core").unwrap().runs_renderer());
++		assert!(!Version::parse("4.3 Core").unwrap().buffer_textures());
++		assert!(
++			Version::parse("4.0 (Core Profile)")
++				.unwrap()
++				.runs_renderer()
++		);
++		assert!(Version::parse("4.0 Core").unwrap().buffer_textures());
++		assert!(Version::parse("4.1 Core").unwrap().runs_renderer());
++		assert!(Version::parse("4.1 Core").unwrap().buffer_textures());
+ 		assert!(Version::parse("OpenGL ES 3.1").unwrap().runs_renderer());
+ 		assert!(!Version::parse("OpenGL ES 3.0").unwrap().runs_renderer());
++		assert!(!Version::parse("OpenGL ES 3.1").unwrap().buffer_textures());
+ 	}
+ 
+ 	#[test]
+diff --git a/lib/gfx/src/gpu/gl/mod.rs b/lib/gfx/src/gpu/gl/mod.rs
+index 033b11a..6c3b784 100644
+--- a/lib/gfx/src/gpu/gl/mod.rs
++++ b/lib/gfx/src/gpu/gl/mod.rs
+@@ -1,11 +1,14 @@
+ //! OpenGL and OpenGL ES, through EGL or WGL.
+ //!
+ //! EGL on Linux and Android (`egl`), WGL on Windows (`wgl`): desktop
+-//! OpenGL 4.3 core where the system offers it, else OpenGL ES 3.1
+-//! (`STENCIL_GL=es` asks for ES even where desktop OpenGL is offered, to
+-//! test that path). The two system layers offer the same few calls
+-//! (`platform`): a display opened once per adapter, the context current on
+-//! the device's thread, and window surfaces.
++//! OpenGL 4.3 core where the system offers it, else OpenGL ES 3.1, else
++//! on EGL alone a last-resort desktop OpenGL 4.0 core that emulates shader
++//! storage with textures. VirGL on this path requires an explicit
++//! `STENCIL_GL=texture2d` opt-in (`STENCIL_GL=es` asks for ES even where
++//! desktop OpenGL is offered, to test that path). The two system layers
++//! offer the same few calls (`platform`): a display opened once per
++//! adapter, the context current on the device's thread, and window
++//! surfaces.
+ //!
+ //! A context runs the renderer when vertex and fragment shaders each read
+ //! three storage blocks; OpenGL ES 3.1 leaves the vertex stage's to the
+@@ -26,8 +29,8 @@
+ //! any later work could name it. A recorder ([`commands`]) is a compact
+ //! list of commands, replayed by that thread at submission ([`replay`]).
+ //! Only calls whose answer the GL makes wait for the thread: pipelines
+-//! (except on llvmpipe, which links on first bind), readback, waits and a
+-//! surface's setup.
++//! (except on compact GL adapters, which link on first bind), readback, waits
++//! and a surface's setup.
+ //! Each drawable reserves a slot until the worker finishes swapping,
+ //! so at most `latency + 1` frames are outstanding ([`surface`]).
+ //! This does not bound the GPU's or compositor's own queues.
+@@ -147,15 +150,48 @@ impl Backend for Gl {
+ /// A display with a context the renderer runs on.
+ #[derive(Debug)]
+ pub struct GlAdapter {
+-	info:    AdapterInfo,
+-	display: Arc<Display>,
++	info:       AdapterInfo,
++	display:    Arc<Display>,
++	texture_2d: bool,
++}
++
++/// Combined texture units the renderer needs: ordinary samplers below unit
++/// 12 and four buffer-texture storage stand-ins at 12..16.
++const MIN_TEXTURE_IMAGE_UNITS: i32 =
++	translate::STORAGE_UNIT as i32 + translate::STORAGE_SLOTS as i32;
++/// Frame-array storage stand-ins need at least 128 MiB of `GL_RGBA32UI`
++/// texels (16 bytes each).
++const MIN_TEXTURE_BUFFER_SIZE: i32 = 128 * 1024 * 1024 / 16;
++
++/// Extensions desktop OpenGL 4.0 contexts must offer before buffer textures
++/// replace SSBOs (worker features, shader translation, and presents).
++const DESKTOP_40_EXTENSIONS: &[&str] = &[
++	"GL_ARB_shading_language_420pack",
++	"GL_ARB_separate_shader_objects",
++	"GL_ARB_texture_query_levels",
++	"GL_ARB_shading_language_packing",
++	"GL_ARB_explicit_uniform_location",
++	"GL_ARB_vertex_attrib_binding",
++	"GL_ARB_texture_storage",
++	"GL_ARB_invalidate_subdata",
++	"GL_ARB_internalformat_query",
++	"GL_ARB_get_program_binary",
++];
++
++/// Do not retry the known-stalling buffer path on VirGL. The experimental
++/// 2D path can also be exercised on software GL 4.0 without exposing a GPU.
++fn compatibility(info: &AdapterInfo, mode: &str) -> Option<bool> {
++	let texture_2d = mode.eq_ignore_ascii_case("texture2d");
++	(texture_2d || !info.virgl_compat()).then_some(texture_2d)
+ }
+ 
+ impl GlAdapter {
+ 	/// The adapter of `desc`'s display; `None` (logged) where EGL (WGL) or
+ 	/// a context the renderer runs on is missing.
+ 	fn probe(desc: &InstanceDesc) -> Option<Self> {
+-		let es = std::env::var("STENCIL_GL").is_ok_and(|api| api.eq_ignore_ascii_case("es"));
++		let mode = std::env::var("STENCIL_GL").unwrap_or_default();
++		let es = mode.eq_ignore_ascii_case("es");
++		let mut texture_2d = false;
+ 		let (display, current) = Display::open(*desc, es)
+ 			.inspect_err(|e| tracing::debug!(error = %e, "no OpenGL adapter"))
+ 			.ok()?;
+@@ -176,32 +212,80 @@ impl GlAdapter {
+ 			let vendor = gl.get_parameter_string(glow::VENDOR);
+ 			let renderer = gl.get_parameter_string(glow::RENDERER);
+ 			let version = gl.get_parameter_string(glow::VERSION);
+-			let parsed = Version::parse(&version).filter(|v| v.runs_renderer());
+-			// Storage arrays: the main pipelines read three in each stage,
+-			// the same three in a program (OpenGL ES 3.1 guarantees the
+-			// vertex stage none). Their fragment stage reads a fourth only
+-			// where the device has it (`Caps::fragment_storage`).
+-			let storage = [
+-				gl.get_parameter_i32(glow::MAX_VERTEX_SHADER_STORAGE_BLOCKS),
+-				gl.get_parameter_i32(glow::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS),
+-				gl.get_parameter_i32(glow::MAX_COMBINED_SHADER_STORAGE_BLOCKS),
+-				gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS),
+-			]
+-			.into_iter()
+-			.min()
+-			.unwrap_or(0);
+-			match parsed {
+-				Some(parsed) if storage >= 3 => {
++			let Some(parsed) = Version::parse(&version).filter(|v| v.runs_renderer()) else {
++				tracing::debug!(%renderer, %version, "the OpenGL context cannot run the renderer");
++				return None;
++			};
++			if parsed.buffer_textures() {
++				let adapter = info::adapter(&vendor, &renderer, &version, parsed.es);
++				let Some(use_2d) = compatibility(&adapter, &mode) else {
++					tracing::warn!(%renderer, "skipping experimental VirGL 4.0 renderer after first-frame stalls");
++					return None;
++				};
++				texture_2d = use_2d;
++				let extensions = gl.supported_extensions();
++				let has = |name: &str| extensions.contains(name);
++				let missing = DESKTOP_40_EXTENSIONS
++					.iter()
++					.find(|&&name| !has(name))
++					.copied();
++				let texture_units = gl.get_parameter_i32(glow::MAX_COMBINED_TEXTURE_IMAGE_UNITS);
++				let buffer_size = gl.get_parameter_i32(glow::MAX_TEXTURE_BUFFER_SIZE);
++				if let Some(name) = missing {
++					tracing::debug!(%renderer, %version, extension = name, "OpenGL 4.0 lacks a required extension");
++					return None;
++				}
++				if texture_units < MIN_TEXTURE_IMAGE_UNITS {
++					tracing::debug!(
++						%renderer,
++						%version,
++						texture_units,
++						need = MIN_TEXTURE_IMAGE_UNITS,
++						"OpenGL 4.0 lacks combined texture units for buffer-texture storage"
++					);
++					return None;
++				}
++				if !texture_2d && buffer_size < MIN_TEXTURE_BUFFER_SIZE {
++					tracing::debug!(
++						%renderer,
++						%version,
++						buffer_size,
++						need = MIN_TEXTURE_BUFFER_SIZE,
++						"OpenGL 4.0 buffer-texture capacity is too small"
++					);
++					return None;
++				}
++				if texture_2d
++					&& gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)
++						< MIN_TEXTURE_BUFFER_SIZE / translate::STORAGE_WIDTH as i32
++				{
++					return None;
++				}
++				Some(adapter)
++			} else {
++				// Storage arrays: the main pipelines read three in each stage,
++				// the same three in a program (OpenGL ES 3.1 guarantees the
++				// vertex stage none). Their fragment stage reads a fourth only
++				// where the device has it (`Caps::fragment_storage`).
++				let storage = [
++					gl.get_parameter_i32(glow::MAX_VERTEX_SHADER_STORAGE_BLOCKS),
++					gl.get_parameter_i32(glow::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS),
++					gl.get_parameter_i32(glow::MAX_COMBINED_SHADER_STORAGE_BLOCKS),
++					gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS),
++				]
++				.into_iter()
++				.min()
++				.unwrap_or(0);
++				if storage >= 3 {
+ 					Some(info::adapter(&vendor, &renderer, &version, parsed.es))
+-				},
+-				_ => {
++				} else {
+ 					tracing::debug!(%renderer, %version, storage, "the OpenGL context cannot run the renderer");
+ 					None
+-				},
++				}
+ 			}
+ 		};
+ 		drop(current);
+-		Some(Self { info: info?, display })
++		Some(Self { info: info?, display, texture_2d })
+ 	}
+ }
+ 
+@@ -216,8 +300,9 @@ impl Adapter<Gl> for GlAdapter {
+ 			let (tx, rx) = flume::unbounded();
+ 			let (ready, answer) = flume::bounded(1);
+ 			let thread_display = Arc::clone(&display);
++			let texture_2d = self.texture_2d;
+ 			let thread = stencil_thread::Builder::new("gl device", stencil_thread::Qos::Interactive)
+-				.spawn(move || worker::run(thread_display, rx, faults, ready))
++				.spawn(move || worker::run(thread_display, rx, faults, ready, texture_2d))
+ 				.map_err(|e| {
+ 					Error::Device(stencil_i18n::tr!(
+ 						"error.no_thread_for_the_opengl_device",
+@@ -230,7 +315,7 @@ impl Adapter<Gl> for GlAdapter {
+ 					shared,
+ 					display,
+ 					thread: Some(thread),
+-					defer_links: self.info.is_llvmpipe(),
++					defer_links: self.info.uses_compact_pipelines(),
+ 				}),
+ 				Ok(Err(e)) => {
+ 					let _ = thread.join();
+@@ -246,3 +331,21 @@ impl Adapter<Gl> for GlAdapter {
+ 		})
+ 	}
+ }
++
++#[cfg(test)]
++mod tests {
++	use super::{compatibility, info};
++
++	#[test]
++	fn virgl_needs_explicit_2d_opt_in() {
++		let gl = |name| info::adapter("Mesa", name, "4.0 (Core Profile) Mesa 26.3.2", false);
++		let virtual_gpu = gl("virgl (Apple M5 Max (Compat))");
++		assert_eq!(compatibility(&virtual_gpu, ""), None);
++		assert_eq!(compatibility(&virtual_gpu, "typo"), None);
++		assert_eq!(compatibility(&virtual_gpu, "texture2d"), Some(true));
++		assert!(virtual_gpu.uses_compact_pipelines());
++		assert!(!virtual_gpu.is_llvmpipe());
++		assert_eq!(compatibility(&gl("llvmpipe"), ""), Some(false));
++		assert_eq!(compatibility(&gl("llvmpipe"), "texture2d"), Some(true));
++	}
++}
+diff --git a/lib/gfx/src/gpu/gl/program.rs b/lib/gfx/src/gpu/gl/program.rs
+index c4b80ef..a48f0fd 100644
+--- a/lib/gfx/src/gpu/gl/program.rs
++++ b/lib/gfx/src/gpu/gl/program.rs
+@@ -39,7 +39,7 @@ pub const TRANSLATION_KIND: &str = "glsl";
+ 
+ /// Bumped whenever the GLSL writer, translation options/policies, or the
+ /// encoded [`Stage`] layout changes in a way other key inputs do not capture.
+-const TRANSLATION_FORMAT: u32 = 1;
++const TRANSLATION_FORMAT: u32 = 2;
+ 
+ /// The version of naga, whose GLSL writer the translations come from.
+ const WRITER_REVISION: &str = crate::gpu::shader::NAGA;
+@@ -335,10 +335,17 @@ mod tests {
+ 			es32:            false,
+ 			glsl450:         false,
+ 			draw_parameters: false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 		};
+ 		let es32 = Dialect { es32: true, ..es31 };
+ 		let desktop = Dialect { es: false, ..es31 };
+ 		let desktop_dp = Dialect { draw_parameters: true, ..desktop };
++		let desktop_bt = Dialect { buffer_textures: true, ..desktop };
++		let stage_key = |dialect| {
++			translation_key(src_a, ShaderStage::Fragment, "fs", &[], dialect, &sample_bindings())
++		};
++		assert_ne!(stage_key(desktop_bt), stage_key(Dialect { texture_2d: true, ..desktop_bt }));
+ 		let bindings = sample_bindings();
+ 		let mut alt_bindings = sample_bindings();
+ 		alt_bindings.insert(ResourceBinding { group: 1, binding: 0 }, 3);
+@@ -432,6 +439,14 @@ mod tests {
+ 				desktop_dp,
+ 				&bindings,
+ 			),
++			translation_key(
++				src_a,
++				ShaderStage::Fragment,
++				"fs",
++				&[("A", 1.0), ("B", 0.0)],
++				desktop_bt,
++				&bindings,
++			),
+ 			translation_key(
+ 				src_a,
+ 				ShaderStage::Fragment,
+@@ -500,6 +515,8 @@ mod tests {
+ 				es32:            false,
+ 				glsl450:         false,
+ 				draw_parameters: false,
++				buffer_textures: false,
++				texture_2d:      false,
+ 			},
+ 			&sample_bindings(),
+ 		);
+diff --git a/lib/gfx/src/gpu/gl/replay.rs b/lib/gfx/src/gpu/gl/replay.rs
+index 227f977..80435cd 100644
+--- a/lib/gfx/src/gpu/gl/replay.rs
++++ b/lib/gfx/src/gpu/gl/replay.rs
+@@ -13,6 +13,7 @@ use super::{
+ 	conv::{self, Kind},
+ 	platform::Display,
+ 	resources::{Bound, BufferInner, GlBindings, PipelineInner, TextureInner},
++	translate::{STORAGE_SLOTS, STORAGE_UNIT},
+ 	worker::{Gone, Worker},
+ };
+ use crate::gpu::types::{Blend, DepthState, Load, MAX_DYNAMIC, MAX_VERTEX_BUFFERS, Step, Store};
+@@ -243,6 +244,7 @@ pub struct Shadow {
+ 	/// The depth state was changed since (a pass's depth clear).
+ 	depth_dirty:    bool,
+ 	buffers:        [Vec<Option<BufferRange>>; 2],
++	ranges:         [Option<glow::NativeUniformLocation>; STORAGE_SLOTS],
+ 	textures:       [Vec<Option<NonZeroU32>>; 2],
+ 	#[expect(
+ 		clippy::option_option,
+@@ -253,6 +255,17 @@ pub struct Shadow {
+ }
+ 
+ impl Shadow {
++	/// A storage range belongs to the program, while the texture binding
++	/// survives a switch of programs. Refresh it when either changes.
++	unsafe fn storage_range(&self, gl: &glow::Context, slot: usize) {
++		if let Some(location) = &self.ranges[slot]
++			&& let Some(Some((_, offset, size))) = self.buffers[1].get(slot)
++		{
++			// SAFETY: the caller has made the program owning `location` current.
++			unsafe { gl.uniform_2_u32(Some(location), *offset as u32 / 16, *size as u32 / 16) };
++		}
++	}
++
+ 	/// Texture allocation changes the binding on the current unit.
+ 	pub(super) fn texture_created(&mut self, kind: Kind) {
+ 		let target = match kind {
+@@ -554,7 +567,7 @@ impl Worker {
+ 							count,
+ 							instance_count,
+ 						);
+-					} else if !self.features.dialect.es {
++					} else if self.features.core_base_instance {
+ 						self.gl.draw_arrays_instanced_base_instance(
+ 							pipeline.topology,
+ 							vertices.start as i32,
+@@ -732,6 +745,12 @@ impl Worker {
+ 			if shadow.program != Some(linked.program) {
+ 				gl.use_program(Some(linked.program));
+ 				shadow.program = Some(linked.program);
++				if self.features.dialect.buffer_textures {
++					shadow.ranges = linked.ranges;
++					for slot in 0..STORAGE_SLOTS {
++						shadow.storage_range(gl, slot);
++					}
++				}
+ 			}
+ 			let vao = linked.vao.unwrap_or(self.empty);
+ 			if shadow.vao != Some(vao) {
+@@ -835,14 +854,45 @@ impl Worker {
+ 					Bound::Storage { buffer, offset, size } => {
+ 						if let Some(name) = buffer_name(buffer) {
+ 							let (offset, size) = (*offset as i32, *size as i32);
+-							if changed(&mut self.shadow.buffers[1], slot, (name, offset, size)) {
+-								gl.bind_buffer_range(
+-									glow::SHADER_STORAGE_BUFFER,
+-									u32::from(slot),
+-									Some(name),
+-									offset,
+-									size,
+-								);
++							let range_changed =
++								changed(&mut self.shadow.buffers[1], slot, (name, offset, size));
++							if self.features.dialect.texture_2d {
++								// Allocation can disturb the active 2D unit without
++								// changing the buffer range. Track the actual binding
++								// independently.
++								let unit = STORAGE_UNIT + slot;
++								let Some(view) = buffer.tiled.as_ref().and_then(|view| view.get()) else {
++									// Allocation failed. Never draw with the previous
++									// binding.
++									replay.pipeline = None;
++									return;
++								};
++								if changed(&mut self.shadow.textures[0], unit, view) {
++									gl.active_texture(glow::TEXTURE0 + u32::from(unit));
++									self.shadow.active_texture = unit;
++									gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(view)));
++								}
++								if range_changed {
++									self.shadow.storage_range(gl, usize::from(slot));
++								}
++							} else if range_changed {
++								if self.features.dialect.buffer_textures {
++									let unit = STORAGE_UNIT + slot;
++									if self.shadow.active_texture != unit {
++										gl.active_texture(glow::TEXTURE0 + u32::from(unit));
++										self.shadow.active_texture = unit;
++									}
++									gl.tex_buffer(glow::TEXTURE_BUFFER, glow::RGBA32UI, Some(name));
++									self.shadow.storage_range(gl, usize::from(slot));
++								} else {
++									gl.bind_buffer_range(
++										glow::SHADER_STORAGE_BUFFER,
++										u32::from(slot),
++										Some(name),
++										offset,
++										size,
++									);
++								}
+ 							}
+ 						}
+ 					},
+@@ -895,7 +945,7 @@ impl Worker {
+ 		};
+ 		let features = self.features;
+ 		let shift = (
+-			if !features.dialect.es || self.base_instance.is_some() {
++			if features.core_base_instance || self.base_instance.is_some() {
+ 				0
+ 			} else {
+ 				first_instance
+@@ -1002,7 +1052,7 @@ impl Worker {
+ 			let count = indices.len() as i32;
+ 			let offset = (index_offset + u64::from(indices.start) * 4) as i32;
+ 			let instance_count = instances.len() as i32;
+-			if !self.features.dialect.es && instances.start != 0 {
++			if self.features.core_base_instance && instances.start != 0 {
+ 				gl.draw_elements_instanced_base_vertex_base_instance(
+ 					mode,
+ 					count,
+diff --git a/lib/gfx/src/gpu/gl/resources.rs b/lib/gfx/src/gpu/gl/resources.rs
+index d775d30..465547d 100644
+--- a/lib/gfx/src/gpu/gl/resources.rs
++++ b/lib/gfx/src/gpu/gl/resources.rs
+@@ -92,11 +92,14 @@ pub struct GlTexture(pub(super) Arc<TextureInner>);
+ /// A buffer or a stream's buffer.
+ #[derive(Debug)]
+ pub struct BufferInner {
++	/// Storage-only view on the compatibility path. The buffer remains the
++	/// source of truth for partial writes, including unaligned texel edges.
++	pub(super) tiled: Option<Name>,
+ 	/// Its GL name.
+-	pub name:      Name,
++	pub name:         Name,
+ 	/// Bytes.
+-	pub size:      u64,
+-	pub(super) tx: Tx,
++	pub size:         u64,
++	pub(super) tx:    Tx,
+ }
+ 
+ impl Drop for BufferInner {
+@@ -104,6 +107,9 @@ impl Drop for BufferInner {
+ 		if let Some(name) = self.name.get() {
+ 			delete(&self.tx, Gone::Buffer(name));
+ 		}
++		if let Some(name) = self.tiled.as_ref().and_then(Name::get) {
++			delete(&self.tx, Gone::Texture(name));
++		}
+ 	}
+ }
+ 
+diff --git a/lib/gfx/src/gpu/gl/translate.rs b/lib/gfx/src/gpu/gl/translate.rs
+index a57d8fc..16f6f50 100644
+--- a/lib/gfx/src/gpu/gl/translate.rs
++++ b/lib/gfx/src/gpu/gl/translate.rs
+@@ -8,6 +8,9 @@
+ 
+ use std::borrow::Cow;
+ 
++#[path = "buffer_textures.rs"]
++mod buffer_textures;
++
+ use naga::{
+ 	Arena, Binding, Block, Expression, Function, FunctionArgument, FunctionResult, GlobalVariable,
+ 	Handle, Interpolation, Module, Range, ResourceBinding, Scalar, ScalarKind, ShaderStage, Span,
+@@ -17,6 +20,17 @@ use naga::{
+ 	valid::{Capabilities, FunctionInfo, ModuleInfo, ValidationFlags, Validator},
+ };
+ 
++/// Texture unit where buffer-texture storage emulation starts (ordinary
++/// textures use units below this).
++pub const STORAGE_UNIT: u8 = 12;
++
++/// How many storage buffers the renderer may bind as buffer textures.
++pub const STORAGE_SLOTS: usize = 4;
++
++/// One texel holds four storage words. The shader and upload use the same
++/// pitch.
++pub const STORAGE_WIDTH: u32 = 2048;
++
+ /// The GL namespace a resource is bound in: GL numbers uniform blocks,
+ /// storage blocks, texture units and samplers apart.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+@@ -99,11 +113,16 @@ pub struct Dialect {
+ 	/// instance. Without it the first instance is a uniform
+ 	/// ([`Stage::first_instance`]).
+ 	pub draw_parameters: bool,
++	/// Storage arrays read through `usamplerBuffer` (desktop OpenGL below 4.3).
++	pub buffer_textures: bool,
++	/// Use a 2D integer texture instead of a buffer texture for emulated
++	/// storage.
++	pub texture_2d:      bool,
+ }
+ 
+ impl Dialect {
+-	/// Desktop GLSL 4.50 or 4.30 (GL 4.3 is the first with the storage
+-	/// blocks the renderer reads), GLSL ES 3.20 or 3.10.
++	/// Naga's output dialect. The buffer-texture pass lowers desktop 4.30
++	/// to 4.00 after Naga assigns explicit bindings and reflects the blocks.
+ 	#[must_use]
+ 	pub const fn version(self) -> Version {
+ 		match (self.es, self.es32, self.glsl450) {
+@@ -216,6 +235,10 @@ pub fn translate(
+ 	let first_instance = stage == ShaderStage::Vertex
+ 		&& !dialect.draw_parameters
+ 		&& source.contains(glsl::FIRST_INSTANCE_BINDING);
++	if dialect.buffer_textures {
++		source = buffer_textures::lower(&source, &module, &reflection, bindings, dialect.texture_2d)
++			.map_err(|e| format!("{stage:?} entry point `{entry}`: {e}"))?;
++	}
+ 	Ok(Stage { source, pairs, first_instance })
+ }
+ 
+@@ -552,6 +575,8 @@ mod tests {
+ 			es32:            true,
+ 			glsl450:         false,
+ 			draw_parameters: false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 		};
+ 		let fragment = glsl(SOURCE, ShaderStage::Fragment, "fs", es);
+ 		let rb = |group, binding| naga::ResourceBinding { group, binding };
+@@ -565,6 +590,8 @@ mod tests {
+ 			es32:            false,
+ 			glsl450:         false,
+ 			draw_parameters: false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 		};
+ 		assert!(
+ 			glsl(SOURCE, ShaderStage::Fragment, "fs", desktop)
+@@ -595,6 +622,8 @@ mod tests {
+ 			es32:            false,
+ 			glsl450:         false,
+ 			draw_parameters: false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 		};
+ 		let source = glsl(SELECTS, ShaderStage::Fragment, "fs", desktop).source;
+ 		let mixes: Vec<_> = source
+@@ -613,6 +642,8 @@ mod tests {
+ 			es32:            false,
+ 			glsl450:         false,
+ 			draw_parameters: false,
++			buffer_textures: false,
++			texture_2d:      false,
+ 		};
+ 		assert!(glsl(SOURCE, ShaderStage::Vertex, "vs", plain).first_instance);
+ 		let drawn = Dialect {
+@@ -620,9 +651,82 @@ mod tests {
+ 			es32:            false,
+ 			glsl450:         false,
+ 			draw_parameters: true,
++			buffer_textures: false,
++			texture_2d:      false,
+ 		};
+ 		let vertex = glsl(SOURCE, ShaderStage::Vertex, "vs", drawn);
+ 		assert!(!vertex.first_instance);
+ 		assert!(vertex.source.contains("gl_BaseInstance"));
+ 	}
++
++	#[test]
++	fn tiled_base_loads_keep_bounds_without_querying_mip_count() {
++		const SOURCE: &str = "
++			@group(1) @binding(0) var atlas: texture_2d_array<f32>;
++			@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
++				return textureLoad(atlas, vec2i(p.xy), 0, 0);
++			}
++		";
++		let dialect = Dialect {
++			es:              false,
++			es32:            false,
++			glsl450:         false,
++			draw_parameters: false,
++			buffer_textures: true,
++			texture_2d:      true,
++		};
++		let compile =
++			|source: &str, dialect| glsl(source, ShaderStage::Fragment, "fs", dialect).source;
++		let base = compile(SOURCE, dialect);
++		assert!(base.contains("texelFetch(") && base.contains("textureSize("));
++		assert!(base.contains("lessThan(") && !base.contains("textureQueryLevels("));
++		let dynamic = SOURCE.replace("0, 0);", "0, i32(p.z));");
++		assert!(compile(&dynamic, dialect).contains("textureQueryLevels("));
++		assert!(
++			compile(SOURCE, Dialect { texture_2d: false, ..dialect }).contains("textureQueryLevels(")
++		);
++	}
++
++	#[test]
++	fn storage_arrays_use_buffer_textures_on_glsl_400() {
++		const STORAGE: &str = "
++			@group(0) @binding(0) var<storage, read> data: array<vec4f>;
++			@fragment fn fs() -> @location(0) vec4f {
++				return data[3u];
++			}
++		";
++		let module = wgsl::parse_str(STORAGE).unwrap();
++		let info = Validator::new(ValidationFlags::all(), Capabilities::default())
++			.validate(&module)
++			.unwrap();
++		let (module, info) = pipeline_constants::process_overrides(
++			&module,
++			&info,
++			Some((ShaderStage::Fragment, "fs")),
++			&Default::default(),
++		)
++		.unwrap();
++		let mut slots = Slots::default();
++		slots.add(0, 0, Class::Storage);
++		let dialect = Dialect {
++			es:              false,
++			es32:            false,
++			glsl450:         false,
++			draw_parameters: false,
++			buffer_textures: true,
++			texture_2d:      false,
++		};
++		let bindings = slots.into_map();
++		let compile = |dialect| {
++			translate(&module, &info, ShaderStage::Fragment, "fs", dialect, &bindings).unwrap()
++		};
++		let stage = compile(dialect);
++		assert!(stage.source.starts_with("#version 400"));
++		assert!(stage.source.contains("usamplerBuffer stencilStorage0"));
++		assert!(stage.source.contains("uniform uvec2 stencilRange0"));
++		assert!(!stage.source.contains("std430"));
++		let tiled = compile(Dialect { texture_2d: true, ..dialect });
++		assert!(tiled.source.contains("usampler2D stencilStorage0"));
++		assert!(!tiled.source.contains("usamplerBuffer"));
++	}
+ }
+diff --git a/lib/gfx/src/gpu/gl/worker.rs b/lib/gfx/src/gpu/gl/worker.rs
+index ca20b6e..155a5b5 100644
+--- a/lib/gfx/src/gpu/gl/worker.rs
++++ b/lib/gfx/src/gpu/gl/worker.rs
+@@ -30,7 +30,7 @@ use super::{
+ 	replay::{Attachment, Attachments, BaseInstance, MultiDraw, Shadow},
+ 	resources::{BufferInner, Slot, StreamSpares, TextureInner},
+ 	surface::{GlDrawable, SurfaceState, Swap, interval},
+-	translate::{Dialect, Stage},
++	translate::{Dialect, STORAGE_SLOTS, STORAGE_UNIT, STORAGE_WIDTH, Stage},
+ 	watch::Watch,
+ };
+ use crate::gpu::{
+@@ -164,6 +164,9 @@ pub struct Linked {
+ 	pub vao:            Option<glow::NativeVertexArray>,
+ 	/// The first-instance uniform's location.
+ 	pub first_instance: Option<glow::NativeUniformLocation>,
++	/// Buffer textures expose the full buffer. These uniforms select each bound
++	/// subrange.
++	pub(super) ranges:  [Option<glow::NativeUniformLocation>; STORAGE_SLOTS],
+ }
+ 
+ /// Work for the device's thread.
+@@ -229,24 +232,29 @@ pub enum Msg {
+ #[derive(Clone, Copy, Debug)]
+ pub struct Features {
+ 	/// The GLSL it compiles.
+-	pub dialect:     Dialect,
++	pub dialect:              Dialect,
++	/// Desktop base-instance entry points (otherwise shift instance buffers at
++	/// bind time).
++	pub core_base_instance:   bool,
++	/// Maximum bytes accessible through one RGBA32UI buffer texture, if used.
++	pub texture_buffer_bytes: Option<u64>,
+ 	/// Indexed draws add a base vertex (desktop, OpenGL ES 3.2).
+-	pub base_vertex: bool,
++	pub base_vertex:          bool,
+ 	/// `glCopyImageSubData` (desktop, OpenGL ES 3.2).
+-	pub copy_image:  bool,
++	pub copy_image:           bool,
+ 	/// Timer queries.
+-	pub timer:       Timer,
++	pub timer:                Timer,
+ 	/// Most anisotropic taps (1: none).
+-	pub anisotropy:  f32,
++	pub anisotropy:           f32,
+ 	/// Objects get debug labels.
+-	pub labels:      bool,
++	pub labels:               bool,
+ 	/// Linked programs come back from `glProgramBinary` (the driver lists a
+ 	/// binary format).
+-	pub binaries:    bool,
++	pub binaries:             bool,
+ 	/// The driver compiles and links on threads of its own
+ 	/// (`KHR_parallel_shader_compile` or `ARB_parallel_shader_compile`), as
+ 	/// many as it has: started programs compile at once.
+-	pub parallel:    bool,
++	pub parallel:             bool,
+ }
+ 
+ /// Which timer queries the context has.
+@@ -413,8 +421,9 @@ pub fn run(
+ 	rx: flume::Receiver<Msg>,
+ 	faults: Arc<Faults>,
+ 	ready: flume::Sender<Result<Arc<Shared>, Error>>,
++	texture_2d: bool,
+ ) {
+-	let worker = match Worker::start(display, faults) {
++	let worker = match Worker::start(display, faults, texture_2d) {
+ 		Ok(worker) => worker,
+ 		Err(e) => {
+ 			let _ = ready.send(Err(Error::Device(e)));
+@@ -427,7 +436,7 @@ pub fn run(
+ 
+ impl Worker {
+ 	/// Makes the context current and reads what it can do.
+-	fn start(display: Arc<Display>, faults: Arc<Faults>) -> Result<Self, String> {
++	fn start(display: Arc<Display>, faults: Arc<Faults>, texture_2d: bool) -> Result<Self, String> {
+ 		let current = Current::create(Arc::clone(&display))?;
+ 		// SAFETY: the context is current on this thread; EGL (WGL) hands out
+ 		// GL entry points by name.
+@@ -448,7 +457,13 @@ impl Worker {
+ 				gl.enable(glow::DEBUG_OUTPUT);
+ 				gl.debug_message_callback(log_debug_message);
+ 			}
+-			let (caps, features) = probe(&gl, version);
++			if texture_2d && !version.buffer_textures() {
++				return Err("OpenGL compatibility context changed during startup".to_owned());
++			}
++			let (caps, features) = probe(&gl, version, texture_2d);
++			if texture_2d {
++				tracing::info!("OpenGL storage transport: RGBA32UI texture2d");
++			}
+ 			let extra = Extra::load(&display, &gl, version);
+ 			let features = Features {
+ 				timer: match features.timer {
+@@ -490,6 +505,19 @@ impl Worker {
+ 			let empty = gl
+ 				.create_vertex_array()
+ 				.map_err(|e| format!("glGenVertexArrays: {e}"))?;
++			// One view per storage slot for the lifetime of the context. Other
++			// texture targets bind independently, so replay only changes the
++			// attached buffer.
++			if features.dialect.buffer_textures && !texture_2d {
++				for slot in 0..STORAGE_SLOTS {
++					let view = gl
++						.create_texture()
++						.map_err(|e| format!("glGenTextures: {e}"))?;
++					gl.active_texture(glow::TEXTURE0 + u32::from(STORAGE_UNIT) + slot as u32);
++					gl.bind_texture(glow::TEXTURE_BUFFER, Some(view));
++				}
++				gl.active_texture(glow::TEXTURE0);
++			}
+ 			// Never changed: texel rows are tight, the renderer's front faces
+ 			// wind counterclockwise in a clip space the shaders flip, and
+ 			// blending adds.
+@@ -515,7 +543,7 @@ impl Worker {
+ 			} else {
+ 				None
+ 			};
+-			let multi_draw = if version.es {
++			let multi_draw = if version.es || features.dialect.buffer_textures {
+ 				None
+ 			} else {
+ 				MultiDraw::load(&display)
+@@ -845,8 +873,9 @@ impl Worker {
+ 	}
+ 
+ 	/// Makes `buffer`'s storage.
+-	fn make_buffer(&self, buffer: &BufferInner, fill: Fill, label: Option<&str>) {
++	fn make_buffer(&mut self, buffer: &BufferInner, fill: Fill, label: Option<&str>) {
+ 		let gl = &self.gl;
++		let initialize = !matches!(fill, Fill::Stream);
+ 		// SAFETY: the context is current on this thread.
+ 		unsafe {
+ 			let raw = match gl.create_buffer() {
+@@ -914,6 +943,90 @@ impl Worker {
+ 			self.label(glow::BUFFER, raw.0, label);
+ 		}
+ 		self.check(label.unwrap_or("buffer"));
++		if let Some(view) = &buffer.tiled {
++			// SAFETY: the worker owns the current context.
++			let Ok(texture) = (unsafe { gl.create_texture() }) else {
++				self
++					.shared
++					.faults
++					.raise(Error::Gpu("cannot allocate storage texture".to_owned()));
++				return;
++			};
++			view.set(texture.0);
++			self.shadow.texture_uploaded(Kind::Plain);
++			let rows = buffer.size.div_ceil(u64::from(STORAGE_WIDTH) * 16);
++			// SAFETY: this thread owns the context and texture. The device checked
++			// the dimensions before it sent the allocation request.
++			unsafe {
++				gl.active_texture(glow::TEXTURE0);
++				gl.bind_texture(glow::TEXTURE_2D, Some(texture));
++				gl.tex_storage_2d(
++					glow::TEXTURE_2D,
++					1,
++					glow::RGBA32UI,
++					STORAGE_WIDTH as i32,
++					rows as i32,
++				);
++				gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
++				gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
++				gl.bind_texture(glow::TEXTURE_2D, None);
++			}
++			self.check("allocating storage texture");
++			if initialize {
++				self.update_storage(buffer, 0, buffer.size);
++			}
++		}
++	}
++
++	/// Use the existing GL buffer as a pixel unpack buffer, so a partial
++	/// write preserves the other words in its first and last texels. A
++	/// trailing incomplete texel is never readable by the shader.
++	fn update_storage(&mut self, buffer: &BufferInner, offset: u64, size: u64) {
++		let Some(texture) = buffer.tiled.as_ref().and_then(|view| view.get()) else {
++			return;
++		};
++		let Some(name) = buffer.name.get() else {
++			return;
++		};
++		let first = (offset / 16) as u32;
++		let end = (offset + size).div_ceil(16).min(buffer.size / 16) as u32;
++		if end <= first {
++			return;
++		}
++		self.shadow.texture_uploaded(Kind::Plain);
++		let gl = &self.gl;
++		// SAFETY: the current context owns both objects. Each rectangle is
++		// tightly packed and ends within the source buffer and allocated rows.
++		unsafe {
++			gl.active_texture(glow::TEXTURE0);
++			gl.bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(texture)));
++			gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(glow::NativeBuffer(name)));
++			let mut at = first;
++			while at < end {
++				let x = at % STORAGE_WIDTH;
++				let width = (STORAGE_WIDTH - x).min(end - at);
++				let height = if width == STORAGE_WIDTH {
++					(end - at) / width
++				} else {
++					1
++				};
++				gl.tex_sub_image_2d(
++					glow::TEXTURE_2D,
++					0,
++					x as i32,
++					(at / STORAGE_WIDTH) as i32,
++					width as i32,
++					height as i32,
++					glow::RGBA_INTEGER,
++					glow::UNSIGNED_INT,
++					glow::PixelUnpackData::BufferOffset(at * 16),
++				);
++				at += width * height;
++			}
++			gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
++			gl.bind_texture(glow::TEXTURE_2D, None);
++		}
++		self.check("uploading storage texture");
+ 	}
+ 
+ 	/// Makes `sampler`.
+@@ -1000,7 +1113,7 @@ impl Worker {
+ 	}
+ 
+ 	/// Writes `bytes` into `buffer` from `offset`.
+-	fn write_buffer(&self, buffer: &BufferInner, offset: u64, bytes: &[u8]) {
++	fn write_buffer(&mut self, buffer: &BufferInner, offset: u64, bytes: &[u8]) {
+ 		let Some(name) = buffer.name.get() else {
+ 			return;
+ 		};
+@@ -1013,12 +1126,13 @@ impl Worker {
+ 				.gl
+ 				.buffer_sub_data_u8_slice(glow::COPY_WRITE_BUFFER, offset as i32, bytes);
+ 		}
++		self.update_storage(buffer, offset, bytes.len() as u64);
+ 	}
+ 
+ 	/// Replaces a stream's contents with `bytes`: the storage submitted
+ 	/// work reads is orphaned and the new contents go directly into fresh
+ 	/// storage.
+-	fn write_stream(&self, buffer: &BufferInner, bytes: &[u8]) {
++	fn write_stream(&mut self, buffer: &BufferInner, bytes: &[u8]) {
+ 		let Some(name) = buffer.name.get() else {
+ 			return;
+ 		};
+@@ -1035,6 +1149,7 @@ impl Worker {
+ 				gl.buffer_sub_data_u8_slice(glow::COPY_WRITE_BUFFER, 0, bytes);
+ 			}
+ 		}
++		self.update_storage(buffer, 0, bytes.len() as u64);
+ 	}
+ 
+ 	/// Starts `job`'s program ahead of its pipeline request, which takes it
+@@ -1069,6 +1184,8 @@ impl Worker {
+ 		let gl = &self.gl;
+ 		tracing::debug!(
+ 			pipeline = %job.label,
++			vertex_bytes = job.vertex.source.len(),
++			fragment_bytes = job.fragment.source.len(),
+ 			outcome,
+ 			ahead,
+ 			bytes,
+@@ -1084,6 +1201,13 @@ impl Worker {
+ 			} else {
+ 				None
+ 			};
++			let ranges = if self.features.dialect.buffer_textures {
++				std::array::from_fn(|slot| {
++					gl.get_uniform_location(program, &format!("stencilRange{slot}"))
++				})
++			} else {
++				[None; STORAGE_SLOTS]
++			};
+ 			let vao = if job.slots.is_empty() {
+ 				None
+ 			} else {
+@@ -1095,7 +1219,7 @@ impl Worker {
+ 					},
+ 				}
+ 			};
+-			Ok(Linked { program, vao, first_instance })
++			Ok(Linked { program, vao, first_instance, ranges })
+ 		}
+ 	}
+ 
+@@ -2041,7 +2165,7 @@ impl Extra {
+ ///
+ /// # Safety
+ /// The context is current on this thread.
+-unsafe fn probe(gl: &glow::Context, version: Version) -> (Caps, Features) {
++unsafe fn probe(gl: &glow::Context, version: Version, texture_2d: bool) -> (Caps, Features) {
+ 	let extensions = gl.supported_extensions();
+ 	let has = |name: &str| extensions.contains(name);
+ 	// SAFETY: the caller's contract, for every GL call here.
+@@ -2052,7 +2176,9 @@ unsafe fn probe(gl: &glow::Context, version: Version) -> (Caps, Features) {
+ 			es,
+ 			es32: es && version.at_least(3, 2),
+ 			glsl450: !es && version.at_least(4, 5),
+-			draw_parameters: !es && has("GL_ARB_shader_draw_parameters"),
++			buffer_textures: version.buffer_textures(),
++			texture_2d,
++			draw_parameters: !es && version.at_least(4, 3) && has("GL_ARB_shader_draw_parameters"),
+ 		};
+ 		// llvmpipe's anisotropic filtering reads zero where a sample's
+ 		// gradients are zero (a texture coordinate constant over a draw: two
+@@ -2104,11 +2230,14 @@ unsafe fn probe(gl: &glow::Context, version: Version) -> (Caps, Features) {
+ 			.max(1) as u32;
+ 		// The storage blocks a fragment shader reads are among its program's
+ 		// and each takes a binding point.
+-		let fragment_storage = gl
+-			.get_parameter_i32(glow::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS)
+-			.min(gl.get_parameter_i32(glow::MAX_COMBINED_SHADER_STORAGE_BLOCKS))
+-			.min(gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS))
+-			.max(0) as u32;
++		let fragment_storage = if dialect.buffer_textures {
++			STORAGE_SLOTS as u32
++		} else {
++			gl.get_parameter_i32(glow::MAX_FRAGMENT_SHADER_STORAGE_BLOCKS)
++				.min(gl.get_parameter_i32(glow::MAX_COMBINED_SHADER_STORAGE_BLOCKS))
++				.min(gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS))
++				.max(0) as u32
++		};
+ 		let caps = Caps {
+ 			max_texture_size,
+ 			max_layers: gl.get_parameter_i32(glow::MAX_ARRAY_TEXTURE_LAYERS).max(1) as u32,
+@@ -2127,7 +2256,15 @@ unsafe fn probe(gl: &glow::Context, version: Version) -> (Caps, Features) {
+ 		let features = Features {
+ 			dialect,
+ 			base_vertex: !es || dialect.es32,
+-			copy_image: !es || dialect.es32,
++			core_base_instance: !es && version.at_least(4, 2),
++			texture_buffer_bytes: if texture_2d {
++				Some((u64::from(max_texture_size) * u64::from(STORAGE_WIDTH) * 16).min(1 << 30))
++			} else {
++				dialect
++					.buffer_textures
++					.then(|| gl.get_parameter_i32(glow::MAX_TEXTURE_BUFFER_SIZE) as u64 * 16)
++			},
++			copy_image: (!es && version.at_least(4, 3)) || dialect.es32,
+ 			timer,
+ 			anisotropy,
+ 			// Mali's debug entry points are slow (wgpu's GL backend skips
+diff --git a/lib/gfx/src/gpu/types.rs b/lib/gfx/src/gpu/types.rs
+index 85631e4..4173f55 100644
+--- a/lib/gfx/src/gpu/types.rs
++++ b/lib/gfx/src/gpu/types.rs
+@@ -877,6 +877,21 @@ pub struct AdapterInfo {
+ }
+ 
+ impl AdapterInfo {
++	/// Desktop GL before storage blocks. Match the renderer, not the host GPU
++	/// vendor embedded in strings like "virgl (Apple M5 Max (Compat))".
++	pub(crate) fn virgl_compat(&self) -> bool {
++		self.legacy_gl()
++			&& self
++				.name
++				.get(..5)
++				.is_some_and(|s| s.eq_ignore_ascii_case("virgl"))
++	}
++
++	/// Desktop contexts whose storage reads are emulated by textures.
++	pub(crate) fn legacy_gl(&self) -> bool {
++		self.api == Api::OpenGl && matches!(self.driver.as_bytes(), [b'4', b'.', b'0'..=b'2', ..])
++	}
++
+ 	/// Mesa's LLVM rasterizer. Its Vulkan frontend (lavapipe) normally
+ 	/// reports the same device name as OpenGL: `llvmpipe (LLVM …)`.
+ 	pub(crate) fn is_llvmpipe(&self) -> bool {
+@@ -894,6 +909,7 @@ impl AdapterInfo {
+ 	/// llvmpipe (per-draw JIT cost) and Qualcomm Adreno (tight GPR budget).
+ 	pub(crate) fn uses_compact_pipelines(&self) -> bool {
+ 		self.is_llvmpipe()
++			|| self.virgl_compat()
+ 			|| (matches!(self.api, Api::Vulkan | Api::OpenGl | Api::OpenGlEs)
+ 				&& (self.vendor == 0x5143 || self.name.contains("Adreno")))
+ 	}
+diff --git a/lib/gfx/src/plan/prims.rs b/lib/gfx/src/plan/prims.rs
+index 3111530..b140e9c 100644
+--- a/lib/gfx/src/plan/prims.rs
++++ b/lib/gfx/src/plan/prims.rs
+@@ -339,6 +339,8 @@ impl Canvas {
+ 			match kind {
+ 				kind::RRECT if paint == NONE => Pipe::Rect,
+ 				kind::SHADOW => Pipe::Shadow,
++				kind::MASK if paint == NONE && self.compact => Pipe::SolidMask,
++				kind::STROKE if paint == NONE && self.compact => Pipe::SolidStroke,
+ 				kind::PATH_ATLAS if paint == NONE && self.compact => Pipe::PathAtlas,
+ 				_ => Pipe::PrimPathless,
+ 			}
+diff --git a/lib/gfx/src/renderer.rs b/lib/gfx/src/renderer.rs
+index aff1973..72e8636 100644
+--- a/lib/gfx/src/renderer.rs
++++ b/lib/gfx/src/renderer.rs
+@@ -187,6 +187,10 @@ pub enum Pipe {
+ 	ShapeFill,
+ 	/// Solid retained path with only rounded clips.
+ 	SolidPath,
++	/// A single-color mask under rounded clips.
++	SolidMask,
++	/// A single-color stroke under rounded clips.
++	SolidStroke,
+ 	/// Painted retained path with only rounded clips.
+ 	PaintedPath,
+ 	/// Solid smooth path rasterized into the mono glyph atlas.
+@@ -586,6 +590,25 @@ pub struct Raster {
+ 	/// phase-2 background warming is still compiling it (the pipeline lives
+ 	/// in [`Warm::paints`]).
+ 	paints:             Vec<Option<gpu::Pipeline>>,
++	/// Legacy GL must not compile every registered paint just to open a window.
++	on_demand:          Option<DeferredPaints>,
++}
++
++/// A paint must be fully linked before planning can commit to using it.
++/// Resolve both variants on first use. A drawable created after planning
++/// can also ask for a previously planned paint during encoding.
++#[derive(Clone, Debug)]
++struct DeferredPaints {
++	device: gpu::Device,
++	layout: gpu::Layout,
++	slots:  Vec<Arc<DeferredPaint>>,
++}
++
++#[derive(Debug)]
++struct DeferredPaint {
++	label: &'static str,
++	wgsl:  Cow<'static, str>,
++	built: OnceLock<(gpu::Pipeline, Option<gpu::Pipeline>)>,
+ }
+ 
+ /// Pipelines, layouts and fixed resources. Cloning shares the handles: every
+@@ -1824,6 +1847,16 @@ impl Pipelines {
+ 			.chain(&self.msaa)
+ 			.chain(&self.drawables)
+ 		{
++			if let Some(lazy) = &raster.on_demand {
++				let Some(paint) = lazy.slots.get(kind.slot()) else {
++					return EffectState::Pending;
++				};
++				let (full, fill) = raster.resolve_paint(lazy, paint);
++				if full.is_void() || fill.as_ref().is_some_and(gpu::Pipeline::is_void) {
++					return EffectState::Disabled;
++				}
++				continue;
++			}
+ 			let state = |paints: &[Option<gpu::Pipeline>]| {
+ 				paints
+ 					.get(kind.slot())
+@@ -1876,6 +1909,11 @@ impl Pipelines {
+ 	/// the programs that reach the device thread in a draw.
+ 	#[cfg(native)]
+ 	pub(crate) fn warm_gl(&self, device: &gpu::Device) {
++		// On VirGL, linking optional shader graphs can block unrelated GPU work.
++		// Leave their OnceLocks empty: the planner checks each effect before use.
++		if device.info().legacy_gl() {
++			return;
++		}
+ 		let _span = tracing::debug_span!("warm_gl").entered();
+ 		let glass_module = effect_shader(
+ 			device,
+@@ -2377,6 +2415,8 @@ struct CompactRaster {
+ 	fill:         gpu::Pipeline,
+ 	shape:        gpu::Pipeline,
+ 	path:         gpu::Pipeline,
++	mask:         gpu::Pipeline,
++	stroke:       gpu::Pipeline,
+ 	painted_path: gpu::Pipeline,
+ 	path_atlas:   gpu::Pipeline,
+ 	paints:       Vec<Option<gpu::Pipeline>>,
+@@ -2397,6 +2437,12 @@ impl CompactRaster {
+ 		let mut path = painted.desc();
+ 		path.label = "stencil solid path";
+ 		path.fragment = "fs_solid_path";
++		let mut mask = painted.desc();
++		mask.label = "stencil solid mask";
++		mask.fragment = "fs_solid_mask";
++		let mut stroke = painted.desc();
++		stroke.label = "stencil solid stroke";
++		stroke.fragment = "fs_solid_stroke";
+ 		let mut painted_path = painted.desc();
+ 		painted_path.label = "stencil painted path";
+ 		painted_path.fragment = "fs_painted_path";
+@@ -2404,8 +2450,8 @@ impl CompactRaster {
+ 		path_atlas.label = "stencil path atlas";
+ 		path_atlas.vertex = "vs_path_atlas";
+ 		path_atlas.fragment = "fs_path_atlas";
+-		let [fill, shape, path, painted_path, path_atlas] =
+-			device.pipelines([painted.desc(), shape, path, painted_path, path_atlas]);
++		let [fill, shape, path, mask, stroke, painted_path, path_atlas] =
++			device.pipelines([painted.desc(), shape, path, mask, stroke, painted_path, path_atlas]);
+ 		let descs = blends.map(|(mode, spec)| {
+ 			let mut desc = flat.desc();
+ 			desc.label = spec.label;
+@@ -2419,7 +2465,7 @@ impl CompactRaster {
+ 		let mut built = device.pipelines(descs).into_iter();
+ 		let composites =
+ 			blends.map(|(mode, _)| (mode, built.next().expect("one pipeline per blend")));
+-		Self { fill, shape, path, painted_path, path_atlas, composites, paints: Vec::new() }
++		Self { fill, shape, path, mask, stroke, painted_path, path_atlas, composites, paints: Vec::new() }
+ 	}
+ 
+ 	fn composite(&self, mode: BlendMode) -> &gpu::Pipeline {
+@@ -2444,6 +2490,25 @@ struct NarrowRaster {
+ 	backdrop_punch: gpu::Pipeline,
+ }
+ 
++fn build_paint(
++	device: &gpu::Device,
++	layout: &gpu::Layout,
++	label: &'static str,
++	wgsl: &str,
++	format: Format,
++	samples: u32,
++	compact: bool,
++) -> (gpu::Pipeline, Option<gpu::Pipeline>) {
++	let module = sampled_shader(device, label, &format!("{PRIM_SOURCE}{wgsl}"), samples, true);
++	let spec = Spec::paint(label, layout, &module, format, samples);
++	let full = device.effect_pipeline(&spec.desc());
++	let small = compact.then(|| {
++		let fill = Spec { fs: "fs_painted_fill", pathless: true, ..spec };
++		device.effect_pipeline(&fill.desc())
++	});
++	(full, small)
++}
++
+ impl Raster {
+ 	/// Reuse the compiled shader objects and fixed-function state, including
+ 	/// any void pipelines, without translating or compiling on a frame.
+@@ -2487,6 +2552,7 @@ impl Raster {
+ 			comp_plus: target(&self.comp_plus),
+ 			filter: target(&self.filter),
+ 			paints: self.paints.iter().map(|p| p.as_ref().map(target)).collect(),
++			on_demand: None,
+ 		}
+ 	}
+ 
+@@ -2873,6 +2939,11 @@ impl Raster {
+ 			comp_plus,
+ 			filter,
+ 			paints: Vec::new(),
++			on_demand: device.info().legacy_gl().then(|| DeferredPaints {
++				device: device.clone(),
++				layout: main_layout.clone(),
++				slots:  Vec::new(),
++			}),
+ 		};
+ 		if build_paints {
+ 			raster.sync_paints(device, main_layout);
+@@ -2899,8 +2970,18 @@ impl Raster {
+ 	}
+ 
+ 	/// Builds each newly registered `paint_main` for general primitives
+-	/// and, on llvmpipe, for rounded fills without paths or shape clips.
++	/// and, on compact adapters, for rounded fills without paths or shape clips.
+ 	fn sync_paints(&mut self, device: &gpu::Device, main_layout: &gpu::Layout) {
++		if let Some(lazy) = &mut self.on_demand {
++			lazy.slots.extend(
++				crate::custom::paints_from(lazy.slots.len())
++					.into_iter()
++					.map(|(label, wgsl)| {
++						Arc::new(DeferredPaint { label, wgsl, built: OnceLock::new() })
++					}),
++			);
++			return;
++		}
+ 		let built_from = self
+ 			.paints
+ 			.iter()
+@@ -2926,18 +3007,12 @@ impl Raster {
+ 			.map(|(slot, (label, wgsl))| {
+ 				let fill = fills.next();
+ 				move || {
+-					let module =
+-						sampled_shader(device, label, &format!("{PRIM_SOURCE}{wgsl}"), samples, true);
+-					let spec = Spec::paint(label, main_layout, &module, format, samples);
+-					*slot = Some(if let Some(fill) = fill {
+-						let compact = Spec { fs: "fs_painted_fill", pathless: true, ..spec };
+-						let full = device.effect_pipeline(&spec.desc());
+-						let small = device.effect_pipeline(&compact.desc());
+-						*fill = Some(small);
+-						full
+-					} else {
+-						device.effect_pipeline(&spec.desc())
+-					});
++					let (full, small) =
++						build_paint(device, main_layout, label, &wgsl, format, samples, fill.is_some());
++					*slot = Some(full);
++					if let Some(fill) = fill {
++						*fill = small;
++					}
+ 				}
+ 			});
+ 		#[cfg(native)]
+@@ -2974,13 +3049,43 @@ impl Raster {
+ 			.expect("only single-sample surfaces plan narrow composites")
+ 	}
+ 
++	fn resolve_paint<'a>(
++		&self,
++		lazy: &DeferredPaints,
++		paint: &'a DeferredPaint,
++	) -> &'a (gpu::Pipeline, Option<gpu::Pipeline>) {
++		paint.built.get_or_init(|| {
++			build_paint(
++				&lazy.device,
++				&lazy.layout,
++				paint.label,
++				&paint.wgsl,
++				self.format,
++				self.samples,
++				self.compact.is_some(),
++			)
++		})
++	}
++
+ 	/// First (usually only) pipeline of a draw with `p`.
+ 	pub(crate) fn pipeline(&self, p: Pipe) -> &gpu::Pipeline {
++		if let Some(lazy) = &self.on_demand
++			&& let Pipe::Paint(kind) | Pipe::PaintedFill(Some(kind)) = p
++		{
++			let (full, fill) = self.resolve_paint(lazy, &lazy.slots[kind.slot()]);
++			return if matches!(p, Pipe::Paint(_)) {
++				full
++			} else {
++				fill.as_ref().expect("compact paint")
++			};
++		}
+ 		match p {
+ 			Pipe::Prim => &self.prim,
+ 			Pipe::PrimPathless => &self.prim_pathless,
+ 			Pipe::ShapeFill => &self.compact.as_ref().unwrap().shape,
+ 			Pipe::SolidPath => &self.compact.as_ref().unwrap().path,
++			Pipe::SolidMask => &self.compact.as_ref().unwrap().mask,
++			Pipe::SolidStroke => &self.compact.as_ref().unwrap().stroke,
+ 			Pipe::PaintedPath => &self.compact.as_ref().unwrap().painted_path,
+ 			Pipe::PathAtlas => &self.compact.as_ref().unwrap().path_atlas,
+ 			Pipe::PaintedFill(None) => &self.compact.as_ref().unwrap().fill,
+@@ -5553,7 +5658,15 @@ mod tests {
+ 					!pipes.copy(device, format, true, samples).is_void(),
+ 					"{format:?} {samples}× blended blit"
+ 				);
++				assert_eq!(pipes.paint_state(paint), EffectState::Ready);
+ 				let raster = pipes.drawable(format, samples);
++				if raster.on_demand.is_some() {
++					assert!(!raster.pipeline(Pipe::Paint(paint)).is_void());
++					if raster.compact.is_some() {
++						assert!(!raster.pipeline(Pipe::PaintedFill(Some(paint))).is_void());
++					}
++					continue;
++				}
+ 				assert!(
+ 					raster.paints[paint.slot()]
+ 						.as_ref()
+diff --git a/lib/gfx/src/shaders/common.wgsl b/lib/gfx/src/shaders/common.wgsl
+index d61946c..f940725 100644
+--- a/lib/gfx/src/shaders/common.wgsl
++++ b/lib/gfx/src/shaders/common.wgsl
+@@ -49,22 +49,12 @@ struct Comp {
+ 	extra: vec4f,  // used-extent ratio xy, mask stop index, mask stop count
+ };
+ 
+-// Arrays of structs are bound inside a struct, not bare: Intel's Haswell Metal
+-// driver aborts compiling a buffer that is itself an array of structs (OCLP
+-// Macs). The layout is the same.
+-struct Prims {
+-	at: array<Prim>,
+-};
+-
+-struct Comps {
+-	at: array<Comp>,
+-};
+-
++// This Linux build uses single-array storage blocks for GL texture lowering.
+ const NONE: u32 = 0xffffffffu;
+ 
+ @group(0) @binding(0) var<uniform> g: Globals;
+-@group(0) @binding(1) var<storage, read> prims: Prims;
+-@group(0) @binding(2) var<storage, read> comps: Comps;
++@group(0) @binding(1) var<storage, read> prims: array<Prim>;
++@group(0) @binding(2) var<storage, read> comps: array<Comp>;
+ @group(0) @binding(3) var<storage, read> data: array<vec4f>;
+ @group(0) @binding(4) var mono_atlas: texture_2d_array<f32>;
+ @group(0) @binding(5) var color_atlas: texture_2d_array<f32>;
+@@ -183,7 +173,10 @@ fn edge_crossing(a: vec2f, b: vec2f, ray: vec2f) -> i32 {
+ 	if (na <= 0.0 && nb > 0.0) || (nb <= 0.0 && na > 0.0) {
+ 		let t = cross2(a, b - a) / (nb - na);
+ 		if t > 0.0 && t <= 1.0 {
+-			return select(1, -1, nb > na);
++			// The crossing test guarantees opposite sides, so the sign is
++			// nonzero. VirGL can miscompile a select with the integer -1,
++			// corrupting the accumulated winding for a reversed edge.
++			return i32(sign(na - nb));
+ 		}
+ 	}
+ 	return 0;
+@@ -196,7 +189,7 @@ fn edge_crossing_det(a: vec2f, b: vec2f, det: f32, ray: vec2f) -> i32 {
+ 	if (na <= 0.0 && nb > 0.0) || (nb <= 0.0 && na > 0.0) {
+ 		let d = nb - na;
+ 		if (d > 0.0 && det > 0.0 && det <= d) || (d < 0.0 && det < 0.0 && det >= d) {
+-			return select(1, -1, nb > na);
++			return i32(sign(na - nb));
+ 		}
+ 	}
+ 	return 0;
+diff --git a/lib/gfx/src/shaders/composite.wgsl b/lib/gfx/src/shaders/composite.wgsl
+index 0036e43..b24ae13 100644
+--- a/lib/gfx/src/shaders/composite.wgsl
++++ b/lib/gfx/src/shaders/composite.wgsl
+@@ -31,7 +31,7 @@ fn comp_vertex(c: Comp, v: u32, i: u32) -> COut {
+ 
+ @vertex
+ fn vs_comp(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> COut {
+-	return comp_vertex(comps.at[i], v, i);
++	return comp_vertex(comps[i], v, i);
+ }
+ 
+ // The pathless pipeline shades like the general one (its fragment stage
+@@ -40,7 +40,7 @@ fn vs_comp(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> CO
+ // than passing its seven vectors as flat varyings.
+ @vertex
+ fn vs_comp_flat(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> COut {
+-	return comp_vertex(comps.at[i], v, i);
++	return comp_vertex(comps[i], v, i);
+ }
+ 
+ // Where `lp` lies along a linear mask's axis: 0 at its start, 1 at its end.
+@@ -236,12 +236,12 @@ fn shade_comp(in: COut, c: Comp) -> vec4f {
+ 
+ @fragment
+ fn fs_comp(in: COut) -> @location(0) vec4f {
+-	return shade_comp(in, comps.at[in.idx]);
++	return shade_comp(in, comps[in.idx]);
+ }
+ 
+ @fragment
+ fn fs_comp_flat(in: COut) -> @location(0) vec4f {
+-	return shade_comp(in, comps.at[in.idx]);
++	return shade_comp(in, comps[in.idx]);
+ }
+ 
+ @group(2) @binding(0) var blend_dst: texture_2d<f32>;
+@@ -253,13 +253,13 @@ fn load_blend_dst(in: COut) -> vec4f {
+ 
+ @fragment
+ fn fs_comp_blend(in: COut) -> @location(0) vec4f {
+-	let c = comps.at[in.idx];
++	let c = comps[in.idx];
+ 	return css_blend_source(u32(c.params.y) - 4u, shade_comp(in, c), load_blend_dst(in));
+ }
+ 
+ @fragment
+ fn fs_comp_source_out(in: COut) -> @location(0) vec4f {
+-	let c = comps.at[in.idx];
++	let c = comps[in.idx];
+ 	let src = shade_comp(in, c);
+ 	let px = max(max(length(dpdx(in.local)), length(dpdy(in.local))), 1e-6);
+ 	let cov = comp_clip(in, c, px);
+@@ -278,7 +278,7 @@ struct BlitOut {
+ 
+ @vertex
+ fn vs_comp_blit(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> BlitOut {
+-	let c = comps.at[i];
++	let c = comps[i];
+ 	let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+ 	let lp = c.quad.xy + corner * c.quad.zw;
+ 	let h = c.m * vec4f(lp, 0.0, 1.0);
+@@ -307,7 +307,7 @@ struct CompBackdropOut {
+ 
+ @vertex
+ fn vs_comp_backdrop(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> CompBackdropOut {
+-	let c = comps.at[i];
++	let c = comps[i];
+ 	let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+ 	let lp = c.quad.xy + corner * c.quad.zw;
+ 	let h = c.m * vec4f(lp, 0.0, 1.0);
+@@ -374,7 +374,7 @@ struct CompEdgeBlitOut {
+ 
+ @vertex
+ fn vs_comp_edge_blit(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> CompEdgeBlitOut {
+-	let c = comps.at[i];
++	let c = comps[i];
+ 	let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+ 	let lp = c.quad.xy + corner * c.quad.zw;
+ 	let h = c.m * vec4f(lp, 0.0, 1.0);
+@@ -419,7 +419,7 @@ struct CompRRectOut {
+ 
+ @vertex
+ fn vs_comp_rrect(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> CompRRectOut {
+-	let c = comps.at[i];
++	let c = comps[i];
+ 	let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+ 	let lp = c.quad.xy + corner * c.quad.zw;
+ 	let h = c.m * vec4f(lp, 0.0, 1.0);
+@@ -500,7 +500,7 @@ struct LinearMaskOut {
+ 
+ @vertex
+ fn vs_comp_linear_mask(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> LinearMaskOut {
+-	let c = comps.at[i];
++	let c = comps[i];
+ 	let corner = vec2f(f32(v & 1u), f32(v >> 1u));
+ 	let lp = c.quad.xy + corner * c.quad.zw;
+ 	let h = c.m * vec4f(lp, 0.0, 1.0);
+diff --git a/lib/gfx/src/shaders/prim.wgsl b/lib/gfx/src/shaders/prim.wgsl
+index 79ad9b2..16362bc 100644
+--- a/lib/gfx/src/shaders/prim.wgsl
++++ b/lib/gfx/src/shaders/prim.wgsl
+@@ -23,7 +23,7 @@ fn quad_corner(v: u32) -> vec2f {
+ 
+ @vertex
+ fn vs_prim(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> VOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let corner = quad_corner(v);
+ 	let p = pr.quad.xy + corner * pr.quad.zw;
+ 	var o: VOut;
+@@ -48,7 +48,7 @@ struct FillOut {
+ 
+ @vertex
+ fn vs_fill(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FillOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let corner = quad_corner(v);
+ 	let p = pr.quad.xy + corner * pr.quad.zw;
+ 	var o: FillOut;
+@@ -71,7 +71,7 @@ struct SolidOut {
+ 
+ @vertex
+ fn vs_solid(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> SolidOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let p = pr.quad.xy + quad_corner(v) * pr.quad.zw;
+ 	return SolidOut(vec4f(to_ndc(p), 0.0, 1.0), pr.color);
+ }
+@@ -89,7 +89,7 @@ struct ImageOut {
+ 
+ @vertex
+ fn vs_image(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ImageOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let corner = quad_corner(v);
+ 	let p = pr.quad.xy + corner * pr.quad.zw;
+ 	return ImageOut(vec4f(to_ndc(p), 0.0, 1.0), corner, pr.p0.xz);
+@@ -657,6 +657,28 @@ fn prim_clip(pr: Prim, p: vec2f) -> f32 {
+ 	return clip;
+ }
+ 
++fn mask_coverage(pr: Prim, p: vec2f) -> f32 {
++	let uv = pr.p1.xy + (pixel_center(p) - pr.rect.xy) / pr.rect.zw * pr.p1.zw;
++	let c = textureSampleLevel(tex, lin, uv, 0.0);
++	let a = select(c.r, c.a, pr.p0.y > 0.5);
++	return a * rrect_cov(p, pr.rect, vec4f(0.0), vec4f(0.0), 2.0);
++}
++
++// A solid mask needs no gradient, stroke, shadow or animated glyph code.
++@fragment
++fn fs_solid_mask(in: VOut) -> @location(0) vec4f {
++	let pr = prims[in.idx];
++	let clip = prim_clip(pr, in.p);
++	return pr.color * mask_coverage(pr, in.p) * clip;
++}
++
++@fragment
++fn fs_solid_stroke(in: VOut) -> @location(0) vec4f {
++	let pr = prims[in.idx];
++	let clip = prim_clip(pr, in.p);
++	return pr.color * shade_stroke(pr, in.p) * clip;
++}
++
+ fn shade_image(pr: Prim, p: vec2f) -> Shaded {
+ 	let center = pixel_center(p);
+ 	var uv: vec2f;
+@@ -688,7 +710,7 @@ fn shade_image(pr: Prim, p: vec2f) -> Shaded {
+ 
+ @fragment
+ fn fs_prim(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let p = in.p;
+ 	let fp = in.pos.xy - g.viewport;
+ 	let clip = prim_clip(pr, p);
+@@ -711,11 +733,7 @@ fn fs_prim(in: VOut) -> @location(0) vec4f {
+ 	} else if kind == 4u {
+ 		s = shade_image(pr, p);
+ 	} else if kind == 5u {
+-		let uv = pr.p1.xy + (pixel_center(p) - pr.rect.xy) / pr.rect.zw * pr.p1.zw;
+-		let c = textureSampleLevel(tex, lin, uv, 0.0);
+-		let a = select(c.r, c.a, pr.p0.y > 0.5);
+-		let inside = rrect_cov(p, pr.rect, vec4f(0.0), vec4f(0.0), 2.0);
+-		s = shaded_fill(a * inside);
++		s = shaded_fill(mask_coverage(pr, p));
+ 	} else if kind == 6u {
+ 		s = shaded_fill(shade_stroke(pr, p));
+ 	} else if kind == 7u {
+@@ -756,7 +774,7 @@ struct TextOut {
+ 
+ @vertex
+ fn vs_text(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> TextOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let corner = quad_corner(v);
+ 	let p = pr.quad.xy + corner * pr.quad.zw;
+ 	var o: TextOut;
+@@ -808,14 +826,14 @@ fn text_lcd_coverage(pr: Prim, texel: vec4f) -> vec3f {
+ 
+ @fragment
+ fn fs_text_lcd_darken(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	return vec4f(text_lcd_coverage(pr, text_lcd_texel(pr, pixel_center(in.p))) * clip, 0.0);
+ }
+ 
+ @fragment
+ fn fs_text_lcd_ink(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	let texel = text_lcd_texel(pr, pixel_center(in.p));
+ 	if pr.kind == 11u {
+@@ -826,7 +844,7 @@ fn fs_text_lcd_ink(in: VOut) -> @location(0) vec4f {
+ 
+ @fragment
+ fn fs_rect(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	let s = shade_rrect(pr, in.p);
+ 	return select(s.color, pr.color * s.scale, s.ink == INK_FILL) * clip;
+@@ -834,7 +852,7 @@ fn fs_rect(in: VOut) -> @location(0) vec4f {
+ 
+ @fragment
+ fn fs_shadow(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	return shade_shadow(pr, in.p) * clip;
+ }
+@@ -858,7 +876,7 @@ struct ShadowSharpOut {
+ 
+ @vertex
+ fn vs_shadow_sharp(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ShadowSharpOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let p = pr.quad.xy + quad_corner(v) * pr.quad.zw;
+ 	var o: ShadowSharpOut;
+ 	o.pos = vec4f(to_ndc(p), 0.0, 1.0);
+@@ -913,7 +931,7 @@ struct ShadowSimpleOut {
+ 
+ @vertex
+ fn vs_shadow_simple(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> ShadowSimpleOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let p = pr.quad.xy + quad_corner(v) * pr.quad.zw;
+ 	var o: ShadowSimpleOut;
+ 	o.pos = vec4f(to_ndc(p), 0.0, 1.0);
+@@ -960,7 +978,7 @@ struct PathAtlasOut {
+ 
+ @vertex
+ fn vs_path_atlas(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> PathAtlasOut {
+-	let pr = prims.at[i];
++	let pr = prims[i];
+ 	let corner = quad_corner(v);
+ 	let p = pr.quad.xy + corner * pr.quad.zw;
+ 	var o: PathAtlasOut;
+@@ -991,14 +1009,14 @@ fn fs_path_atlas(in: PathAtlasOut) -> @location(0) vec4f {
+ // The path itself still uses full coverage; only the clip chain is pathless.
+ @fragment
+ fn fs_solid_path(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	return pr.color * path_cov(pr.extra, in.p, g.scale) * clip;
+ }
+ 
+ @fragment
+ fn fs_painted_path(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	let cov = path_cov(pr.extra, in.p, g.scale);
+ 	if cov <= 0.0 {
+@@ -1012,7 +1030,7 @@ fn fs_painted_path(in: VOut) -> @location(0) vec4f {
+ // compiling paths, glyphs, shadows and strokes into each registered paint.
+ @fragment
+ fn fs_painted_fill(in: VOut) -> @location(0) vec4f {
+-	let pr = prims.at[in.idx];
++	let pr = prims[in.idx];
+ 	let clip = prim_clip(pr, in.p);
+ 	let outer = rrect_cov(in.p, pr.rect, pr.r0, pr.r1, prim_exponent(pr));
+ 	if outer <= 0.0 {
+diff --git a/lib/gfx/tests/gles.rs b/lib/gfx/tests/gles.rs
+index af365c2..8e92bc8 100644
+--- a/lib/gfx/tests/gles.rs
++++ b/lib/gfx/tests/gles.rs
+@@ -1,8 +1,9 @@
+ //! Every pipeline's shaders translate to GLSL as stencil-gfx's OpenGL
+ //! backend compiles them (`gpu::gl::translate`, included here): GLSL ES 3.10
+-//! and 3.20 and desktop GLSL 4.30 (EGL on Linux and Android without a Vulkan
+-//! driver; GL 4.3 and ES 3.1 are the first with the storage buffers the
+-//! renderer reads), with the binding points of a layout. GLSL pairs each
++//! and 3.20, desktop GLSL 4.00 with buffer textures and 4.30 (EGL on Linux
++//! and Android without a Vulkan driver; ES 3.1 runs the renderer; desktop
++//! below 4.3 emulates storage with `usamplerBuffer`), with the binding points
++//! of a layout. GLSL pairs each
+ //! texture with one sampler and ES has no `noperspective`, so WGSL valid on
+ //! Metal, Direct3D and Vulkan can still fail pipeline creation there.
+ 
+@@ -94,6 +95,8 @@ fn specialized_fragment_stages_read_both_overrides() {
+ 				"fs_shadow_simple",
+ 				"fs_painted_fill",
+ 				"fs_solid_path",
++				"fs_solid_mask",
++				"fs_solid_stroke",
+ 				"fs_painted_path",
+ 				"fs_path_atlas",
+ 			][..],
+diff --git a/lib/gfx/tests/offscreen.rs b/lib/gfx/tests/offscreen.rs
+index a88bbe1..cb27a0c 100644
+--- a/lib/gfx/tests/offscreen.rs
++++ b/lib/gfx/tests/offscreen.rs
+@@ -1147,6 +1147,44 @@ fn half_opacity_layer_halves_alpha() {
+ 	assert!(r >= 250 && g == 0 && b == 0, "straight color {r} {g} {b}");
+ }
+ 
++// More than one row of 128-byte primitive records in the GL 4.0 storage
++// texture. Changing both the ink and the clip tests repeated stream writes.
++#[test]
++fn glyphs_cross_storage_rows_and_follow_nested_clips() {
++	let gpu = test_gpu::device().expect("GPU device");
++	let mut renderer = Renderer::new(&gpu);
++	let glyphs: Vec<_> = (0..520)
++		.map(|i| GlyphInstance {
++			key: GlyphKey(0),
++			x:   (i % 40) as f32 * 4.0,
++			y:   (i / 40) as f32 * 4.0 + 3.0,
++		})
++		.collect();
++	for (ink, left) in [(RED, 4), (Rgba::WHITE, 12)] {
++		let mut scene = Scene::new(Rgba8::TRANSPARENT);
++		scene.push_clip(Rect::new(0.0, 0.0, 156.0, 52.0), Radii::all(4.0));
++		scene.push_clip(Rect::new(left as f32, 0.0, 160.0, 52.0), Radii::all(4.0));
++		scene.glyphs(&glyphs, &Paint::Solid(ink));
++		scene.pop_clip();
++		scene.pop_clip();
++		let image =
++			renderer.render_to_image(&gpu, &scene, &mut Blocks, 160, 52, 1.0, Rgba::TRANSPARENT);
++		for y in 1..12 {
++			for x in 0..40 {
++				let px = 4 * x + 1;
++				let expected = if px < left || px >= 156 {
++					Rgba8::TRANSPARENT
++				} else if ink == RED {
++					Rgba8([255, 0, 0, 255])
++				} else {
++					Rgba8([255; 4])
++				};
++				assert_eq!(image.pixel(px, y * 4 + 1), expected, "glyph {x},{y}");
++			}
++		}
++	}
++}
++
+ #[cfg_attr(not(target_os = "macos"), test)]
+ fn glyphs_land_at_pen_origin_minus_bearing() {
+ 	let mut scene = Scene::new(stencil_color::Rgba8::TRANSPARENT);
+diff --git a/lib/gfx/tests/support/device.rs b/lib/gfx/tests/support/device.rs
+index 5b51759..fd23ab4 100644
+--- a/lib/gfx/tests/support/device.rs
++++ b/lib/gfx/tests/support/device.rs
+@@ -40,6 +40,12 @@ pub(crate) fn device() -> Result<Gpu, Error> {
+ 	};
+ 	#[cfg(not(windows))]
+ 	let gpu = Gpu::new()?;
++	// The pre-install gate must not accept a software fallback as VirGL.
++	if let Ok(expected) = std::env::var("STENCIL_GFX_TEST_ADAPTER") {
++		assert_eq!(gpu.info.backend, "OpenGL", "{}", gpu.info);
++		assert!(gpu.info.name.starts_with(&expected), "expected {expected}, got {}", gpu.info);
++		assert_eq!(gpu.info.software, expected == "llvmpipe", "{}", gpu.info);
++	}
+ 	#[cfg(target_os = "macos")]
+ 	ACTIVE.with_borrow_mut(|batch| {
+ 		if let Some(batch) = batch {
+diff --git a/lib/gfx/tests/support/glsl.rs b/lib/gfx/tests/support/glsl.rs
+index cd94465..69e5447 100644
+--- a/lib/gfx/tests/support/glsl.rs
++++ b/lib/gfx/tests/support/glsl.rs
+@@ -16,12 +16,14 @@ use naga::{
+ use translate::{Class, Dialect, Slots, translate};
+ 
+ /// The GLSL of the contexts the backend runs on: OpenGL ES 3.1 and 3.2,
+-/// desktop OpenGL 4.3 with and without `ARB_shader_draw_parameters`,
+-/// desktop OpenGL 4.5.
+-const DIALECTS: [Dialect; 5] = [
++/// desktop OpenGL 4.0 (buffer textures), 4.3 with and without
++/// `ARB_shader_draw_parameters`, desktop OpenGL 4.5.
++const DIALECTS: [Dialect; 7] = [
+ 	ES31,
+ 	Dialect { es32: true, ..ES31 },
+ 	Dialect { es: false, ..ES31 },
++	Dialect { buffer_textures: true, es: false, ..ES31 },
++	Dialect { texture_2d: true, buffer_textures: true, es: false, ..ES31 },
+ 	Dialect { es: false, draw_parameters: true, ..ES31 },
+ 	Dialect { es: false, glsl450: true, draw_parameters: true, ..ES31 },
+ ];
+@@ -32,6 +34,8 @@ const ES31: Dialect = Dialect {
+ 	es32:            false,
+ 	glsl450:         false,
+ 	draw_parameters: false,
++	buffer_textures: false,
++	texture_2d:      false,
+ };
+ 
+ /// The binding points a layout naming `module`'s resources in

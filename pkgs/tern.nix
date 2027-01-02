@@ -1,6 +1,7 @@
 {
   lib,
   stdenv,
+  callPackage,
   fetchurl,
   autoPatchelfHook,
   makeWrapper,
@@ -21,7 +22,7 @@
   libpulseaudio,
   alsa-lib,
   linux-pam,
-  rasterThreads ? null,
+  virgl ? false,
 }:
 
 let
@@ -70,20 +71,23 @@ stdenv.mkDerivation {
   pname = "tern";
   inherit version;
 
-  src = fetchurl {
-    url = "https://dl.stencil.so/builds/tern/${buildId}/Tern-${version}-${source.target}.${source.ext}";
-    inherit (source) hash;
-  };
+  src =
+    if virgl then
+      callPackage ./tern-virgl.nix { inherit version; }
+    else
+      fetchurl {
+        url = "https://dl.stencil.so/builds/tern/${buildId}/Tern-${version}-${source.target}.${source.ext}";
+        inherit (source) hash;
+      };
 
+  dontUnpack = virgl;
   sourceRoot = lib.optionalString isDarwin ".";
 
   nativeBuildInputs =
-    lib.optionals isLinux [
-      autoPatchelfHook
-      makeWrapper
-    ]
+    lib.optionals (isLinux && !virgl) [ autoPatchelfHook ]
+    ++ lib.optionals isLinux [ makeWrapper ]
     ++ lib.optionals isDarwin [ unzip ];
-  buildInputs = lib.optionals isLinux [ stdenv.cc.cc.lib ];
+  buildInputs = lib.optionals (isLinux && !virgl) [ stdenv.cc.cc.lib ];
 
   dontConfigure = true;
   dontBuild = true;
@@ -98,6 +102,13 @@ stdenv.mkDerivation {
         ln -s "$out/Applications/Tern.app/Contents/MacOS/tern" "$out/bin/tern"
         runHook postInstall
       ''
+    else if virgl then
+      ''
+        runHook preInstall
+        install -Dm755 "$src/bin/tern" "$out/bin/tern"
+        cp -r "$src/share" "$out/share"
+        runHook postInstall
+      ''
     else
       ''
         runHook preInstall
@@ -108,11 +119,9 @@ stdenv.mkDerivation {
       '';
 
   postFixup = lib.optionalString isLinux ''
-    autoPatchelf "$out/bin/tern"
+    ${lib.optionalString (!virgl) ''autoPatchelf "$out/bin/tern"''}
     wrapProgram "$out/bin/tern" \
-      ${
-        lib.optionalString (rasterThreads != null) "--set-default LP_NUM_THREADS ${toString rasterThreads}"
-      } \
+      ${lib.optionalString virgl "--set-default STENCIL_GL texture2d --set-default LP_NUM_THREADS 2"} \
       --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${lib.makeLibraryPath libraries}"
 
     reg_tmp="$TMPDIR/tern-register"
@@ -131,7 +140,9 @@ stdenv.mkDerivation {
     description = "Open-source native terminal workspace from Stencil Labs";
     homepage = "https://stencil.so/tern";
     license = lib.licenses.mit;
-    sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+    sourceProvenance = [
+      (if virgl then lib.sourceTypes.fromSource else lib.sourceTypes.binaryNativeCode)
+    ];
     platforms = builtins.attrNames sources;
     mainProgram = "tern";
   };
