@@ -379,7 +379,7 @@ in
         }
         export FULCRUM_LOCAL_LLM_MODEL=${lib.escapeShellArg "local-default"}
         export FULCRUM_LOCAL_LLM_LABEL=${lib.escapeShellArg "Local Default"}
-        export FULCRUM_LOCAL_LLM_CONTEXT_WINDOW=262144
+        export FULCRUM_LOCAL_LLM_CONTEXT_WINDOW=${if hostName == "workstation" then "131072" else "262144"}
         export FULCRUM_LOCAL_LLM_MAX_TOKENS=32768
 
         ${

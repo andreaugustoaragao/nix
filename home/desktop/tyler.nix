@@ -394,7 +394,7 @@ in
             model = "local-default";
             vision = true;
             max_tokens = 32768;
-            context_window = 262144;
+            context_window = if isWorkstation then 131072 else 262144;
           };
         };
         description = "Declarative secret-free LLM provider entries for Tyler's [agent.providers.<name>].";

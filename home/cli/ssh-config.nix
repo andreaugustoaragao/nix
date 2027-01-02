@@ -151,22 +151,30 @@ in
         User = "git";
       };
 
-      # Parallels dev VM (static IP matches darwin/default.nix /etc/hosts and
-      # /etc/ssh/ssh_config.d/200-prl-builder.conf). Using the IP directly with
-      # HostKeyAlias avoids macOS OpenSSH's >30s Bonjour mDNS stall on `.local`
-      # (avahi was dropped from the VMs) that otherwise breaks Rex SSH tunnels.
+      # Parallels dev VM. mac-work reaches it over Parallels host-only
+      # (10.211.55.4, avoiding macOS Bonjour mDNS stalls on `.local`) with the
+      # per-host peers key; workstation reaches it over OPNsense WireGuard
+      # (192.168.60.3) with the sops-managed personal key.
       #
       # StrictHostKeyChecking is hard-on, with the known_hosts file
       # written declaratively from secrets/ssh_host_keys/. No TOFU.
-      "prl-dev-vm" = {
-        HostName = "10.211.55.4";
-        HostKeyAlias = "prl-dev-vm";
-        User = "aragao";
-        IdentityFile = "~/.ssh/id_ed25519_peers";
-        IdentitiesOnly = true;
-        StrictHostKeyChecking = "yes";
-        UserKnownHostsFile = "~/.ssh/known_hosts_peers";
-      };
+      "prl-dev-vm" =
+        lib.mkIf
+          (builtins.elem hostName [
+            "workstation"
+            "mac-work"
+          ])
+          {
+            HostName = if hostName == "workstation" then "192.168.60.3" else "10.211.55.4";
+            HostKeyAlias = "prl-dev-vm";
+            User = "aragao";
+            IdentityFile =
+              if hostName == "workstation" then "~/.ssh/id_rsa_personal" else "~/.ssh/id_ed25519_peers";
+            IdentitiesOnly = true;
+            ForwardAgent = false;
+            StrictHostKeyChecking = "yes";
+            UserKnownHostsFile = "~/.ssh/known_hosts_peers";
+          };
 
       "workstation" = lib.mkIf (hostName == "prl-dev-vm") {
         HostName = "192.168.10.75";

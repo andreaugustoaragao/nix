@@ -21,7 +21,10 @@ let
       "text"
       "image"
     ];
-    contextWindow = 262144;
+    # Temporarily 131072 on workstation while DP-3 (INNOCN 32M2V) shares the
+    # R9700 with local-llm, leaving VRAM headroom for 4K@144Hz Hyprland scanout
+    # until the display moves to the RX 7900 XTX.
+    contextWindow = if isWorkstation then 131072 else 262144;
     maxTokens = 32768;
   };
 
