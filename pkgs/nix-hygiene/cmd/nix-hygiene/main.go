@@ -1329,6 +1329,8 @@ func checkTylerBrowserAgentParity(root string) []string {
 		"request_vault_login",
 		"submit_challenge",
 		"desktop_task",
+		"tyler_vault_action",
+		"request_secret",
 	})
 	checkTokens("home/cli/tyler-browser/SKILL.md", []string{
 		"tyler_vault_action",
@@ -1337,6 +1339,12 @@ func checkTylerBrowserAgentParity(root string) []string {
 		"tty_required",
 		"tyler-oauth-login",
 		"--url-from-output",
+		"request_secret",
+		"passwordFile",
+	})
+	checkTokens("home/desktop/t3code.nix", []string{
+		"tyler-vault-guard",
+		"agyTylerVaultPlugin",
 	})
 	return errs
 }

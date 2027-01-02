@@ -547,6 +547,7 @@
           darwin-nix-rebuild = pkgs.callPackage ./pkgs/darwin-nix-rebuild.nix { };
           local-decision-proxy = pkgs.callPackage ./pkgs/local-decision-proxy { };
           local-decision-ctl = pkgs.callPackage ./pkgs/local-decision-ctl { };
+          t3-notify-grokbot = pkgs.callPackage ./pkgs/t3-notify-grokbot { };
           uml-viewer = umlViewer;
           inherit (ubTools) crapper dryer mutator;
           ub-tools = pkgs.symlinkJoin {
@@ -1945,6 +1946,7 @@
           pua-inference = pkgs.callPackage ./pkgs/pua-inference { };
           local-decision-proxy = self.packages.${system}.local-decision-proxy;
           local-decision-ctl = self.packages.${system}.local-decision-ctl;
+          t3-notify-grokbot = self.packages.${system}.t3-notify-grokbot;
           tyler-vault-hook-guard = pkgs.callPackage ./pkgs/tyler-vault-hook-guard.nix { };
           tyler-vault-pair = pkgs.callPackage ./pkgs/tyler-vault-pair.nix { };
           yt-summarize = pkgs.callPackage ./pkgs/yt-summarize { };
@@ -2394,6 +2396,7 @@
               self.checks.${system}.server-no-private-ssh
               self.checks.${system}.local-llm-model-parity
               self.checks.${system}.local-decision-parity
+              self.checks.${system}.t3code-mcp-tunnel
               self.checks.${system}.workstation-display-gpu
               self.checks.${system}.workstation-encrypted-eval
               self.checks.${system}.workstation-encrypt-migrate-guards
@@ -3329,6 +3332,317 @@
                   (.mcpServers["local-decision"].command | endswith("/bin/local-decision-ctl"))
                   and .mcpServers["local-decision"].args == ["mcp"]
                 ' ${wsOrchPlugin}/mcp_config.json >/dev/null
+
+                touch "$out"
+              '';
+          t3code-mcp-tunnel =
+            let
+              inherit (nixpkgs) lib;
+              wsCfg = self.nixosConfigurations.workstation.config;
+              expectedTunnelId = "2f3ed93f-14ea-48c4-84e1-87d5df29537e";
+              expectedTeamName = "assistant-aragao";
+              expectedAud = "643c5a50d9566761352333f897050aea8c8a741c305553cfe2d7107cc6916088";
+              mkWsModOverrides =
+                modules: (self.nixosConfigurations.workstation.extendModules { inherit modules; }).config;
+              mkWsCfg = overrides: mkWsModOverrides [ { my.t3codeMcpTunnel = overrides; } ];
+              disabledCfg = mkWsCfg { enable = lib.mkForce false; };
+              strictNoBypassCfg = mkWsCfg {
+                access.allowUnauthenticatedTokenExchange = lib.mkForce false;
+                access.allowUnauthenticatedOAuthDiscovery = lib.mkForce false;
+              };
+              missingTunnelCfg = mkWsCfg { tunnelId = lib.mkForce null; };
+              zeroUuidCfg = mkWsCfg {
+                tunnelId = lib.mkForce "00000000-0000-0000-0000-000000000000";
+              };
+              noAccessCfg = mkWsCfg {
+                access.required = lib.mkForce false;
+              };
+              missingCredsCfg = mkWsCfg {
+                useSopsCredentials = lib.mkForce false;
+                credentialsFile = lib.mkForce null;
+              };
+              badTeamCfg = mkWsCfg {
+                access.teamName = lib.mkForce "assistant-aragao.cloudflareaccess.com";
+              };
+              badAudCfg = mkWsCfg {
+                access.audTags = lib.mkForce [ "not-hex" ];
+              };
+              badHostCfg = mkWsCfg { hostname = lib.mkForce "bad;host"; };
+              reservedHostCfg = mkWsCfg { hostname = lib.mkForce "t3-ws.faragao.net"; };
+              trailingSlashUpstreamCfg = mkWsCfg { upstream = lib.mkForce "http://192.168.10.75:3773/"; };
+              driftedUpstreamCfg = mkWsCfg { upstream = lib.mkForce "http://127.0.0.1:3773"; };
+              exposedPortCfg = mkWsModOverrides [ { networking.firewall.allowedTCPPorts = [ 8444 ]; } ];
+              badLocationAclCfg = mkWsModOverrides [
+                {
+                  services.nginx.virtualHosts."t3-mcp.faragao.net".locations."= /mcp".extraConfig =
+                    lib.mkAfter "\nallow all;\n";
+                }
+              ];
+              badCatchAllCfg = mkWsModOverrides [
+                {
+                  services.nginx.virtualHosts."_t3code-mcp".extraConfig = lib.mkForce "return 200;";
+                }
+              ];
+              wrongHostCfg =
+                (self.nixosConfigurations.prl-dev-vm.extendModules {
+                  modules = [
+                    ./system/t3code-mcp-tunnel.nix
+                    {
+                      my.t3codeMcpTunnel = {
+                        enable = true;
+                        tunnelId = expectedTunnelId;
+                        useSopsCredentials = true;
+                        access = {
+                          required = true;
+                          teamName = expectedTeamName;
+                          audTags = [ expectedAud ];
+                        };
+                      };
+                    }
+                  ];
+                }).config;
+              failedAssertions = cfg: builtins.filter (a: !a.assertion) cfg.assertions;
+              wsLocations = wsCfg.services.nginx.virtualHosts."t3-mcp.faragao.net".locations;
+              expectedLocationNames = [
+                "/"
+                "= /.well-known/oauth-authorization-server"
+                "= /.well-known/oauth-protected-resource"
+                "= /.well-known/oauth-protected-resource/mcp"
+                "= /api/auth/session"
+                "= /connect-agent"
+                "= /mcp"
+                "= /oauth/mcp/approval"
+                "= /oauth/mcp/authorize"
+                "= /oauth/mcp/decision"
+                "= /oauth/mcp/register"
+                "= /oauth/mcp/revoke"
+                "= /oauth/mcp/token"
+                "^~ /assets/"
+              ];
+              proxiedLocations = lib.filterAttrs (name: _: name != "/") wsLocations;
+              nonMcpProxiedLocations = lib.filterAttrs (name: _: name != "= /mcp") proxiedLocations;
+              hasRequiredProxyHeaders =
+                extra:
+                lib.all (h: lib.hasInfix h extra) [
+                  ''proxy_set_header Cookie "";''
+                  ''proxy_set_header Proxy-Authorization "";''
+                  ''proxy_set_header CF-Access-Client-Id "";''
+                  ''proxy_set_header CF-Access-Client-Secret "";''
+                  ''proxy_set_header Cf-Access-Jwt-Assertion "";''
+                  ''proxy_set_header Cf-Access-Authenticated-User-Email "";''
+                  "proxy_set_header X-Forwarded-Proto https;"
+                ];
+              enabledNginxUnit = wsCfg.systemd.units."nginx.service".unit;
+              enabledCfUnit = wsCfg.systemd.units."cloudflared-t3-mcp.service".unit;
+              enabledNginxExec = wsCfg.systemd.services.nginx.serviceConfig.ExecStart;
+              enabledCfExec = wsCfg.systemd.services.cloudflared-t3-mcp.serviceConfig.ExecStart;
+              strictCfExec = strictNoBypassCfg.systemd.services.cloudflared-t3-mcp.serviceConfig.ExecStart;
+            in
+            assert lib.assertMsg wsCfg.my.t3codeMcpTunnel.enable
+              "my.t3codeMcpTunnel must be enabled on workstation with real tunnel & Access IDs.";
+            assert lib.assertMsg (
+              wsCfg.my.t3codeMcpTunnel.tunnelId == expectedTunnelId
+              && wsCfg.my.t3codeMcpTunnel.useSopsCredentials
+              && wsCfg.my.t3codeMcpTunnel.access.required
+              && wsCfg.my.t3codeMcpTunnel.access.teamName == expectedTeamName
+              && wsCfg.my.t3codeMcpTunnel.access.audTags == [ expectedAud ]
+              && wsCfg.my.t3codeMcpTunnel.access.allowUnauthenticatedTokenExchange
+              && wsCfg.my.t3codeMcpTunnel.access.allowUnauthenticatedOAuthDiscovery
+            ) "my.t3codeMcpTunnel workstation config must match the provisioned tunnel and Access app.";
+            assert lib.assertMsg (
+              failedAssertions wsCfg == [ ]
+            ) "Workstation my.t3codeMcpTunnel config must pass all assertions.";
+            assert lib.assertMsg (
+              builtins.attrNames wsLocations == expectedLocationNames
+            ) "t3-mcp.faragao.net locations must match the exact 14-route allowlist.";
+            assert lib.assertMsg (
+              lib.trim (wsLocations."/".extraConfig or "") == "return 404;"
+              && (wsLocations."/".proxyPass or null) == null
+            ) "t3-mcp.faragao.net root location must return 404 without proxying.";
+            assert lib.assertMsg (lib.all
+              (loc: !(loc.proxyWebsockets or false) && hasRequiredProxyHeaders (loc.extraConfig or ""))
+              (lib.attrValues proxiedLocations)
+            ) "Every proxied t3-mcp location must disable WebSockets and scrub identity/access headers.";
+            assert lib.assertMsg (lib.all
+              (loc: lib.hasInfix ''proxy_set_header Authorization "";'' (loc.extraConfig or ""))
+              (lib.attrValues nonMcpProxiedLocations)
+            ) "Every non-/mcp proxied location must strip Authorization.";
+            assert lib.assertMsg (
+              !(lib.hasInfix ''proxy_set_header Authorization "";'' (wsLocations."= /mcp".extraConfig or ""))
+            ) "= /mcp must forward Authorization bearer tokens.";
+            assert lib.assertMsg (
+              !(disabledCfg.systemd.services ? cloudflared-t3-mcp)
+              && !(disabledCfg.services.nginx.virtualHosts ? "t3-mcp.faragao.net")
+              && !(disabledCfg.services.nginx.virtualHosts ? "_t3code-mcp")
+              && !(disabledCfg.sops.secrets ? t3_mcp_cloudflared_credentials)
+              && !(lib.hasInfix "t3_mcp_" (disabledCfg.services.nginx.appendHttpConfig or ""))
+            ) "t3codeMcpTunnel units, vhosts, sops secret, and http config must not exist when disabled.";
+            assert lib.assertMsg (
+              failedAssertions strictNoBypassCfg == [ ]
+            ) "my.t3codeMcpTunnel must pass all assertions when both bypass flags are false.";
+            assert lib.assertMsg (
+              failedAssertions missingTunnelCfg != [ ]
+            ) "my.t3codeMcpTunnel must fail closed when tunnelId is null.";
+            assert lib.assertMsg (
+              failedAssertions zeroUuidCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject the all-zero tunnel UUID.";
+            assert lib.assertMsg (
+              failedAssertions noAccessCfg != [ ]
+            ) "my.t3codeMcpTunnel must fail closed when access.required is false.";
+            assert lib.assertMsg (
+              failedAssertions missingCredsCfg != [ ]
+            ) "my.t3codeMcpTunnel must fail closed when useSopsCredentials = false and credentialsFile = null.";
+            assert lib.assertMsg (
+              failedAssertions badTeamCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject teamName containing .cloudflareaccess.com.";
+            assert lib.assertMsg (
+              failedAssertions badAudCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject non-64-hex AUD tags.";
+            assert lib.assertMsg (
+              failedAssertions badHostCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject invalid hostname characters.";
+            assert lib.assertMsg (
+              failedAssertions reservedHostCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject reserved hostname t3-ws.faragao.net.";
+            assert lib.assertMsg (
+              failedAssertions trailingSlashUpstreamCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject trailing-slash upstream.";
+            assert lib.assertMsg (
+              failedAssertions driftedUpstreamCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject upstream drifting from t3-ws.faragao.net.";
+            assert lib.assertMsg (
+              failedAssertions exposedPortCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject listenPort exposed in networking.firewall.";
+            assert lib.assertMsg (
+              failedAssertions badLocationAclCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject location-level allow/deny overrides.";
+            assert lib.assertMsg (
+              failedAssertions badCatchAllCfg != [ ]
+            ) "my.t3codeMcpTunnel must reject altered _t3code-mcp catch-all vhost.";
+            assert lib.assertMsg (
+              failedAssertions wrongHostCfg != [ ]
+            ) "my.t3codeMcpTunnel must fail closed on non-workstation hosts.";
+            pkgs.runCommand "check-t3code-mcp-tunnel"
+              {
+                nativeBuildInputs = [
+                  pkgs.cloudflared
+                  pkgs.gnugrep
+                  pkgs.gnused
+                  pkgs.jq
+                  pkgs.openssl
+                  wsCfg.services.nginx.package
+                ];
+              }
+              ''
+                set -euo pipefail
+                test -d ${enabledNginxUnit}
+                test -d ${enabledCfUnit}
+
+                cf_cfg="$(printf '%s\n' ${lib.escapeShellArg enabledCfExec} | sed -n 's/.*--config \([^ ]*\).*/\1/p')"
+                strict_cf_cfg="$(printf '%s\n' ${lib.escapeShellArg strictCfExec} | sed -n 's/.*--config \([^ ]*\).*/\1/p')"
+                nginx_conf="$(printf '%s\n' ${lib.escapeShellArg enabledNginxExec} | sed -n "s/.*-c '\([^']*\)'.*/\1/p")"
+                test -s "$cf_cfg"
+                test -s "$strict_cf_cfg"
+                test -s "$nginx_conf"
+
+                jq -e '
+                  (.ingress | length) == 2
+                  and .ingress[0].hostname == "t3-mcp.faragao.net"
+                  and (.ingress[0].path // null) == null
+                  and .ingress[0].originRequest.access.required == true
+                  and .ingress[1].service == "http_status:404"
+                ' "$strict_cf_cfg" >/dev/null
+                cloudflared tunnel --config "$strict_cf_cfg" ingress validate
+
+                jq -e '
+                  .tunnel == "${expectedTunnelId}"
+                  and .ingress[0].hostname == "t3-mcp.faragao.net"
+                  and .ingress[0].path == "^/oauth/mcp/token$"
+                  and .ingress[0].service == "http://127.0.0.1:8444"
+                  and (.ingress[0].originRequest.access // null) == null
+                  and .ingress[1].hostname == "t3-mcp.faragao.net"
+                  and .ingress[1].path == "^/\\.well-known/(oauth-protected-resource(/mcp)?|oauth-authorization-server)$"
+                  and .ingress[1].service == "http://127.0.0.1:8444"
+                  and (.ingress[1].originRequest.access // null) == null
+                  and .ingress[2].hostname == "t3-mcp.faragao.net"
+                  and (.ingress[2].path // null) == null
+                  and .ingress[2].service == "http://127.0.0.1:8444"
+                  and .ingress[2].originRequest.access.required == true
+                  and .ingress[2].originRequest.access.teamName == "${expectedTeamName}"
+                  and .ingress[2].originRequest.access.audTag == ["${expectedAud}"]
+                  and .ingress[3].service == "http_status:404"
+                ' "$cf_cfg" >/dev/null
+
+                cloudflared tunnel --config "$cf_cfg" ingress validate
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/oauth/mcp/token | grep -q 'Matched rule #0'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net//oauth/mcp/token | grep -qE 'Matched rule #(0|2)'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/%6fauth/mcp/token | grep -qE 'Matched rule #(0|2)'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/mcp/../oauth/mcp/token | grep -qE 'Matched rule #(0|2)'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/oauth-protected-resource | grep -q 'Matched rule #1'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/oauth-protected-resource/mcp | grep -q 'Matched rule #1'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/oauth-authorization-server | grep -q 'Matched rule #1'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/oauth-protected-resource/extra | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/oauth-protected-resource/mcp/extra | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/oauth-authorization-server/extra | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/openid-configuration | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/.well-known/t3/environment | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/Xwell-known/oauth-authorization-server | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/oauth/mcp/token/extra | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/mcp | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/oauth/mcp/register | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://t3-mcp.faragao.net/token | grep -q 'Matched rule #2'
+                cloudflared tunnel --config "$cf_cfg" ingress rule https://evil.faragao.net/ | grep -q 'Matched rule #3'
+
+                grep -q 'listen 127.0.0.1:8444' "$nginx_conf"
+                grep -q 'return 444;' "$nginx_conf"
+                grep -q 'return 404;' "$nginx_conf"
+                grep -q 'allow 127.0.0.1;' "$nginx_conf"
+                grep -q 'deny all;' "$nginx_conf"
+                grep -q 'proxy_pass http://192.168.10.75:3773/mcp;' "$nginx_conf"
+                grep -q 'proxy_pass http://192.168.10.75:3773/assets/;' "$nginx_conf"
+                grep -q '\$request_uri !~ "\^/oauth/mcp/token(\\\.\*)?\$"' "$nginx_conf" || grep -q '\$request_uri !~ "\^/oauth/mcp/token' "$nginx_conf"
+                grep -q 'proxy_set_header CF-Access-Client-Secret "";' "$nginx_conf"
+                grep -q 'proxy_set_header Cookie "";' "$nginx_conf"
+                grep -q 'proxy_set_header Authorization "";' "$nginx_conf"
+                grep -q 'proxy_set_header Proxy-Authorization "";' "$nginx_conf"
+                grep -q 'proxy_set_header Cf-Access-Authenticated-User-Email "";' "$nginx_conf"
+                grep -q 'map \$http_cf_connecting_ip \$t3_mcp_client_ip' "$nginx_conf"
+                grep -q 'map \$t3_mcp_client_ip \$t3_mcp_rate_key' "$nginx_conf"
+                grep -q 'limit_req_zone \$t3_mcp_rate_key zone=t3_mcp_token:10m rate=10r/m;' "$nginx_conf"
+                grep -q 'limit_req zone=t3_mcp_token burst=5 nodelay;' "$nginx_conf"
+                grep -q 'limit_req_zone \$t3_mcp_rate_key zone=t3_mcp_discovery:10m rate=30r/m;' "$nginx_conf"
+                grep -q 'limit_req zone=t3_mcp_discovery burst=10 nodelay;' "$nginx_conf"
+                grep -q 'limit_req_status 429;' "$nginx_conf"
+                grep -q 'client_max_body_size 64k;' "$nginx_conf"
+                grep -q 'client_max_body_size 16k;' "$nginx_conf"
+
+                nginx_tmp="$(mktemp -d)"
+                trap 'rm -rf "$nginx_tmp"' EXIT
+                mkdir -p "$nginx_tmp/logs" "$nginx_tmp/run/nginx" "$nginx_tmp/run/tyler-mobile-approve" "$nginx_tmp/acme" "$nginx_tmp/cache"
+                touch "$nginx_tmp/run/tyler-mobile-approve/auth.conf"
+                openssl req -x509 -newkey rsa:2048 -nodes \
+                  -keyout "$nginx_tmp/acme/key.pem" \
+                  -out "$nginx_tmp/acme/fullchain.pem" \
+                  -subj '/CN=test' -days 1 2>/dev/null
+                sed \
+                  -e "s|/run/nginx/|$nginx_tmp/run/nginx/|g" \
+                  -e "s|/run/tyler-mobile-approve/auth.conf|$nginx_tmp/run/tyler-mobile-approve/auth.conf|g" \
+                  -e "s|/var/lib/acme/[^ ;]*/fullchain.pem|$nginx_tmp/acme/fullchain.pem|g" \
+                  -e "s|/var/lib/acme/[^ ;]*/chain.pem|$nginx_tmp/acme/fullchain.pem|g" \
+                  -e "s|/var/lib/acme/[^ ;]*/key.pem|$nginx_tmp/acme/key.pem|g" \
+                  -e "s|/var/cache/nginx|$nginx_tmp/cache|g" \
+                  -e "s|/var/spool/nginx|$nginx_tmp/cache|g" \
+                  -e "s|/var/log/nginx|$nginx_tmp/logs|g" \
+                  -e "s|listen 0\.0\.0\.0:443|listen 127.0.0.1:18443|g" \
+                  -e "s|listen 0\.0\.0\.0:8443|listen 127.0.0.1:18445|g" \
+                  -e "s|listen 192\.168\.10\.75:8443|listen 127.0.0.1:18445|g" \
+                  -e "s|listen 127\.0\.0\.1:8444|listen 127.0.0.1:18444|g" \
+                  -e "s|listen 0\.0\.0\.0:80|listen 127.0.0.1:18080|g" \
+                  -e "s|listen \[::\]:443|listen [::1]:18443|g" \
+                  -e "s|listen \[::\]:80|listen [::1]:18080|g" \
+                  -e "s|^http {|http { access_log $nginx_tmp/logs/access.log; client_body_temp_path $nginx_tmp/cache/body; proxy_temp_path $nginx_tmp/cache/proxy; fastcgi_temp_path $nginx_tmp/cache/fastcgi; uwsgi_temp_path $nginx_tmp/cache/uwsgi; scgi_temp_path $nginx_tmp/cache/scgi;|" \
+                  "$nginx_conf" > "$nginx_tmp/full.conf"
+                nginx -t -p "$nginx_tmp" -c "$nginx_tmp/full.conf" -e "$nginx_tmp/err.log"
 
                 touch "$out"
               '';

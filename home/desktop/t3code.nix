@@ -17,6 +17,7 @@ let
   projectsBaseDir = if isWorkMachine then "${homeDir}/projects/work" else "${homeDir}/projects";
   serviceWorkingDir = if isWorkMachine then "%h/projects/work" else "%h/projects";
   t3code = pkgs.callPackage ../../pkgs/t3code.nix { };
+  t3NotifyGrokbot = pkgs.callPackage ../../pkgs/t3-notify-grokbot { };
   darwinAppName = "T3 Code (Beta).app";
   darwinSrcApp = "${t3code.desktop}/Applications/${darwinAppName}";
   darwinDestApp = "${homeDir}/Applications/${darwinAppName}";
@@ -590,13 +591,23 @@ in
     (lib.mkIf enabled (
       {
         home.packages =
-          if isDarwin then
-            [
-              t3code.cli
-              t3codeDesktopLauncher
-            ]
-          else
-            [ t3code ];
+          (
+            if isDarwin then
+              [
+                t3code.cli
+                t3codeDesktopLauncher
+              ]
+            else
+              [ t3code ]
+          )
+          ++ lib.optional (!isWorkMachine && runServer) t3NotifyGrokbot;
+
+        home.file = lib.optionalAttrs (!isWorkMachine && runServer) {
+          ".local/bin/t3-notify-grokbot" = {
+            source = lib.getExe t3NotifyGrokbot;
+            force = true;
+          };
+        };
 
         # Sync T3 Code (Beta).app to a stable real bundle under ~/Applications on
         # macOS so LaunchServices, Spotlight, and macOS permissions attach to one
@@ -902,6 +913,14 @@ in
               ${lib.escapeShellArg agyPersonalOrchProfileHash} \
               "local-decision" \
               ${lib.escapeShellArg config.my.agentHarness.agyLocalDecisionOrchPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyDefaultProfileHash} \
+              "tyler-vault-guard" \
+              ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
+            install_t3_agy_plugin \
+              ${lib.escapeShellArg agyPersonalOrchProfileHash} \
+              "tyler-vault-guard" \
+              ${lib.escapeShellArg config.my.agentHarness.agyTylerVaultPlugin}
           ''
         );
       }

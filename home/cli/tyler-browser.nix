@@ -759,6 +759,8 @@ let
   configureCmd = "${lib.getExe python} ${./shared-vault-configure.py} --manifest ${mcpManifest} --state-directory ${lib.escapeShellArg stateDir}";
 in
 {
+  my.agentHarness.agyTylerVaultPlugin = agyTylerVaultPlugin;
+
   home.packages =
     lib.optionals isLinux [
       tylerPkg

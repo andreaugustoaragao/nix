@@ -46,3 +46,5 @@ Only delegate to these T3 Code provider instances and models (never route person
 11. **Shared HQ context (`/home/aragao/projects/personal/hq/`):**
     - Read `/home/aragao/projects/personal/hq/preferences.md` (cross-repo standing preferences) and `/home/aragao/projects/personal/hq/notes.md` (cross-repo active/waiting ledger) on a fresh session, after `/clear`, or before cross-repo coordination.
     - When pausing, handing off, or completing cross-repo work (or when Andre states a new cross-repo preference), update `hq/notes.md` or `hq/preferences.md` concisely (one-line rule + `Why:` for preferences; never store secrets, tokens, or account numbers).
+12. **Reporting back to Grok Bot (`t3-notify-grokbot`):**
+    - When a task originated from or coordinates with Grok Bot (Vegeta) finishes (`result`), needs an answer (`question`), needs follow-up action (`request`), or hits an error (`alert`), call `t3-notify-grokbot --kind <kind> --thread "<thread-id>" --project "<repo-path>" --message "<concise summary>"` (uses `~/.config/grokbot/t3-webhook-secret` without printing it; see `/home/aragao/projects/personal/nix/docs/t3-notify-grokbot.md`).

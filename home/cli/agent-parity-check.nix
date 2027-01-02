@@ -454,6 +454,9 @@ assert lib.assertMsg
     && !(lib.hasInfix "icons/projects" (
       builtins.unsafeDiscardStringContext darwinHome.home.activation.configureT3Code.data
     ))
+    && lib.hasInfix "\"tyler-vault-guard\"" (
+      builtins.unsafeDiscardStringContext workstationHome.home.activation.configureT3Code.data
+    )
     && sameT3 (home: home.my.t3code.clientSettings)
     && sameT3 (home: home.my.t3code.desktopSettings)
     && vmHome.my.t3code.desktopSettings.localEnvironmentEnabled == false

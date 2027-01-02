@@ -38,6 +38,20 @@
     ./tyler-mobile-approve.nix
     ./sunshine.nix
     ./android.nix
+    ./t3code-mcp-tunnel.nix
+    {
+      my.t3codeMcpTunnel = {
+        enable = true;
+        tunnelId = "2f3ed93f-14ea-48c4-84e1-87d5df29537e";
+        access = {
+          required = true;
+          teamName = "assistant-aragao";
+          audTags = [ "643c5a50d9566761352333f897050aea8c8a741c305553cfe2d7107cc6916088" ];
+          allowUnauthenticatedTokenExchange = true;
+          allowUnauthenticatedOAuthDiscovery = true;
+        };
+      };
+    }
   ]
   ++
     lib.optionals

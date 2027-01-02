@@ -943,8 +943,9 @@ func TestRuleTableCannotBeMovedOutOfAgentInstructions(t *testing.T) {
 func TestCheckTylerBrowserAgentParity(t *testing.T) {
 	okRoot := t.TempDir()
 	writeFixture(t, okRoot, "home/cli/tyler-browser.nix", `cp ${pkgs.writeText "r" (import ./browser-instructions.nix)} "$out/rules/AGENTS.md"`)
-	writeFixture(t, okRoot, "home/cli/browser-instructions.nix", `tyler-browser request_vault_login submit_challenge desktop_task`)
-	writeFixture(t, okRoot, "home/cli/tyler-browser/SKILL.md", `tyler_vault_action vault_prompt_action prepare_login tty_required tyler-oauth-login --url-from-output`)
+	writeFixture(t, okRoot, "home/cli/browser-instructions.nix", `tyler-browser request_vault_login submit_challenge desktop_task tyler_vault_action request_secret`)
+	writeFixture(t, okRoot, "home/cli/tyler-browser/SKILL.md", `tyler_vault_action vault_prompt_action prepare_login tty_required tyler-oauth-login --url-from-output request_secret passwordFile`)
+	writeFixture(t, okRoot, "home/desktop/t3code.nix", `install_t3_agy_plugin h "tyler-vault-guard" config.my.agentHarness.agyTylerVaultPlugin`)
 	if errs := checkTylerBrowserAgentParity(okRoot); len(errs) != 0 {
 		t.Fatalf("expected no parity errors, got: %v", errs)
 	}
@@ -953,11 +954,18 @@ func TestCheckTylerBrowserAgentParity(t *testing.T) {
 	writeFixture(t, badRoot, "home/cli/tyler-browser.nix", `mkdir -p "$out"`)
 	writeFixture(t, badRoot, "home/cli/browser-instructions.nix", `tyler-browser`)
 	writeFixture(t, badRoot, "home/cli/tyler-browser/SKILL.md", `tyler_vault_action`)
+	writeFixture(t, badRoot, "home/desktop/t3code.nix", `mkdir -p "$out"`)
 	errs := strings.Join(checkTylerBrowserAgentParity(badRoot), "\n")
 	for _, want := range []string{
 		"home/cli/tyler-browser.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `rules/AGENTS.md`.",
 		"home/cli/browser-instructions.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `request_vault_login`.",
+		"home/cli/browser-instructions.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `tyler_vault_action`.",
+		"home/cli/browser-instructions.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `request_secret`.",
 		"home/cli/tyler-browser/SKILL.md: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `--url-from-output`.",
+		"home/cli/tyler-browser/SKILL.md: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `request_secret`.",
+		"home/cli/tyler-browser/SKILL.md: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `passwordFile`.",
+		"home/desktop/t3code.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `tyler-vault-guard`.",
+		"home/desktop/t3code.nix: [tyler-browser-agent-parity] Missing required cross-agent Tyler/Vault contract token `agyTylerVaultPlugin`.",
 	} {
 		if !strings.Contains(errs, want) {
 			t.Fatalf("expected %q in errors, got:\n%s", want, errs)

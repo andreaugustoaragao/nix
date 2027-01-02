@@ -121,5 +121,10 @@ in
       readOnly = true;
       description = "Antigravity plugin for T3 Personal Orchestrator with thin-desk PreInvocation hints.";
     };
+    agyTylerVaultPlugin = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      readOnly = true;
+      description = "Antigravity plugin bundling Tyler Vault secret guard hooks and browser/Agent Vault routing rules (Linux only).";
+    };
   };
 }

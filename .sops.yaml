@@ -20,6 +20,11 @@ creation_rules:
           - *admin_key
           - *workstation_key
           - *tala_key
+  - path_regex: secrets/t3-mcp-cloudflared\.yaml$
+    key_groups:
+      - age:
+          - *admin_key
+          - *workstation_key
   - path_regex: secrets/netadmin\.yaml$
     key_groups:
       - age:
