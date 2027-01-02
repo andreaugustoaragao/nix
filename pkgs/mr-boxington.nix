@@ -5,19 +5,19 @@
 }:
 
 let
-  version = "2.7.1";
+  version = "2.7.2";
   sources = {
     x86_64-linux = {
       target = "x86_64-unknown-linux-musl";
-      sha256 = "c92c574c788a48c0d7322b94f1e2379d1d8ea47b58b5dfc6eab4a92b24cd0521";
+      hash = "sha256-OH//tkEtIt6rCE0N2IY71rg3Co7deZl7LOTzVOVUR7c=";
     };
     aarch64-linux = {
       target = "aarch64-unknown-linux-musl";
-      sha256 = "5edbd0d0b2371023d10d4ae76775eb5a39b71433a79822a18bf94dbc89ff7a40";
+      hash = "sha256-FBVM2Rkjfav67Zpz6yOZ0xUhBuH6NTpXbXU8QDuvT8Q=";
     };
     aarch64-darwin = {
       target = "aarch64-apple-darwin";
-      sha256 = "417a77cbc04ad9f10eb24821d1a8f0dce092b093880c4b792d82a4248575b460";
+      hash = "sha256-YHtNHUDIwdy+TwjlPW/9gX/Rk7ZX2R/lAWYqdpCXhag=";
     };
   };
   source = sources.${stdenvNoCC.hostPlatform.system};
@@ -28,7 +28,7 @@ stdenvNoCC.mkDerivation {
 
   src = fetchurl {
     url = "https://github.com/jdx/mr-boxington/releases/download/v${version}/mbx-${source.target}.tar.gz";
-    inherit (source) sha256;
+    inherit (source) hash;
   };
 
   sourceRoot = ".";

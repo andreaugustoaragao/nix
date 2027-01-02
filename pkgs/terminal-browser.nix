@@ -52,7 +52,7 @@
 
 let
   inherit (stdenv.hostPlatform) system;
-  version = "0.19.0";
+  version = "0.20.1";
 
   archTag = {
     x86_64-linux = "x64";
@@ -60,8 +60,8 @@ let
   };
 
   hashes = {
-    x86_64-linux = "sha256-kkRmG3kFxS3x1Up7HoZHsxasgeMXPIspcbZXl3LR2ns=";
-    aarch64-linux = "sha256-N4jRXAyAydsl4KzEUyp/JQsMaSB5qMmqpRfEvy0tZE8=";
+    x86_64-linux = "sha256-4MX9yjzK5/PucLzwSydS9Ruyg73xgHq68gKhM9BdoZM=";
+    aarch64-linux = "sha256-eyAv1E3RkpmHkvxO4dax6xIJ7AZ/HVjComRsiSDndws=";
   };
 
   runtimeLibs = [

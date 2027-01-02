@@ -8,22 +8,22 @@
 
 let
   pname = "grok-build-desktop";
-  version = "3.36.19";
+  version = "3.37.16";
   sources = {
     x86_64-linux = {
       arch = "x64";
       filenameArch = "x86_64";
-      hash = "sha256-bKm8tkyY1FGAZkjw/AToOjiwGbEmIWAeR/BHKQGhjyE=";
+      hash = "sha256-n5Y53QUVkIyhqU4b2g8YcZcKJT4U9CV37MA2cZDsalM=";
     };
     aarch64-linux = {
       arch = "arm64";
       filenameArch = "aarch64";
-      hash = "sha256-grDDtJ+5FzEOQkrBwuZNmqU2UXw9cICh97P1UdNC24c=";
+      hash = "sha256-j7eU9GQ17J+Yxath8gsLw0kctYi4/Ih0qBpyG4LElA8=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};
   src = fetchurl {
-    url = "https://downloads.cursor.com/production/f95ea8356c851019b59cc1c68184dccdb45b10a9/linux/${source.arch}/Cursor-${version}-${source.filenameArch}.AppImage";
+    url = "https://downloads.cursor.com/production/b7b4243f6016b72ab537fdd4a5a646f1efb5997d/linux/${source.arch}/Cursor-${version}-${source.filenameArch}.AppImage";
     inherit (source) hash;
   };
 in

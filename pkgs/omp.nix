@@ -10,23 +10,23 @@
   zlib ? null,
 }:
 let
-  version = "19.9.0";
+  version = "19.9.2";
   sources = {
     aarch64-linux = {
       target = "linux-arm64";
-      hash = "sha256-f93wr9JEgy5TILQAfABGTdVkjxshdXkFgWMAbsVUhSQ=";
+      hash = "sha256-wbGNB5YieraWBLMJ/bcdkskPyvtjQhVjbqNAV+grWZY=";
     };
     x86_64-linux = {
       target = "linux-x64";
-      hash = "sha256-Vn6PrvSXYRJeisbg5sArKZwso42daW8VHRMNpNV30UI=";
+      hash = "sha256-c2GQBwJ1pJgNJ+WV/2PLajleTuk4+NKrZN/wlQcIgB8=";
     };
     aarch64-darwin = {
       target = "darwin-arm64";
-      hash = "sha256-bg9W14CBrt0mnp/oD6LiG4cpyaF1sh66MHHbT/jEUes=";
+      hash = "sha256-Wbn6NPgiba24P2mJdIq8bw5j3Zbi/O1jyVj2oCcMzGU=";
     };
     x86_64-darwin = {
       target = "darwin-x64";
-      hash = "sha256-COwt1ikCBSn8UAFO34vWY72MNycsGpGYbBuKXOxL6gE=";
+      hash = "sha256-NfGcRwy7p8q3NfU/2UV0Viq/Xmj4pH0n2q/ydIaJlB8=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};

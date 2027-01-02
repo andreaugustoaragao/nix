@@ -6,7 +6,7 @@
 }:
 
 let
-  version = "0.9.138";
+  version = "0.9.140";
 in
 graphify.overridePythonAttrs (
   old:
@@ -20,7 +20,7 @@ graphify.overridePythonAttrs (
       owner = "Graphify-Labs";
       repo = "graphify";
       tag = "v${version}";
-      hash = "sha256-jarGpxNFEBB78TMdqmpdBtaHPG/VM9euflFugDnUiSU=";
+      hash = "sha256-WVLo6xHHXo5i7TR3qygh2s8LhNYiDhwfhwHtsnUgrzE=";
     };
 
     inherit dependencies;

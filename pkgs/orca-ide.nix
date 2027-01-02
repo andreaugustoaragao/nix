@@ -43,17 +43,17 @@
 }:
 
 let
-  version = "1.4.327";
+  version = "1.4.329";
   sources = {
     aarch64-linux = {
       debArch = "arm64";
       nodeArch = "arm64";
-      hash = "sha256-U1XytL6wSTFqE5/E2w8L7PbjBa6QNbEECCRwnuKyP/g=";
+      hash = "sha256-JdAJeX1ihlnJaNd01F3scakNqk16ouAjrockU2P3jDQ=";
     };
     x86_64-linux = {
       debArch = "amd64";
       nodeArch = "x64";
-      hash = "sha256-njImxmiPkeH0HKWGkXrgQiRAafJElfsHYWS0XxYIWrk=";
+      hash = "sha256-ylouROI3h+pHm4EBmUKhbCtBYSgCyfY/zws48pyAfTo=";
     };
   };
   source = sources.${stdenv.hostPlatform.system};
